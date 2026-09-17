@@ -45,6 +45,11 @@ import plantree
 SESSION_PREFIX = "plan-"
 # A plan-writing session is named for where the plan will go, not for a plan id.
 DRAFT_PREFIX = SESSION_PREFIX + "new-"
+# The tree browser's own home, not a `plan-*` name: it carries no plan id, and a
+# bare name keeps it out of every `plan-*` scan the rest of this file does (session
+# polling, key bindings, hand-offs). Persistent so a prompt can be queued into it
+# later without anything having to start it first -- see `hand_off_to_plaude_session`.
+PLAUDE_SESSION = "plaude"
 WRITING_MARK = "\u270e"
 # The mark says a session is *writing* a plan rather than carrying one out. A
 # `plan-new-*` session says which it is by its name; a `plan-<id>` session cannot,
@@ -1019,6 +1024,16 @@ def attach_session(stdscr, name):
     return True
 
 
+def current_tmux_session():
+    """The name of the session this process's own controlling terminal is
+    attached to, or None outside tmux -- `$TMUX` alone says only that a server is
+    reachable, not which session this terminal is actually on."""
+    if not os.environ.get("TMUX"):
+        return None
+    code, name = tmux("display-message", "-p", "#{session_name}")
+    return name.strip() if code == 0 else None
+
+
 # A detached session gets tmux's default 80x24, and the status line every column
 # here is read from is one fixed-length string that the pane truncates: `Opus 5
 # .../projects/nfl-xai (spatial-spectral-sensitivity) | Context left: 87% | 5h 62%`
@@ -1045,6 +1060,29 @@ def new_session(name, cwd, argv, writing=False):
         # exist to carry it; `new-session` has no flag that would set one.
         tmux("set-option", "-t", EXACT + name, WRITING_OPTION, "1")
     return code == 0, None if code == 0 else "could not start " + name
+
+
+def hand_off_to_plaude_session(plans_dir, project):
+    """`run`'s entry point when this process is not already the `PLAUDE_SESSION`
+    itself: ensures that session exists, running this same TUI, then puts the
+    terminal on it instead of running a second tree locally. Reused as-is if one
+    is already there -- the same rule `new_session` keeps for every `plan-*`
+    session, so a prompt queued into the pane later finds the one durable session
+    rather than whichever of several happened to start first."""
+    if not session_exists(PLAUDE_SESSION):
+        argv = [key_path_python(), os.path.abspath(__file__), "--plans-dir", plans_dir]
+        if project:
+            argv += ["--project", project]
+        started, problem = new_session(PLAUDE_SESSION, os.getcwd(), argv)
+        if not started:
+            sys.exit(problem)
+    if os.environ.get("TMUX"):
+        # Inside tmux already: tmux refuses to nest, so move this client instead.
+        tmux("switch-client", "-t", EXACT + PLAUDE_SESSION)
+    else:
+        # Replaces this process outright -- there is no local tree loop to return
+        # to once the user detaches, so there is nothing `run_detached` would buy.
+        os.execvp("tmux", ["tmux", "attach-session", "-t", EXACT + PLAUDE_SESSION])
 
 
 def start_session(under, seed, model, default_cwd, plans, **fields):
@@ -1135,11 +1173,12 @@ def dispatch_key(key, pane, client):
 
 
 def key_path_python():
-    """The interpreter the bindings fork per press, which is not necessarily the one
-    plaude runs under: an Anaconda python spends a third of a second starting before a
-    line of plantui runs, a system one a twentieth of that. Each candidate is tried
-    rather than assumed -- a binding naming an interpreter that cannot run this file is
-    a key that does nothing."""
+    """A working interpreter to fork this file under -- the bindings, per press, and
+    `hand_off_to_plaude_session`, once -- which is not necessarily the one plaude runs
+    under: an Anaconda python spends a third of a second starting before a line of
+    plantui runs, a system one a twentieth of that. Each candidate is tried rather
+    than assumed -- a binding naming an interpreter that cannot run this file is a key
+    that does nothing."""
     here = os.path.abspath(__file__)
     for candidate in ("/usr/bin/python3", "/bin/python3"):
         if candidate == sys.executable:
@@ -2261,9 +2300,16 @@ TERM_256_SIBLING = {"screen": "screen-256color", "tmux": "tmux-256color"}
 
 
 def run(plans_dir, project=None):
-    """Entry point for `plans tui`, and for `main` below."""
+    """Entry point for `plans tui`, and for `main` below.
+
+    Runs the tree only when this process is already `PLAUDE_SESSION` itself;
+    every other call -- a bare terminal, or inside some other tmux session --
+    hands off to that one persistent session instead of starting a rival tree."""
     if not os.path.isdir(plans_dir):
         sys.exit("no plans directory: {}".format(plans_dir))
+    if current_tmux_session() != PLAUDE_SESSION:
+        hand_off_to_plaude_session(plans_dir, project)
+        return
     term = os.environ.get("TERM")
     if term in TERM_256_SIBLING:
         os.environ["TERM"] = TERM_256_SIBLING[term]
