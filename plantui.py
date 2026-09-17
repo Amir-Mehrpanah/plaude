@@ -348,15 +348,15 @@ outlives this TUI;
 its model, context left and the account quota are the numbers Claude hands its
 status-line hook, and what it is doing is its own `~/.claude/sessions` record --
 not anything read off its screen.
-Its columns carry no state word: an icon says what the session is doing --
+Its columns carry no state word: an icon leads the block, glued to the model --
 ⚡ executing, ✎ editing the plan, + writing a child under this row -- and
-colour alone says its state, across the whole block rather than the icon alone,
-the way the columns and the old `✎` mark both already agreed on: idle grey,
-busy or handing off cyan, needs you bold yellow.
-`ctx` turns yellow past the 30% bar whatever the state is, and an idle session's
-whole block turns yellow with it, unbolded -- pick it up.
+colour alone says its state, across the icon and the model, the way the
+columns and the old `✎` mark both already agreed on: idle grey, busy or
+handing off cyan, needs you bold yellow.
+`ctx` answers to its own number instead: blue at full running down to red at
+empty, and bold once a session is past the 30% hand-off bar -- pick it up.
 A busy or idle session that left background shells running says so as
-`+ ❮2❯` right after the icon -- the turn ended, the work did not.
+`+ ❮2❯` right after the model -- the turn ended, the work did not.
 `↳` marks a plan that continues its sibling rather than decomposing it.
 A row can hold two sessions at once: its own, and a child-creation session
 being drafted under it. Both render, but only on the selected row and only
@@ -1914,7 +1914,7 @@ def shell_suffix(state, shells):
     return " + ❮{}❯".format(shells)
 
 
-# Icon per session kind -- drawn in the third column instead of a state word;
+# Icon per session kind -- drawn in the leading column instead of a state word;
 # `execution`/`edit` share the `plan-<id>` name and tell apart by `info["writing"]`,
 # `child-creation` is a `plan-new-*` session with no id yet. `WRITING_MARK` is the
 # same glyph the old beside-name mark used for an edit session, kept for continuity.
@@ -1950,60 +1950,106 @@ def reset_clock(resets_at, now=None):
     return time.strftime("%-I:%M%p", time.localtime(resets_at)).lower()
 
 
+# `ctx` runs blue at full down to red at empty -- the xterm-256 cube's own
+# full-brightness hue line, the short way round, through magenta rather than
+# through green, cyan or yellow, which this file has already spent on
+# `live`/`busy`/`needs`. Eleven steps because that is every colour the cube
+# holds on that line: the path keeps `max(red, blue) = 5` and `green = 0`
+# throughout, which is what keeps the brightness constant and the ramp
+# reading as a gradient rather than a fade.
+CONTEXT_RAMP = (21, 57, 93, 129, 165, 201, 200, 199, 198, 197, 196)
+CONTEXT_PAIR_BASE = 10          # 1-9 are spoken for; 10-20 are these, see `loop`
+# Eleven slots on every terminal, so `context_level` means the same thing
+# everywhere -- the 8-colour fallback is three buckets in the ramp's own
+# colours (blue / magenta / red), reusing `redo`'s blue (8) and
+# `UNKNOWN_COLOR`'s magenta (7) in a column neither of those ever draws in.
+# `loop` overwrites this with eleven real pairs once the terminal proves it
+# has them.
+CONTEXT_PAIRS = [8, 8, 8, 8, 7, 7, 7, 3, 3, 3, 3]
+
+
+def context_level(context):
+    """0 (blue, full) to 10 (red, empty) -- linear in percentage, ten points
+    per step, half-up. Integer arithmetic on purpose: `round(0.5)` is `0` in
+    Python, and a banker's-rounding edge in a colour table is the kind of
+    thing nobody ever looks for. `context` is clamped to 0-100 first, so an
+    out-of-range value lands at an end of the ramp instead of raising."""
+    context = max(0, min(100, context))
+    return min(10, max(0, (105 - context) // 10))
+
+
 def session_cells(info):
-    """A session's facts as three fixed columns: model, context left, and an icon
-    for its kind. No column carries a state word -- colour alone says it, and it
-    colours the whole block, not just the icon, extending the convention
-    `WRITING_COLORS` already used for the old beside-name mark to every session,
-    not just a writing one. A fact that has not arrived yet spins rather than
-    sitting blank -- see `spinner`."""
+    """A session's facts as three fixed columns: its kind icon, the model (plus
+    a running shell count, or the wait itself under a usage limit), and context
+    left. Colour says the state once, across the icon and the model -- the
+    convention `WRITING_COLORS` already used for the old beside-name mark,
+    extended to every session, not just a writing one. `ctx` answers to its own
+    number instead, in a blue-to-red gradient (see `context_level`), bold once
+    the session is past the hand-off bar -- hue says how much is left, bold says
+    you are past the bar, and the two never share a channel. A fact that has
+    not arrived yet spins rather than sitting blank -- see `spinner`."""
     if not info:
         return ("", "", "", 0, 0)
     context = info.get("context")
     past_bar = context is not None and context < HANDOFF_CONTEXT_LEFT
     state = info["state"]
-    # Being past the bar is only actionable once the session is between turns;
-    # killing it mid-answer would throw away the record it still has to write.
-    if state == "idle" and past_bar:
-        pair, extra = 4, 0
-    else:
-        pair, extra = WRITING_COLORS.get(state, WRITING_COLORS["needs"])
+    pair, extra = WRITING_COLORS.get(state, WRITING_COLORS["needs"])
+    state_attr = curses.color_pair(pair) | extra
+    model = info.get("model") or spinner()
     if state in ("limited", "session_limit"):
         # `⚠` replaces the kind icon rather than sitting beside it: while a
-        # session cannot run, the limit outranks what the row is normally for,
-        # and it buys back the column `⚡ waiting` overspent (`⚠` is one column
-        # of `east_asian_width`, `⚡` two). No shell count either wait: a wait
-        # that cannot be acted on has nothing a shell count would tell you.
+        # session cannot run, the limit outranks what the row is normally for.
+        # No shell count either wait: a wait that cannot be acted on has
+        # nothing a shell count would tell you. The wait itself moves into the
+        # model cell's suffix slot, which `SHELL_STATES` excluding every limit
+        # state leaves free.
         clock = reset_clock(info.get("resets_at")) if state == "session_limit" else None
-        text = "⚠ " + (clock or "waiting")
+        icon = "⚠"
+        model = model + " " + (clock or "waiting")
     else:
-        text = KIND_ICONS.get(info.get("kind"), "") + shell_suffix(state, info.get("shells") or 0)
-    return (info.get("model") or spinner(),
+        icon = KIND_ICONS.get(info.get("kind"), "")
+        model = model + shell_suffix(state, info.get("shells") or 0)
+    if context is None:
+        context_attr = state_attr
+    else:
+        context_attr = curses.color_pair(CONTEXT_PAIRS[context_level(context)])
+        if past_bar:
+            context_attr |= curses.A_BOLD
+    return (icon,
+            model,
             "ctx {}%".format(context) if context is not None else spinner(),
-            text,
-            curses.color_pair(pair) | extra,
-            curses.color_pair(4) if past_bar else curses.A_DIM)
+            state_attr,
+            context_attr)
 
 
 # The session block is reserved whether or not anything is running, so the widths
-# are what each column holds at its widest: a model name, `ctx 100%`, and an icon
-# with its shell count -- ` + ❮99❯`, the longest `shell_suffix` can make, plus
-# the two columns a wide-glyph icon might take and one spare in case a terminal
-# renders the brackets double-width too.
-SESSION_WIDTHS = (12, 8, 10)
-SESSION_GAP = 2
+# are what each column holds at its widest: the kind glyph alone -- `⚡` is 2
+# columns, `✎`/`+`/`⚠` are 1 -- the model plus its shell count (` + ❮99❯`, the
+# longest `shell_suffix` can make), and `ctx 100%`.
+SESSION_WIDTHS = (2, 19, 8)
+# A lead belongs to the column that follows it, not the one before, so dropping
+# a column still leaves the survivors correctly spaced. The icon glues to the
+# model with no gap; only `ctx` opens one, against the model's own reserve.
+SESSION_LEADS = (0, 0, 2)
+# The block's own right margin, so it ends short of the screen edge as it
+# always has.
+SESSION_MARGIN = 2
 # The block may not eat more than this share of the terminal; past that, columns are
 # dropped -- on width alone, never on what happens to be running. Two fifths keeps all
-# three from 90 columns up, which is where a tree of this depth is readable anyway --
-# ten narrower than the old 14-wide icon column asked for, the bracketed count's gain.
+# three from 83 columns up, which is where a tree of this depth is readable anyway --
+# a gain over the old 90, since the icon no longer reserves room for a shell count it
+# does not hold any more.
 SESSION_BLOCK_SHARE = 0.4
-# Every column is right-justified but the last, so each cell sits against the one
-# after it and the gaps stay at `SESSION_GAP`. The icon column is the exception: it
-# reserves an icon plus a shell count, and right-justifying it opened a wide hole
-# after `ctx 94%` for the common case of an icon alone. The reserve exists to stop
-# the tree reflowing when a session comes or goes, not to push a one-glyph icon out
-# to the screen edge -- nothing follows it, so it is read from its left edge instead.
-SESSION_ALIGN = (str.rjust, str.rjust, str.ljust)
+# The icon is `rjust` in its own two columns and the model is `ljust` with no
+# lead, which glues them -- `⚡Sonnet 5`, ` ✎Sonnet 5` for a one-column glyph,
+# the pad falling on the outside where nothing reads it. `ctx` is `rjust`
+# against the block's right edge, as it always has been.
+SESSION_ALIGN = (str.rjust, str.ljust, str.rjust)
+# Columns drop model first, then ctx, the icon last -- the ranking
+# `plaude-session-columns` set when the icon was rightmost and dropping
+# left-to-right spelled the same thing as keeping it. Now that the icon leads,
+# the ranking has to be named directly instead of falling out of column order.
+SESSION_DROP_ORDER = (1, 2, 0)
 # What is left after the session block is split between the tree and the status
 # column. The tree holds names that nest, so it grows with depth while a status is
 # `done · <note>` at any depth -- and an over-long note crawls when the cursor
@@ -2012,7 +2058,10 @@ TREE_SHARE = 0.7
 
 
 def session_block(widths):
-    return sum(widths) + SESSION_GAP * sum(1 for width in widths if width)
+    if not any(widths):
+        return 0
+    return sum(width + lead for width, lead in zip(widths, SESSION_LEADS)
+               if width) + SESSION_MARGIN
 
 
 def session_layout(width):
@@ -2023,12 +2072,12 @@ def session_layout(width):
     the last one pulled it back -- and `ctx 100%` falling to `ctx 9%` moved it again.
     The columns are reserved from `SESSION_WIDTHS` instead, empty when nothing is up.
 
-    A narrow terminal still has to give the space back, so columns drop left to right,
-    the model first and the kind icon last, because that is the one worth keeping.
-    The test is against the terminal width only: the layout answers to the size of the
-    window and to nothing else."""
+    A narrow terminal still has to give the space back, so columns drop in
+    `SESSION_DROP_ORDER` -- the model first, the kind icon last, because that is
+    the one worth keeping. The test is against the terminal width only: the
+    layout answers to the size of the window and to nothing else."""
     widths = list(SESSION_WIDTHS)
-    for slot in range(len(widths)):
+    for slot in SESSION_DROP_ORDER:
         if session_block(widths) <= int(width * SESSION_BLOCK_SHARE):
             break
         widths[slot] = 0
@@ -2165,14 +2214,14 @@ def hint_line(rows, selected, states, drafting, plans, progress, queue):
 
 
 # Pair number and extra attribute per state -- shared by `session_cells`'s icon
-# column and the footer's cue. `handoff` reads as `busy`: a hand-off in flight is
-# a kind of busy, not a kind of needing you. `idle` is dimmed rather than left in
-# the default foreground: with no word beside it to name the state, a plain icon
-# and a yellow one are the only two a glance would tell apart, and grey/cyan/yellow
-# is three. `limited` gets the plain foreground `idle` gave up, not yellow --
-# yellow means you can act on it, and a usage-limit wait is the one state where
-# you cannot; the icon cell spells the word instead, so plain-vs-idle is not
-# asked to carry the distinction alone (see `session_cells`).
+# and model columns and the footer's cue. `handoff` reads as `busy`: a hand-off
+# in flight is a kind of busy, not a kind of needing you. `idle` is dimmed rather
+# than left in the default foreground: with no word beside it to name the state,
+# a plain icon and a yellow one are the only two a glance would tell apart, and
+# grey/cyan/yellow is three. `limited` gets the plain foreground `idle` gave up,
+# not yellow -- yellow means you can act on it, and a usage-limit wait is the one
+# state where you cannot; the model cell's suffix spells the word instead, so
+# plain-vs-idle is not asked to carry the distinction alone (see `session_cells`).
 WRITING_COLORS = {"idle": (2, curses.A_DIM), "busy": (5, 0),
                   "needs": (4, curses.A_BOLD), "handoff": (5, 0),
                   "limited": (2, 0),
@@ -2219,10 +2268,11 @@ def queue_footer(job):
 
 
 def session_text(info):
-    """One session's model/context/icon cells, run together for the two-sessions
-    marquee -- the fixed columns hold them apart only while one alone has to fit."""
-    model, context, mark = session_cells(info)[:3]
-    return " ".join(part for part in (model, context, mark) if part)
+    """One session's icon/model/context cells, run together for the two-sessions
+    marquee -- the fixed columns hold them apart only while one alone has to fit.
+    The icon glues to the model with no space, matching the columns beside it."""
+    icon, model, context = session_cells(info)[:3]
+    return icon + " ".join(part for part in (model, context) if part)
 
 
 def draw_session_columns(stdscr, line, width, block, widths, sessions,
@@ -2235,24 +2285,19 @@ def draw_session_columns(stdscr, line, width, block, widths, sessions,
         return
     column = width - block
     if len(sessions) == 1:
-        cells = session_cells(sessions[0])
-        # Every cell carries the state colour, not just the icon: the block reads
-        # as one session -- `Sonnet 5  ctx 80%  ⚡` in a single colour -- rather
-        # than a grey model beside a coloured glyph. `ctx` past the bar keeps its
-        # own yellow, the one signal that is about the number and not the state,
-        # but borrows the state's weight so the block still reads as one piece.
-        state_attr, past_bar_attr = cells[3], cells[4]
-        context_attr = (state_attr if past_bar_attr == curses.A_DIM else
-                        past_bar_attr | (state_attr & ~curses.A_COLOR))
-        attrs = (state_attr, context_attr, state_attr)
-        for slot, (cell, cell_width) in enumerate(zip(cells[:3], widths)):
-            if not cell_width:
-                continue
-            if cell and column + cell_width < width:
-                stdscr.addnstr(line, column,
-                               SESSION_ALIGN[slot](cell[:cell_width], cell_width),
-                               cell_width, attrs[slot])
-            column += cell_width + 2
+        icon, model, context, state_attr, context_attr = session_cells(sessions[0])
+        # The icon and the model carry the state colour -- the block still says
+        # its state once, across two cells. `ctx` answers to its own number
+        # instead, in the gradient `session_cells` already worked out.
+        cells, attrs = (icon, model, context), (state_attr, state_attr, context_attr)
+        for slot, (cell, cell_width, lead) in enumerate(zip(cells, widths, SESSION_LEADS)):
+            column += lead
+            if cell_width and cell and column + cell_width < width:
+                text, used = fit_width(cell, cell_width)
+                pad = " " * (cell_width - used)
+                text = pad + text if SESSION_ALIGN[slot] is str.rjust else text + pad
+                stdscr.addnstr(line, column, text, len(text), attrs[slot])
+            column += cell_width
         return
     # Two at once: run both sessions' cells together and marquee the whole block,
     # own session first -- the same priority `t` and `x` use. One colour for the
@@ -2631,6 +2676,14 @@ def loop(stdscr, args):
     if curses.COLORS >= 256:
         curses.init_pair(9, 208, -1)
         STATUS_COLORS["trial"] = (9, False)
+    # Same guard, same reason: the eleven-step gradient needs pairs 10-20, and
+    # `COLOR_PAIRS` -- 64 under bare `TERM=screen`, measured -- says whether
+    # this terminal actually has that many before `init_pair` is asked to
+    # hand one out.
+    if curses.COLORS >= 256 and curses.COLOR_PAIRS >= CONTEXT_PAIR_BASE + len(CONTEXT_RAMP):
+        for step, color in enumerate(CONTEXT_RAMP):
+            curses.init_pair(CONTEXT_PAIR_BASE + step, color, -1)
+        CONTEXT_PAIRS[:] = [CONTEXT_PAIR_BASE + step for step in range(len(CONTEXT_RAMP))]
     stdscr.timeout(300)
     open_log()
     log("start pid={} TERM={} size={} plans={}".format(
