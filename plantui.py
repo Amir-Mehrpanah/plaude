@@ -1950,29 +1950,29 @@ def reset_clock(resets_at, now=None):
     return time.strftime("%-I:%M%p", time.localtime(resets_at)).lower()
 
 
-# `ctx` runs blue at full down to red at empty -- the xterm-256 cube's own
-# full-brightness hue line, the short way round, through magenta rather than
-# through green, cyan or yellow, which this file has already spent on
-# `live`/`busy`/`needs`. Eleven steps because that is every colour the cube
-# holds on that line: the path keeps `max(red, blue) = 5` and `green = 0`
-# throughout, which is what keeps the brightness constant and the ramp
-# reading as a gradient rather than a fade.
-# The one exception is the head: `#0000ff` (no green at all) read as purple
-# by eye, not blue -- pure additive blue skews violet on a screen, which is
-# exactly why "blue" in most palettes (sky, azure, dodger) carries some
-# green. `39` (`#00afff`, "DeepSkyBlue1") is light-blue rather than true
-# cyan on purpose -- true cyan (`51`, `#00ffff`) is the same hue `busy`/
-# `handoff` already draws with `curses.COLOR_CYAN`, and this cell needs its
-# own identity, not theirs.
-CONTEXT_RAMP = (39, 57, 93, 129, 165, 201, 200, 199, 198, 197, 196)
+# `ctx` runs blue at full down to red at empty -- the full heat-map path,
+# blue -> cyan -> green -> yellow -> orange -> red, an evenly-spaced walk
+# around the xterm-256 cube's rainbow edge (each step one cube unit apart
+# in cube-edge distance). This was the "long way round", rejected in the
+# original design for walking through cyan/green/yellow, hues this file
+# already spends on `busy`/`handoff`, `live`, `needs you`. Landed anyway,
+# live, after the short way round (blue -> magenta -> red) kept reading as
+# purple by eye at every step that had any red in it at all -- the user's
+# own call once shown both paths side by side. The collision this gives up
+# guarding against is a different cell (`ctx`, never the icon/model that
+# carry state colour), so a busy session's cyan icon and a nearly-full ctx
+# number sharing a hue is two true facts on one row, not one confused one.
+# The head is `39` (`#00afff`), not the path's own `21` (`#0000ff`) --
+# pure additive blue with no green at all read as purple too, which is why
+# every everyday "blue" (sky, azure, dodger) carries some green.
+CONTEXT_RAMP = (39, 33, 45, 50, 48, 46, 118, 190, 220, 208, 196)
 CONTEXT_PAIR_BASE = 10          # 1-9 are spoken for; 10-20 are these, see `loop`
 # Eleven slots on every terminal, so `context_level` means the same thing
-# everywhere -- the 8-colour fallback is three buckets in the ramp's own
-# colours (blue / magenta / red), reusing `redo`'s blue (8) and
-# `UNKNOWN_COLOR`'s magenta (7) in a column neither of those ever draws in.
-# `loop` overwrites this with eleven real pairs once the terminal proves it
-# has them.
-CONTEXT_PAIRS = [8, 8, 8, 8, 7, 7, 7, 3, 3, 3, 3]
+# everywhere -- the 8-colour fallback buckets along the same path in the
+# terminal's own eight hues: blue, cyan, green, yellow, red. `loop`
+# overwrites this with eleven real pairs once the terminal proves it has
+# them.
+CONTEXT_PAIRS = [8, 8, 6, 6, 1, 1, 1, 4, 4, 3, 3]
 
 
 def context_level(context):
