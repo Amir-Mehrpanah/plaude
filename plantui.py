@@ -1969,13 +1969,18 @@ CONTEXT_PAIRS = [8, 8, 8, 8, 7, 7, 7, 3, 3, 3, 3]
 
 
 def context_level(context):
-    """0 (blue, full) to 10 (red, empty) -- linear in percentage, ten points
-    per step, half-up. Integer arithmetic on purpose: `round(0.5)` is `0` in
-    Python, and a banker's-rounding edge in a colour table is the kind of
-    thing nobody ever looks for. `context` is clamped to 0-100 first, so an
-    out-of-range value lands at an end of the ramp instead of raising."""
+    """0 (blue, full) to 10 (red, empty) -- ten points per step, floored.
+    `(105 - context) // 10` split the 101 values 0-100 with the leftover
+    point shoved onto *both* ends -- blue got a 5-wide band (96-100) while
+    every other step got 10, so by eye the top of the ramp read as almost
+    all violet (level 1) rather than almost all blue. `(100 - context) //
+    10` gives level 0 the full 10-wide band everything else has (91-100);
+    the leftover point lands on level 10 alone (context 0 only), which
+    reads as red either way next to level 9's near-red. `context` is
+    clamped to 0-100 first, so an out-of-range value lands at an end of the
+    ramp instead of raising."""
     context = max(0, min(100, context))
-    return min(10, max(0, (105 - context) // 10))
+    return min(10, max(0, (100 - context) // 10))
 
 
 def session_cells(info):
