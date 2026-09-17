@@ -339,6 +339,9 @@ already took the file as its context, so an edit reaches nobody. <CR> attaches
 to it instead; stop it with x, or hand it off with c.
 In an attached session <Left> on an empty prompt comes back here, and so does
 <Esc> once it has stopped working; otherwise both reach Claude as they always do.
+Tmux prefix then d does the same from any plan session, whatever is in the
+prompt -- tmux takes the key before Claude ever sees it -- and lands back here;
+press it again from here to actually detach the client.
 Every action also answers to <C-a> <C-f> <C-m> <C-n> <C-q> <C-s> <C-t> <C-x> <C-z>.
 A session is a detached tmux session `plan-<id>`, on a plan or on a record, and
 outlives this TUI;
@@ -1696,6 +1699,36 @@ def install_kill_plaude_confirm():
     tmux("bind-key", "x", "if-shell", test, warned, normal)
 
 
+def install_step_out_binding():
+    """`<prefix> d` on a plan session steps out to the tree instead of detaching
+    the whole client -- tmux's own `detach-client`, left bound everywhere else.
+
+    Pure tmux, no run-shell into this file. Unlike DETACH_KEYS, `<prefix> d` is
+    never a key a session wants: tmux consumes the prefix and the `d` before
+    Claude ever sees either, in any state, so there is no pane to read and no
+    `claims_key` question to fork Python for. That also means this binding
+    cannot rot -- after plaude's own process exits it still switches to
+    `PLAUDE_SESSION` if that session is up and detaches if it is not, with no
+    interpreter to find and no path into this file to still be valid.
+
+    `EXACT` on both session tests, the same convention `session_exists` and
+    `install_key_bindings` already use: without it `plan-x` would answer for
+    `plan-x-y`, and a real `PLAUDE_SESSION` for one that merely starts with
+    that name.
+
+    On `PLAUDE_SESSION` itself the outer test fails and this falls through to
+    tmux's own `detach-client`, so `d` pressed twice from a plan session is
+    the same "leave this level" gesture repeated -- the escape hatch out of
+    the whole tool never moves."""
+    step_out = ("if-shell '" + "tmux has-session -t " + EXACT + PLAUDE_SESSION + "'"
+                + " '" + "switch-client -t " + EXACT + PLAUDE_SESSION + "'"
+                + " 'detach-client'")
+    tmux("bind-key", "d",
+         "if-shell", "-F", "#{m:" + SESSION_PREFIX + "*,#{session_name}}",
+         step_out,
+         "detach-client")
+
+
 # What `ask` puts after the question -- `kill_question` measures against it to know
 # whether its long form would be cut off the right edge.
 ASK_SUFFIX = " [y/N] "
@@ -2970,6 +3003,7 @@ def run(plans_dir, project=None):
         os.environ["TERM"] = TERM_256_SIBLING[term]
     install_key_bindings()
     install_kill_plaude_confirm()
+    install_step_out_binding()
     curses.wrapper(loop, argparse.Namespace(plans_dir=plans_dir, project=project))
 
 
