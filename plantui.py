@@ -217,6 +217,14 @@ STATUS_SEPARATOR = " · "
 HANDOFF_TIMEOUT = 900.0
 # It may not have started the turn yet when the next poll comes round.
 HANDOFF_GRACE = 20.0
+# Same reasoning as `HANDOFF_GRACE`, for a queued prompt: `send_prompt` returning
+# true is not the turn starting, and a poll can land in the gap between them.
+QUEUE_DELIVER_GRACE = 20.0
+# How long a trigger gets to come true before its job gives up and says so,
+# rather than sitting silently forever. An `at <time>` job counts from its own
+# `when`, not from when it was queued -- one written today for next week is not
+# a day from expiring the moment it is saved.
+QUEUE_EXPIRY = 24 * 3600.0
 
 HELP = """plans tui -- keys
 
@@ -250,6 +258,20 @@ HELP = """plans tui -- keys
                      `handing off` until it completes; kill the plaude session
                      meanwhile and the record still gets written -- that happens
                      in the other session -- only the restart is left to you
+  p                  queue a prompt for this node's session: write it in nano,
+                     then pick a trigger -- idle (once the session goes quiet),
+                     shells (once its background shells finish), quota (once
+                     its usage limit resets), or at a time you name. plaude
+                     types it into the session's own input box once the
+                     trigger fires and the box is safe to type into -- never
+                     mid-turn, never over a chooser or a half-typed prompt of
+                     your own. Needs a running session already -- s starts
+                     one. On a node that already has a queue this opens the
+                     list instead: <CR> re-opens a job in nano, x cancels it,
+                     a queues another. plaude has to be running for a queued
+                     job to ever fire -- it is the only thing polling for the
+                     trigger, and a job queued before it last quit just fires
+                     late on the next start rather than being lost
   t                  attach to whichever session is live on this row, without
                      ever starting one -- its own first, then a child-creation
                      session drafting under it, matching the icon order below
@@ -282,12 +304,12 @@ HELP = """plans tui -- keys
                      own, separate confirmation
   z                  put back the last delete -- this session's deletes only
 
-  <S-Up> <S-Down>    move this plan among its siblings -- on a root, among its
+  <M-Up> <M-Down>    move this plan among its siblings -- on a root, among its
                      project's other roots. A project moves as a block, from the
                      row that names it: a root's `order:` does both jobs, since a
                      project is positioned by the lowest one in it.
-                     <C-Up>/<C-Down> do the same where the terminal passes them
-                     through. Any key plaude does not know names itself on the
+                     <S-Up>/<S-Down> and <C-Up>/<C-Down> do the same where the
+                     terminal passes them through. Any key plaude does not know names itself on the
                      message line, and every keystroke is logged to
                      ~/.claude/plaude.log
 
@@ -304,7 +326,7 @@ already took the file as its context, so an edit reaches nobody. <CR> attaches
 to it instead; stop it with x, or hand it off with c.
 In an attached session <Left> on an empty prompt comes back here, and so does
 <Esc> once it has stopped working; otherwise both reach Claude as they always do.
-Every action also answers to <C-a> <C-f> <C-m> <C-n> <C-s> <C-t> <C-x> <C-z>.
+Every action also answers to <C-a> <C-f> <C-m> <C-n> <C-p> <C-s> <C-t> <C-x> <C-z>.
 A session is a detached tmux session `plan-<id>`, on a plan or on a record, and
 outlives this TUI;
 its model, context left and the account quota are the numbers Claude hands its
@@ -769,6 +791,7 @@ ESCAPE_SEQUENCES = {
     "[5A": CTRL_UP, "[5B": CTRL_DOWN,        # older xterm
     "O5A": CTRL_UP, "O5B": CTRL_DOWN,        # application cursor mode
     "Oa": CTRL_UP, "Ob": CTRL_DOWN,          # rxvt
+    "[1;3A": CTRL_UP, "[1;3B": CTRL_DOWN,    # alt, what the footer names
     "[1;2A": CTRL_UP, "[1;2B": CTRL_DOWN,    # shift, an alias where ctrl is taken
     "[a": CTRL_UP, "[b": CTRL_DOWN,          # rxvt shift
 }
@@ -792,6 +815,10 @@ def read_escape(stdscr):
 
 LOG_PATH = os.path.expanduser("~/.claude/plaude.log")
 COLLAPSED_PATH = os.path.expanduser("~/.claude/plaude-collapsed.json")
+QUEUE_PATH = os.path.expanduser("~/.claude/plaude-queue.json")
+# The composer's scratch files -- never `~/.claude/plans/`, which `plans check`
+# would read every frontmatter-less file in as drift.
+QUEUE_SCRATCH_DIR = os.path.expanduser("~/.claude/plaude-queue")
 
 
 def load_collapsed():
@@ -809,6 +836,354 @@ def save_collapsed(collapsed):
             json.dump(sorted(collapsed), handle)
     except OSError:
         pass
+
+
+def load_queue():
+    """Queued prompts outlive the run -- a job may wait hours on a quota reset,
+    so it must survive a plaude restart the way `pending` (process memory only)
+    does not need to. A list, not a dict keyed by node: two jobs on the same
+    node are delivered one at a time, in the order they were composed, and a
+    list is that order for free.
+
+    Each job: `node` (the target plan/record id), `text` (flattened to one
+    line -- see `send_prompt`), `trigger` ("idle" / "shells" / "quota" /
+    "at"), `when` (epoch seconds for the "at" trigger, else None), `state`
+    ("queued" / "sending" / "delivered" / "stranded" / "expired" / "failed"),
+    `since` (epoch seconds of the last state change, as `pending`'s jobs use
+    it), and `armed` (for "shells": whether a shell count above zero has been
+    seen since the job was queued -- a job must not fire on a session that
+    never ran one). Two more fields ride along once `advance_queue` starts
+    working a job, both absent until then and harmless to lose across a
+    restart: `idle_since`, the "idle" trigger's debounce (`queue_ready`) --
+    losing it only costs a few polls' wait to rebuild -- and `retried`,
+    whether the one extra `send_prompt` past `QUEUE_DELIVER_GRACE` has
+    already been spent."""
+    try:
+        with open(QUEUE_PATH, encoding="utf-8") as handle:
+            queue = json.load(handle)
+        return queue if isinstance(queue, list) else []
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def save_queue(queue):
+    try:
+        with open(QUEUE_PATH, "w", encoding="utf-8") as handle:
+            json.dump(queue, handle)
+    except OSError:
+        pass
+
+
+# Consecutive polls of `idle` before the `idle` trigger fires. A turn can pass
+# through `idle` for a single tick on its way to `needs` or back to `busy` --
+# firing on that tick would type into a box that is about to fill on its own.
+QUEUE_SETTLE = 3
+
+
+def queue_ready(job, info, quota, now):
+    """Has this job's trigger come true? Pure and tmux-free on purpose -- the
+    whole judgement is testable by constructing `job`/`info` by hand.
+
+    This is the trigger alone; whether the text can actually be typed in right
+    now is `can_deliver`'s question, not this one -- `shells` and `at` can both
+    come true while the session is still mid-turn.
+
+    `info` is `None` when the node has no live session this poll (the session
+    died, or the poll landed before one started); no trigger is ever true then.
+    `job["idle_since"]` and `job["armed"]` are bookkeeping the caller
+    (`advance_queue`) maintains every poll before this is called -- a job that
+    has not yet seen either condition simply has neither key set."""
+    if info is None:
+        return False
+    trigger = job["trigger"]
+    if trigger == "idle":
+        idle_since = job.get("idle_since")
+        return (info["state"] == "idle" and idle_since is not None
+                and now - idle_since >= QUEUE_SETTLE * POLL_SECONDS)
+    if trigger == "shells":
+        return job.get("armed", False) and info["shells"] == 0
+    if trigger == "at":
+        when = job.get("when")
+        return when is not None and now >= when
+    if trigger == "quota":
+        # plaude-escape-claimed (trial) owns "recognise a usage-limit wait" and
+        # has not been confirmed done -- there is nothing honest to test here
+        # yet. Swap this arm for the real reading once that plan lands; see
+        # plaude-queued-prompt's "Decided" section for why this plan takes no
+        # reading of its own.
+        return False
+    return False
+
+
+def can_deliver(job, info, pane, pending):
+    """The delivery gate, separate from the trigger on purpose: `idle` is both
+    a trigger and the one precondition every trigger shares, because typing
+    into a session that is busy lands mid-turn and typing into one asking a
+    question answers its menu instead of starting a new one.
+
+    `pane` is the styled capture -- `capture_pane`'s `-e` output, unstripped --
+    because `prompt_is_empty` needs the dim runs to tell Claude's own ghost
+    suggestion from text a human actually typed."""
+    if info is None or info["state"] != "idle":
+        return False
+    if not prompt_is_empty(pane):
+        return False
+    if job["node"] in pending:
+        return False
+    return True
+
+
+def queue_expired(job, now):
+    """Whether a still-`queued` job's trigger has had long enough and never
+    come true. An `at <time>` job counts from its own `when`, not from when it
+    was queued -- see `QUEUE_EXPIRY`."""
+    deadline = (job["when"] + QUEUE_EXPIRY
+                if job["trigger"] == "at" and job["when"] is not None
+                else job["since"] + QUEUE_EXPIRY)
+    return now >= deadline
+
+
+def strand_queue(queue, node_ids):
+    """Marks every not-yet-delivered job on any of `node_ids` as `stranded` --
+    the session that could read it is gone, and typing into whatever starts
+    next on that node would land somewhere the prompt was never written for.
+    Never removes a job; `p` is what re-targets or drops it. Returns the notes
+    worth putting on the message line."""
+    notes = []
+    for job in queue:
+        if job["node"] in node_ids and job["state"] in ("queued", "sending"):
+            job["state"] = "stranded"
+            notes.append(job["node"] + "'s queued prompt is stranded -- its session is gone")
+    return notes
+
+
+# The triggers `p`'s chooser offers, in the order they're listed -- opens on
+# the first since there is no "current" trigger to default to, the way
+# `choose_status` defaults to the node's own status.
+TRIGGERS = (
+    ("idle", "idle -- once the session goes quiet"),
+    ("shells", "shells -- once its background shells finish"),
+    ("quota", "quota -- once its usage limit resets"),
+    ("at", "at <time> -- once the when: line's time passes"),
+)
+
+QUEUE_TEMPLATE = """\
+# Prompt to queue for {node} -- write it below these lines, save, and quit.
+# Leaving nothing below them cancels. What you write is joined into one line
+# before it is typed into the session's own input box (`send_prompt` types a
+# single line on purpose).
+#
+# The line below is read only if you pick the "at <time>" trigger next --
+# every other trigger ignores it. Fill in an absolute time or a duration from
+# now, e.g. "when: 2026-01-01 09:00" or "when: 2h". Leave it as "when:" for
+# any other trigger.
+when:
+"""
+
+WHEN_DURATION_RE = re.compile(r"^(?:(?P<hours>\d+)h)?(?:(?P<minutes>\d+)m)?$")
+WHEN_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d")
+
+
+def parse_when(text, now):
+    """What a `when:` line means, in epoch seconds -- a duration from `now`
+    ("2h", "90m", "1h30m") or an absolute "YYYY-MM-DD HH:MM". `None` if it is
+    neither; the caller decides what to do with that, not this function."""
+    if not text:
+        return None
+    compact = text.replace(" ", "")
+    match = WHEN_DURATION_RE.match(compact)
+    if match and (match.group("hours") or match.group("minutes")):
+        seconds = (int(match.group("hours") or 0) * 3600
+                   + int(match.group("minutes") or 0) * 60)
+        return now + seconds
+    for fmt in WHEN_FORMATS:
+        try:
+            return time.mktime(time.strptime(text, fmt))
+        except ValueError:
+            continue
+    return None
+
+
+def strip_queue_template(text):
+    """The composer's file, reduced to what `advance_queue` needs: comment
+    lines are dropped, then the `when:` field -- the template's own first
+    surviving line, whatever the user left after its colon -- is pulled out
+    on its own, and what remains is flattened to one line, the same one-line
+    rule `send_prompt` was already built around.
+
+    Only that first line is ever read as `when:` -- a prompt that happens to
+    start a later line with the same word is just prompt text, not a second
+    field trying to override the first."""
+    lines = [line.strip() for line in text.splitlines()
+             if line.strip() and not line.strip().startswith("#")]
+    when = None
+    if lines and lines[0].lower().startswith("when:"):
+        when = lines[0][len("when:"):].strip() or None
+        lines = lines[1:]
+    return " ".join(lines), when
+
+
+def choose_trigger(stdscr):
+    """Modelled on `choose_status`: same arrow list, same footer."""
+    labels = [label for _, label in TRIGGERS]
+    picked = 0
+    stdscr.timeout(-1)
+    try:
+        while True:
+            height, width = stdscr.getmaxyx()
+            top = max(height - len(labels) - 3, 0)
+            stdscr.addnstr(top, 0, "trigger".ljust(width - 1), width - 1, curses.A_BOLD)
+            for i, label in enumerate(labels):
+                mark = "❯ " if i == picked else "  "
+                attr = curses.A_REVERSE if i == picked else 0
+                stdscr.addnstr(top + 1 + i, 0, (mark + label).ljust(width - 1),
+                               width - 1, attr)
+            stdscr.addnstr(height - 1, 0,
+                           "↑↓ pick   ⏎ set   esc cancel".ljust(width - 1),
+                           width - 1, curses.A_DIM)
+            stdscr.refresh()
+            key = stdscr.getch()
+            if key == curses.KEY_DOWN:
+                picked = (picked + 1) % len(labels)
+            elif key == curses.KEY_UP:
+                picked = (picked - 1) % len(labels)
+            elif key in (10, 13, curses.KEY_ENTER):
+                return TRIGGERS[picked][0], True
+            elif key == 27:
+                return None, False
+    finally:
+        stdscr.timeout(300)
+        stdscr.clear()
+
+
+def edit_prompt_file(stdscr, node_id, now, when_value=None, body_seed=""):
+    """Template, editor, read-back, cleanup -- the file-handling half shared
+    by composing a new queued prompt and revising an existing one.
+
+    `n`'s refusal to open a file a running session holds (`held_by_session`)
+    does not apply -- this file is plaude's own scratch file, never the plan
+    the session took as its context."""
+    os.makedirs(QUEUE_SCRATCH_DIR, exist_ok=True)
+    path = os.path.join(QUEUE_SCRATCH_DIR, "{}-{}.txt".format(
+        session_label(session_name(node_id)), int(now * 1000)))
+    seed = QUEUE_TEMPLATE.format(node=node_id)
+    if when_value is not None:
+        seed = seed.replace("when:\n", "when: {}\n".format(when_value), 1)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(seed + body_seed)
+    run_detached(stdscr, [EDITOR, path])
+    try:
+        with open(path, encoding="utf-8") as handle:
+            written = handle.read()
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    return strip_queue_template(written)
+
+
+def compose_queued_prompt(stdscr, host, queue, now):
+    """`p`'s whole flow on a node with no queue yet: template, editor, trigger
+    chooser, confirm. Mutates and persists `queue` on success; returns the
+    message to show either way."""
+    node_id = host["plan"]
+    text, when_text = edit_prompt_file(stdscr, node_id, now)
+    if not text:
+        return "empty prompt -- nothing queued"
+    trigger, confirmed = choose_trigger(stdscr)
+    if not confirmed:
+        return "cancelled"
+    when = None
+    if trigger == "at":
+        when = parse_when(when_text, now) if when_text else None
+        if when is None:
+            return "couldn't read a time from the when: line -- nothing queued"
+    head = text if len(text) <= 60 else text[:57] + "..."
+    if not ask(stdscr, "queue on {} ({}): {}?".format(node_id, trigger, head)):
+        return "cancelled"
+    queue.append({"node": node_id, "text": text, "trigger": trigger, "when": when,
+                  "state": "queued", "since": now, "armed": False})
+    save_queue(queue)
+    return "queued on " + node_id
+
+
+def revise_queued_job(stdscr, job, queue, now):
+    """`⏎` in the queue list: the same template/editor/chooser dance,
+    seeded with the job's own text and `when`, overwriting it in place rather
+    than appending a new one. No `ask` -- the list itself, with `x` right
+    beside this key, is already the confirm for a job that already exists."""
+    when_value = (time.strftime("%Y-%m-%d %H:%M", time.localtime(job["when"]))
+                  if job["when"] is not None else None)
+    text, when_text = edit_prompt_file(stdscr, job["node"], now,
+                                       when_value=when_value,
+                                       body_seed=job["text"] + "\n")
+    if not text:
+        return "empty prompt -- job unchanged"
+    trigger, confirmed = choose_trigger(stdscr)
+    if not confirmed:
+        return "unchanged"
+    when = None
+    if trigger == "at":
+        when = parse_when(when_text, now) if when_text else None
+        if when is None:
+            return "couldn't read a time from the when: line -- job unchanged"
+    job.update(text=text, trigger=trigger, when=when, state="queued", since=now)
+    for stale in ("idle_since", "armed", "retried"):
+        job.pop(stale, None)
+    save_queue(queue)
+    return "updated"
+
+
+def show_queue_list(stdscr, host, queue, now):
+    """`p` on a node that already has a queue: the list instead of the
+    composer. `⏎` re-opens a job in the editor, `x` cancels it after
+    asking, `a` composes another. One widget, three verbs."""
+    node_id = host["plan"]
+    picked = 0
+    stdscr.timeout(-1)
+    try:
+        while True:
+            jobs = [job for job in queue if job["node"] == node_id]
+            if not jobs:
+                return "queue is empty"
+            picked = min(picked, len(jobs) - 1)
+            height, width = stdscr.getmaxyx()
+            top = max(height - len(jobs) - 3, 0)
+            stdscr.addnstr(top, 0, ("queue for " + node_id).ljust(width - 1),
+                           width - 1, curses.A_BOLD)
+            for i, job in enumerate(jobs):
+                mark = "❯ " if i == picked else "  "
+                attr = curses.A_REVERSE if i == picked else 0
+                text, _cue = queue_footer(job)
+                stdscr.addnstr(top + 1 + i, 0, (mark + text).ljust(width - 1),
+                               width - 1, attr)
+            stdscr.addnstr(
+                height - 1, 0,
+                "↑↓ pick   ⏎ edit   x cancel   a add   esc done"
+                .ljust(width - 1), width - 1, curses.A_DIM)
+            stdscr.refresh()
+            key = stdscr.getch()
+            if key == curses.KEY_DOWN:
+                picked = (picked + 1) % len(jobs)
+            elif key == curses.KEY_UP:
+                picked = (picked - 1) % len(jobs)
+            elif key in (10, 13, curses.KEY_ENTER):
+                revise_queued_job(stdscr, jobs[picked], queue, time.time())
+                stdscr.timeout(-1)
+            elif key == ord("x"):
+                if ask(stdscr, "cancel the queued prompt on {}?".format(node_id)):
+                    queue.remove(jobs[picked])
+                    save_queue(queue)
+                stdscr.timeout(-1)
+            elif key == ord("a"):
+                compose_queued_prompt(stdscr, host, queue, time.time())
+                stdscr.timeout(-1)
+            elif key == 27:
+                return ""
+    finally:
+        stdscr.timeout(300)
+        stdscr.clear()
 
 
 _LOG = None
@@ -931,9 +1306,38 @@ def new_root_row(project):
     }
 
 
-def flatten(plans, progress, collapsed):
+# Which state wins the status-column word when a node's jobs are not all
+# plainly `queued` -- the one most worth noticing first.
+QUEUE_URGENCY = ("failed", "stranded", "expired", "sending")
+
+
+def queue_summary(jobs):
+    """The clause `flatten` appends after `+N progress`, the same way that one
+    is: one integer and a noun. A node rarely holds more than one queued job,
+    but nothing stops it, so this picks the single most urgent state present
+    rather than trying to say all of them at once."""
+    if not jobs:
+        return ""
+    total = len(jobs)
+    base = "{} queued".format(total)
+    for state in QUEUE_URGENCY:
+        count = sum(1 for job in jobs if job["state"] == state)
+        if not count:
+            continue
+        if state == "sending":
+            return base + STATUS_SEPARATOR + "sending"
+        if count == total:
+            return "{} {}".format(count, state)
+        return base + STATUS_SEPARATOR + "{} {}".format(count, state)
+    return base
+
+
+def flatten(plans, progress, collapsed, queue):
     """Renders the same shape `plantree.render` prints, as selectable rows."""
     children = plantree.children_of(plans)
+    by_node = {}
+    for job in queue:
+        by_node.setdefault(job["node"], []).append(job)
     rows = []
 
     def walk(plan, prefix, is_last, depth):
@@ -953,6 +1357,9 @@ def flatten(plans, progress, collapsed):
             status += STATUS_SEPARATOR + plan["note"]
         if reports:
             status += STATUS_SEPARATOR + "+{} progress".format(len(reports))
+        summary = queue_summary(by_node.get(plan["plan"], []))
+        if summary:
+            status += STATUS_SEPARATOR + summary
         rows.append({
             "kind": "plan",
             "key": plan["plan"],
@@ -969,13 +1376,17 @@ def flatten(plans, progress, collapsed):
             return
         child_prefix = prefix + ("" if depth == 0 else ("   " if is_last else "│  "))
         for report in reports:
+            report_status = "progress"
+            summary = queue_summary(by_node.get(report["plan"], []))
+            if summary:
+                report_status += STATUS_SEPARATOR + summary
             rows.append({
                 "kind": "report",
                 "key": report["plan"],
                 "plan": None,
                 "report": report,
                 "text": "{}· {}".format(child_prefix, report.get("title") or report["plan"]),
-                "status": "progress",
+                "status": report_status,
                 "has_kids": False,
             })
         for i, kid in enumerate(kids):
@@ -1228,6 +1639,25 @@ def install_key_bindings():
              "if-shell", "-F", "#{m:" + SESSION_PREFIX + "*,#{session_name}}",
              in_plan_session,
              "send-keys " + key)
+
+
+def install_kill_plaude_confirm():
+    """`<prefix> x` on the persistent plaude session names what it is about to
+    do to the prompt queue, instead of tmux's bare `kill-pane #P?` -- every
+    other session's `x` is untouched.
+
+    One global binding tested at press-time, the same shape `install_key_bindings`
+    uses for the root table: tmux key tables are server-wide, not session-scoped,
+    so there is no other way to make one session's `x` read differently from
+    every other one's. The test runs this file rather than a shell one-liner
+    for the same reason `install_key_bindings` does: fork the same fast
+    interpreter `key_path_python` already found, ask it, done."""
+    runner = "{} {}".format(key_path_python(), os.path.abspath(__file__))
+    test = runner + " --kill-plaude-queue-check --session #{session_name}"
+    normal = "confirm-before -p 'kill-pane #P? (y/n)' kill-pane"
+    warned = ("confirm-before -p 'killing plaude will drain the prompt queue"
+              " -- kill-pane #P? (y/n)' kill-pane")
+    tmux("bind-key", "x", "if-shell", test, warned, normal)
 
 
 # What `ask` puts after the question -- `kill_question` measures against it to know
@@ -1616,7 +2046,7 @@ def kill_question(live, width=None):
     return question
 
 
-def hint_line(rows, selected, states, drafting, plans, progress):
+def hint_line(rows, selected, states, drafting, plans, progress, queue):
     """The key hints -- `s` and `x` name what they would actually do here."""
     if not rows:
         return "a new root  ? keys"
@@ -1625,6 +2055,8 @@ def hint_line(rows, selected, states, drafting, plans, progress):
     node = (row.get("plan") or row.get("report")) if row else None
     running = bool(node) and node["plan"] in states
     verb = "attach" if running else "start"
+    queued = bool(node) and any(job["node"] == node["plan"] for job in queue)
+    queue_phrase = "review its queue" if queued else "queue a prompt"
     if row and row["kind"] == "plan":
         group = [row] + [{"kind": "report", "key": r["plan"], "report": r}
                          for r in progress.get(row["key"], [])]
@@ -1642,9 +2074,9 @@ def hint_line(rows, selected, states, drafting, plans, progress):
     else:
         action = "⏎ {}  a new child".format("attach" if running else "modify")
     reorder = "move project" if row and row["kind"] == "header" else "reorder"
-    return ("↑↓ move  ⇧↑↓ {}  ←→ fold  {}  s {} session  c hand off  t attach  "
-            "n edit  f status  x {}  z undo  ? keys".format(
-                reorder, action, verb, delete_verb))
+    return ("↑↓ move  alt↑↓ {}  ←→ fold  {}  s {} session  c hand off  p {}  "
+            "t attach  n edit  f status  x {}  z undo  ? keys".format(
+                reorder, action, verb, queue_phrase, delete_verb))
 
 
 # Pair number and extra attribute per state -- shared by `session_cells`'s icon
@@ -1658,7 +2090,37 @@ def hint_line(rows, selected, states, drafting, plans, progress):
 # asked to carry the distinction alone (see `session_cells`).
 WRITING_COLORS = {"idle": (2, curses.A_DIM), "busy": (5, 0),
                   "needs": (4, curses.A_BOLD), "handoff": (5, 0),
-                  "limited": (2, 0)}
+                  "limited": (2, 0),
+                  # A queued prompt's own states -- `queued`/`sending` plain,
+                  # the same tier as `busy`/`limited`; the three fates a job
+                  # never recovers from on its own get red, `p` being the only
+                  # way out of any of them.
+                  "queued": (4, 0), "sending": (5, 0),
+                  "stranded": (3, curses.A_BOLD), "expired": (3, 0),
+                  "failed": (3, curses.A_BOLD)}
+
+QUEUE_FOOTER_ICONS = {"queued": "⏳", "sending": "⏳",
+                      "stranded": "⚠", "expired": "⚠", "failed": "⚠"}
+
+
+def queue_footer(job):
+    """The footer's queued-prompt cue: the trigger (or what happened instead)
+    and the head of the prompt -- the one thing about this row nothing else on
+    screen says. Pure so the wording is checkable without a curses screen.
+    Returns `(text, cue)`; `cue` indexes `WRITING_COLORS`."""
+    head = job["text"] if len(job["text"]) <= 40 else job["text"][:37] + "..."
+    state = job["state"]
+    if state == "queued":
+        label = job["trigger"]
+    elif state == "sending":
+        label = "sending"
+    elif state == "stranded":
+        label = "stranded -- its session is gone"
+    elif state == "expired":
+        label = "expired -- " + job["trigger"] + " never came true"
+    else:
+        label = "failed to send"
+    return "{} {} -> \"{}\"".format(QUEUE_FOOTER_ICONS[state], label, head), state
 
 
 def session_text(info):
@@ -1708,7 +2170,7 @@ def draw_session_columns(stdscr, line, width, block, widths, sessions,
 
 
 def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
-         drafting=None, plans=None, progress=None):
+         drafting=None, plans=None, progress=None, queue=()):
     drafting, plans, progress = drafting or {}, plans or {}, progress or {}
     stdscr.erase()
     height, width = stdscr.getmaxyx()
@@ -1761,6 +2223,8 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
         writing = drafting.get(draft_owner(rows[selected], plans))
         own = own_writing(rows[selected], states)
         current = rows[selected]["plan"] or rows[selected]["report"]
+        node_job = next((job for job in queue
+                         if current and job["node"] == current["plan"]), None)
         if writing:
             # `a` on a header or a `+` slot declines and points at <CR>, so the cue
             # has to name the key that row actually attaches through.
@@ -1774,6 +2238,10 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
             footer = "{} this session is editing the plan -- \u23ce attaches".format(
                 WRITING_MARK)
             cue = own["state"]
+        elif node_job:
+            # Outranks the path the same way `writing`/`own` do: it is the one
+            # thing about this row nothing else on screen says.
+            footer, cue = queue_footer(node_job)
         else:
             footer, cue = current["path"] if current else "", None
         if cue:
@@ -1787,7 +2255,7 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
         if usage and len(usage) + 2 < width:
             stdscr.addnstr(height - 2, width - len(usage) - 1, usage, len(usage), curses.A_DIM)
     stdscr.addnstr(height - 1, 0,
-                   hint_line(rows, selected, states, drafting, plans, progress)[: width - 1],
+                   hint_line(rows, selected, states, drafting, plans, progress, queue)[: width - 1],
                    width - 1, curses.A_DIM)
     stdscr.refresh()
 
@@ -1899,18 +2367,24 @@ def handoff_target(plan_id, plans, progress, job):
     return None, None, None
 
 
-def advance_handoffs(pending, plans, progress, states, default_cwd):
+def advance_handoffs(pending, plans, progress, states, default_cwd, queue):
     """Finish a hand-off once its session has recorded what happened and stopped.
 
     `pending` is keyed by the host that was handed off -- a plan id, or a record's
     id when `c` was pressed on a `·` row -- and each job carries `"plan"`, the id
-    whose tree is diffed and whose records are watched."""
+    whose tree is diffed and whose records are watched.
+
+    A queued prompt targeting `host_id` is stranded wherever that host's
+    session actually ends here -- never at the `pending` entry merely
+    existing, since a hand-off that times out (`HANDOFF_TIMEOUT` below) never
+    calls `kill_claude` and leaves the original session, and its queue, alone."""
     notes = []
     for host_id in list(pending):
         job, info = pending[host_id], states.get(host_id)
         plan_id = job["plan"]
         if plans.get(plan_id) is None or info is None:
             notes.append("hand-off of {} lost its session".format(host_id))
+            notes.extend(strand_queue(queue, (host_id,)))
             del pending[host_id]
             continue
         if info["state"] in ("busy", "limited"):
@@ -1927,6 +2401,7 @@ def advance_handoffs(pending, plans, progress, states, default_cwd):
             del pending[host_id]
             continue
         kill_claude(session_name(host_id))
+        notes.extend(strand_queue(queue, (host_id,)))
         name = session_name(host["plan"])
         seed = SEED_FROM_PROGRESS if report else SEED_CARRY_ON
         fields = ({"progress": report["path"], "path": subject["path"]}
@@ -1938,6 +2413,61 @@ def advance_handoffs(pending, plans, progress, states, default_cwd):
                                          plans, **fields)
         notes.append("handed off onto " + name if started else problem)
         del pending[host_id]
+    return notes
+
+
+def advance_queue(queue, states, pending, quota, now):
+    """Move every `queued` job through its trigger and gate, and every
+    `sending` job through delivery confirmation. Mutates `queue` and its jobs
+    in place; the caller persists with `save_queue` after.
+
+    A job is looked up by `job["node"]` in `states`, the same dict
+    `poll_sessions` built this poll -- `info` is `None` when the node has no
+    live session right now."""
+    notes = []
+    for job in queue:
+        node = job["node"]
+        info = states.get(node)
+        if job["state"] == "queued":
+            if queue_expired(job, now):
+                job["state"] = "expired"
+                notes.append(node + "'s queued prompt expired -- "
+                             + job["trigger"] + " never came true")
+                continue
+            if info is not None and info["state"] == "idle":
+                if job.get("idle_since") is None:
+                    job["idle_since"] = now
+            else:
+                job["idle_since"] = None
+            if info is not None and info.get("shells", 0) > 0:
+                job["armed"] = True
+            if not queue_ready(job, info, quota, now):
+                continue
+            name = session_name(node)
+            pane = capture_pane(EXACT + name + ":")
+            if not can_deliver(job, info, pane, pending):
+                continue
+            if send_prompt(name, job["text"]):
+                job["state"], job["since"] = "sending", now
+                notes.append("queued prompt sent to " + node)
+        elif job["state"] == "sending":
+            name = session_name(node)
+            landed = info is not None and (
+                info["state"] == "busy"
+                or not prompt_is_empty(capture_pane(EXACT + name + ":")))
+            if landed:
+                job["state"] = "delivered"
+                notes.append(node + " picked up the queued prompt")
+                continue
+            if now - job["since"] < QUEUE_DELIVER_GRACE:
+                continue
+            if not job.get("retried"):
+                job["retried"], job["since"] = True, now
+                send_prompt(name, job["text"])
+                continue
+            job["state"] = "failed"
+            notes.append(node + "'s queued prompt failed to land")
+    queue[:] = [job for job in queue if job["state"] != "delivered"]
     return notes
 
 
@@ -1999,6 +2529,7 @@ def loop(stdscr, args):
     fallback = default_model()
     default_cwd = os.getcwd()
     collapsed = load_collapsed()
+    queue = load_queue()
     undo, pending, scroll = [], {}, {}
     selected, top, message = 0, 0, ""
     plans, progress, states, quota, polled = {}, {}, {}, {}, 0.0
@@ -2014,13 +2545,21 @@ def loop(stdscr, args):
             if args.project:
                 plans = {n: p for n, p in plans.items() if p.get("project") == args.project}
             states, quota, drafting = poll_sessions(plans, progress)
-            for note in advance_handoffs(pending, plans, progress, states, default_cwd):
+            for note in advance_handoffs(pending, plans, progress, states,
+                                         default_cwd, queue):
                 message = note
             for plan_id in pending:
                 if plan_id in states:
                     states[plan_id]["state"] = "handoff"
+            queue_notes = advance_queue(queue, states, pending, quota, now)
+            if queue_notes:
+                message = queue_notes[-1]
+            # Cheap and small: written every poll rather than tracked through
+            # every mutation path, so a stranding or an expiry is never the
+            # one that got missed.
+            save_queue(queue)
             polled, reload_now = now, False
-            rows = flatten(plans, progress, collapsed)
+            rows = flatten(plans, progress, collapsed, queue)
             selected = next((i for i, row in enumerate(rows)
                              if row["key"] == keep), None)
             if selected is None:
@@ -2030,7 +2569,7 @@ def loop(stdscr, args):
         top = min(top, selected)
         top = max(top, selected - height + 1, 0)
         draw(stdscr, rows, selected, states, quota, top, message, args.plans_dir,
-             scroll, drafting, plans, progress)
+             scroll, drafting, plans, progress, queue)
 
         key = stdscr.getch()
         if key == -1:
@@ -2228,6 +2767,18 @@ def loop(stdscr, args):
                 elif confirmed:
                     message = "could not reach " + name
             reload_now = True
+        elif key in (ord("p"), 16) and (plan or report):
+            # `c`'s guard, copied in spirit: a queued prompt targets a live
+            # session only -- one written for a session that holds a context
+            # is meaningless to a fresh claude that holds none.
+            host = plan or report
+            if host["plan"] not in states:
+                message = "no session to queue a prompt for -- s starts one"
+            elif any(job["node"] == host["plan"] for job in queue):
+                message = show_queue_list(stdscr, host, queue, time.time())
+            else:
+                message = compose_queued_prompt(stdscr, host, queue, time.time())
+            reload_now = True
         elif key in (ord("t"), 20) and row:
             # Own session first, then a child-creation session drafting under this
             # row -- the same priority the marquee and `x` use.
@@ -2248,12 +2799,16 @@ def loop(stdscr, args):
                 names = [name for name, _info in live]
                 if ask(stdscr, kill_question(live, stdscr.getmaxyx()[1])):
                     workers = [kill_claude(name) for name in names]
+                    strand_queue(queue, (report["plan"],))
+                    save_queue(queue)
                     message = "killed " + ", ".join(names) + (
                         " and background job(s)" if any(workers) else "")
                     reload_now = True
             elif ask(stdscr, "delete {}?".format(report["file"])):
                 original = report["path"]
                 undo.append([(trash(report, args.plans_dir), original)])
+                strand_queue(queue, (report["plan"],))
+                save_queue(queue)
                 message = "moved to " + undo[-1][0][0] + " -- z puts it back"
                 reload_now = True
         elif key in (ord("x"), 24) and plan:
@@ -2261,11 +2816,14 @@ def loop(stdscr, args):
             reports = progress.get(plan["plan"], [])
             report_rows = [{"kind": "report", "key": r["plan"], "report": r}
                            for r in reports]
+            group_ids = [plan["plan"]] + [r["plan"] for r in reports]
             live = live_sessions([row] + report_rows, states, drafting, plans)
             if live:
                 names = [name for name, _info in live]
                 if ask(stdscr, kill_question(live, stdscr.getmaxyx()[1])):
                     workers = [kill_claude(name) for name in names]
+                    strand_queue(queue, group_ids)
+                    save_queue(queue)
                     message = "killed " + ", ".join(names) + (
                         " and background job(s)" if any(workers) else "")
                     reload_now = True
@@ -2281,6 +2839,8 @@ def loop(stdscr, args):
                         original = doomed["path"]
                         entries.append((trash(doomed, args.plans_dir), original))
                     undo.append(entries)
+                    strand_queue(queue, group_ids)
+                    save_queue(queue)
                     message = "moved to " + entries[0][0]
                     if reports:
                         message = "moved {} files to {}/{}".format(
@@ -2328,6 +2888,7 @@ def run(plans_dir, project=None):
     if term in TERM_256_SIBLING:
         os.environ["TERM"] = TERM_256_SIBLING[term]
     install_key_bindings()
+    install_kill_plaude_confirm()
     curses.wrapper(loop, argparse.Namespace(plans_dir=plans_dir, project=project))
 
 
@@ -2339,7 +2900,13 @@ def main():
                         help="what the tmux bindings call: decide this key's fate")
     parser.add_argument("--pane", help="with --key: the pane it was pressed in")
     parser.add_argument("--client", help="with --key: the client that pressed it")
+    parser.add_argument("--kill-plaude-queue-check", action="store_true",
+                        help="exit 0 iff --session is plaude's and its queue is not empty")
+    parser.add_argument("--session", help="with --kill-plaude-queue-check: the "
+                                          "session <prefix> x is about to kill")
     args = parser.parse_args()
+    if args.kill_plaude_queue_check:
+        sys.exit(0 if args.session == PLAUDE_SESSION and load_queue() else 1)
     if args.key:
         if not (args.pane and args.client):
             parser.error("--key needs --pane and --client")
