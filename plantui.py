@@ -1957,7 +1957,14 @@ def reset_clock(resets_at, now=None):
 # holds on that line: the path keeps `max(red, blue) = 5` and `green = 0`
 # throughout, which is what keeps the brightness constant and the ramp
 # reading as a gradient rather than a fade.
-CONTEXT_RAMP = (21, 57, 93, 129, 165, 201, 200, 199, 198, 197, 196)
+# The one exception is the head: `#0000ff` (no green at all) read as purple
+# by eye, not blue -- pure additive blue skews violet on a screen, which is
+# exactly why "blue" in most palettes (sky, azure, dodger) carries some
+# green. `39` (`#00afff`, "DeepSkyBlue1") is light-blue rather than true
+# cyan on purpose -- true cyan (`51`, `#00ffff`) is the same hue `busy`/
+# `handoff` already draws with `curses.COLOR_CYAN`, and this cell needs its
+# own identity, not theirs.
+CONTEXT_RAMP = (39, 57, 93, 129, 165, 201, 200, 199, 198, 197, 196)
 CONTEXT_PAIR_BASE = 10          # 1-9 are spoken for; 10-20 are these, see `loop`
 # Eleven slots on every terminal, so `context_level` means the same thing
 # everywhere -- the 8-colour fallback is three buckets in the ramp's own
