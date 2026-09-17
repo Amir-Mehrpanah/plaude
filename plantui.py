@@ -183,13 +183,20 @@ WRITING_SEEDS = (SEED_MODIFY, SEED_WRITE)
 # Pair number, and whether it needs bold. On an 8-colour TERM -- `screen` is one --
 # green, red, yellow and cyan are spoken for by the time `redo` asks for a colour, so
 # it takes blue and earns its legibility from bold rather than a bright pair that is
-# not there to ask for. A status missing here is a real unknown and shows as magenta.
+# not there to ask for. `trial` starts on that same trick, `draft`'s own pair with
+# bold standing in for the orange an 8-colour terminal does not have -- and `loop`
+# upgrades it to pair 9, real 256-colour orange, once `TERM_256_SIBLING` (or the
+# pane's own TERM) has actually made one available. A status missing here is a real
+# unknown and shows as magenta.
 STATUS_COLORS = {"live": (1, False), "done": (2, False), "stale": (3, False),
-                 "draft": (4, False), "backlog": (5, False), "redo": (8, True)}
+                 "draft": (4, False), "backlog": (5, False), "redo": (8, True),
+                 "trial": (4, True)}
 UNKNOWN_COLOR = (7, False)
 # What `f` offers, in the order a plan tends to travel: written but not started,
-# working, then not after all, then the three ways of being closed.
-STATUS_ORDER = ("backlog", "live", "redo", "done", "stale", "draft")
+# working, then not after all, then the three ways of being closed. `trial` sits
+# just before `done` -- the agent's own belief that it is finished, not yet a
+# person's.
+STATUS_ORDER = ("backlog", "live", "redo", "trial", "done", "stale", "draft")
 # `live`/`done` sits before it and stays put; only what follows it crawls.
 STATUS_SEPARATOR = " · "
 # How long to wait for a handed-off session to write its record before giving up.
@@ -1889,6 +1896,15 @@ def loop(stdscr, args):
                         (6, curses.COLOR_CYAN), (7, curses.COLOR_MAGENTA),
                         (8, curses.COLOR_BLUE)):
         curses.init_pair(pair, color, -1)
+    # 208 is xterm's 256-colour orange -- there is no such colour among the eight
+    # curses names above. Only reachable once `TERM_256_SIBLING` has actually
+    # landed a 256-colour terminfo (or the pane already had one); `curses.COLORS`
+    # says so without risking `init_pair` on a terminal that would refuse it.
+    # `STATUS_COLORS["trial"]` starts as the bold-yellow stand-in and is upgraded
+    # here rather than guessed at import time, before any terminal was open to ask.
+    if curses.COLORS >= 256:
+        curses.init_pair(9, 208, -1)
+        STATUS_COLORS["trial"] = (9, False)
     stdscr.timeout(300)
     open_log()
     log("start pid={} TERM={} size={} plans={}".format(
@@ -2195,10 +2211,24 @@ def loop(stdscr, args):
         log("  -> {!r}".format(message))
 
 
+# tmux falls back to this bare, eight-colour TERM whenever nothing tells it
+# otherwise -- `default-terminal` unset -- regardless of what the client actually
+# attached with. curses trusts TERM's terminfo entry over the terminal's real
+# capability, and won't ask for a colour that entry says is not there. So this
+# is checked once, before curses ever looks at TERM: the sibling entry is the
+# same eight colours plus the full 256, exists on any system this tool already
+# assumes has `screen`, and is a no-op on a TERM that names something else --
+# nothing here is downgraded, only a conservative default is upgraded.
+TERM_256_SIBLING = {"screen": "screen-256color", "tmux": "tmux-256color"}
+
+
 def run(plans_dir, project=None):
     """Entry point for `plans tui`, and for `main` below."""
     if not os.path.isdir(plans_dir):
         sys.exit("no plans directory: {}".format(plans_dir))
+    term = os.environ.get("TERM")
+    if term in TERM_256_SIBLING:
+        os.environ["TERM"] = TERM_256_SIBLING[term]
     install_key_bindings()
     curses.wrapper(loop, argparse.Namespace(plans_dir=plans_dir, project=project))
 

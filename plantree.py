@@ -12,7 +12,7 @@ Frontmatter (between `---` fences, at the top of the file):
     project:      groups roots into separate trees       (required)
     parent:       another plan's id; omit for a root
     progress_for: marks this file as a plan's progress report, not a node
-    status:       live | done | stale | draft | backlog | redo
+    status:       live | trial | done | stale | draft | backlog | redo
     order:        sort key among siblings (default 0); on a root it orders the
                   roots of its project and positions the project too, which sorts
                   by the lowest `order:` among its roots
@@ -31,6 +31,11 @@ PLANS_DIR = os.path.expanduser("~/.claude/plans")
 
 STATUS_STYLE = {
     "live": ("●", "1;32"),   # filled circle, bright green
+    "trial": ("◐", "38;5;208"),  # half-filled circle, 256-colour orange -- raw ANSI,
+                                  # not curses, so it is never gated by a pane's
+                                  # conservative TERM the way `plantui.py`'s is; the
+                                  # agent believes it is done, a person has not
+                                  # confirmed it yet
     "done": ("✓", "2"),      # check, dim
     "stale": ("✗", "31"),    # cross, red
     "draft": ("○", "33"),    # hollow circle, yellow
@@ -249,9 +254,11 @@ def main():
         plans = {n: p for n, p in plans.items() if p.get("project") == args.project}
     if args.live:
         # `redo` is unfinished work like `live` is -- a plan that was thought done and
-        # was not. Leaving it out would hide it from the session banner, which is the
-        # one place the status most needs to show.
-        plans = prune(plans, lambda p: p.get("status") in ("live", "redo"))
+        # was not. `trial` is the same case before it is known which way it goes: the
+        # agent believes it is done, a person has not tried it yet. Leaving either out
+        # would hide it from the session banner, which is the one place the status
+        # most needs to show.
+        plans = prune(plans, lambda p: p.get("status") in ("live", "redo", "trial"))
     if args.stale:
         plans = prune(plans, lambda p: p.get("status") == "stale")
 
