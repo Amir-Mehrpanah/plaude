@@ -247,9 +247,9 @@ HELP = """plans tui -- keys
                      opens a claude on the plan again. It works on a `·` row
                      too -- that is what chains a hand-off, and the record the
                      chain writes still belongs to the plan. The row reads
-                     `handing off` until it completes; quit plaude meanwhile and
-                     the record still gets written, only the restart is left to
-                     you
+                     `handing off` until it completes; kill the plaude session
+                     meanwhile and the record still gets written -- that happens
+                     in the other session -- only the restart is left to you
   t                  attach to whichever session is live on this row, without
                      ever starting one -- its own first, then a child-creation
                      session drafting under it, matching the icon order below
@@ -293,7 +293,6 @@ HELP = """plans tui -- keys
 
   r                  reload now
   ?                  this list
-  q                  quit
 
 Starting a session asks which model: <CR> again takes the default.
 One session per node: a plan and each of its `·` records can each hold one, named
@@ -1620,7 +1619,7 @@ def kill_question(live, width=None):
 def hint_line(rows, selected, states, drafting, plans, progress):
     """The key hints -- `s` and `x` name what they would actually do here."""
     if not rows:
-        return "a new root  ? keys  q quit"
+        return "a new root  ? keys"
     row = rows[selected] if 0 <= selected < len(rows) else None
     # A record row keys its session on its own id, so `s` names the same verb there.
     node = (row.get("plan") or row.get("report")) if row else None
@@ -1644,7 +1643,7 @@ def hint_line(rows, selected, states, drafting, plans, progress):
         action = "⏎ {}  a new child".format("attach" if running else "modify")
     reorder = "move project" if row and row["kind"] == "header" else "reorder"
     return ("↑↓ move  ⇧↑↓ {}  ←→ fold  {}  s {} session  c hand off  t attach  "
-            "n edit  f status  x {}  z undo  ? keys  q quit".format(
+            "n edit  f status  x {}  z undo  ? keys".format(
                 reorder, action, verb, delete_verb))
 
 
@@ -2063,8 +2062,6 @@ def loop(stdscr, args):
         log("  key={!r} selected={} row={}".format(
             key, selected, "{}:{}".format(row["kind"], row["key"]) if row else None))
 
-        if key == ord("q"):
-            return
         if key == ord("?"):
             show_help(stdscr)
         elif key == ord("r") or key == curses.KEY_RESIZE:
