@@ -76,6 +76,15 @@ BUSY_MARKERS = ("esc to interrupt",)
 BUSY_RE = re.compile(r"…\s*\(\s*\d")
 # The spinner lives in the fixed bottom UI; higher up is scrollback.
 BUSY_TAIL_LINES = 15
+# A screen that names its own key claims it outright: `esc to interrupt` above is
+# one instance already; a usage-limit wait's own `esc to cancel` is another, and it
+# is not `busy` in the sense that word means elsewhere here -- see `session_state`.
+# Not a bare `esc to \w+`: Claude Code also prints that exact shape as a standing
+# hint -- `esc to clear` on a filter line, among others -- and a phrase test that
+# matches a hint parked in the prompt box permanently would turn the step-out off
+# for good, which `install_key_bindings`'s docstring says a wrong reading must
+# never do. So the verb is named rather than wildcarded.
+ESC_CLAIM_RE = re.compile(r"\besc(?:ape)? to (?:cancel|interrupt)\b")
 
 # A session can leave background shells running past the end of its turn, so `idle`
 # on its own is a lie -- the count is read off the screen and said beside the state.
@@ -639,12 +648,17 @@ def session_state(pane, status=None):
     something, so that one reading is still taken off the screen."""
     if status == "busy" or status == "needs":
         return status
+    tail = "\n".join(pane.splitlines()[-BUSY_TAIL_LINES:])
     if status is None:
-        tail = "\n".join(pane.splitlines()[-BUSY_TAIL_LINES:])
         if any(marker in pane for marker in WAITING_MARKERS):
             return "needs"
         if BUSY_RE.search(tail) or any(marker in tail for marker in BUSY_MARKERS):
             return "busy"
+    # This one runs even when Claude has already said `idle`, for the same reason
+    # the chooser/question check below does: a usage-limit wait reports `idle`, or
+    # nothing at all, while the screen still names `<Esc>` as its own.
+    if ESC_CLAIM_RE.search(tail):
+        return "limited"
     # Neither of these blocks the session, so a live spinner still wins.
     if CHOOSER_RE.search(pane) or asks_a_question(pane):
         return "needs"
@@ -1083,13 +1097,21 @@ def stepping_out_again(client):
     return held
 
 
+def claims_key(state, key):
+    """Whether the state a pane is in owns `key` rather than handing it back to
+    the tree -- a dialog owns the keyboard outright, and `<Esc>` is the interrupt
+    while a turn runs or the cancel while a usage limit is waited out. Lifted out
+    of `dispatch_key` so a test can call the exact expression the binding runs;
+    `dispatch_key` itself forks tmux twice and cannot be called under test."""
+    return state == "needs" or (state in ("busy", "limited") and key == "Escape")
+
+
 def dispatch_key(key, pane, client):
     """One of DETACH_KEYS, pressed in a plan session: step out, or pass it on."""
     started = time.time()
     text = capture_pane(pane)
     state = session_state(plain(text))
-    # A dialog owns the keyboard, and while a turn runs <Esc> is the interrupt.
-    claimed = state == "needs" or (state == "busy" and key == "Escape")
+    claimed = claims_key(state, key)
     if claimed or not prompt_is_empty(text):
         tmux("send-keys", "-t", pane, key)
         decision = "send"
@@ -1325,7 +1347,9 @@ def show_help(stdscr):
 # The states the count is said beside. `needs you` and `handing off` are already
 # telling you to do something, and a shell running under them changes neither -- it
 # is `busy` and `idle` that the count re-reads: idle means the turn ended, not that
-# nothing is happening, and this says which.
+# nothing is happening, and this says which. `limited` is left out too, and for
+# the same reason as `needs`/`handoff`: the session cannot act on a shell finishing
+# until the usage limit lifts, so a count would say nothing it could change.
 SHELL_STATES = ("busy", "idle")
 
 
@@ -1382,7 +1406,13 @@ def session_cells(info):
         pair, extra = 4, 0
     else:
         pair, extra = WRITING_COLORS.get(state, WRITING_COLORS["needs"])
-    text = KIND_ICONS.get(info.get("kind"), "") + shell_suffix(state, info.get("shells") or 0)
+    if state == "limited":
+        # No shell count here: `⚡ waiting` is already ten columns, the width the
+        # icon cell has, and a wait that cannot be acted on has nothing a shell
+        # count would tell you anyway.
+        text = KIND_ICONS.get(info.get("kind"), "") + " waiting"
+    else:
+        text = KIND_ICONS.get(info.get("kind"), "") + shell_suffix(state, info.get("shells") or 0)
     return (info.get("model") or spinner(),
             "ctx {}%".format(context) if context is not None else spinner(),
             text,
@@ -1572,9 +1602,13 @@ def hint_line(rows, selected, states, drafting, plans, progress):
 # a kind of busy, not a kind of needing you. `idle` is dimmed rather than left in
 # the default foreground: with no word beside it to name the state, a plain icon
 # and a yellow one are the only two a glance would tell apart, and grey/cyan/yellow
-# is three.
+# is three. `limited` gets the plain foreground `idle` gave up, not yellow --
+# yellow means you can act on it, and a usage-limit wait is the one state where
+# you cannot; the icon cell spells the word instead, so plain-vs-idle is not
+# asked to carry the distinction alone (see `session_cells`).
 WRITING_COLORS = {"idle": (2, curses.A_DIM), "busy": (5, 0),
-                  "needs": (4, curses.A_BOLD), "handoff": (5, 0)}
+                  "needs": (4, curses.A_BOLD), "handoff": (5, 0),
+                  "limited": (2, 0)}
 
 
 def session_text(info):
@@ -1829,7 +1863,9 @@ def advance_handoffs(pending, plans, progress, states, default_cwd):
             notes.append("hand-off of {} lost its session".format(host_id))
             del pending[host_id]
             continue
-        if info["state"] == "busy":
+        if info["state"] in ("busy", "limited"):
+            # A usage-limit wait mid-hand-off is not the session stopping --
+            # it resumes the same turn on its own once the limit lifts.
             job["seen_busy"] = True
             continue
         host, subject, report = handoff_target(plan_id, plans, progress, job)
@@ -2122,6 +2158,8 @@ def loop(stdscr, args):
                 message = "already handing off " + name
             elif states[host["plan"]]["state"] == "busy":
                 message = name + " is working -- c once it stops"
+            elif states[host["plan"]]["state"] == "limited":
+                message = name + " is waiting out a usage limit -- c once it resumes"
             elif ask(stdscr, "hand off {}? it writes its record, then restarts "
                              "on it".format(name)):
                 model, confirmed = choose_model(stdscr, fallback)
