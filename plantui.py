@@ -1,0 +1,2225 @@
+#!/usr/bin/env python3
+"""Interactive TUI over the plan tree that `plans` renders.
+
+The tree, its statuses and its progress markers all come from `plantree` -- this
+module adds navigation and per-plan Claude sessions on top, and stores nothing of
+its own: a plan's session lives in tmux under `plan-<id>`, so it survives both
+this TUI and the SSH connection.
+
+Press `?` for the keys. The arrows move; every action answers to its bare letter
+and to the Ctrl pair it was first spelled with.
+
+A session's model, context left and account quota are not tracked here -- they
+come from the numbers Claude hands its own status-line hook, which
+`~/.claude/statusline-command.sh` keeps per session under `~/.claude/statusline/`
+for `statusline_facts` to read. So this shows exactly what the session shows,
+without the rendered line being the contract. What a session is *doing* comes
+from its own record in `~/.claude/sessions/<pid>.json` -- `status`, and the
+`tmux` session it names itself. The pane is still read for the two things neither
+file carries: whether a finished turn ended by asking you something, and the
+background shells it left running. `STATUS_LINE_RE` and friends below stay as the
+fallback for a session whose hook has not written a file yet.
+
+Optional frontmatter key, read via `plantree.KEYS`:
+
+    cwd:  directory a session for this plan starts in (default: the TUI's own)
+"""
+
+import argparse
+import curses
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+import unicodedata
+
+# ncurses otherwise waits a full second on a bare Escape before reporting it.
+os.environ.setdefault("ESCDELAY", "25")
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import plantree
+
+SESSION_PREFIX = "plan-"
+# A plan-writing session is named for where the plan will go, not for a plan id.
+DRAFT_PREFIX = SESSION_PREFIX + "new-"
+WRITING_MARK = "\u270e"
+# The mark says a session is *writing* a plan rather than carrying one out. A
+# `plan-new-*` session says which it is by its name; a `plan-<id>` session cannot,
+# since one name holds both kinds -- so the session <CR> seeds to edit the plan
+# says it with this tmux option instead. tmux is the right shelf for it: it already
+# holds the session, so the flag lives exactly as long as the session does, is
+# there again after this TUI restarts, and nothing here has to store it.
+WRITING_OPTION = "@plaude-writing"
+# Owner keys for the two drafts that belong to a project rather than to a plan;
+# `:` cannot occur in a plan id the way `session_name` sanitizes it, so neither collides.
+PROJECT_OWNER = "project:"
+NEW_PROJECT_OWNER = "new:project"
+# Prefix for a tmux *session* target: `plan-x` otherwise matches `plan-x-y`.
+EXACT = "="
+TRASH_DIR = ".trash"
+POLL_SECONDS = 2.0
+CAPTURE_LINES = 40
+
+# A pane is read as text, so these are the phrases Claude Code puts on screen --
+# tune them here rather than in the polling code.
+WAITING_MARKERS = ("Do you want", "Would you like", "❯ 1.", "1. Yes", "(y/n)")
+# A numbered chooser, e.g. `1 to review · 2 to send · 0 to dismiss`.
+CHOOSER_RE = re.compile(r"\b\d+ to \w+(?:\s*·\s*\d+ to \w+)+")
+# Frame, prompt and status lines are not the session's last word; a turn that
+# ended on a question is waiting on you just as much as a permission box is.
+CHROME_RE = re.compile(r"^[\s│┃|╭╮╰╯─━┌┐└┘]*$")
+BUSY_MARKERS = ("esc to interrupt",)
+# Current builds drop that hint and leave only `<Verb>… (<elapsed> · …)`.
+BUSY_RE = re.compile(r"…\s*\(\s*\d")
+# The spinner lives in the fixed bottom UI; higher up is scrollback.
+BUSY_TAIL_LINES = 15
+
+# A session can leave background shells running past the end of its turn, so `idle`
+# on its own is a lie -- the count is read off the screen and said beside the state.
+# The mode line is the source: it is part of the fixed bottom UI and stays put, while
+# `N shells still running` belongs to a turn's last line and scrolls away. Reading the
+# whole pane instead would count `Ran 2 shell commands` in the transcript above.
+MODE_LINE_MARK = "\u23f5\u23f5"
+SHELL_RE = re.compile(r"(?:^|\u00b7)\s*(\d+)\s+shells?\s*(?:\u00b7|$)")
+# The fallback, for the modes whose bottom line carries no `MODE_LINE_MARK`.
+SHELL_RUNNING_RE = re.compile(r"\b(\d+)\s+shells?\s+still running\b")
+
+# The status line reads `<model> <dir> (<branch>) | Context left: N% | 5h N% 7d N%`,
+# and only the model and the shortened dir are always present. These are the
+# fallback path now -- `statusline_facts` reads the same numbers from a file -- and
+# they are why it is a fallback: a pane truncates the line at its own width, and a
+# session's own banner can look enough like a model name to be read as one.
+STATUS_LINE_RE = re.compile(r"^\s{0,4}(?P<model>[^|/~]{1,32}?)\s+(?:\.\.\.|~|/)\S*")
+CONTEXT_RE = re.compile(r"Context left:\s*(\d+)%")
+FIVE_HOUR_RE = re.compile(r"\b5h\s*(\d+)%")
+SEVEN_DAY_RE = re.compile(r"\b7d\s*(\d+)%")
+
+MODEL_CHOICES = (None, "opus", "sonnet", "haiku", "fable")
+
+# `permissions.defaultMode` in settings.json is this user's own starting mode and
+# is `plan`, under which a session cannot run a shell -- a plan session executes,
+# so it says which mode it wants rather than inheriting that one. `auto` takes at
+# startup on v2.1.273, and the "Teach auto mode about your environment?" question it
+# used to open on is asked once per machine -- the answer lives in settings.json
+# under `autoMode`, so a session started here opens on its plan.
+PERMISSION_MODE = "auto"
+EDITOR = "nano"
+
+# Claude Code has no "leave this session" action, and tmux cannot see whether the
+# prompt box is empty -- so these keys run `--key` below, which reads the pane and
+# either steps back out to the tree or passes the key on through.
+DETACH_KEYS = ("Escape", "Left")
+PROMPT_MARK = "❯"
+SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
+# Claude Code offers a suggested prompt inside the empty box, dim. As text it is
+# what someone typed, so the styled capture is the only thing that tells them apart.
+GHOST_RE = re.compile(r"\x1b\[2m.*?(?:\x1b\[(?:0|22)m|$)")
+
+# The planner's rule is to stop at 30% of the context used, so a session with less
+# than this much left is already past the bar and wants handing off.
+HANDOFF_CONTEXT_LEFT = 70
+
+SEED_SESSION = (
+    "Read {path} -- that plan is this session's context. Report where it stands "
+    "and what comes next, then wait for my instruction."
+)
+SEED_MODIFY = "Use the planner agent to update the plan at {path}."
+# A draft is a stub whose scope its parent already fixed, so writing it out is a
+# different instruction from editing a plan that already says something.
+SEED_WRITE = (
+    "Read {path} -- a draft stub, and whatever its parent says its scope is. Use "
+    "the planner agent to write the plan out, then to clear its `note:` and set "
+    "its status to `backlog` -- written and ready, but no session has started on "
+    "it yet."
+)
+# Nothing to read: the planner agent has to be told what the plan is for first.
+SEED_NEW_ROOT = (
+    "Write a new root plan in {dir} for project `{project}`. Ask me what it is for, "
+    "then use the planner agent to write it -- a root declares `plan:` and "
+    "`project:` and no `parent:`."
+)
+SEED_NEW_CHILD = (
+    "Write a new plan in {dir} as a child of `{parent}` -- read {path} first, so "
+    "the child decomposes a step that plan actually has. Ask me what the child is "
+    "for, then use the planner agent to write it; it declares `parent: {parent}` "
+    "and the same `project:`. If what I describe carries that plan on rather than "
+    "decomposing it, say so -- that is a continuation sibling, not a child."
+)
+SEED_NEW_PROJECT = (
+    "Write a new root plan in {dir}, starting a project that has none yet. Ask me "
+    "which project it starts and what it is for, then use the planner agent to "
+    "write it -- a root declares `plan:` and `project:` and no `parent:`."
+)
+# `c` drives both halves: the running session writes the record, then a fresh one
+# picks that record up. Single-line on purpose -- it is typed into the input box.
+SEED_RECORD = (
+    "You are being handed off. Write your record yourself -- you hold this "
+    "session's context and nothing else does: what {path} turned out to be, what "
+    "is done, what is in flight, what comes next, and anything a fresh session "
+    "could not reconstruct from the repo. Write it so a session reading only that "
+    "file needs to ask nothing. Then use the planner agent to place it in {dir} "
+    "with `progress_for: {plan}` and `project: {project}`, and to set the plan's "
+    "own `note:` to what is left. The plan itself stays `live` -- handing off is "
+    "not finishing it, so mark it `done` only if its goal is actually met. "
+    "Then stop; start no new work."
+)
+SEED_CARRY_ON = (
+    "Read {path} -- the plan the planner agent placed when the previous session "
+    "handed off. It opens with where this starts. Execute from there."
+)
+SEED_FROM_PROGRESS = (
+    "Read {progress} -- the record the previous session wrote as it handed off -- and "
+    "then {path}, the plan itself. Use the planner agent to place what remains, then "
+    "execute from there."
+)
+# The seeds whose session is there to write the plan, not to execute it -- the two
+# <CR> starts. `WRITING_OPTION` is set for these and for no others; the rest place
+# or read a plan on their way to doing the work it describes, which is not the same.
+WRITING_SEEDS = (SEED_MODIFY, SEED_WRITE)
+
+# Pair number, and whether it needs bold. On an 8-colour TERM -- `screen` is one --
+# green, red, yellow and cyan are spoken for by the time `redo` asks for a colour, so
+# it takes blue and earns its legibility from bold rather than a bright pair that is
+# not there to ask for. A status missing here is a real unknown and shows as magenta.
+STATUS_COLORS = {"live": (1, False), "done": (2, False), "stale": (3, False),
+                 "draft": (4, False), "backlog": (5, False), "redo": (8, True)}
+UNKNOWN_COLOR = (7, False)
+# What `f` offers, in the order a plan tends to travel: written but not started,
+# working, then not after all, then the three ways of being closed.
+STATUS_ORDER = ("backlog", "live", "redo", "done", "stale", "draft")
+# `live`/`done` sits before it and stays put; only what follows it crawls.
+STATUS_SEPARATOR = " · "
+# How long to wait for a handed-off session to write its record before giving up.
+HANDOFF_TIMEOUT = 900.0
+# It may not have started the turn yet when the next poll comes round.
+HANDOFF_GRACE = 20.0
+
+HELP = """plans tui -- keys
+
+  <Down>             move down
+  <Up>               move up
+  <Right>            expand, then descend -- on a leaf, or on a `·` record,
+                     attach to its session
+  <Left>             collapse, then ascend
+
+  <CR>  m            open this plan with Claude: attach to its session, or start
+                     one on `plan-<id>` and attach -- a session started this way
+                     is told to modify the plan, and a `○` draft to write itself
+                     out. On a project row or a `+` slot it writes the root that
+                     goes there instead -- in a session of its own, same as a. On
+                     a `·` progress report it attaches to that record's own
+                     session if one is up, but never starts one -- s is the
+                     creator there
+  s                  start this node's session, or attach to one already
+                     running -- x is what stops it. On a `·` progress report
+                     it starts a session on the record itself, reading the
+                     record and then the plan -- how you carry on from a
+                     record. It no longer touches the plan's session
+  c                  hand off, in one key: the running session is asked for its
+                     progress report, and once that lands plaude kills it and
+                     starts a fresh one whose context is that report plus the
+                     plan. The fresh one lands on the record's own `·` row, so
+                     the plan row goes back to holding no session and <CR> there
+                     opens a claude on the plan again. It works on a `·` row
+                     too -- that is what chains a hand-off, and the record the
+                     chain writes still belongs to the plan. The row reads
+                     `handing off` until it completes; quit plaude meanwhile and
+                     the record still gets written, only the restart is left to
+                     you
+  t                  attach to whichever session is live on this row, without
+                     ever starting one -- its own first, then a child-creation
+                     session drafting under it, matching the icon order below
+                     and the marquee when a row carries both. Tmux prefix then
+                     d to come back
+  a                  write a new plan as a child of the selected one -- a `·`
+                     progress report stands in for the plan it reports on. Roots
+                     are <CR> on a `+` slot (one closes each project, one sits at
+                     the bottom) or on a project row. The footer names which.
+                     Like every claude plaude starts it gets a tmux session, and
+                     this one attaches to it, since it asks what the plan is for.
+                     There is no plan id to name that session after yet, so it is
+                     named for where the plan will go -- press the key again and
+                     you are back in the one already writing it, not in a second.
+                     It does not show in the tree, having no row to show on, and
+                     once the plan is written the `plan-<id>` session that <CR>
+                     opens on it is a different one
+  n                  open the plan file, or a `·` progress report, in nano
+  f                  set its status from a short list, without opening the file.
+                     The list opens on the status it already has, so <CR>
+                     straight through changes nothing. Allowed while a session
+                     is running -- a status is the tree's bookkeeping, not that
+                     session's context -- which is how you mark a plan `↻` redo
+                     while the session that was meant to finish it is still up.
+                     It leaves `note:` alone, and z does not undo it
+  x                  kill every session running on this row -- or, for a plan,
+                     on it and its reports -- at once, naming each in one
+                     confirmation. Once none remain, x instead deletes it into
+                     plans/.trash/ -- a plan takes its reports -- with its
+                     own, separate confirmation
+  z                  put back the last delete -- this session's deletes only
+
+  <S-Up> <S-Down>    move this plan among its siblings -- on a root, among its
+                     project's other roots. A project moves as a block, from the
+                     row that names it: a root's `order:` does both jobs, since a
+                     project is positioned by the lowest one in it.
+                     <C-Up>/<C-Down> do the same where the terminal passes them
+                     through. Any key plaude does not know names itself on the
+                     message line, and every keystroke is logged to
+                     ~/.claude/plaude.log
+
+  r                  reload now
+  ?                  this list
+  q                  quit
+
+Starting a session asks which model: <CR> again takes the default.
+One session per node: a plan and each of its `·` records can each hold one, named
+`plan-<that node's id>`. <CR> and s open the same session for a row, so whichever
+ran first decides what it was seeded with and the other simply attaches, and a
+record's session is never the plan's.
+A node whose session is running cannot be opened in the editor -- that session
+already took the file as its context, so an edit reaches nobody. <CR> attaches
+to it instead; stop it with x, or hand it off with c.
+In an attached session <Left> on an empty prompt comes back here, and so does
+<Esc> once it has stopped working; otherwise both reach Claude as they always do.
+Every action also answers to <C-a> <C-f> <C-m> <C-n> <C-s> <C-t> <C-x> <C-z>.
+A session is a detached tmux session `plan-<id>`, on a plan or on a record, and
+outlives this TUI;
+its model, context left and the account quota are the numbers Claude hands its
+status-line hook, and what it is doing is its own `~/.claude/sessions` record --
+not anything read off its screen.
+Its columns carry no state word: an icon says what the session is doing --
+⚡ executing, ✎ editing the plan, + writing a child under this row -- and
+colour alone says its state, across the whole block rather than the icon alone,
+the way the columns and the old `✎` mark both already agreed on: idle grey,
+busy or handing off cyan, needs you bold yellow.
+`ctx` turns yellow past the 30% bar whatever the state is, and an idle session's
+whole block turns yellow with it, unbolded -- pick it up.
+A busy or idle session that left background shells running says so as
+`+ ❮2❯` right after the icon -- the turn ended, the work did not.
+`↳` marks a plan that continues its sibling rather than decomposing it.
+A row can hold two sessions at once: its own, and a child-creation session
+being drafted under it. Both render, but only on the selected row and only
+once they no longer fit side by side -- there they cycle through the same
+crawl an over-long status already uses, own session first. t and x follow
+that same order."""
+
+
+SESSIONS_DIR = os.path.expanduser("~/.claude/sessions")
+# Where the status-line hook leaves the numbers it was handed, one file per session
+# id -- see `statusline_facts`.
+STATUSLINE_DIR = os.path.expanduser("~/.claude/statusline")
+# Claude Code's own vocabulary, from ~/.claude/sessions/<pid>.json. `waiting` is the
+# one a permission prompt reports, observed 2026-09-17: a session that has stopped
+# to ask for approval sits at `waiting` until it is answered. It was missing here,
+# and an unmapped status reads as "Claude has not said", which sent exactly the row
+# that needs you to the screen-reading fallback instead. The three below it are kept
+# as Claude Code's documented names for the same condition.
+CLAUDE_STATUS = {"busy": "busy", "idle": "idle", "waiting": "needs",
+                 "needs_input": "needs", "needs_approval": "needs",
+                 "blocked": "needs"}
+
+
+def session_records():
+    """Claude's own session files, for processes that are still alive.
+
+    Keyed three ways, all from the record itself: by pid, by the background job a
+    parked session handed its work to, and by tmux session name -- a record spells
+    its own `"tmux": "plan-<id>:@12.%12"`, so the session a row owns is a dict
+    lookup rather than a `list-panes` call and a pid match.
+    """
+    by_pid, by_job, by_tmux = {}, {}, {}
+    try:
+        names = os.listdir(SESSIONS_DIR)
+    except OSError:
+        return by_pid, by_job, by_tmux
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(SESSIONS_DIR, name), encoding="utf-8") as handle:
+                record = json.load(handle)
+            pid = int(record["pid"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if not os.path.isdir("/proc/{}".format(pid)):
+            continue
+        by_pid[pid] = record
+        if record.get("jobId"):
+            by_job[record["jobId"]] = record
+        # tmux forbids `:` and `.` in a session name, so the head is unambiguous.
+        where = record.get("tmux")
+        if where:
+            by_tmux[where.split(":", 1)[0]] = record
+    return by_pid, by_job, by_tmux
+
+
+def statusline_facts(record):
+    """Model, context left and account quota -- the numbers Claude hands its
+    status-line hook, not the line the hook drew.
+
+    These used to be regex-read back off `capture-pane`, which made the rendered
+    text the contract: the hook emits one fixed-length string, a pane truncates it
+    at its own width, and a detached pane is 80 columns -- so a long cwd or branch
+    name pushed `Context left:` off the right edge and the column simply went blank
+    until someone attached. The hook is handed `context_window.remaining_percentage`
+    as a number; `~/.claude/statusline-command.sh` now keeps each render under
+    `STATUSLINE_DIR/<session id>.json`, and this reads that.
+
+    Empty when there is no file yet -- a session started before this existed, or one
+    whose first status line has not drawn -- and the caller falls back to the pane."""
+    session_id = (record or {}).get("sessionId")
+    if not session_id:
+        return {}
+    try:
+        with open(os.path.join(STATUSLINE_DIR, session_id + ".json"),
+                  encoding="utf-8") as handle:
+            blob = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    facts = {}
+    model = (blob.get("model") or {}).get("display_name")
+    if model:
+        facts["model"] = short_model(model)
+    left = (blob.get("context_window") or {}).get("remaining_percentage")
+    if isinstance(left, (int, float)):
+        facts["context"] = int(round(left))
+    limits = blob.get("rate_limits") or {}
+    for key in ("five_hour", "seven_day"):
+        used = (limits.get(key) or {}).get("used_percentage")
+        if isinstance(used, (int, float)):
+            facts[key] = int(round(used))
+    return facts
+
+
+def claude_status(name, by_tmux, by_job):
+    """What Claude says it is doing, or None if it has not said."""
+    record = by_tmux.get(name)
+    if record is None:
+        return None
+    # A parked interactive session hands its work to a background job, and that
+    # job is the one whose status keeps moving.
+    if record.get("parkedJobId"):
+        record = by_job.get(record["parkedJobId"], record)
+    return CLAUDE_STATUS.get(record.get("status"))
+
+
+def kill_claude(name):
+    """tmux takes the pane's process; a parked background job is a separate one
+    and outlives the pane unless it is killed too."""
+    _by_pid, by_job, by_tmux = session_records()
+    record = by_tmux.get(name)
+    parked = record.get("parkedJobId") if record else None
+    worker = by_job.get(parked) if parked else None
+    tmux("kill-session", "-t", EXACT + name)
+    if worker:
+        try:
+            os.kill(int(worker["pid"]), signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+    return worker
+
+
+def session_name(plan_id):
+    return SESSION_PREFIX + re.sub(r"[^A-Za-z0-9_-]", "-", plan_id)
+
+
+def new_plan_session_name(project, parent):
+    """A plan being written has no id yet, so its session is named for where the
+    plan will go. That is enough to be idempotent the way every other session is:
+    a second press under the same parent attaches to the one already writing it."""
+    if parent:
+        return session_name("new-under-" + parent["plan"])
+    if project:
+        return session_name("new-in-" + project)
+    return session_name("new-project")
+
+
+def drafting_owners(alive, by_tmux, by_job):
+    """The plan-writing sessions, keyed by the row that `a` would attach through.
+
+    `create_plan` names a session for where the plan will go, because the plan it
+    is writing has no id yet -- so `poll_sessions`, which only asks about ids that
+    are in the tree, cannot see it and `states` has no cell to put it in, and
+    `create_plan`'s return message is cleared on the next keystroke.
+
+    Keyed by owner rather than listed, because a cue in the chrome stays put while
+    the cursor moves on: two of them read as one run-together message, and neither
+    says which row takes you back. `new_plan_session_name` is the inverse of this.
+
+    The value carries model/context/state the same way `poll_sessions` reads a
+    node's, plus `name` (the tmux session to attach `t` or `x` to) and `kind`
+    (always `"child-creation"`, for the icon `session_cells` draws)."""
+    owners = {}
+    for name in sorted(alive):
+        if not name.startswith(DRAFT_PREFIX):
+            continue
+        where = name[len(DRAFT_PREFIX):]
+        if where.startswith("under-"):
+            owner, label = where[len("under-"):], "a child"
+        elif where.startswith("in-"):
+            owner = PROJECT_OWNER + where[len("in-"):]
+            label = "a root in " + where[len("in-"):]
+        elif where == "project":
+            owner, label = NEW_PROJECT_OWNER, "a new project"
+        else:
+            continue
+        pane = plain(capture_pane(EXACT + name + ":"))
+        info = statusline_facts(by_tmux.get(name)) or read_status_line(pane)
+        info["name"] = name
+        info["label"] = label
+        info["kind"] = "child-creation"
+        info["state"] = session_state(pane, claude_status(name, by_tmux, by_job))
+        owners[owner] = info
+    return owners
+
+
+def draft_owner(row, plans):
+    """Which key in `drafting_owners` this row owns, mirroring what `a` does here.
+
+    A report row stands in for the plan it reports on, exactly as the `a` handler
+    does, so the cue appears on both rows a hand-off leaves pointing at one plan."""
+    if row["kind"] == "plan":
+        return row["key"]
+    if row["kind"] == "report":
+        under = plans.get((row["report"] or {}).get("progress_for"))
+        return under["plan"] if under else None
+    if row["kind"] in ("header", "new"):
+        return (PROJECT_OWNER + row["project"] if row.get("project")
+                else NEW_PROJECT_OWNER)
+    return None
+
+
+def session_exists(name):
+    """tmux asked directly -- `states` is a poll old and only holds plans in the tree.
+
+    `=` is what makes the match exact: without it a target matches by prefix, and
+    `plan-plaude` would answer for `plan-plaude-orphan-worker`. It is accepted on a
+    session target only; the pane-target calls below must not grow one."""
+    return tmux("has-session", "-t", EXACT + name)[0] == 0
+
+
+# Seat tiers billed like this default a bare `claude` (no --model, no settings
+# override) to Opus; every other tier -- Pro, Team Standard, and anything this
+# list does not recognise -- defaults to Sonnet. Source: Claude Code's own
+# model-config docs, which tie the unconfigured default to plan/seat tier
+# rather than to a single fixed model name.
+OPUS_DEFAULT_SEAT_HINTS = ("max", "premium", "enterprise")
+
+
+def account_seat_tier():
+    try:
+        with open(os.path.expanduser("~/.claude.json"), encoding="utf-8") as handle:
+            return json.load(handle).get("oauthAccount", {}).get("seatTier") or ""
+    except (OSError, ValueError):
+        return ""
+
+
+def default_model():
+    """What `default` means in the picker -- the same setting a bare `claude` reads,
+    resolved for the mode plaude actually starts sessions in.
+
+    `opusplan` only picks Opus inside interactive plan mode; every session plaude
+    starts runs `--permission-mode {}`, never `plan`, so under that fixed mode it
+    always resolves to its Sonnet side. Reporting the raw `opusplan` setting here
+    would promise an Opus session that plaude can never actually start.
+
+    With no explicit `model` setting either, a bare `claude` still does not fall
+    back to one fixed model -- it depends on the account's seat tier -- so this
+    reads that tier rather than leaving the picker's parenthetical blank.""".format(
+        PERMISSION_MODE)
+    try:
+        with open(os.path.expanduser("~/.claude/settings.json"), encoding="utf-8") as handle:
+            model = json.load(handle).get("model")
+    except (OSError, ValueError):
+        model = None
+    if model == "opusplan" and PERMISSION_MODE != "plan":
+        return "sonnet"
+    if model:
+        return model
+    tier = account_seat_tier().lower()
+    return "opus" if any(hint in tier for hint in OPUS_DEFAULT_SEAT_HINTS) else "sonnet"
+
+
+def tmux(*args):
+    try:
+        done = subprocess.run(
+            ("tmux",) + args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            universal_newlines=True,
+        )
+    except OSError:
+        return 1, ""
+    return done.returncode, done.stdout or ""
+
+
+def short_model(name):
+    return re.sub(r"\s*\((\d+M)[^)]*\)", r" \1", name).strip()
+
+
+def read_status_line(pane):
+    """Model / context / quota, as the session's own status line reports them."""
+    found = {}
+    for line in reversed(pane.splitlines()):
+        if not line.strip():
+            continue
+        context = CONTEXT_RE.search(line)
+        if context:
+            found["context"] = int(context.group(1))
+        five, seven = FIVE_HOUR_RE.search(line), SEVEN_DAY_RE.search(line)
+        if five:
+            found["five_hour"] = int(five.group(1))
+        if seven:
+            found["seven_day"] = int(seven.group(1))
+        match = STATUS_LINE_RE.match(line)
+        if match and "❯" not in line and "$" not in line:
+            found["model"] = short_model(match.group("model"))
+            return found
+    return found
+
+
+def shell_count(pane):
+    """Background shells this session still has running -- 0 if it says none.
+
+    The mode line answers first because it is always the last word; only when the
+    session is in a mode that prints no mode line does the turn summary above it
+    get a hearing."""
+    lines = pane.splitlines()[-BUSY_TAIL_LINES:]
+    for line in reversed(lines):
+        if MODE_LINE_MARK in line:
+            match = SHELL_RE.search(line)
+            return int(match.group(1)) if match else 0
+    for line in reversed(lines):
+        match = SHELL_RUNNING_RE.search(line)
+        if match:
+            return int(match.group(1))
+    return 0
+
+
+def capture_pane(target):
+    """Styled: only `prompt_is_empty` needs the dim runs, everything else strips them.
+
+    The caller spells the target: a pane id from the key bindings is already exact,
+    a session name must arrive as `=name:` or it matches by prefix."""
+    _, text = tmux("capture-pane", "-p", "-e", "-t", target,
+                   "-S", "-{}".format(CAPTURE_LINES))
+    return text
+
+
+def plain(text):
+    return SGR_RE.sub("", text)
+
+
+def asks_a_question(pane):
+    """The last thing on screen that is not frame, prompt or status ends in `?`."""
+    for line in reversed(pane.splitlines()):
+        if CHROME_RE.match(line) or PROMPT_MARK in line or STATUS_LINE_RE.match(line):
+            continue
+        text = line.strip().strip("│┃|").strip()
+        if not text or text.startswith("⏵⏵"):
+            continue
+        return text.endswith("?")
+    return False
+
+
+def session_state(pane, status=None):
+    """Claude's own status where it has one; its screen only where it has not.
+
+    Claude calls a finished turn `idle` even when it ended by asking you
+    something, so that one reading is still taken off the screen."""
+    if status == "busy" or status == "needs":
+        return status
+    if status is None:
+        tail = "\n".join(pane.splitlines()[-BUSY_TAIL_LINES:])
+        if any(marker in pane for marker in WAITING_MARKERS):
+            return "needs"
+        if BUSY_RE.search(tail) or any(marker in tail for marker in BUSY_MARKERS):
+            return "busy"
+    # Neither of these blocks the session, so a live spinner still wins.
+    if CHOOSER_RE.search(pane) or asks_a_question(pane):
+        return "needs"
+    return "idle"
+
+
+def prompt_is_empty(pane):
+    """Nothing typed in the box -- the pane's last `❯` line, its suggestion aside."""
+    for line in reversed(pane.splitlines()):
+        if PROMPT_MARK in line:
+            body = plain(GHOST_RE.sub("", line))
+            return PROMPT_MARK not in body or not body.split(PROMPT_MARK, 1)[1].strip()
+    return False
+
+
+def poll_sessions(plans, progress):
+    """Per-node session facts, the account quota whichever session last showed it,
+    and the plan-writing sessions that belong to no node, keyed by owning row.
+
+    A record hosts a session of its own once a hand-off has landed on it, so the
+    ids polled are the plans' and their records' -- which are exactly the row
+    keys `flatten` emits."""
+    # The flag comes back in the listing that was already being asked for, so a
+    # session's kind costs no extra tmux call. An unset option formats as empty.
+    _, listing = tmux("list-sessions", "-F",
+                      "#{session_name} #{" + WRITING_OPTION + "}")
+    alive = {}
+    for line in listing.splitlines():
+        parts = line.split()
+        if parts:
+            alive[parts[0]] = parts[1:] == ["1"]
+    _by_pid, by_job, by_tmux = session_records()
+    states, quota = {}, {}
+    node_ids = list(plans) + [report["plan"] for plan_id in plans
+                              for report in progress.get(plan_id, [])]
+    # A plan id is free to start with `new-`, and then its session is that node's
+    # and already has a row; only what no node claims can be a plan being written.
+    unclaimed = set(alive) - {session_name(node_id) for node_id in node_ids}
+    for node_id in node_ids:
+        name = session_name(node_id)
+        if name not in alive:
+            continue
+        # `plan-x` is a strict prefix of `plan-x-progress` now that both exist, and
+        # a pane target matches by prefix unless it is spelled `=name:`.
+        # The pane is still read for the two things no file carries: whether a
+        # finished turn ended by asking you something, and the background shells
+        # the session left running.
+        pane = plain(capture_pane(EXACT + name + ":"))
+        record = by_tmux.get(name)
+        info = statusline_facts(record) or read_status_line(pane)
+        info["state"] = session_state(pane, claude_status(name, by_tmux, by_job))
+        info["shells"] = shell_count(pane)
+        info["writing"] = alive[name]
+        info["kind"] = "edit" if info["writing"] else "execution"
+        states[node_id] = info
+        # The quota is the account's, not the session's: any session that has it will do.
+        for key in ("five_hour", "seven_day"):
+            if key in info:
+                quota[key] = info[key]
+    return states, quota, drafting_owners(unclaimed, by_tmux, by_job)
+
+
+def send_prompt(name, text):
+    """Type a prompt into the session's own input box and submit it.
+
+    `=name:` is the exact form of a pane target: without it `plan-x` would type
+    into `plan-x-progress`."""
+    pane = EXACT + name + ":"
+    if tmux("send-keys", "-t", pane, "-l", text)[0] != 0:
+        return False
+    return tmux("send-keys", "-t", pane, "Enter")[0] == 0
+
+
+def report_files(progress, plan_id):
+    return {report["file"] for report in progress.get(plan_id, [])}
+
+
+def reports_of(progress, plan_id):
+    """A plan's records in the order the tree lists them.
+
+    `flatten` and `handoff_target` both read it, so "the last `·` row under the
+    plan" and "the record the hand-off restarted on" are the same file by
+    construction rather than by ids and filenames happening to sort alike."""
+    return sorted(progress.get(plan_id, []),
+                  key=lambda report: (int(report.get("order") or 0), report["plan"]))
+
+
+def plan_cwd(plan, default):
+    return os.path.expanduser(plan.get("cwd") or default)
+
+
+def node_cwd(node, plans, default):
+    """cwd follows the plan, never the host: a record carries no `cwd:` of its own,
+    and a session hosted on one is still doing the plan's work."""
+    owner = plans.get(node.get("progress_for")) if node.get("progress_for") else None
+    return plan_cwd(owner or node, default)
+
+
+CTRL_UP, CTRL_DOWN = "ctrl-up", "ctrl-down"
+# TERM=screen, tmux's default, has no kUP5/kDN5, so ncurses cannot fold these into
+# one key and they arrive raw behind an <Esc> -- which used to quit.
+ESCAPE_SEQUENCES = {
+    "[1;5A": CTRL_UP, "[1;5B": CTRL_DOWN,    # xterm, tmux, kitty
+    "[5A": CTRL_UP, "[5B": CTRL_DOWN,        # older xterm
+    "O5A": CTRL_UP, "O5B": CTRL_DOWN,        # application cursor mode
+    "Oa": CTRL_UP, "Ob": CTRL_DOWN,          # rxvt
+    "[1;2A": CTRL_UP, "[1;2B": CTRL_DOWN,    # shift, an alias where ctrl is taken
+    "[a": CTRL_UP, "[b": CTRL_DOWN,          # rxvt shift
+}
+
+
+def read_escape(stdscr):
+    """What followed an <Esc>, or "" if nothing did -- a bare <Esc> still quits."""
+    stdscr.timeout(30)
+    body = ""
+    while len(body) < 12:
+        key = stdscr.getch()
+        if key == -1:
+            break
+        body += chr(key)
+        if body[-1].isalpha() and len(body) > 1:
+            break
+    stdscr.timeout(300)
+    return body
+
+
+LOG_PATH = os.path.expanduser("~/.claude/plaude.log")
+COLLAPSED_PATH = os.path.expanduser("~/.claude/plaude-collapsed.json")
+
+
+def load_collapsed():
+    """Folds outlive the run, so reopening plaude shows the tree you left."""
+    try:
+        with open(COLLAPSED_PATH, encoding="utf-8") as handle:
+            return set(json.load(handle))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def save_collapsed(collapsed):
+    try:
+        with open(COLLAPSED_PATH, "w", encoding="utf-8") as handle:
+            json.dump(sorted(collapsed), handle)
+    except OSError:
+        pass
+
+
+_LOG = None
+
+
+def open_log():
+    """One handle for the run -- opening the file per keystroke is felt as lag."""
+    global _LOG
+    try:
+        if os.path.getsize(LOG_PATH) > 1 << 20:
+            os.remove(LOG_PATH)
+    except OSError:
+        pass
+    try:
+        _LOG = open(LOG_PATH, "a", encoding="utf-8")
+    except OSError:
+        _LOG = None
+
+
+def log(text):
+    if _LOG is None:
+        return
+    try:
+        _LOG.write("{} {}\n".format(time.strftime("%H:%M:%S"), text))
+        _LOG.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def key_name(key):
+    try:
+        return curses.keyname(key)
+    except ValueError:
+        return b""
+
+
+def project_blocks(roots):
+    """Roots grouped by project, in the order they are rendered."""
+    blocks = []
+    for root in roots:
+        project = root.get("project") or ""
+        if blocks and blocks[-1][0] == project:
+            blocks[-1][1].append(root)
+        else:
+            blocks.append((project, [root]))
+    return blocks
+
+
+def renumber(ordered):
+    """Writes sequential `order:` over a rendered sequence, touching only what moved."""
+    written = 0
+    for i, plan in enumerate(ordered):
+        if int(plan.get("order") or 0) != i:
+            plantree.set_field(plan["path"], "order", i)
+            written += 1
+    return written
+
+
+def move_project(plans, project, step):
+    """The whole block, roots and all, changes places with a neighbouring project."""
+    blocks = project_blocks(plantree.roots_of(plans))
+    names = [name for name, _ in blocks]
+    here = names.index(project or "")
+    there = here + step
+    if not 0 <= there < len(blocks):
+        return "{} is already {}".format(names[here], "first" if step < 0 else "last")
+    blocks[here], blocks[there] = blocks[there], blocks[here]
+    ordered = [root for _, group in blocks for root in group]
+    return "moved {} -- rewrote {} order fields".format(names[here], renumber(ordered))
+
+
+def move_root(plans, plan, step):
+    """A root changes places with the root beside it in its own project, and the
+    project block stays put: `renumber` rewrites the whole root sequence, and a
+    block's position is the lowest `order:` in it, which a swap inside the block
+    leaves alone.
+
+    `<C-Up>` on a root used to move the whole project, so a project's second root
+    could never be lifted past its first -- the answer was `plaude is already
+    first`, which named the project when the selected row was a root. A project
+    moves from the row that names it, which is selectable for exactly that."""
+    blocks = project_blocks(plantree.roots_of(plans))
+    project = plan.get("project") or ""
+    group = [roots for name, roots in blocks if name == project][0]
+    here = [p["plan"] for p in group].index(plan["plan"])
+    there = here + step
+    if not 0 <= there < len(group):
+        if len(group) == 1:
+            return "{} is the only root in {} -- move the project from its own row".format(
+                plan["plan"], project or "(no project)")
+        return "{} is already the {} root in {}".format(
+            plan["plan"], "first" if step < 0 else "last", project or "(no project)")
+    group[here], group[there] = group[there], group[here]
+    ordered = [root for _, roots in blocks for root in roots]
+    return "moved {} -- rewrote {} order fields".format(plan["plan"], renumber(ordered))
+
+
+def move_sibling(plans, plan, step):
+    siblings = list(plantree.children_of(plans).get(plan.get("parent"), []))
+    here = [p["plan"] for p in siblings].index(plan["plan"])
+    there = here + step
+    if not 0 <= there < len(siblings):
+        return "{} is already {} its siblings".format(
+            plan["plan"], "first among" if step < 0 else "last among")
+    siblings[here], siblings[there] = siblings[there], siblings[here]
+    return "moved {} -- rewrote {} order fields".format(plan["plan"], renumber(siblings))
+
+
+def new_root_row(project):
+    """A slot where a root would go -- selectable, so `a`'s target is on screen."""
+    return {
+        "kind": "new",
+        "key": "+new:" + (project or ""),
+        "plan": None,
+        "report": None,
+        "project": project,
+        "text": "+ new root in {}".format(project) if project else "+ new project",
+        "status": "",
+        "has_kids": False,
+    }
+
+
+def flatten(plans, progress, collapsed):
+    """Renders the same shape `plantree.render` prints, as selectable rows."""
+    children = plantree.children_of(plans)
+    rows = []
+
+    def walk(plan, prefix, is_last, depth):
+        if depth == 0:
+            connector = ""
+        elif plan.get("continues"):
+            connector = "↳─ "
+        else:
+            connector = "└─ " if is_last else "├─ "
+        glyph = plantree.STATUS_STYLE.get(plan.get("status", ""), plantree.UNKNOWN_STYLE)[0]
+        kids = children.get(plan["plan"], [])
+        reports = reports_of(progress, plan["plan"])
+        hidden = len(kids) + len(reports)
+        folded = plan["plan"] in collapsed and hidden
+        status = plan.get("status", "?")
+        if plan.get("note"):
+            status += STATUS_SEPARATOR + plan["note"]
+        if reports:
+            status += STATUS_SEPARATOR + "+{} progress".format(len(reports))
+        rows.append({
+            "kind": "plan",
+            "key": plan["plan"],
+            "plan": plan,
+            "report": None,
+            "text": "{}{}{} {}{}".format(
+                prefix, connector, glyph, plan.get("title") or plan["plan"],
+                "  (+{})".format(hidden) if folded else "",
+            ),
+            "status": status,
+            "has_kids": bool(hidden),
+        })
+        if folded:
+            return
+        child_prefix = prefix + ("" if depth == 0 else ("   " if is_last else "│  "))
+        for report in reports:
+            rows.append({
+                "kind": "report",
+                "key": report["plan"],
+                "plan": None,
+                "report": report,
+                "text": "{}· {}".format(child_prefix, report.get("title") or report["plan"]),
+                "status": "progress",
+                "has_kids": False,
+            })
+        for i, kid in enumerate(kids):
+            walk(kid, child_prefix, i == len(kids) - 1, depth + 1)
+
+    roots = plantree.roots_of(plans)
+    # An empty tree keeps its own landing page, which already says what `a` does.
+    if not roots:
+        return rows
+    project = None
+    for root in roots:
+        if root.get("project") != project:
+            if project is not None:
+                rows.append(new_root_row(project))
+            project = root.get("project")
+            rows.append({"kind": "header", "key": "header:" + (project or ""),
+                         "plan": None, "report": None, "project": project,
+                         "text": project or "(no project)", "status": "", "has_kids": False})
+        walk(root, "", True, 0)
+    rows.append(new_root_row(project))
+    rows.append(new_root_row(None))
+    return rows
+
+
+def run_detached(stdscr, argv, cwd=None):
+    """Hands the real terminal to a child, then takes it back."""
+    curses.def_prog_mode()
+    curses.endwin()
+    try:
+        subprocess.call(argv, cwd=cwd)
+    except OSError:
+        pass
+    curses.reset_prog_mode()
+    curses.raw()
+    stdscr.clear()
+    stdscr.refresh()
+
+
+def attach_session(stdscr, name):
+    """Puts the terminal on this session; True if the tree has to be redrawn after."""
+    if os.environ.get("TMUX"):
+        # Inside tmux already: tmux refuses to nest, so move this client instead.
+        tmux("switch-client", "-t", EXACT + name)
+        return False
+    run_detached(stdscr, ["tmux", "attach-session", "-t", EXACT + name])
+    return True
+
+
+# A detached session gets tmux's default 80x24, and the status line every column
+# here is read from is one fixed-length string that the pane truncates: `Opus 5
+# .../projects/nfl-xai (spatial-spectral-sensitivity) | Context left: 87% | 5h 62%`
+# is 89 columns, so at 80 the quota is cut off and `Context left:` sits right at
+# the edge -- one more character of path or branch and `ctx` never appears until
+# you attach and the pane widens. Started wide enough that the line always fits;
+# tmux resizes it down to whatever client attaches later anyway.
+DETACHED_SIZE = ("200", "50")
+
+
+def new_session(name, cwd, argv, writing=False):
+    """Every claude plaude starts comes through here -- detached, under a reserved
+    `plan-*` name so the key bindings reach it, argv unjoined so tmux puts no shell
+    between claude and its seed. A name already taken is refused, not raced.
+    `abspath` because tmux resolves `-c` against its server, not against plaude.
+    Returns whether it started, and what to say if not."""
+    if session_exists(name):
+        return False, name + " is already running -- <CR> attaches to it"
+    code, _ = tmux(*(["new-session", "-d", "-s", name, "-c", os.path.abspath(cwd),
+                      "-x", DETACHED_SIZE[0], "-y", DETACHED_SIZE[1]]
+                     + argv))
+    if code == 0 and writing:
+        # A second call because the option is a session's and the session has to
+        # exist to carry it; `new-session` has no flag that would set one.
+        tmux("set-option", "-t", EXACT + name, WRITING_OPTION, "1")
+    return code == 0, None if code == 0 else "could not start " + name
+
+
+def start_session(under, seed, model, default_cwd, plans, **fields):
+    """A session on a node of the tree, always under that node's reserved name.
+
+    One session per node is the point: a second start finds the first rather than
+    opening a rival beside it. `under` is the host -- a plan, or one of its `·`
+    records -- and what the seed tells it to read can differ, via `fields`.
+
+    The seed is also what says whether this one is writing the plan, so no caller
+    has to remember to mark it: the two are the same fact said once."""
+    return new_session(session_name(under["plan"]),
+                       node_cwd(under, plans, default_cwd),
+                       claude_argv(under, seed, model, **fields),
+                       writing=seed in WRITING_SEEDS)
+
+
+STEPOUT_PATH = os.path.expanduser("~/.claude/plaude-stepout")
+# Long enough to cover the gap between two queued dispatches of one hold (~70 ms),
+# short enough that two deliberate presses are two presses.
+STEPOUT_HOLD = 0.4
+
+
+def client_still_here(pane, client):
+    """Whether the client is still viewing the session the captured pane lives in."""
+    _, pane_session = tmux("display-message", "-p", "-t", pane, "#{session_name}")
+    _, client_session = tmux("display-message", "-p", "-c", client, "#{session_name}")
+    return pane_session.strip() == client_session.strip() != ""
+
+
+def stepping_out_again(client):
+    """One hold steps out once.
+
+    The presses behind the first are already queued when it switches the client, and
+    tmux expands `#{pane_id}` as each queued command runs -- so they arrive naming the
+    pane the client has just landed on, indistinguishable from a press made there.
+    Measured: a held `<Left>` on an empty prompt walks the client from session to
+    session, one hop per queued press. A window renewed by every suppressed decision
+    ends the walk when the finger ends it."""
+    path = "{}-{}".format(STEPOUT_PATH, re.sub(r"\W", "_", client or ""))
+    try:
+        held = time.time() - os.path.getmtime(path) < STEPOUT_HOLD
+    except OSError:
+        held = False
+    try:
+        open(path, "a").close()
+        os.utime(path, None)
+    except OSError:
+        return False
+    return held
+
+
+def dispatch_key(key, pane, client):
+    """One of DETACH_KEYS, pressed in a plan session: step out, or pass it on."""
+    started = time.time()
+    text = capture_pane(pane)
+    state = session_state(plain(text))
+    # A dialog owns the keyboard, and while a turn runs <Esc> is the interrupt.
+    claimed = state == "needs" or (state == "busy" and key == "Escape")
+    if claimed or not prompt_is_empty(text):
+        tmux("send-keys", "-t", pane, key)
+        decision = "send"
+    elif not client_still_here(pane, client):
+        # A late decision must not move a client that has left the pane it read.
+        decision = "stale"
+    elif stepping_out_again(client):
+        decision = "held"
+    elif tmux("switch-client", "-c", client, "-l")[0] != 0:
+        # Attached from outside tmux, so there is no session to step back into.
+        tmux("detach-client", "-t", client)
+        decision = "detach"
+    else:
+        decision = "step-out"
+    # Stamped to the millisecond: `log`'s own second cannot see a 600 ms fork, and a
+    # held key is only readable from when each dispatch of the queue arrived.
+    log("key {} {} {} {} at {}.{:03d} {:.0f}ms".format(
+        key, pane, state, decision,
+        time.strftime("%H:%M:%S", time.localtime(started)),
+        int(started * 1000) % 1000, (time.time() - started) * 1000))
+
+
+def key_path_python():
+    """The interpreter the bindings fork per press, which is not necessarily the one
+    plaude runs under: an Anaconda python spends a third of a second starting before a
+    line of plantui runs, a system one a twentieth of that. Each candidate is tried
+    rather than assumed -- a binding naming an interpreter that cannot run this file is
+    a key that does nothing."""
+    here = os.path.abspath(__file__)
+    for candidate in ("/usr/bin/python3", "/bin/python3"):
+        if candidate == sys.executable:
+            return candidate
+        try:
+            done = subprocess.run((candidate, here, "--help"),
+                                  stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+        except OSError:
+            continue
+        if done.returncode == 0:
+            return candidate
+    return sys.executable
+
+
+def install_key_bindings():
+    """Server-wide: the `-F` test is a plan session, and every other one passes through.
+
+    Inside a plan session `Left` is tested once more, because reaching the decider costs
+    a fork and an interpreter start and every press through typed text would pay it. A
+    cursor at a two-digit column has text to its left, so that key is sent on without
+    leaving tmux; only the first ten columns, where an empty prompt's cursor sits, are
+    worth asking Python about. The test is a digit class rather than an equality against
+    a measured home column because its cheap branch can only ever send the key on, which
+    is what the decider does for a non-empty prompt anyway -- a wrong reading costs a
+    keystroke, where a home-column test that stopped matching would turn the key off."""
+    runner = "{} {}".format(key_path_python(), os.path.abspath(__file__))
+    for key in DETACH_KEYS:
+        decide = ("run-shell '" + runner + " --key " + key
+                  + " --pane #{pane_id} --client #{client_tty}'")
+        in_plan_session = decide
+        if key == "Left":
+            in_plan_session = ("if-shell -F '#{m:[0-9],#{cursor_x}}'"
+                               + ' "' + decide + '" "send-keys ' + key + '"')
+        tmux("bind-key", "-n", key,
+             "if-shell", "-F", "#{m:" + SESSION_PREFIX + "*,#{session_name}}",
+             in_plan_session,
+             "send-keys " + key)
+
+
+# What `ask` puts after the question -- `kill_question` measures against it to know
+# whether its long form would be cut off the right edge.
+ASK_SUFFIX = " [y/N] "
+# The widths curses gives a glyph. `W`/`F` take two columns; everything else here,
+# `A` (ambiguous) included, takes one in the terminals this runs in -- `●`, `·` and
+# the arrows in the hint line are all `A` and have always drawn narrow.
+WIDE_EAW = ("W", "F")
+
+
+def text_width(text):
+    """Terminal columns `text` takes, which is not `len` once an icon is in it:
+    `⚡` is one character and two columns, and a line measured with `len` writes
+    past the right edge by one column for every such glyph it holds."""
+    return sum(2 if unicodedata.east_asian_width(ch) in WIDE_EAW else 1
+               for ch in text)
+
+
+def fit_width(text, columns):
+    """`text` cut to whole glyphs fitting `columns` terminal columns, and the
+    columns that took -- a wide glyph is dropped rather than half-drawn."""
+    kept, used = [], 0
+    for ch in text:
+        step = 2 if unicodedata.east_asian_width(ch) in WIDE_EAW else 1
+        if used + step > columns:
+            break
+        kept.append(ch)
+        used += step
+    return "".join(kept), used
+
+
+def ask(stdscr, question):
+    # Measured in columns, not characters: `ljust(width - 1)` on a question holding
+    # a wide icon asked curses for one column more than the line has, and writing
+    # past the last cell of the last line is the one case addnstr calls an error.
+    height, width = stdscr.getmaxyx()
+    room = max(width - 1, 0)
+    text, used = fit_width(question + ASK_SUFFIX, room)
+    text += " " * (room - used)
+    stdscr.addnstr(height - 1, 0, text, len(text), curses.color_pair(4))
+    stdscr.refresh()
+    stdscr.timeout(-1)
+    key = stdscr.getch()
+    stdscr.timeout(300)
+    return key in (ord("y"), ord("Y"))
+
+
+def choose_model(stdscr, fallback):
+    """Enter twice takes the default; the arrows pick another model first."""
+    labels = ["default" + (" ({})".format(fallback) if fallback else "")]
+    labels += [choice for choice in MODEL_CHOICES[1:]]
+    picked = 0
+    stdscr.timeout(-1)
+    try:
+        while True:
+            height, width = stdscr.getmaxyx()
+            top = max(height - len(labels) - 3, 0)
+            stdscr.addnstr(top, 0, "model".ljust(width - 1), width - 1, curses.A_BOLD)
+            for i, label in enumerate(labels):
+                mark = "❯ " if i == picked else "  "
+                attr = curses.A_REVERSE if i == picked else 0
+                stdscr.addnstr(top + 1 + i, 0, (mark + label).ljust(width - 1), width - 1, attr)
+            stdscr.addnstr(height - 1, 0,
+                           "↑↓ pick   ⏎ start   esc cancel".ljust(width - 1),
+                           width - 1, curses.A_DIM)
+            stdscr.refresh()
+            key = stdscr.getch()
+            if key == curses.KEY_DOWN:
+                picked = (picked + 1) % len(labels)
+            elif key == curses.KEY_UP:
+                picked = (picked - 1) % len(labels)
+            elif key in (10, 13, curses.KEY_ENTER):
+                return MODEL_CHOICES[picked], True
+            elif key in (27, ord("q")):
+                return None, False
+    finally:
+        stdscr.timeout(300)
+        stdscr.clear()
+
+
+def choose_status(stdscr, current):
+    """The one key that edits a plan file without opening it.
+
+    It opens on the status the node already has, so <CR> straight through is a
+    no-op rather than whatever happens to sit first in the list."""
+    labels = ["{}  {}".format(plantree.STATUS_STYLE[name][0], name)
+              for name in STATUS_ORDER]
+    picked = STATUS_ORDER.index(current) if current in STATUS_ORDER else 0
+    stdscr.timeout(-1)
+    try:
+        while True:
+            height, width = stdscr.getmaxyx()
+            top = max(height - len(labels) - 3, 0)
+            stdscr.addnstr(top, 0, "status".ljust(width - 1), width - 1, curses.A_BOLD)
+            for i, label in enumerate(labels):
+                mark = "❯ " if i == picked else "  "
+                attr = curses.A_REVERSE if i == picked else 0
+                stdscr.addnstr(top + 1 + i, 0, (mark + label).ljust(width - 1),
+                               width - 1, attr)
+            stdscr.addnstr(height - 1, 0,
+                           "↑↓ pick   ⏎ set   esc cancel".ljust(width - 1),
+                           width - 1, curses.A_DIM)
+            stdscr.refresh()
+            key = stdscr.getch()
+            if key == curses.KEY_DOWN:
+                picked = (picked + 1) % len(labels)
+            elif key == curses.KEY_UP:
+                picked = (picked - 1) % len(labels)
+            elif key in (10, 13, curses.KEY_ENTER):
+                return STATUS_ORDER[picked], True
+            elif key == 27:
+                return None, False
+    finally:
+        stdscr.timeout(300)
+        stdscr.clear()
+
+
+def show_help(stdscr):
+    """The key list, scrolled.
+
+    It used to put every line on its own row and trust the window to be tall
+    enough. At a dozen keys that held; the list is over a hundred lines now, and
+    drawing past the last row is an error, so `?` crashed plaude on any terminal
+    shorter than its own help -- which is all of them. Each line is also fitted
+    in columns rather than characters, since one of them carries `⚡` and a
+    wide glyph costs two."""
+    lines = HELP.splitlines()
+    stdscr.timeout(-1)
+    top = 0
+    try:
+        while True:
+            height, width = stdscr.getmaxyx()
+            page = max(height - 1, 1)
+            room = max(width - 2, 1)
+            top = max(0, min(top, len(lines) - page))
+            stdscr.erase()
+            for i, line in enumerate(lines[top:top + page]):
+                attr = curses.A_BOLD if top + i == 0 else 0
+                stdscr.addnstr(i, 1, fit_width(line, room)[0], room, attr)
+            foot = "↑↓ scroll  any other key returns"
+            if len(lines) > page:
+                foot += "  {}-{} of {}".format(
+                    top + 1, min(top + page, len(lines)), len(lines))
+            stdscr.addnstr(height - 1, 1, fit_width(foot, room)[0], room, curses.A_DIM)
+            stdscr.refresh()
+            key = stdscr.getch()
+            if key in (curses.KEY_DOWN, ord("j")):
+                top += 1
+            elif key in (curses.KEY_UP, ord("k")):
+                top -= 1
+            elif key in (curses.KEY_NPAGE, ord(" ")):
+                top += page
+            elif key == curses.KEY_PPAGE:
+                top -= page
+            elif key == curses.KEY_HOME:
+                top = 0
+            elif key == curses.KEY_END:
+                top = len(lines)
+            else:
+                return
+    finally:
+        stdscr.timeout(300)
+        stdscr.clear()
+
+
+# The states the count is said beside. `needs you` and `handing off` are already
+# telling you to do something, and a shell running under them changes neither -- it
+# is `busy` and `idle` that the count re-reads: idle means the turn ended, not that
+# nothing is happening, and this says which.
+SHELL_STATES = ("busy", "idle")
+
+
+def shell_suffix(state, shells):
+    """` + ❮2❯` where the session left some running, else nothing.
+
+    The count used to spell the word (`+ 2xshells`), five columns more than the
+    brackets for something read at a glance. The brackets say `this many` on
+    their own beside a session icon, and the word said nothing the column's
+    position did not."""
+    if not shells or state not in SHELL_STATES:
+        return ""
+    return " + ❮{}❯".format(shells)
+
+
+# Icon per session kind -- drawn in the third column instead of a state word;
+# `execution`/`edit` share the `plan-<id>` name and tell apart by `info["writing"]`,
+# `child-creation` is a `plan-new-*` session with no id yet. `WRITING_MARK` is the
+# same glyph the old beside-name mark used for an edit session, kept for continuity.
+KIND_ICONS = {"execution": "⚡", "edit": WRITING_MARK, "child-creation": "+"}
+
+# A session's own facts do not arrive with the session. `model` and `context` come
+# from the status-line file the hook writes on its first render, or off the pane
+# before that -- a second or two either way -- while the kind icon is known the
+# moment the session is listed. Left blank for those seconds the row reads as a
+# bug: an icon is up, so something is running, but the columns beside it say
+# nothing. A spinner says the row is still resolving them. It turns on the clock
+# rather than on a tick count, so every row turns in step whatever made the screen
+# redraw, and the frame is a fifth of the loop's own 300 ms poll so no redraw finds
+# it where it left it.
+SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+SPINNER_PERIOD = 0.3
+
+
+def spinner():
+    return SPINNER_FRAMES[int(time.time() / SPINNER_PERIOD) % len(SPINNER_FRAMES)]
+
+
+def session_cells(info):
+    """A session's facts as three fixed columns: model, context left, and an icon
+    for its kind. No column carries a state word -- colour alone says it, and it
+    colours the whole block, not just the icon, extending the convention
+    `WRITING_COLORS` already used for the old beside-name mark to every session,
+    not just a writing one. A fact that has not arrived yet spins rather than
+    sitting blank -- see `spinner`."""
+    if not info:
+        return ("", "", "", 0, 0)
+    context = info.get("context")
+    past_bar = context is not None and context < HANDOFF_CONTEXT_LEFT
+    state = info["state"]
+    # Being past the bar is only actionable once the session is between turns;
+    # killing it mid-answer would throw away the record it still has to write.
+    if state == "idle" and past_bar:
+        pair, extra = 4, 0
+    else:
+        pair, extra = WRITING_COLORS.get(state, WRITING_COLORS["needs"])
+    text = KIND_ICONS.get(info.get("kind"), "") + shell_suffix(state, info.get("shells") or 0)
+    return (info.get("model") or spinner(),
+            "ctx {}%".format(context) if context is not None else spinner(),
+            text,
+            curses.color_pair(pair) | extra,
+            curses.color_pair(4) if past_bar else curses.A_DIM)
+
+
+# The session block is reserved whether or not anything is running, so the widths
+# are what each column holds at its widest: a model name, `ctx 100%`, and an icon
+# with its shell count -- ` + ❮99❯`, the longest `shell_suffix` can make, plus
+# the two columns a wide-glyph icon might take and one spare in case a terminal
+# renders the brackets double-width too.
+SESSION_WIDTHS = (12, 8, 10)
+SESSION_GAP = 2
+# The block may not eat more than this share of the terminal; past that, columns are
+# dropped -- on width alone, never on what happens to be running. Two fifths keeps all
+# three from 90 columns up, which is where a tree of this depth is readable anyway --
+# ten narrower than the old 14-wide icon column asked for, the bracketed count's gain.
+SESSION_BLOCK_SHARE = 0.4
+# Every column is right-justified but the last, so each cell sits against the one
+# after it and the gaps stay at `SESSION_GAP`. The icon column is the exception: it
+# reserves an icon plus a shell count, and right-justifying it opened a wide hole
+# after `ctx 94%` for the common case of an icon alone. The reserve exists to stop
+# the tree reflowing when a session comes or goes, not to push a one-glyph icon out
+# to the screen edge -- nothing follows it, so it is read from its left edge instead.
+SESSION_ALIGN = (str.rjust, str.rjust, str.ljust)
+# What is left after the session block is split between the tree and the status
+# column. The tree holds names that nest, so it grows with depth while a status is
+# `done · <note>` at any depth -- and an over-long note crawls when the cursor
+# rests on it, which an over-long name cannot do.
+TREE_SHARE = 0.7
+
+
+def session_block(widths):
+    return sum(widths) + SESSION_GAP * sum(1 for width in widths if width)
+
+
+def session_layout(width):
+    """Fixed column widths, so the tree does not reflow when a session comes or goes.
+
+    This used to measure the rows on screen. That made the block as wide as whatever
+    was running, so starting the first session pushed the whole tree left and killing
+    the last one pulled it back -- and `ctx 100%` falling to `ctx 9%` moved it again.
+    The columns are reserved from `SESSION_WIDTHS` instead, empty when nothing is up.
+
+    A narrow terminal still has to give the space back, so columns drop left to right,
+    the model first and the kind icon last, because that is the one worth keeping.
+    The test is against the terminal width only: the layout answers to the size of the
+    window and to nothing else."""
+    widths = list(SESSION_WIDTHS)
+    for slot in range(len(widths)):
+        if session_block(widths) <= int(width * SESSION_BLOCK_SHARE):
+            break
+        widths[slot] = 0
+    return widths, session_block(widths)
+
+
+# A long note crawls only on the row the cursor is on: ticks to wait first, then
+# characters per tick, at the loop's own 300 ms poll.
+MARQUEE_HOLD, MARQUEE_GAP = 4, "   --   "
+
+
+def marquee(text, width, state, key):
+    """A status too long for its column, crawling once the cursor rests on it."""
+    if state.get("key") != key:
+        state.clear()
+        state.update(key=key, tick=0)
+    if width <= 0 or len(text) <= width:
+        return text[:max(width, 0)]
+    state["tick"] += 1
+    step = max(0, state["tick"] - MARQUEE_HOLD)
+    run = text + MARQUEE_GAP
+    start = step % len(run)
+    return (run + run)[start:start + width]
+
+
+def own_writing(row, states):
+    """This row's own session, if it is one that was started to write the plan."""
+    info = states.get(row["key"]) if row["kind"] in ("plan", "report") else None
+    return info if info and info.get("writing") else None
+
+
+def row_sessions(row, states, drafting, plans):
+    """This row's live sessions, `(name, info)`, own first then child-creation --
+    the priority order the marquee, `t` and `x` all follow when a row has both.
+
+    The own session is `states[row["key"]]` for a plan or a `·` record, named
+    `plan-<that node's id>`. The child-creation one is whatever `draft_owner`
+    says this row owns in `drafting`, which also works for a header or `+` row
+    that can own one and nothing else."""
+    sessions = []
+    if row["kind"] in ("plan", "report"):
+        own = states.get(row["key"])
+        if own:
+            sessions.append((session_name(row["key"]), own))
+    owner = draft_owner(row, plans)
+    writing = drafting.get(owner) if owner else None
+    if writing:
+        sessions.append((writing["name"], writing))
+    return sessions
+
+
+def live_sessions(doomed_rows, states, drafting, plans):
+    """Every session `x` would otherwise orphan by deleting these rows' files --
+    each row's own session and any child-creation session it owns, own-first.
+
+    `(name, info)` pairs, not bare names: the confirmation has to say what kind
+    of session each one is, not only what tmux calls it.
+
+    Deduplicated by name, because the rows overlap on purpose: `draft_owner`
+    maps a `·` record back to the plan it reports on, so that the draft cue
+    shows on both rows a hand-off leaves pointing at one plan -- and a plan
+    passed here together with its records would otherwise name its one
+    child-creation session once per record, count them all, and kill the same
+    session that many times."""
+    sessions, seen = [], set()
+    for row in doomed_rows:
+        for name, info in row_sessions(row, states, drafting, plans):
+            if name not in seen:
+                seen.add(name)
+                sessions.append((name, info))
+    return sessions
+
+
+def kill_question(live, width=None):
+    """The `x` confirmation, naming the kind of every session it would kill.
+
+    It used to read `kill plan-04-logsnr-axis?`, which is ambiguous in the one
+    way that matters on a key that also deletes plans: a bare `plan-<id>` reads
+    as the plan, so the question looked like it was about the file. The word
+    `session` says what is being killed and the kind icon says which of them,
+    the same glyph the row's own column is showing while the question is up.
+
+    `ask` draws on one line and cuts what does not fit, so every form has a
+    shorter one to fall back to: a confirmation you cannot read to the end is
+    worse than one that names less, and the icons alone still say how many of
+    what while the rows themselves carry the names."""
+    icons = [KIND_ICONS.get(info.get("kind")) for _name, info in live]
+    if len(live) == 1:
+        icon = (icons[0] + " ") if icons[0] else ""
+        question = "kill the {}session {}?".format(icon, live[0][0])
+        short = "kill the {}session on this row?".format(icon)
+    else:
+        question = "kill {} sessions -- {}?".format(len(live), ", ".join(
+            " ".join(part for part in (icon, name) if part)
+            for (name, _info), icon in zip(live, icons)))
+        short = "kill {} sessions here ({})?".format(
+            len(live), " ".join(icon or "?" for icon in icons))
+    if width and text_width(question + ASK_SUFFIX) > width - 1:
+        return short
+    return question
+
+
+def hint_line(rows, selected, states, drafting, plans, progress):
+    """The key hints -- `s` and `x` name what they would actually do here."""
+    if not rows:
+        return "a new root  ? keys  q quit"
+    row = rows[selected] if 0 <= selected < len(rows) else None
+    # A record row keys its session on its own id, so `s` names the same verb there.
+    node = (row.get("plan") or row.get("report")) if row else None
+    running = bool(node) and node["plan"] in states
+    verb = "attach" if running else "start"
+    if row and row["kind"] == "plan":
+        group = [row] + [{"kind": "report", "key": r["plan"], "report": r}
+                         for r in progress.get(row["key"], [])]
+    elif row and row["kind"] == "report":
+        group = [row]
+    else:
+        group = []
+    delete_verb = "kill" if any(row_sessions(g, states, drafting, plans)
+                                for g in group) else "delete"
+    if row and row["kind"] in ("new", "header"):
+        action = "⏎ new {}".format("root" if row.get("project") else "project")
+    elif row and row["kind"] == "report":
+        # <CR> attaches on a record but never creates -- `s` is the creator there.
+        action = "⏎ attach  a new child" if running else "a new child"
+    else:
+        action = "⏎ {}  a new child".format("attach" if running else "modify")
+    reorder = "move project" if row and row["kind"] == "header" else "reorder"
+    return ("↑↓ move  ⇧↑↓ {}  ←→ fold  {}  s {} session  c hand off  t attach  "
+            "n edit  f status  x {}  z undo  ? keys  q quit".format(
+                reorder, action, verb, delete_verb))
+
+
+# Pair number and extra attribute per state -- shared by `session_cells`'s icon
+# column and the footer's cue. `handoff` reads as `busy`: a hand-off in flight is
+# a kind of busy, not a kind of needing you. `idle` is dimmed rather than left in
+# the default foreground: with no word beside it to name the state, a plain icon
+# and a yellow one are the only two a glance would tell apart, and grey/cyan/yellow
+# is three.
+WRITING_COLORS = {"idle": (2, curses.A_DIM), "busy": (5, 0),
+                  "needs": (4, curses.A_BOLD), "handoff": (5, 0)}
+
+
+def session_text(info):
+    """One session's model/context/icon cells, run together for the two-sessions
+    marquee -- the fixed columns hold them apart only while one alone has to fit."""
+    model, context, mark = session_cells(info)[:3]
+    return " ".join(part for part in (model, context, mark) if part)
+
+
+def draw_session_columns(stdscr, line, width, block, widths, sessions,
+                         is_selected, scroll, key):
+    """This row's session block: its own three columns when it carries one
+    session, or both sessions cycled through the note/status marquee when it
+    carries two -- and only on the selected row, matching that marquee's own
+    scope. A row with none draws nothing; the columns stay reserved but blank."""
+    if not sessions or block <= 0:
+        return
+    column = width - block
+    if len(sessions) == 1:
+        cells = session_cells(sessions[0])
+        # Every cell carries the state colour, not just the icon: the block reads
+        # as one session -- `Sonnet 5  ctx 80%  ⚡` in a single colour -- rather
+        # than a grey model beside a coloured glyph. `ctx` past the bar keeps its
+        # own yellow, the one signal that is about the number and not the state,
+        # but borrows the state's weight so the block still reads as one piece.
+        state_attr, past_bar_attr = cells[3], cells[4]
+        context_attr = (state_attr if past_bar_attr == curses.A_DIM else
+                        past_bar_attr | (state_attr & ~curses.A_COLOR))
+        attrs = (state_attr, context_attr, state_attr)
+        for slot, (cell, cell_width) in enumerate(zip(cells[:3], widths)):
+            if not cell_width:
+                continue
+            if cell and column + cell_width < width:
+                stdscr.addnstr(line, column,
+                               SESSION_ALIGN[slot](cell[:cell_width], cell_width),
+                               cell_width, attrs[slot])
+            column += cell_width + 2
+        return
+    # Two at once: run both sessions' cells together and marquee the whole block,
+    # own session first -- the same priority `t` and `x` use. One colour for the
+    # crawl, same as the note/status marquee's, taken from the higher-priority one.
+    text = MARQUEE_GAP.join(session_text(session) for session in sessions)
+    color = session_cells(sessions[0])[3]
+    if is_selected:
+        text = marquee(text, block, scroll, key)
+    stdscr.addnstr(line, column, text, block, color)
+
+
+def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
+         drafting=None, plans=None, progress=None):
+    drafting, plans, progress = drafting or {}, plans or {}, progress or {}
+    stdscr.erase()
+    height, width = stdscr.getmaxyx()
+    if not rows:
+        for i, line in enumerate(("no plans in " + plans_dir,
+                                  "",
+                                  "a writes one -- a root plan starts a project.",
+                                  "a plan is a .md file whose frontmatter declares",
+                                  "`plan:` and `project:`; omit `parent:` for a root.")):
+            if i < height - 2:
+                stdscr.addnstr(i, 0, line, width - 1, curses.A_DIM)
+    widths, block = session_layout(width)
+    room = width - block - 1
+    tree_width = max(int(room * TREE_SHARE), 10)
+    for i in range(height - 2):
+        index = top + i
+        if index >= len(rows):
+            break
+        row = rows[index]
+        attr = curses.A_REVERSE if index == selected else 0
+        sessions = [info for _name, info in row_sessions(row, states, drafting, plans)]
+        if row["kind"] == "header":
+            stdscr.addnstr(i, 0, row["text"], width - 1,
+                           curses.color_pair(6) | curses.A_BOLD | attr)
+        else:
+            plan = row["plan"]
+            if plan is None:
+                color = curses.A_DIM
+            else:
+                pair, bold = STATUS_COLORS.get(plan.get("status", ""), UNKNOWN_COLOR)
+                color = curses.color_pair(pair) | (curses.A_BOLD if bold else 0)
+            stdscr.addnstr(i, 0, row["text"][:tree_width].ljust(tree_width), width - 1, color | attr)
+            if tree_width + 2 < room:
+                space = room - tree_width - 2
+                head, sep, tail = row["status"].partition(STATUS_SEPARATOR)
+                lead = head + sep
+                if index == selected and sep and len(row["status"]) > space > len(lead):
+                    stdscr.addnstr(i, tree_width + 2, lead, space, color)
+                    rest = space - len(lead)
+                    stdscr.addnstr(i, tree_width + 2 + len(lead),
+                                   marquee(tail, rest, scroll, row["key"]), rest, color)
+                else:
+                    stdscr.addnstr(i, tree_width + 2, row["status"], space, color)
+        draw_session_columns(stdscr, i, width, block, widths, sessions,
+                             index == selected, scroll, row["key"])
+    footer, attr = message, curses.A_DIM
+    if not footer and 0 <= selected < len(rows):
+        # A key just pressed still wins the line; below that the cue outranks the
+        # path, because it is the one thing here you cannot see anywhere else.
+        writing = drafting.get(draft_owner(rows[selected], plans))
+        own = own_writing(rows[selected], states)
+        current = rows[selected]["plan"] or rows[selected]["report"]
+        if writing:
+            # `a` on a header or a `+` slot declines and points at <CR>, so the cue
+            # has to name the key that row actually attaches through.
+            back = "a" if rows[selected]["kind"] in ("plan", "report") else "\u23ce"
+            footer = "{} a session is writing {} -- {} attaches".format(
+                KIND_ICONS["child-creation"], writing["label"], back)
+            cue = writing["state"]
+        elif own:
+            # The columns beside it already say a session is here; what they cannot
+            # say is that it was opened on the plan itself rather than on its work.
+            footer = "{} this session is editing the plan -- \u23ce attaches".format(
+                WRITING_MARK)
+            cue = own["state"]
+        else:
+            footer, cue = current["path"] if current else "", None
+        if cue:
+            pair, extra = WRITING_COLORS.get(cue, WRITING_COLORS["needs"])
+            attr = curses.color_pair(pair) | extra
+    stdscr.addnstr(height - 2, 0, (footer or "")[: width - 1], width - 1, attr)
+    if quota:
+        usage = "  ".join("{} {}%".format(name, quota[key])
+                          for name, key in (("5h", "five_hour"), ("7d", "seven_day"))
+                          if key in quota)
+        if usage and len(usage) + 2 < width:
+            stdscr.addnstr(height - 2, width - len(usage) - 1, usage, len(usage), curses.A_DIM)
+    stdscr.addnstr(height - 1, 0,
+                   hint_line(rows, selected, states, drafting, plans, progress)[: width - 1],
+                   width - 1, curses.A_DIM)
+    stdscr.refresh()
+
+
+def move_selection(rows, selected, step):
+    index = selected + step
+    return index if 0 <= index < len(rows) else selected
+
+
+def trash(plan, plans_dir):
+    destination = os.path.join(plans_dir, TRASH_DIR)
+    os.makedirs(destination, exist_ok=True)
+    target = os.path.join(destination, "{}-{}".format(int(time.time()), plan["file"]))
+    os.rename(plan["path"], target)
+    return target
+
+
+def untrash(entries):
+    """Puts one delete back, skipping any name something has since taken."""
+    restored, blocked = 0, 0
+    for target, original in entries:
+        if os.path.exists(original) or not os.path.exists(target):
+            blocked += 1
+            continue
+        os.rename(target, original)
+        restored += 1
+    return restored, blocked
+
+
+def held_by_session(node):
+    """A session read the file when it started, so an edit under it reaches nobody."""
+    return "{} is running on it -- x kills it, c hands it off".format(
+        session_name(node["plan"]))
+
+
+def claude_base(model):
+    argv = ["claude", "--permission-mode", PERMISSION_MODE]
+    return argv + ["--model", model] if model else argv
+
+
+def seed_text(plan, seed, **fields):
+    """Defaults from the node, which `fields` may override -- a session hosted on a
+    record is named by the record but told to read the plan, so `path=` is a field."""
+    values = {"path": plan["path"], "plan": plan["plan"],
+              "project": plan.get("project") or "",
+              "dir": os.path.dirname(plan["path"])}
+    values.update(fields)
+    return seed.format(**values)
+
+
+def session_label(name):
+    """The display name a claude is given: its tmux session without the reserved
+    prefix, so `tmux ls`, plaude's rows and Claude Code's own start page all call
+    one session by the same thing.
+
+    `-n` is what puts a plaude session in `claude --resume` and on the start page
+    under a name instead of a bare uuid, which is the only route back into it if
+    plaude itself is not running -- so every session started here gets one, and
+    no two sessions get the same one."""
+    return name[len(SESSION_PREFIX):] if name.startswith(SESSION_PREFIX) else name
+
+
+def claude_argv(plan, seed, model, **fields):
+    return claude_base(model) + [
+        "-n", session_label(session_name(plan["plan"])),
+        seed_text(plan, seed, **fields),
+    ]
+
+
+def claude_new_argv(seed, model, plans_dir, project=None, parent=None):
+    """No plan to name or read yet -- the session's job is to produce one.
+
+    Named for where the plan will go, exactly as its tmux session is: every one
+    of these used to be `-n new-plan`, so a start page holding several showed one
+    name that many times and none of them said which parent, which project, or
+    which was which. `new_plan_session_name` is already that answer."""
+    return claude_base(model) + [
+        "-n", session_label(new_plan_session_name(project, parent)),
+        seed.format(dir=plans_dir, project=project,
+                    parent=parent["plan"] if parent else None,
+                    path=parent["path"] if parent else None),
+    ]
+
+
+def handoff_target(plan_id, plans, progress, job):
+    """Where the restart lands, what it reads, and the record it found.
+
+    A continuation needs no progress file -- the new plan's own opening section is
+    the handoff -- so either one ending the wait is correct.
+
+    Returns `(host, subject, report)`. The host names the tmux session and owns the
+    row; the subject is what the seed tells the claude to read. When only a record
+    landed the record is the host, so the plan's own reserved name stays free and
+    <CR> on the plan row still opens a claude on the plan rather than on the record."""
+    placed = [plans[new] for new in sorted(set(plans) - job["plans"])
+              if plans[new].get("parent") == plan_id
+              or plans[new].get("continues") == plan_id
+              or plans[new].get("parent") == plans[plan_id].get("parent")]
+    # Tree order, not file-name order: the two agree only until a record carries
+    # `order:`, and the restart must run on the last `·` row actually on screen.
+    written = report_files(progress, plan_id) - job["reports"]
+    fresh = [report for report in reports_of(progress, plan_id)
+             if report["file"] in written]
+    report = fresh[-1] if fresh else None
+    if placed:
+        return placed[0], placed[0], report
+    if report:
+        return report, plans[plan_id], report
+    return None, None, None
+
+
+def advance_handoffs(pending, plans, progress, states, default_cwd):
+    """Finish a hand-off once its session has recorded what happened and stopped.
+
+    `pending` is keyed by the host that was handed off -- a plan id, or a record's
+    id when `c` was pressed on a `·` row -- and each job carries `"plan"`, the id
+    whose tree is diffed and whose records are watched."""
+    notes = []
+    for host_id in list(pending):
+        job, info = pending[host_id], states.get(host_id)
+        plan_id = job["plan"]
+        if plans.get(plan_id) is None or info is None:
+            notes.append("hand-off of {} lost its session".format(host_id))
+            del pending[host_id]
+            continue
+        if info["state"] == "busy":
+            job["seen_busy"] = True
+            continue
+        host, subject, report = handoff_target(plan_id, plans, progress, job)
+        if host is None:
+            limit = HANDOFF_TIMEOUT if job["seen_busy"] else HANDOFF_GRACE
+            if time.time() - job["since"] < limit:
+                continue
+            notes.append("{} recorded nothing -- left it running".format(host_id))
+            del pending[host_id]
+            continue
+        kill_claude(session_name(host_id))
+        name = session_name(host["plan"])
+        seed = SEED_FROM_PROGRESS if report else SEED_CARRY_ON
+        fields = ({"progress": report["path"], "path": subject["path"]}
+                  if report else {})
+        # Through `start_session`, so the duplicate refusal lives in one place. If
+        # it refuses, the record is still on disk and only the restart is lost --
+        # clobbering a session the user started would throw away a turn.
+        started, problem = start_session(host, seed, job["model"], default_cwd,
+                                         plans, **fields)
+        notes.append("handed off onto " + name if started else problem)
+        del pending[host_id]
+    return notes
+
+
+def create_plan(stdscr, fallback, plans_dir, project=None, parent=None):
+    """A child of the selected plan, or the root a `+` slot says goes there.
+
+    In a session of its own, like every claude plaude starts on a plan: outside
+    tmux this one had no bindings either, so `<Left>` never came back and quitting
+    it was the only way out. Its seed asks what the plan is for, so this attaches
+    rather than starting detached the way `s` does. Returns what to say after."""
+    name = new_plan_session_name(project, parent)
+    if not session_exists(name):
+        if parent:
+            question = "write a new plan under {}?".format(parent["plan"])
+        elif project:
+            question = "write a new root plan in {}?".format(project)
+        else:
+            question = "write a new root plan, starting a new project?"
+        if not ask(stdscr, question):
+            return ""
+        model, confirmed = choose_model(stdscr, fallback)
+        if not confirmed:
+            return ""
+        seed = SEED_NEW_CHILD if parent else (SEED_NEW_ROOT if project else SEED_NEW_PROJECT)
+        started, problem = new_session(
+            name, plans_dir, claude_new_argv(seed, model, plans_dir, project, parent))
+        if not started:
+            return problem
+    attach_session(stdscr, name)
+    # Detach and it keeps running, with no row in the tree pointing at it -- the
+    # plan it is writing has no id yet -- so name it while there is a line to say it on.
+    return ("{} is still running -- the same key here attaches".format(name)
+            if session_exists(name) else "")
+
+
+def loop(stdscr, args):
+    curses.curs_set(0)
+    curses.raw()
+    curses.use_default_colors()
+    for pair, color in ((1, curses.COLOR_GREEN), (2, -1), (3, curses.COLOR_RED),
+                        (4, curses.COLOR_YELLOW), (5, curses.COLOR_CYAN),
+                        (6, curses.COLOR_CYAN), (7, curses.COLOR_MAGENTA),
+                        (8, curses.COLOR_BLUE)):
+        curses.init_pair(pair, color, -1)
+    stdscr.timeout(300)
+    open_log()
+    log("start pid={} TERM={} size={} plans={}".format(
+        os.getpid(), os.environ.get("TERM"), stdscr.getmaxyx(), args.plans_dir))
+
+    fallback = default_model()
+    default_cwd = os.getcwd()
+    collapsed = load_collapsed()
+    undo, pending, scroll = [], {}, {}
+    selected, top, message = 0, 0, ""
+    plans, progress, states, quota, polled = {}, {}, {}, {}, 0.0
+    drafting = {}
+    rows = []
+    reload_now = True
+
+    while True:
+        now = time.time()
+        if reload_now or now - polled > POLL_SECONDS:
+            keep = rows[selected]["key"] if rows and 0 <= selected < len(rows) else None
+            plans, progress, _ = plantree.load(args.plans_dir)
+            if args.project:
+                plans = {n: p for n, p in plans.items() if p.get("project") == args.project}
+            states, quota, drafting = poll_sessions(plans, progress)
+            for note in advance_handoffs(pending, plans, progress, states, default_cwd):
+                message = note
+            for plan_id in pending:
+                if plan_id in states:
+                    states[plan_id]["state"] = "handoff"
+            polled, reload_now = now, False
+            rows = flatten(plans, progress, collapsed)
+            selected = next((i for i, row in enumerate(rows)
+                             if row["key"] == keep), None)
+            if selected is None:
+                selected = move_selection(rows, -1, 1)
+
+        height = stdscr.getmaxyx()[0] - 2
+        top = min(top, selected)
+        top = max(top, selected - height + 1, 0)
+        draw(stdscr, rows, selected, states, quota, top, message, args.plans_dir,
+             scroll, drafting, plans, progress)
+
+        key = stdscr.getch()
+        if key == -1:
+            continue
+        message = ""
+        log("getch {} name={}".format(key, key_name(key).decode("ascii", "replace")))
+        if key == 27:
+            sequence = read_escape(stdscr)
+            log("escape {!r}".format(sequence))
+            if not sequence:
+                return
+            key = ESCAPE_SEQUENCES.get(sequence)
+            if key is None:
+                message = "unhandled: <Esc> {!r}".format(sequence)
+                log(message)
+                continue
+        elif key_name(key) == b"kUP5" or key == curses.KEY_SR:
+            key = CTRL_UP
+        elif key_name(key) == b"kDN5" or key == curses.KEY_SF:
+            key = CTRL_DOWN
+        row = rows[selected] if 0 <= selected < len(rows) else None
+        plan = row["plan"] if row else None
+        report = row["report"] if row else None
+        log("  key={!r} selected={} row={}".format(
+            key, selected, "{}:{}".format(row["kind"], row["key"]) if row else None))
+
+        if key == ord("q"):
+            return
+        if key == ord("?"):
+            show_help(stdscr)
+        elif key == ord("r") or key == curses.KEY_RESIZE:
+            reload_now = True
+        elif key == curses.KEY_DOWN:
+            selected = move_selection(rows, selected, 1)
+        elif key == curses.KEY_UP:
+            selected = move_selection(rows, selected, -1)
+        elif key == curses.KEY_HOME:
+            selected = move_selection(rows, -1, 1)
+        elif key == curses.KEY_END:
+            selected = move_selection(rows, len(rows), -1)
+        elif key in (CTRL_UP, CTRL_DOWN) and row:
+            step = -1 if key == CTRL_UP else 1
+            log("  move step={} kind={} project={!r} parent={!r}".format(
+                step, row["kind"], row.get("project"),
+                plan.get("parent") if plan else None))
+            if plan and plan.get("parent") in plans:
+                message = move_sibling(plans, plan, step)
+            elif plan:
+                message = move_root(plans, plan, step)
+            elif row["kind"] == "header":
+                message = move_project(plans, row.get("project"), step)
+            else:
+                message = "nothing to move here"
+            reload_now = True
+        elif key == curses.KEY_RIGHT:
+            if report:
+                if report["plan"] in states:
+                    reload_now = attach_session(stdscr, session_name(report["plan"]))
+            elif not plan:
+                pass
+            elif plan["plan"] in collapsed:
+                collapsed.discard(plan["plan"])
+                save_collapsed(collapsed)
+                reload_now = True
+            elif row["has_kids"]:
+                selected = move_selection(rows, selected, 1)
+            elif plan["plan"] in states:
+                reload_now = attach_session(stdscr, session_name(plan["plan"]))
+        elif key == curses.KEY_LEFT:
+            if not plan:
+                pass
+            elif row["has_kids"] and plan["plan"] not in collapsed:
+                collapsed.add(plan["plan"])
+                save_collapsed(collapsed)
+                reload_now = True
+            else:
+                parent = plan.get("parent")
+                for i, other in enumerate(rows):
+                    if other["plan"] and other["plan"]["plan"] == parent:
+                        selected = i
+                        break
+        elif key in (ord("a"), 1) or (row and row["kind"] in ("new", "header")
+                                      and key in (ord("m"), 10, 13, curses.KEY_ENTER)):
+            if row and row["kind"] in ("new", "header"):
+                if key in (ord("a"), 1):
+                    message = "<CR> writes the root here -- a writes a child under a plan"
+                else:
+                    message = create_plan(stdscr, fallback, args.plans_dir,
+                                          project=row.get("project"))
+                    reload_now = True
+            else:
+                # A progress report stands in for the plan it reports on.
+                under = plan or (report and plans.get(report.get("progress_for")))
+                message = create_plan(stdscr, fallback, args.plans_dir,
+                                      parent=under)
+                reload_now = True
+        elif key in (ord("m"), 10, 13, curses.KEY_ENTER) and (plan or report):
+            node = plan or report
+            name = session_name(node["plan"])
+            if node["plan"] in states or session_exists(name):
+                # It already holds the node, and a seed only ever reaches a fresh
+                # claude's command line -- typing into a running one is `c`'s job.
+                reload_now = attach_session(stdscr, name)
+            elif report:
+                # Creating here would only re-raise "which seed", and `s` already
+                # answers it: the record, then the plan.
+                message = "no session on this record -- s starts one"
+            else:
+                model, confirmed = choose_model(stdscr, fallback)
+                if confirmed:
+                    seed = SEED_WRITE if plan.get("status") == "draft" else SEED_MODIFY
+                    started, problem = start_session(plan, seed, model, default_cwd, plans)
+                    if started:
+                        attach_session(stdscr, name)
+                    else:
+                        message = problem
+                reload_now = True
+        elif key in (ord("n"), 14) and (plan or report):
+            node = plan or report
+            if node["plan"] in states:
+                message = held_by_session(node)
+            else:
+                run_detached(stdscr, [EDITOR, node["path"]])
+                reload_now = True
+        elif key in (ord("f"), 6) and (plan or report):
+            # The only write plaude makes to a plan file itself, and one key of
+            # frontmatter at that -- so unlike `n` it is allowed under a running
+            # session: a status is the tree's bookkeeping, not that session's
+            # context, and marking a plan `redo` while it runs is the point.
+            node = plan or report
+            status, confirmed = choose_status(stdscr, node.get("status", ""))
+            if confirmed and status != node.get("status"):
+                try:
+                    plantree.set_field(node["path"], "status", status)
+                    message = "{} is now {}".format(node["plan"], status)
+                except (ValueError, EnvironmentError) as problem:
+                    message = "could not set status -- {}".format(problem)
+            reload_now = True
+        elif key in (ord("s"), 19) and (plan or report):
+            # The selected node hosts the session, `·` row included; the plan is
+            # still needed on a record, but only for what the seed reads and the cwd.
+            under = plan or report
+            owner = plan or plans.get(report.get("progress_for"))
+            if owner is None:
+                message = "that report's plan is gone"
+            else:
+                name = session_name(under["plan"])
+                if under["plan"] in states:
+                    attach_session(stdscr, name)
+                else:
+                    model, confirmed = choose_model(stdscr, fallback)
+                    if confirmed:
+                        started, problem = (
+                            start_session(under, SEED_FROM_PROGRESS, model,
+                                          default_cwd, plans,
+                                          progress=report["path"],
+                                          path=owner["path"])
+                            if report else
+                            start_session(under, SEED_SESSION, model, default_cwd, plans))
+                        message = problem or (
+                            "started {} on {}".format(name, report["file"]) if report
+                            else "started " + name)
+            reload_now = True
+        elif key == ord("c") and (plan or report):
+            # Accepted on a `·` row too: that is what chains a hand-off, and the
+            # record it writes is still `progress_for:` the plan.
+            host = plan or report
+            owner = plan or plans.get(report.get("progress_for"))
+            name = session_name(host["plan"])
+            if owner is None:
+                message = "that report's plan is gone"
+            elif host["plan"] not in states:
+                message = "no session to hand off -- s starts one"
+            elif host["plan"] in pending:
+                message = "already handing off " + name
+            elif states[host["plan"]]["state"] == "busy":
+                message = name + " is working -- c once it stops"
+            elif ask(stdscr, "hand off {}? it writes its record, then restarts "
+                             "on it".format(name)):
+                model, confirmed = choose_model(stdscr, fallback)
+                # The record is the plan's record whichever session wrote it, so
+                # SEED_RECORD is formatted from the plan.
+                if confirmed and send_prompt(name, seed_text(owner, SEED_RECORD)):
+                    pending[host["plan"]] = {
+                        "model": model, "since": time.time(), "seen_busy": False,
+                        "plan": owner["plan"],
+                        "reports": report_files(progress, owner["plan"]),
+                        "plans": set(plans)}
+                    message = "asked {} for its record -- restarting when it lands".format(name)
+                elif confirmed:
+                    message = "could not reach " + name
+            reload_now = True
+        elif key in (ord("t"), 20) and row:
+            # Own session first, then a child-creation session drafting under this
+            # row -- the same priority the marquee and `x` use.
+            sessions = row_sessions(row, states, drafting, plans)
+            if sessions:
+                reload_now = attach_session(stdscr, sessions[0][0])
+            elif report:
+                message = "no session on this record -- s starts it"
+            elif plan:
+                message = "no session for this plan -- <CR> opens one, s starts it detached"
+            else:
+                message = "no session here"
+        elif key in (ord("x"), 24) and report:
+            # Context-sensitive: a live session on the row is killed first (its
+            # own confirmation), and only once none remain does x delete the file.
+            live = live_sessions([row], states, drafting, plans)
+            if live:
+                names = [name for name, _info in live]
+                if ask(stdscr, kill_question(live, stdscr.getmaxyx()[1])):
+                    workers = [kill_claude(name) for name in names]
+                    message = "killed " + ", ".join(names) + (
+                        " and background job(s)" if any(workers) else "")
+                    reload_now = True
+            elif ask(stdscr, "delete {}?".format(report["file"])):
+                original = report["path"]
+                undo.append([(trash(report, args.plans_dir), original)])
+                message = "moved to " + undo[-1][0][0] + " -- z puts it back"
+                reload_now = True
+        elif key in (ord("x"), 24) and plan:
+            kids = [p for p in plans.values() if p.get("parent") == plan["plan"]]
+            reports = progress.get(plan["plan"], [])
+            report_rows = [{"kind": "report", "key": r["plan"], "report": r}
+                           for r in reports]
+            live = live_sessions([row] + report_rows, states, drafting, plans)
+            if live:
+                names = [name for name, _info in live]
+                if ask(stdscr, kill_question(live, stdscr.getmaxyx()[1])):
+                    workers = [kill_claude(name) for name in names]
+                    message = "killed " + ", ".join(names) + (
+                        " and background job(s)" if any(workers) else "")
+                    reload_now = True
+            else:
+                question = "delete " + plan["file"]
+                if reports:
+                    question += " and its {} progress report(s)".format(len(reports))
+                if kids:
+                    question += " ({} children would lose their parent)".format(len(kids))
+                if ask(stdscr, question + "?"):
+                    entries = []
+                    for doomed in [plan] + reports:
+                        original = doomed["path"]
+                        entries.append((trash(doomed, args.plans_dir), original))
+                    undo.append(entries)
+                    message = "moved to " + entries[0][0]
+                    if reports:
+                        message = "moved {} files to {}/{}".format(
+                            len(entries), args.plans_dir, TRASH_DIR)
+                    message += " -- z puts it back"
+                    reload_now = True
+        elif key in (ord("z"), 26):
+            if not undo:
+                message = "nothing to put back"
+            else:
+                restored, blocked = untrash(undo.pop())
+                message = "put back {} file(s)".format(restored)
+                if blocked:
+                    message += ", {} could not be -- the name is taken".format(blocked)
+                reload_now = True
+        else:
+            message = "unhandled key {} ({})".format(
+                key, key_name(key).decode("ascii", "replace") if isinstance(key, int) else key)
+        log("  -> {!r}".format(message))
+
+
+def run(plans_dir, project=None):
+    """Entry point for `plans tui`, and for `main` below."""
+    if not os.path.isdir(plans_dir):
+        sys.exit("no plans directory: {}".format(plans_dir))
+    install_key_bindings()
+    curses.wrapper(loop, argparse.Namespace(plans_dir=plans_dir, project=project))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--project", help="show only this project's roots")
+    parser.add_argument("--plans-dir", default=plantree.PLANS_DIR)
+    parser.add_argument("--key", choices=DETACH_KEYS,
+                        help="what the tmux bindings call: decide this key's fate")
+    parser.add_argument("--pane", help="with --key: the pane it was pressed in")
+    parser.add_argument("--client", help="with --key: the client that pressed it")
+    args = parser.parse_args()
+    if args.key:
+        if not (args.pane and args.client):
+            parser.error("--key needs --pane and --client")
+        open_log()
+        dispatch_key(args.key, args.pane, args.client)
+        return
+    run(args.plans_dir, args.project)
+
+
+if __name__ == "__main__":
+    main()
