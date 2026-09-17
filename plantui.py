@@ -776,7 +776,8 @@ ESCAPE_SEQUENCES = {
 
 
 def read_escape(stdscr):
-    """What followed an <Esc>, or "" if nothing did -- a bare <Esc> still quits."""
+    """What followed an <Esc>, or "" if nothing did -- a bare <Esc> is the caller's
+    to handle (it used to quit; see `loop`)."""
     stdscr.timeout(30)
     body = ""
     while len(body) < 12:
@@ -1032,6 +1033,17 @@ def current_tmux_session():
         return None
     code, name = tmux("display-message", "-p", "#{session_name}")
     return name.strip() if code == 0 else None
+
+
+def tmux_prefix_label():
+    """tmux's own prefix key, in the `ctrl+b x` shape the kill-plaude hint reads
+    in -- read rather than assumed, since a prefix key is one of the first things
+    a tmux config rebinds. Falls back to the factory default if it cannot be read
+    at all (no server, no config either) rather than showing nothing."""
+    code, out = tmux("show-options", "-g", "prefix")
+    parts = out.split()
+    prefix = parts[1] if code == 0 and len(parts) > 1 else "C-b"
+    return prefix.replace("C-", "ctrl+").replace("M-", "alt+").lower()
 
 
 # A detached session gets tmux's default 80x24, and the status line every column
@@ -2030,7 +2042,12 @@ def loop(stdscr, args):
             sequence = read_escape(stdscr)
             log("escape {!r}".format(sequence))
             if not sequence:
-                return
+                # This is PLAUDE_SESSION's only pane (`run` guarantees it), so
+                # quitting here would kill the persistent session outright rather
+                # than leave a tree to come back to -- tmux's own kill-pane is the
+                # right tool for that, not a key plaude reads itself.
+                message = "to kill plaude: {} x".format(tmux_prefix_label())
+                continue
             key = ESCAPE_SEQUENCES.get(sequence)
             if key is None:
                 message = "unhandled: <Esc> {!r}".format(sequence)
