@@ -91,6 +91,19 @@ BUSY_TAIL_LINES = 15
 # never do. So the verb is named rather than wildcarded.
 ESC_CLAIM_RE = re.compile(r"\besc(?:ape)? to (?:cancel|interrupt)\b")
 
+# The other wording of a hit limit names no key at all, so ESC_CLAIM_RE above
+# never sees it: "You've hit your session limit -- resets <time>" stops rather
+# than auto-resuming. A class test, not that sentence -- a qualified limit
+# token plus a "resets" naming an actual clock, on the same tail line, so a
+# third wording of either half still reads as this state rather than falling
+# through to `idle`. The clock requirement is deliberate: this very plan's
+# planning file quotes the wording with a literal "<time>" placeholder, and a
+# session that merely has that file open in scrollback must not be read as
+# hitting a limit -- a real banner never emits the word "resets" without a
+# real time after it.
+LIMIT_TOKEN_RE = re.compile(r"\b(?:usage|session) limit\b", re.IGNORECASE)
+LIMIT_RESETS_RE = re.compile(r"\bresets\b.*\d")
+
 # A session can leave background shells running past the end of its turn, so `idle`
 # on its own is a lie -- the count is read off the screen and said beside the state.
 # The mode line is the source: it is part of the fixed bottom UI and stays put, while
@@ -258,7 +271,7 @@ HELP = """plans tui -- keys
                      `handing off` until it completes; kill the plaude session
                      meanwhile and the record still gets written -- that happens
                      in the other session -- only the restart is left to you
-  p                  queue a prompt for this node's session: write it in nano,
+  q                  queue a prompt for this node's session: write it in nano,
                      then pick a trigger -- idle (once the session goes quiet),
                      shells (once its background shells finish), quota (once
                      its usage limit resets), or at a time you name. plaude
@@ -326,7 +339,7 @@ already took the file as its context, so an edit reaches nobody. <CR> attaches
 to it instead; stop it with x, or hand it off with c.
 In an attached session <Left> on an empty prompt comes back here, and so does
 <Esc> once it has stopped working; otherwise both reach Claude as they always do.
-Every action also answers to <C-a> <C-f> <C-m> <C-n> <C-p> <C-s> <C-t> <C-x> <C-z>.
+Every action also answers to <C-a> <C-f> <C-m> <C-n> <C-q> <C-s> <C-t> <C-x> <C-z>.
 A session is a detached tmux session `plan-<id>`, on a plan or on a record, and
 outlives this TUI;
 its model, context left and the account quota are the numbers Claude hands its
@@ -433,6 +446,12 @@ def statusline_facts(record):
         used = (limits.get(key) or {}).get("used_percentage")
         if isinstance(used, (int, float)):
             facts[key] = int(round(used))
+    # Per-session, not folded into `quota` (:743-746) the way `used_percentage`
+    # is -- a reset time only means anything beside the session that is
+    # actually waiting on it.
+    resets_at = (limits.get("five_hour") or {}).get("resets_at")
+    if isinstance(resets_at, (int, float)):
+        facts["resets_at"] = resets_at
     return facts
 
 
@@ -685,6 +704,11 @@ def session_state(pane, status=None):
     # nothing at all, while the screen still names `<Esc>` as its own.
     if ESC_CLAIM_RE.search(tail):
         return "limited"
+    # Same reasoning, for the wording that stops rather than auto-resuming --
+    # see LIMIT_TOKEN_RE/LIMIT_RESETS_RE above for why the clock is required.
+    if any(LIMIT_TOKEN_RE.search(line) and LIMIT_RESETS_RE.search(line)
+           for line in tail.splitlines()):
+        return "session_limit"
     # Neither of these blocks the session, so a live spinner still wins.
     if CHOOSER_RE.search(pane) or asks_a_question(pane):
         return "needs"
@@ -947,7 +971,7 @@ def strand_queue(queue, node_ids):
     """Marks every not-yet-delivered job on any of `node_ids` as `stranded` --
     the session that could read it is gone, and typing into whatever starts
     next on that node would land somewhere the prompt was never written for.
-    Never removes a job; `p` is what re-targets or drops it. Returns the notes
+    Never removes a job; `q` is what re-targets or drops it. Returns the notes
     worth putting on the message line."""
     notes = []
     for job in queue:
@@ -957,7 +981,7 @@ def strand_queue(queue, node_ids):
     return notes
 
 
-# The triggers `p`'s chooser offers, in the order they're listed -- opens on
+# The triggers `q`'s chooser offers, in the order they're listed -- opens on
 # the first since there is no "current" trigger to default to, the way
 # `choose_status` defaults to the node's own status.
 TRIGGERS = (
@@ -1084,7 +1108,7 @@ def edit_prompt_file(stdscr, node_id, now, when_value=None, body_seed=""):
 
 
 def compose_queued_prompt(stdscr, host, queue, now):
-    """`p`'s whole flow on a node with no queue yet: template, editor, trigger
+    """`q`'s whole flow on a node with no queue yet: template, editor, trigger
     chooser, confirm. Mutates and persists `queue` on success; returns the
     message to show either way."""
     node_id = host["plan"]
@@ -1136,7 +1160,7 @@ def revise_queued_job(stdscr, job, queue, now):
 
 
 def show_queue_list(stdscr, host, queue, now):
-    """`p` on a node that already has a queue: the list instead of the
+    """`q` on a node that already has a queue: the list instead of the
     composer. `⏎` re-opens a job in the editor, `x` cancels it after
     asking, `a` composes another. One widget, three verbs."""
     node_id = host["plan"]
@@ -1580,12 +1604,24 @@ def dispatch_key(key, pane, client):
         decision = "stale"
     elif stepping_out_again(client):
         decision = "held"
+    elif tmux("switch-client", "-c", client,
+              "-t", EXACT + PLAUDE_SESSION)[0] == 0:
+        # The tree by name, not tmux's `-l`. `-l` is the client's *last* session,
+        # which is only plaude when nothing has moved this client since: after a
+        # plan-to-plan hop -- `<CR>` on another row, a hand-off's restart, `s` on
+        # a second node -- the last session is that other plan's claude, and the
+        # step-out landed on its start page instead of the tree. Stepping out is
+        # about where you are going, not where you were.
+        decision = "step-out"
     elif tmux("switch-client", "-c", client, "-l")[0] != 0:
-        # Attached from outside tmux, so there is no session to step back into.
+        # No plaude session to go back to, and no last one either: attached from
+        # outside tmux, so there is nothing to step into.
         tmux("detach-client", "-t", client)
         decision = "detach"
     else:
-        decision = "step-out"
+        # plaude is gone but some other session is not -- better than stranding
+        # the client, and the log says which of the two happened.
+        decision = "step-out-last"
     # Stamped to the millisecond: `log`'s own second cannot see a 600 ms fork, and a
     # held key is only readable from when each dispatch of the queue arrived.
     log("key {} {} {} {} at {}.{:03d} {:.0f}ms".format(
@@ -1868,6 +1904,19 @@ def spinner():
     return SPINNER_FRAMES[int(time.time() / SPINNER_PERIOD) % len(SPINNER_FRAMES)]
 
 
+def reset_clock(resets_at, now=None):
+    """`resets_at` (epoch seconds, from `statusline_facts`) as `3:30pm`, or
+    `None` when it is already past or more than twelve hours out -- a 12-hour
+    clock with no date is ambiguous past that horizon, and the cell falls
+    back to `waiting`. Pure, so it is testable without a live limit."""
+    if not isinstance(resets_at, (int, float)):
+        return None
+    delta = resets_at - (time.time() if now is None else now)
+    if delta <= 0 or delta > 12 * 3600:
+        return None
+    return time.strftime("%-I:%M%p", time.localtime(resets_at)).lower()
+
+
 def session_cells(info):
     """A session's facts as three fixed columns: model, context left, and an icon
     for its kind. No column carries a state word -- colour alone says it, and it
@@ -1886,11 +1935,14 @@ def session_cells(info):
         pair, extra = 4, 0
     else:
         pair, extra = WRITING_COLORS.get(state, WRITING_COLORS["needs"])
-    if state == "limited":
-        # No shell count here: `⚡ waiting` is already ten columns, the width the
-        # icon cell has, and a wait that cannot be acted on has nothing a shell
-        # count would tell you anyway.
-        text = KIND_ICONS.get(info.get("kind"), "") + " waiting"
+    if state in ("limited", "session_limit"):
+        # `⚠` replaces the kind icon rather than sitting beside it: while a
+        # session cannot run, the limit outranks what the row is normally for,
+        # and it buys back the column `⚡ waiting` overspent (`⚠` is one column
+        # of `east_asian_width`, `⚡` two). No shell count either wait: a wait
+        # that cannot be acted on has nothing a shell count would tell you.
+        clock = reset_clock(info.get("resets_at")) if state == "session_limit" else None
+        text = "⚠ " + (clock or "waiting")
     else:
         text = KIND_ICONS.get(info.get("kind"), "") + shell_suffix(state, info.get("shells") or 0)
     return (info.get("model") or spinner(),
@@ -2074,7 +2126,7 @@ def hint_line(rows, selected, states, drafting, plans, progress, queue):
     else:
         action = "⏎ {}  a new child".format("attach" if running else "modify")
     reorder = "move project" if row and row["kind"] == "header" else "reorder"
-    return ("↑↓ move  alt↑↓ {}  ←→ fold  {}  s {} session  c hand off  p {}  "
+    return ("↑↓ move  alt↑↓ {}  ←→ fold  {}  s {} session  c hand off  q {}  "
             "t attach  n edit  f status  x {}  z undo  ? keys".format(
                 reorder, action, verb, queue_phrase, delete_verb))
 
@@ -2091,9 +2143,19 @@ def hint_line(rows, selected, states, drafting, plans, progress, queue):
 WRITING_COLORS = {"idle": (2, curses.A_DIM), "busy": (5, 0),
                   "needs": (4, curses.A_BOLD), "handoff": (5, 0),
                   "limited": (2, 0),
+                  # Dark red, not `needs`'s yellow: a hit session limit is the
+                  # one row you want to find from across the tree, and this is
+                  # the one limit state you are being asked to do nothing
+                  # about until the clock passes -- `limited` keeps the plain
+                  # foreground because it resumes on its own. Byte for byte
+                  # `expired`'s pair below; the two never share a cell (this is
+                  # `session_cells`'s icon column, `expired` the queue's own
+                  # footer cue) and `⚠` is common to both, which is what makes
+                  # the collision survivable.
+                  "session_limit": (3, 0),
                   # A queued prompt's own states -- `queued`/`sending` plain,
                   # the same tier as `busy`/`limited`; the three fates a job
-                  # never recovers from on its own get red, `p` being the only
+                  # never recovers from on its own get red, `q` being the only
                   # way out of any of them.
                   "queued": (4, 0), "sending": (5, 0),
                   "stranded": (3, curses.A_BOLD), "expired": (3, 0),
@@ -2225,6 +2287,10 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
         current = rows[selected]["plan"] or rows[selected]["report"]
         node_job = next((job for job in queue
                          if current and job["node"] == current["plan"]), None)
+        own_info = (states.get(rows[selected]["key"])
+                   if rows[selected]["kind"] in ("plan", "report") else None)
+        limited = own_info if own_info and own_info["state"] in (
+            "limited", "session_limit") else None
         if writing:
             # `a` on a header or a `+` slot declines and points at <CR>, so the cue
             # has to name the key that row actually attaches through.
@@ -2238,6 +2304,16 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
             footer = "{} this session is editing the plan -- \u23ce attaches".format(
                 WRITING_MARK)
             cue = own["state"]
+        elif limited:
+            # The two members of the class stop looking alike here: same glyph
+            # on the row, but only one of them says when to come back.
+            if limited["state"] == "limited":
+                footer = "\u26a0 waiting out a usage limit -- it resumes on its own"
+            else:
+                clock = reset_clock(limited.get("resets_at"))
+                footer = "\u26a0 waiting out a session limit -- resets {}".format(
+                    clock) if clock else "\u26a0 waiting out a session limit"
+            cue = limited["state"]
         elif node_job:
             # Outranks the path the same way `writing`/`own` do: it is the one
             # thing about this row nothing else on screen says.
@@ -2387,9 +2463,10 @@ def advance_handoffs(pending, plans, progress, states, default_cwd, queue):
             notes.extend(strand_queue(queue, (host_id,)))
             del pending[host_id]
             continue
-        if info["state"] in ("busy", "limited"):
+        if info["state"] in ("busy", "limited", "session_limit"):
             # A usage-limit wait mid-hand-off is not the session stopping --
-            # it resumes the same turn on its own once the limit lifts.
+            # it resumes the same turn once the limit lifts, whichever of the
+            # two wordings put it there.
             job["seen_busy"] = True
             continue
         host, subject, report = handoff_target(plan_id, plans, progress, job)
@@ -2752,6 +2829,10 @@ def loop(stdscr, args):
                 message = name + " is working -- c once it stops"
             elif states[host["plan"]]["state"] == "limited":
                 message = name + " is waiting out a usage limit -- c once it resumes"
+            elif states[host["plan"]]["state"] == "session_limit":
+                clock = reset_clock(states[host["plan"]].get("resets_at"))
+                message = name + " is waiting out a session limit -- c once it resets" + (
+                    " at " + clock if clock else "")
             elif ask(stdscr, "hand off {}? it writes its record, then restarts "
                              "on it".format(name)):
                 model, confirmed = choose_model(stdscr, fallback)
@@ -2767,7 +2848,7 @@ def loop(stdscr, args):
                 elif confirmed:
                     message = "could not reach " + name
             reload_now = True
-        elif key in (ord("p"), 16) and (plan or report):
+        elif key in (ord("q"), 17) and (plan or report):
             # `c`'s guard, copied in spirit: a queued prompt targets a live
             # session only -- one written for a session that holds a context
             # is meaningless to a fresh claude that holds none.
