@@ -27,6 +27,7 @@ Optional frontmatter key, read via `plantree.KEYS`:
 
 import argparse
 import curses
+import functools
 import json
 import os
 import re
@@ -383,16 +384,16 @@ CLAUDE_STATUS = {"busy": "busy", "idle": "idle", "waiting": "needs",
 def session_records():
     """Claude's own session files, for processes that are still alive.
 
-    Keyed three ways, all from the record itself: by pid, by the background job a
-    parked session handed its work to, and by tmux session name -- a record spells
-    its own `"tmux": "plan-<id>:@12.%12"`, so the session a row owns is a dict
-    lookup rather than a `list-panes` call and a pid match.
+    Keyed two ways, both from the record itself: by the background job a
+    parked session handed its work to, and by tmux session name -- a record
+    spells its own `"tmux": "plan-<id>:@12.%12"`, so the session a row owns is
+    a dict lookup rather than a `list-panes` call and a pid match.
     """
-    by_pid, by_job, by_tmux = {}, {}, {}
+    by_job, by_tmux = {}, {}
     try:
         names = os.listdir(SESSIONS_DIR)
     except OSError:
-        return by_pid, by_job, by_tmux
+        return by_job, by_tmux
     for name in names:
         if not name.endswith(".json"):
             continue
@@ -404,14 +405,13 @@ def session_records():
             continue
         if not os.path.isdir("/proc/{}".format(pid)):
             continue
-        by_pid[pid] = record
         if record.get("jobId"):
             by_job[record["jobId"]] = record
         # tmux forbids `:` and `.` in a session name, so the head is unambiguous.
         where = record.get("tmux")
         if where:
             by_tmux[where.split(":", 1)[0]] = record
-    return by_pid, by_job, by_tmux
+    return by_job, by_tmux
 
 
 def statusline_facts(record):
@@ -427,13 +427,20 @@ def statusline_facts(record):
     `STATUSLINE_DIR/<session id>.json`, and this reads that.
 
     Empty when there is no file yet -- a session started before this existed, or one
-    whose first status line has not drawn -- and the caller falls back to the pane."""
+    whose first status line has not drawn -- and the caller falls back to the pane.
+
+    Tags a quota reading with `_quota_mtime`, the file's own mtime: sessions poll
+    at different times and their files go stale between turns, so `poll_sessions`
+    needs each reading's age to fold the freshest one rather than whichever node
+    it happens to visit last. Popped back off before an `info` dict is stored or
+    displayed."""
     session_id = (record or {}).get("sessionId")
     if not session_id:
         return {}
     try:
         with open(os.path.join(STATUSLINE_DIR, session_id + ".json"),
                   encoding="utf-8") as handle:
+            mtime = os.fstat(handle.fileno()).st_mtime
             blob = json.load(handle)
     except (OSError, ValueError):
         return {}
@@ -445,10 +452,14 @@ def statusline_facts(record):
     if isinstance(left, (int, float)):
         facts["context"] = int(round(left))
     limits = blob.get("rate_limits") or {}
+    have_quota = False
     for key in ("five_hour", "seven_day"):
         used = (limits.get(key) or {}).get("used_percentage")
         if isinstance(used, (int, float)):
             facts[key] = int(round(used))
+            have_quota = True
+    if have_quota:
+        facts["_quota_mtime"] = mtime
     # Per-session, not folded into `quota` (:743-746) the way `used_percentage`
     # is -- a reset time only means anything beside the session that is
     # actually waiting on it.
@@ -473,7 +484,7 @@ def claude_status(name, by_tmux, by_job):
 def kill_claude(name):
     """tmux takes the pane's process; a parked background job is a separate one
     and outlives the pane unless it is killed too."""
-    _by_pid, by_job, by_tmux = session_records()
+    by_job, by_tmux = session_records()
     record = by_tmux.get(name)
     parked = record.get("parkedJobId") if record else None
     worker = by_job.get(parked) if parked else None
@@ -532,12 +543,24 @@ def drafting_owners(alive, by_tmux, by_job):
             continue
         pane = plain(capture_pane(EXACT + name + ":"))
         info = statusline_facts(by_tmux.get(name)) or read_status_line(pane)
+        info.pop("_quota_mtime", None)
         info["name"] = name
         info["label"] = label
         info["kind"] = "child-creation"
         info["state"] = session_state(pane, claude_status(name, by_tmux, by_job))
         owners[owner] = info
     return owners
+
+
+def owning_plan(plans, plan, report=None):
+    """The plan a `·` progress report stands in for: `plan` itself if there is
+    one, else whatever `report`'s (or a bare node's, passed as `report`)
+    `progress_for:` points at, or `None` once that plan is gone. The one rule
+    behind `draft_owner`'s report branch, `node_cwd`, and the `a`/`s`/`c` key
+    handlers below -- each used to re-derive it by hand."""
+    if plan is not None:
+        return plan
+    return plans.get(report.get("progress_for")) if report else None
 
 
 def draft_owner(row, plans):
@@ -548,7 +571,7 @@ def draft_owner(row, plans):
     if row["kind"] == "plan":
         return row["key"]
     if row["kind"] == "report":
-        under = plans.get((row["report"] or {}).get("progress_for"))
+        under = owning_plan(plans, None, row["report"])
         return under["plan"] if under else None
     if row["kind"] in ("header", "new"):
         return (PROJECT_OWNER + row["project"] if row.get("project")
@@ -728,8 +751,8 @@ def prompt_is_empty(pane):
 
 
 def poll_sessions(plans, progress):
-    """Per-node session facts, the account quota whichever session last showed it,
-    and the plan-writing sessions that belong to no node, keyed by owning row.
+    """Per-node session facts, the freshest account quota across sessions, and
+    the plan-writing sessions that belong to no node, keyed by owning row.
 
     A record hosts a session of its own once a hand-off has landed on it, so the
     ids polled are the plans' and their records' -- which are exactly the row
@@ -743,8 +766,8 @@ def poll_sessions(plans, progress):
         parts = line.split()
         if parts:
             alive[parts[0]] = parts[1:] == ["1"]
-    _by_pid, by_job, by_tmux = session_records()
-    states, quota = {}, {}
+    by_job, by_tmux = session_records()
+    states, quota, quota_mtime = {}, {}, {}
     node_ids = list(plans) + [report["plan"] for plan_id in plans
                               for report in progress.get(plan_id, [])]
     # A plan id is free to start with `new-`, and then its session is that node's
@@ -761,16 +784,31 @@ def poll_sessions(plans, progress):
         # the session left running.
         pane = plain(capture_pane(EXACT + name + ":"))
         record = by_tmux.get(name)
-        info = statusline_facts(record) or read_status_line(pane)
+        info = statusline_facts(record)
+        if "five_hour" not in info and "seven_day" not in info:
+            # The file gave nothing usable for quota specifically -- not "gave
+            # nothing at all", which used to skip this even when the file only
+            # had e.g. `model`/`context` and the pane still had a fresher `5h`.
+            fallback = read_status_line(pane)
+            if fallback:
+                fallback["_quota_mtime"] = time.time()
+                info = {**info, **fallback} if info else fallback
+        mtime = info.pop("_quota_mtime", None) or 0
         info["state"] = session_state(pane, claude_status(name, by_tmux, by_job))
         info["shells"] = shell_count(pane)
         info["writing"] = alive[name]
         info["kind"] = "edit" if info["writing"] else "execution"
         states[node_id] = info
-        # The quota is the account's, not the session's: any session that has it will do.
+        # The quota is the account's, not the session's: any session that has
+        # it will do -- but only the freshest reading per key survives the
+        # fold now, by the source's own timestamp (file mtime, or "now" for a
+        # pane scrape). It used to be plain last-write-wins, keyed off
+        # `node_ids`'s order, which is alphabetical by plan filename and has
+        # no relationship to which session's number is current.
         for key in ("five_hour", "seven_day"):
-            if key in info:
+            if key in info and (key not in quota or mtime > quota_mtime.get(key, -1)):
                 quota[key] = info[key]
+                quota_mtime[key] = mtime
     return states, quota, drafting_owners(unclaimed, by_tmux, by_job)
 
 
@@ -806,7 +844,7 @@ def plan_cwd(plan, default):
 def node_cwd(node, plans, default):
     """cwd follows the plan, never the host: a record carries no `cwd:` of its own,
     and a session hosted on one is still doing the plan's work."""
-    owner = plans.get(node.get("progress_for")) if node.get("progress_for") else None
+    owner = owning_plan(plans, None, node)
     return plan_cwd(owner or node, default)
 
 
@@ -1050,23 +1088,26 @@ def strip_queue_template(text):
     return " ".join(lines), when
 
 
-def choose_trigger(stdscr):
-    """Modelled on `choose_status`: same arrow list, same footer."""
-    labels = [label for _, label in TRIGGERS]
-    picked = 0
+def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=()):
+    """The shape behind `choose_trigger`/`choose_model`/`choose_status`: a bold
+    title, an arrow-picked `❯`-marked list anchored to the bottom of the
+    screen, a dimmed footer hint, and Up/Down/Enter/Escape -- plus whichever
+    extra keys a caller also wants to cancel on (`choose_model`'s `q`).
+    Returns the picked index and `True`, or `None` and `False` on Escape or a
+    cancel key; the caller maps the index back to its own value."""
+    picked = initial
     stdscr.timeout(-1)
     try:
         while True:
             height, width = stdscr.getmaxyx()
             top = max(height - len(labels) - 3, 0)
-            stdscr.addnstr(top, 0, "trigger".ljust(width - 1), width - 1, curses.A_BOLD)
+            stdscr.addnstr(top, 0, title.ljust(width - 1), width - 1, curses.A_BOLD)
             for i, label in enumerate(labels):
                 mark = "❯ " if i == picked else "  "
                 attr = curses.A_REVERSE if i == picked else 0
                 stdscr.addnstr(top + 1 + i, 0, (mark + label).ljust(width - 1),
                                width - 1, attr)
-            stdscr.addnstr(height - 1, 0,
-                           "↑↓ pick   ⏎ set   esc cancel".ljust(width - 1),
+            stdscr.addnstr(height - 1, 0, footer.ljust(width - 1),
                            width - 1, curses.A_DIM)
             stdscr.refresh()
             key = stdscr.getch()
@@ -1075,12 +1116,103 @@ def choose_trigger(stdscr):
             elif key == curses.KEY_UP:
                 picked = (picked - 1) % len(labels)
             elif key in (10, 13, curses.KEY_ENTER):
-                return TRIGGERS[picked][0], True
-            elif key == 27:
+                return picked, True
+            elif key == 27 or key in cancel_keys:
                 return None, False
     finally:
         stdscr.timeout(300)
         stdscr.clear()
+
+
+def text_box(stdscr, title, multiline=False, initial=""):
+    """The one text-entry primitive in this file -- everything else that takes
+    free text (a queued prompt's body, an `at` trigger's time value) is this
+    function with `multiline` set or not; a single-line box is a degenerate
+    multi-line one, not a separate widget.
+
+    Content is one Python string plus an integer cursor index, newlines
+    included as literal `\\n` characters -- rendering splits on them, editing
+    stays flat. `Enter` always submits the whole buffer as typed, newlines
+    included; flattening a multi-line prompt onto one line for delivery is the
+    caller's job, not this one's.
+
+    `Shift+Enter` is `Esc` immediately followed by `CR`/`LF` on this terminal
+    (confirmed against a real byte capture: bare `Enter` is `b'\\r'`, `Shift+
+    Enter` is `b'\\x1b\\r'`) -- so a bare `27` is peeked with a short
+    `stdscr.timeout` for a trailing `10`/`13`. Found: multiline inserts a
+    newline and keeps editing; single-line has nowhere to put one, so it is a
+    no-op. Not found, or the peek times out: it was a bare `Esc`, and that
+    cancels here exactly like every other chooser in this file.
+
+    Returns `(text, confirmed)`, the same contract `choose_from_list` already
+    returns to its own callers."""
+    text = initial
+    cursor = len(text)
+    footer = ("⏎ submit   ⇧⏎ newline   esc cancel" if multiline
+              else "⏎ submit   esc cancel")
+    stdscr.timeout(-1)
+    try:
+        while True:
+            height, width = stdscr.getmaxyx()
+            room = max(width - 1, 0)
+            lines = text.split("\n")
+            row, col = len(lines) - 1, cursor
+            for i, line in enumerate(lines):
+                if col <= len(line):
+                    row = i
+                    break
+                col -= len(line) + 1
+            visible = max(height - 3, 1)
+            scroll = max(0, min(row - visible + 1, max(len(lines) - visible, 0)))
+            shown = lines[scroll:scroll + visible]
+            top = max(height - len(shown) - 2, 0)
+            stdscr.erase()
+            stdscr.addnstr(top, 0, title.ljust(room), room, curses.A_BOLD)
+            for i, line in enumerate(shown):
+                stdscr.addnstr(top + 1 + i, 0, line.ljust(room), room)
+            stdscr.addnstr(height - 1, 0, footer.ljust(room), room, curses.A_DIM)
+            try:
+                stdscr.move(top + 1 + (row - scroll), min(col, max(room - 1, 0)))
+            except curses.error:
+                pass
+            stdscr.refresh()
+            key = stdscr.getch()
+            if key in (10, 13, curses.KEY_ENTER):
+                return text, True
+            elif key == 27:
+                stdscr.timeout(30)
+                peek = stdscr.getch()
+                stdscr.timeout(-1)
+                if peek in (10, 13):
+                    if multiline:
+                        text = text[:cursor] + "\n" + text[cursor:]
+                        cursor += 1
+                    continue
+                return None, False
+            elif key in (curses.KEY_BACKSPACE, 127, 8):
+                if cursor > 0:
+                    text = text[:cursor - 1] + text[cursor:]
+                    cursor -= 1
+            elif key == curses.KEY_DC:
+                text = text[:cursor] + text[cursor + 1:]
+            elif key == curses.KEY_LEFT:
+                cursor = max(0, cursor - 1)
+            elif key == curses.KEY_RIGHT:
+                cursor = min(len(text), cursor + 1)
+            elif 32 <= key < 127:
+                text = text[:cursor] + chr(key) + text[cursor:]
+                cursor += 1
+    finally:
+        stdscr.timeout(300)
+        stdscr.clear()
+
+
+def choose_trigger(stdscr):
+    """Modelled on `choose_status`: same arrow list, same footer."""
+    labels = [label for _, label in TRIGGERS]
+    picked, confirmed = choose_from_list(stdscr, "trigger", labels,
+                                        "↑↓ pick   ⏎ set   esc cancel")
+    return (TRIGGERS[picked][0], True) if confirmed else (None, False)
 
 
 def edit_prompt_file(stdscr, node_id, now, when_value=None, body_seed=""):
@@ -1110,6 +1242,20 @@ def edit_prompt_file(stdscr, node_id, now, when_value=None, body_seed=""):
     return strip_queue_template(written)
 
 
+def resolve_when(trigger, when_text, now, error_suffix):
+    """`when:` parsed for an `at` trigger; any other trigger needs none, so
+    `when` stays `None` without that being an error. Returns `(when, None)` on
+    success, or `(None, message)` once `at` was chosen but the `when:` line
+    didn't parse -- `compose_queued_prompt`/`revise_queued_job` differ only in
+    the trailing words of that message, supplied here as `error_suffix`."""
+    if trigger != "at":
+        return None, None
+    when = parse_when(when_text, now) if when_text else None
+    if when is None:
+        return None, "couldn't read a time from the when: line -- " + error_suffix
+    return when, None
+
+
 def compose_queued_prompt(stdscr, host, queue, now):
     """`q`'s whole flow on a node with no queue yet: template, editor, trigger
     chooser, confirm. Mutates and persists `queue` on success; returns the
@@ -1121,11 +1267,9 @@ def compose_queued_prompt(stdscr, host, queue, now):
     trigger, confirmed = choose_trigger(stdscr)
     if not confirmed:
         return "cancelled"
-    when = None
-    if trigger == "at":
-        when = parse_when(when_text, now) if when_text else None
-        if when is None:
-            return "couldn't read a time from the when: line -- nothing queued"
+    when, error = resolve_when(trigger, when_text, now, "nothing queued")
+    if error:
+        return error
     head = text if len(text) <= 60 else text[:57] + "..."
     if not ask(stdscr, "queue on {} ({}): {}?".format(node_id, trigger, head)):
         return "cancelled"
@@ -1150,11 +1294,9 @@ def revise_queued_job(stdscr, job, queue, now):
     trigger, confirmed = choose_trigger(stdscr)
     if not confirmed:
         return "unchanged"
-    when = None
-    if trigger == "at":
-        when = parse_when(when_text, now) if when_text else None
-        if when is None:
-            return "couldn't read a time from the when: line -- job unchanged"
+    when, error = resolve_when(trigger, when_text, now, "job unchanged")
+    if error:
+        return error
     job.update(text=text, trigger=trigger, when=when, state="queued", since=now)
     for stale in ("idle_since", "armed", "retried"):
         job.pop(stale, None)
@@ -1269,15 +1411,25 @@ def renumber(ordered):
     return written
 
 
+def swap_neighbor(sequence, here, step):
+    """Swaps `sequence[here]` with its `step`-neighbour in place, returning the
+    neighbour's index -- or `None` if there is no such neighbour (already first
+    or last), leaving the boundary message's exact wording to the caller, since
+    `move_project`/`move_root`/`move_sibling` each phrase it differently."""
+    there = here + step
+    if not 0 <= there < len(sequence):
+        return None
+    sequence[here], sequence[there] = sequence[there], sequence[here]
+    return there
+
+
 def move_project(plans, project, step):
     """The whole block, roots and all, changes places with a neighbouring project."""
     blocks = project_blocks(plantree.roots_of(plans))
     names = [name for name, _ in blocks]
     here = names.index(project or "")
-    there = here + step
-    if not 0 <= there < len(blocks):
+    if swap_neighbor(blocks, here, step) is None:
         return "{} is already {}".format(names[here], "first" if step < 0 else "last")
-    blocks[here], blocks[there] = blocks[there], blocks[here]
     ordered = [root for _, group in blocks for root in group]
     return "moved {} -- rewrote {} order fields".format(names[here], renumber(ordered))
 
@@ -1296,14 +1448,12 @@ def move_root(plans, plan, step):
     project = plan.get("project") or ""
     group = [roots for name, roots in blocks if name == project][0]
     here = [p["plan"] for p in group].index(plan["plan"])
-    there = here + step
-    if not 0 <= there < len(group):
+    if swap_neighbor(group, here, step) is None:
         if len(group) == 1:
             return "{} is the only root in {} -- move the project from its own row".format(
                 plan["plan"], project or "(no project)")
         return "{} is already the {} root in {}".format(
             plan["plan"], "first" if step < 0 else "last", project or "(no project)")
-    group[here], group[there] = group[there], group[here]
     ordered = [root for _, roots in blocks for root in roots]
     return "moved {} -- rewrote {} order fields".format(plan["plan"], renumber(ordered))
 
@@ -1311,11 +1461,9 @@ def move_root(plans, plan, step):
 def move_sibling(plans, plan, step):
     siblings = list(plantree.children_of(plans).get(plan.get("parent"), []))
     here = [p["plan"] for p in siblings].index(plan["plan"])
-    there = here + step
-    if not 0 <= there < len(siblings):
+    if swap_neighbor(siblings, here, step) is None:
         return "{} is already {} its siblings".format(
             plan["plan"], "first among" if step < 0 else "last among")
-    siblings[here], siblings[there] = siblings[there], siblings[here]
     return "moved {} -- rewrote {} order fields".format(plan["plan"], renumber(siblings))
 
 
@@ -1633,13 +1781,16 @@ def dispatch_key(key, pane, client):
         int(started * 1000) % 1000, (time.time() - started) * 1000))
 
 
+@functools.lru_cache()
 def key_path_python():
     """A working interpreter to fork this file under -- the bindings, per press, and
     `hand_off_to_plaude_session`, once -- which is not necessarily the one plaude runs
     under: an Anaconda python spends a third of a second starting before a line of
     plantui runs, a system one a twentieth of that. Each candidate is tried rather
     than assumed -- a binding naming an interpreter that cannot run this file is a key
-    that does nothing."""
+    that does nothing. Cached: `install_key_bindings` and `install_kill_plaude_confirm`
+    both ask this at startup and would otherwise fork the same probe subprocesses twice
+    for the identical answer."""
     here = os.path.abspath(__file__)
     for candidate in ("/usr/bin/python3", "/bin/python3"):
         if candidate == sys.executable:
@@ -1779,33 +1930,10 @@ def choose_model(stdscr, fallback):
     """Enter twice takes the default; the arrows pick another model first."""
     labels = ["default" + (" ({})".format(fallback) if fallback else "")]
     labels += [choice for choice in MODEL_CHOICES[1:]]
-    picked = 0
-    stdscr.timeout(-1)
-    try:
-        while True:
-            height, width = stdscr.getmaxyx()
-            top = max(height - len(labels) - 3, 0)
-            stdscr.addnstr(top, 0, "model".ljust(width - 1), width - 1, curses.A_BOLD)
-            for i, label in enumerate(labels):
-                mark = "❯ " if i == picked else "  "
-                attr = curses.A_REVERSE if i == picked else 0
-                stdscr.addnstr(top + 1 + i, 0, (mark + label).ljust(width - 1), width - 1, attr)
-            stdscr.addnstr(height - 1, 0,
-                           "↑↓ pick   ⏎ start   esc cancel".ljust(width - 1),
-                           width - 1, curses.A_DIM)
-            stdscr.refresh()
-            key = stdscr.getch()
-            if key == curses.KEY_DOWN:
-                picked = (picked + 1) % len(labels)
-            elif key == curses.KEY_UP:
-                picked = (picked - 1) % len(labels)
-            elif key in (10, 13, curses.KEY_ENTER):
-                return MODEL_CHOICES[picked], True
-            elif key in (27, ord("q")):
-                return None, False
-    finally:
-        stdscr.timeout(300)
-        stdscr.clear()
+    picked, confirmed = choose_from_list(stdscr, "model", labels,
+                                        "↑↓ pick   ⏎ start   esc cancel",
+                                        cancel_keys=(ord("q"),))
+    return (MODEL_CHOICES[picked], True) if confirmed else (None, False)
 
 
 def choose_status(stdscr, current):
@@ -1815,34 +1943,10 @@ def choose_status(stdscr, current):
     no-op rather than whatever happens to sit first in the list."""
     labels = ["{}  {}".format(plantree.STATUS_STYLE[name][0], name)
               for name in STATUS_ORDER]
-    picked = STATUS_ORDER.index(current) if current in STATUS_ORDER else 0
-    stdscr.timeout(-1)
-    try:
-        while True:
-            height, width = stdscr.getmaxyx()
-            top = max(height - len(labels) - 3, 0)
-            stdscr.addnstr(top, 0, "status".ljust(width - 1), width - 1, curses.A_BOLD)
-            for i, label in enumerate(labels):
-                mark = "❯ " if i == picked else "  "
-                attr = curses.A_REVERSE if i == picked else 0
-                stdscr.addnstr(top + 1 + i, 0, (mark + label).ljust(width - 1),
-                               width - 1, attr)
-            stdscr.addnstr(height - 1, 0,
-                           "↑↓ pick   ⏎ set   esc cancel".ljust(width - 1),
-                           width - 1, curses.A_DIM)
-            stdscr.refresh()
-            key = stdscr.getch()
-            if key == curses.KEY_DOWN:
-                picked = (picked + 1) % len(labels)
-            elif key == curses.KEY_UP:
-                picked = (picked - 1) % len(labels)
-            elif key in (10, 13, curses.KEY_ENTER):
-                return STATUS_ORDER[picked], True
-            elif key == 27:
-                return None, False
-    finally:
-        stdscr.timeout(300)
-        stdscr.clear()
+    initial = STATUS_ORDER.index(current) if current in STATUS_ORDER else 0
+    picked, confirmed = choose_from_list(stdscr, "status", labels,
+                                        "↑↓ pick   ⏎ set   esc cancel", initial=initial)
+    return (STATUS_ORDER[picked], True) if confirmed else (None, False)
 
 
 def show_help(stdscr):
@@ -2194,6 +2298,30 @@ def kill_question(live, width=None):
     return question
 
 
+def report_stub_rows(reports):
+    """A plan's progress reports, wrapped as the row-shaped dicts
+    `row_sessions`/`live_sessions` expect -- built independently at two call
+    sites (`hint_line`, and the `x` key's plan branch below) for the same
+    purpose, so pulled out to the one place instead."""
+    return [{"kind": "report", "key": r["plan"], "report": r} for r in reports]
+
+
+def kill_live_sessions(stdscr, live, queue, group_ids):
+    """The `x` key's kill half, shared by a report row and a plan row: ask
+    once naming every live session in the group, kill each, strand any queue
+    entries pointing at one of `group_ids`. Returns the message to show, or
+    `None` if the confirmation was declined -- the caller's own delete branch
+    is not reached either way, since a live session always outranks it."""
+    names = [name for name, _info in live]
+    if not ask(stdscr, kill_question(live, stdscr.getmaxyx()[1])):
+        return None
+    workers = [kill_claude(name) for name in names]
+    strand_queue(queue, group_ids)
+    save_queue(queue)
+    return "killed " + ", ".join(names) + (
+        " and background job(s)" if any(workers) else "")
+
+
 def hint_line(rows, selected, states, drafting, plans, progress, queue):
     """The key hints -- `s` and `x` name what they would actually do here."""
     if not rows:
@@ -2206,8 +2334,7 @@ def hint_line(rows, selected, states, drafting, plans, progress, queue):
     queued = bool(node) and any(job["node"] == node["plan"] for job in queue)
     queue_phrase = "review its queue" if queued else "queue a prompt"
     if row and row["kind"] == "plan":
-        group = [row] + [{"kind": "report", "key": r["plan"], "report": r}
-                         for r in progress.get(row["key"], [])]
+        group = [row] + report_stub_rows(progress.get(row["key"], []))
     elif row and row["kind"] == "report":
         group = [row]
     else:
@@ -2323,6 +2450,60 @@ def draw_session_columns(stdscr, line, width, block, widths, sessions,
     stdscr.addnstr(line, column, text, block, color)
 
 
+def footer_for(message, rows, selected, states, drafting, plans, progress, queue):
+    """The footer line's text and attribute. A key just pressed still wins
+    (`message`); below that, the cue that outranks the plain path, because it
+    is the one thing here you cannot see anywhere else -- writing > own >
+    limited > queued job > path. No curses calls, so `draw` just paints
+    whatever this returns."""
+    footer, attr = message, curses.A_DIM
+    if footer or not (0 <= selected < len(rows)):
+        return footer, attr
+    writing = drafting.get(draft_owner(rows[selected], plans))
+    own = own_writing(rows[selected], states)
+    current = rows[selected]["plan"] or rows[selected]["report"]
+    node_job = next((job for job in queue
+                     if current and job["node"] == current["plan"]), None)
+    own_info = (states.get(rows[selected]["key"])
+               if rows[selected]["kind"] in ("plan", "report") else None)
+    limited = own_info if own_info and own_info["state"] in (
+        "limited", "session_limit") else None
+    cue = None
+    if writing:
+        # `a` on a header or a `+` slot declines and points at <CR>, so the cue
+        # has to name the key that row actually attaches through.
+        back = "a" if rows[selected]["kind"] in ("plan", "report") else "⏎"
+        footer = "{} a session is writing {} -- {} attaches".format(
+            KIND_ICONS["child-creation"], writing["label"], back)
+        cue = writing["state"]
+    elif own:
+        # The columns beside it already say a session is here; what they cannot
+        # say is that it was opened on the plan itself rather than on its work.
+        footer = "{} this session is editing the plan -- ⏎ attaches".format(
+            WRITING_MARK)
+        cue = own["state"]
+    elif limited:
+        # The two members of the class stop looking alike here: same glyph
+        # on the row, but only one of them says when to come back.
+        if limited["state"] == "limited":
+            footer = "⚠ waiting out a usage limit -- it resumes on its own"
+        else:
+            clock = reset_clock(limited.get("resets_at"))
+            footer = "⚠ waiting out a session limit -- resets {}".format(
+                clock) if clock else "⚠ waiting out a session limit"
+        cue = limited["state"]
+    elif node_job:
+        # Outranks the path the same way `writing`/`own` do: it is the one
+        # thing about this row nothing else on screen says.
+        footer, cue = queue_footer(node_job)
+    else:
+        footer, cue = current["path"] if current else "", None
+    if cue:
+        pair, extra = WRITING_COLORS.get(cue, WRITING_COLORS["needs"])
+        attr = curses.color_pair(pair) | extra
+    return footer, attr
+
+
 def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
          drafting=None, plans=None, progress=None, queue=()):
     drafting, plans, progress = drafting or {}, plans or {}, progress or {}
@@ -2370,51 +2551,8 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
                     stdscr.addnstr(i, tree_width + 2, row["status"], space, color)
         draw_session_columns(stdscr, i, width, block, widths, sessions,
                              index == selected, scroll, row["key"])
-    footer, attr = message, curses.A_DIM
-    if not footer and 0 <= selected < len(rows):
-        # A key just pressed still wins the line; below that the cue outranks the
-        # path, because it is the one thing here you cannot see anywhere else.
-        writing = drafting.get(draft_owner(rows[selected], plans))
-        own = own_writing(rows[selected], states)
-        current = rows[selected]["plan"] or rows[selected]["report"]
-        node_job = next((job for job in queue
-                         if current and job["node"] == current["plan"]), None)
-        own_info = (states.get(rows[selected]["key"])
-                   if rows[selected]["kind"] in ("plan", "report") else None)
-        limited = own_info if own_info and own_info["state"] in (
-            "limited", "session_limit") else None
-        if writing:
-            # `a` on a header or a `+` slot declines and points at <CR>, so the cue
-            # has to name the key that row actually attaches through.
-            back = "a" if rows[selected]["kind"] in ("plan", "report") else "\u23ce"
-            footer = "{} a session is writing {} -- {} attaches".format(
-                KIND_ICONS["child-creation"], writing["label"], back)
-            cue = writing["state"]
-        elif own:
-            # The columns beside it already say a session is here; what they cannot
-            # say is that it was opened on the plan itself rather than on its work.
-            footer = "{} this session is editing the plan -- \u23ce attaches".format(
-                WRITING_MARK)
-            cue = own["state"]
-        elif limited:
-            # The two members of the class stop looking alike here: same glyph
-            # on the row, but only one of them says when to come back.
-            if limited["state"] == "limited":
-                footer = "\u26a0 waiting out a usage limit -- it resumes on its own"
-            else:
-                clock = reset_clock(limited.get("resets_at"))
-                footer = "\u26a0 waiting out a session limit -- resets {}".format(
-                    clock) if clock else "\u26a0 waiting out a session limit"
-            cue = limited["state"]
-        elif node_job:
-            # Outranks the path the same way `writing`/`own` do: it is the one
-            # thing about this row nothing else on screen says.
-            footer, cue = queue_footer(node_job)
-        else:
-            footer, cue = current["path"] if current else "", None
-        if cue:
-            pair, extra = WRITING_COLORS.get(cue, WRITING_COLORS["needs"])
-            attr = curses.color_pair(pair) | extra
+    footer, attr = footer_for(message, rows, selected, states, drafting, plans,
+                              progress, queue)
     stdscr.addnstr(height - 2, 0, (footer or "")[: width - 1], width - 1, attr)
     if quota:
         usage = "  ".join("{} {}%".format(name, quota[key])
@@ -2842,7 +2980,7 @@ def loop(stdscr, args):
                     reload_now = True
             else:
                 # A progress report stands in for the plan it reports on.
-                under = plan or (report and plans.get(report.get("progress_for")))
+                under = owning_plan(plans, plan, report)
                 message = create_plan(stdscr, fallback, args.plans_dir,
                                       parent=under)
                 reload_now = True
@@ -2892,7 +3030,7 @@ def loop(stdscr, args):
             # The selected node hosts the session, `·` row included; the plan is
             # still needed on a record, but only for what the seed reads and the cwd.
             under = plan or report
-            owner = plan or plans.get(report.get("progress_for"))
+            owner = owning_plan(plans, plan, report)
             if owner is None:
                 message = "that report's plan is gone"
             else:
@@ -2917,7 +3055,7 @@ def loop(stdscr, args):
             # Accepted on a `·` row too: that is what chains a hand-off, and the
             # record it writes is still `progress_for:` the plan.
             host = plan or report
-            owner = plan or plans.get(report.get("progress_for"))
+            owner = owning_plan(plans, plan, report)
             name = session_name(host["plan"])
             if owner is None:
                 message = "that report's plan is gone"
@@ -2977,13 +3115,9 @@ def loop(stdscr, args):
             # own confirmation), and only once none remain does x delete the file.
             live = live_sessions([row], states, drafting, plans)
             if live:
-                names = [name for name, _info in live]
-                if ask(stdscr, kill_question(live, stdscr.getmaxyx()[1])):
-                    workers = [kill_claude(name) for name in names]
-                    strand_queue(queue, (report["plan"],))
-                    save_queue(queue)
-                    message = "killed " + ", ".join(names) + (
-                        " and background job(s)" if any(workers) else "")
+                result = kill_live_sessions(stdscr, live, queue, (report["plan"],))
+                if result:
+                    message = result
                     reload_now = True
             elif ask(stdscr, "delete {}?".format(report["file"])):
                 original = report["path"]
@@ -2995,18 +3129,13 @@ def loop(stdscr, args):
         elif key in (ord("x"), 24) and plan:
             kids = [p for p in plans.values() if p.get("parent") == plan["plan"]]
             reports = progress.get(plan["plan"], [])
-            report_rows = [{"kind": "report", "key": r["plan"], "report": r}
-                           for r in reports]
+            report_rows = report_stub_rows(reports)
             group_ids = [plan["plan"]] + [r["plan"] for r in reports]
             live = live_sessions([row] + report_rows, states, drafting, plans)
             if live:
-                names = [name for name, _info in live]
-                if ask(stdscr, kill_question(live, stdscr.getmaxyx()[1])):
-                    workers = [kill_claude(name) for name in names]
-                    strand_queue(queue, group_ids)
-                    save_queue(queue)
-                    message = "killed " + ", ".join(names) + (
-                        " and background job(s)" if any(workers) else "")
+                result = kill_live_sessions(stdscr, live, queue, group_ids)
+                if result:
+                    message = result
                     reload_now = True
             else:
                 question = "delete " + plan["file"]
