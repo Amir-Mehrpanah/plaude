@@ -1799,6 +1799,16 @@ def new_root_row(project):
 # plainly `queued` -- the one most worth noticing first.
 QUEUE_URGENCY = ("failed", "stranded", "expired", "sending")
 
+# Sits beside a row's own status glyph in the tree cell, never a second
+# `addnstr` write -- baked into `row["text"]` itself, the same one write
+# `draw` already does for that cell. "Look here" is the literal reading of
+# the character, which is the point: the status column already says
+# `+N queued` in words, but the status column is the first thing this file
+# truncates when a row runs short on room (`draw`'s `space` clause) -- this
+# reads from the tree cell instead, which has the wider, more generous
+# share of the row, so it survives where the status text might not.
+QUEUE_MARK = "目 "
+
 
 def queue_summary(jobs):
     """The clause `flatten` appends after `+N progress`, the same way that one
@@ -1854,8 +1864,9 @@ def flatten(plans, progress, collapsed, queue):
             "key": plan["plan"],
             "plan": plan,
             "report": None,
-            "text": "{}{}{} {}{}".format(
-                prefix, connector, glyph, plan.get("title") or plan["plan"],
+            "text": "{}{}{} {}{}{}".format(
+                prefix, connector, glyph, QUEUE_MARK if summary else "",
+                plan.get("title") or plan["plan"],
                 "  (+{})".format(hidden) if folded else "",
             ),
             "status": status,
@@ -1874,7 +1885,9 @@ def flatten(plans, progress, collapsed, queue):
                 "key": report["plan"],
                 "plan": None,
                 "report": report,
-                "text": "{}· {}".format(child_prefix, report.get("title") or report["plan"]),
+                "text": "{}· {}{}".format(
+                    child_prefix, QUEUE_MARK if summary else "",
+                    report.get("title") or report["plan"]),
                 "status": report_status,
                 "has_kids": False,
             })
