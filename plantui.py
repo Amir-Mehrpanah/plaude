@@ -1327,12 +1327,19 @@ def text_box(stdscr, title, multiline=False, initial=""):
     cursor = len(text)
     footer = ("⏎ submit   ⇧⏎ newline   esc cancel" if multiline
               else "⏎ submit   esc cancel")
+    # Fixed for the whole call, never recomputed from the current content --
+    # a single-line box only ever needs one row, and a multiline one reserves
+    # the same handful of rows whether it holds one line or ten. This is what
+    # keeps `top` from moving as text is typed, which is what let this box
+    # stop erasing the whole screen every frame (below) the way every other
+    # popup in this file already didn't have to: their own content (a fixed
+    # list of labels/jobs) never changes size mid-call either.
+    max_rows = 8 if multiline else 1
     stdscr.timeout(-1)
     curses.curs_set(1)
     try:
         while True:
             height, width = stdscr.getmaxyx()
-            room = max(width - 1, 0)
             # Two notions of position, kept separate on purpose: `lines`/
             # `row`/`col` are the logical (real-newline-only) split that
             # Up/Down/Home/End below still navigate by; `wrap_for_display`'s
@@ -1347,24 +1354,26 @@ def text_box(stdscr, title, multiline=False, initial=""):
                     row = i
                     break
                 col -= len(line) + 1
+            visible = max(min(max_rows, height - 4), 1)
+            top = max(height - visible - 3, 0)
+            box_col, room = draw_popup_frame(stdscr, top, visible + 1, width)
             display_rows = wrap_for_display(text, room)
             vis_row, vis_col = len(display_rows) - 1, cursor - display_rows[-1][0]
             for i, (rstart, rtext) in enumerate(display_rows):
                 if cursor - rstart <= len(rtext):
                     vis_row, vis_col = i, cursor - rstart
                     break
-            visible = max(height - 3, 1)
             scroll = max(0, min(vis_row - visible + 1,
                                  max(len(display_rows) - visible, 0)))
             shown = display_rows[scroll:scroll + visible]
-            top = max(height - len(shown) - 2, 0)
-            stdscr.erase()
-            stdscr.addnstr(top, 0, title.ljust(room), room, curses.A_BOLD)
-            for i, (_rstart, rtext) in enumerate(shown):
-                stdscr.addnstr(top + 1 + i, 0, rtext.ljust(room), room)
-            stdscr.addnstr(height - 1, 0, footer.ljust(room), room, curses.A_DIM)
+            stdscr.addnstr(top, box_col, title.ljust(room), room, curses.A_BOLD)
+            for i in range(visible):
+                rtext = shown[i][1] if i < len(shown) else ""
+                stdscr.addnstr(top + 1 + i, box_col, rtext.ljust(room), room)
+            stdscr.addnstr(height - 1, 0, footer.ljust(width - 1), width - 1, curses.A_DIM)
             try:
-                stdscr.move(top + 1 + (vis_row - scroll), min(vis_col, max(room - 1, 0)))
+                stdscr.move(top + 1 + (vis_row - scroll),
+                            box_col + min(vis_col, max(room - 1, 0)))
             except curses.error:
                 pass
             stdscr.refresh()
@@ -1820,14 +1829,12 @@ def new_root_row(project):
 # plainly `queued` -- the one most worth noticing first.
 QUEUE_URGENCY = ("failed", "stranded", "expired", "sending")
 
-# Sits beside a row's own status glyph in the tree cell, never a second
-# `addnstr` write -- baked into `row["text"]` itself, the same one write
-# `draw` already does for that cell. "Look here" is the literal reading of
-# the character, which is the point: the status column already says
-# `+N queued` in words, but the status column is the first thing this file
-# truncates when a row runs short on room (`draw`'s `space` clause) -- this
-# reads from the tree cell instead, which has the wider, more generous
-# share of the row, so it survives where the status text might not.
+# Prefixed onto the session block's own model cell (`draw_session_columns`),
+# right before the model name, when the row's node holds a queued job --
+# "look here" is the literal reading of the character. Placed there rather
+# than in the tree cell beside the row's name: a queued job is about a
+# *session*, so it reads next to the session's own facts (model, context),
+# not the plan's title.
 QUEUE_MARK = "目 "
 
 
@@ -1885,9 +1892,8 @@ def flatten(plans, progress, collapsed, queue):
             "key": plan["plan"],
             "plan": plan,
             "report": None,
-            "text": "{}{}{} {}{}{}".format(
-                prefix, connector, glyph, QUEUE_MARK if summary else "",
-                plan.get("title") or plan["plan"],
+            "text": "{}{}{} {}{}".format(
+                prefix, connector, glyph, plan.get("title") or plan["plan"],
                 "  (+{})".format(hidden) if folded else "",
             ),
             "status": status,
@@ -1906,9 +1912,8 @@ def flatten(plans, progress, collapsed, queue):
                 "key": report["plan"],
                 "plan": None,
                 "report": report,
-                "text": "{}· {}{}".format(
-                    child_prefix, QUEUE_MARK if summary else "",
-                    report.get("title") or report["plan"]),
+                "text": "{}· {}".format(
+                    child_prefix, report.get("title") or report["plan"]),
                 "status": report_status,
                 "has_kids": False,
             })
@@ -2791,16 +2796,22 @@ def session_text(info):
 
 
 def draw_session_columns(stdscr, line, width, block, widths, sessions,
-                         is_selected, scroll, key):
+                         is_selected, scroll, key, has_queue=False):
     """This row's session block: its own three columns when it carries one
     session, or both sessions cycled through the note/status marquee when it
     carries two -- and only on the selected row, matching that marquee's own
-    scope. A row with none draws nothing; the columns stay reserved but blank."""
+    scope. A row with none draws nothing; the columns stay reserved but blank.
+
+    `has_queue` prefixes `QUEUE_MARK` onto the model cell (or the marqueed
+    text, for two sessions) -- a queued job is about this session, so it
+    reads beside the session's own facts rather than the row's name."""
     if not sessions or block <= 0:
         return
     column = width - block
     if len(sessions) == 1:
         icon, model, context, state_attr, context_attr = session_cells(sessions[0])
+        if has_queue:
+            model = QUEUE_MARK + model
         # The icon and the model carry the state colour -- the block still says
         # its state once, across two cells. `ctx` answers to its own number
         # instead, in the gradient `session_cells` already worked out.
@@ -2818,6 +2829,8 @@ def draw_session_columns(stdscr, line, width, block, widths, sessions,
     # own session first -- the same priority `t` and `x` use. One colour for the
     # crawl, same as the note/status marquee's, taken from the higher-priority one.
     text = MARQUEE_GAP.join(session_text(session) for session in sessions)
+    if has_queue:
+        text = QUEUE_MARK + text
     color = session_cells(sessions[0])[3]
     if is_selected:
         text = marquee(text, block, scroll, key)
@@ -2894,6 +2907,7 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
     widths, block = session_layout(width)
     room = width - block - 1
     tree_width = max(int(room * TREE_SHARE), 10)
+    queued_nodes = {job["node"] for job in queue}
     for i in range(height - 2):
         index = top + i
         if index >= len(rows):
@@ -2924,7 +2938,8 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
                 else:
                     stdscr.addnstr(i, tree_width + 2, row["status"], space, color)
         draw_session_columns(stdscr, i, width, block, widths, sessions,
-                             index == selected, scroll, row["key"])
+                             index == selected, scroll, row["key"],
+                             has_queue=row["key"] in queued_nodes)
     footer, attr = footer_for(message, rows, selected, states, drafting, plans,
                               progress, queue)
     stdscr.addnstr(height - 2, 0, (footer or "")[: width - 1], width - 1, attr)
