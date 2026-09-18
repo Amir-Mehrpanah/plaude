@@ -1183,18 +1183,39 @@ def strip_comment_lines(text):
                       if line.strip() and not line.strip().startswith("#"))
 
 
-def draw_popup_frame(stdscr, top, n_rows, width):
+def draw_popup_frame(stdscr, top, n_rows, width, ceiling=None):
     """A light box frame around a bottom-anchored popup -- top rule, side
     bars for its `n_rows` content rows, bottom rule -- so it reads as its
-    own window rather than blending into the tree still drawn above it
-    (none of these popups erase the screen; only `text_box` does that).
+    own window rather than blending into the tree still drawn above it.
     The footer hint stays outside, on the terminal's own last row, the way
     a dialog's help text usually sits below the box rather than inside it.
 
-    Returns `(content_col, content_width)` -- one column narrower on each
-    side than the caller's own content used to draw at, for the bars. Every
-    `addnstr` call here is wrapped against writing the terminal's last
-    cell, the same caution `ask`'s own comment already named."""
+    `ceiling`, if given, is a one-element list shared across every popup
+    drawn in one multi-step composer (`compose_conditions_and_text`'s
+    checkbox -> maybe match -> detail box(es) -> prompt box) -- it tracks
+    the highest row any step's own box has reached so far (its top *rule*,
+    `top - 1`, not its content row -- the rule sits a row higher and is
+    exactly as much a part of the box as the content is), and blanks the
+    band a taller earlier step left behind the instant a later step's box
+    is shorter and starts lower. There is no tree left to reveal there
+    either way -- the earlier, taller step already overwrote it, and
+    nothing here erases the whole screen any more (see the note on
+    `choose_from_list`'s own `finally`) -- but a blank band reads better
+    than stale characters from a step that has already finished. Standalone
+    callers pass nothing and skip this entirely; there is no taller step
+    upstream to have left anything behind."""
+    if ceiling is not None:
+        rule_top = max(top - 1, 0)
+        if ceiling[0] is None or rule_top < ceiling[0]:
+            ceiling[0] = rule_top
+        elif rule_top > ceiling[0]:
+            for y in range(ceiling[0], rule_top):
+                try:
+                    stdscr.move(y, 0)
+                    stdscr.clrtoeol()
+                except curses.error:
+                    pass
+            ceiling[0] = rule_top
     if top > 0:
         try:
             stdscr.addnstr(top - 1, 0, "┌" + "─" * max(width - 3, 0) + "┐", width - 1)
@@ -1213,21 +1234,24 @@ def draw_popup_frame(stdscr, top, n_rows, width):
     return 1, max(width - 3, 0)
 
 
-def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=()):
+def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=(),
+                     ceiling=None):
     """The shape behind `choose_match`/`choose_model`/`choose_status`: a bold
     title, an arrow-picked `❯`-marked list anchored to the bottom of the
     screen inside `draw_popup_frame`'s box, a dimmed footer hint below it,
     and Up/Down/Enter/Escape -- plus whichever extra keys a caller also
     wants to cancel on (`choose_model`'s `q`). Returns the picked index and
     `True`, or `None` and `False` on Escape or a cancel key; the caller maps
-    the index back to its own value."""
+    the index back to its own value. `ceiling` is forwarded to
+    `draw_popup_frame` unchanged -- see its own docstring."""
     picked = initial
     stdscr.timeout(-1)
     try:
         while True:
             height, width = stdscr.getmaxyx()
             top = max(height - len(labels) - 3, 0)
-            col, room = draw_popup_frame(stdscr, top, len(labels) + 1, width)
+            col, room = draw_popup_frame(stdscr, top, len(labels) + 1, width,
+                                         ceiling=ceiling)
             stdscr.addnstr(top, col, title.ljust(room), room, curses.A_BOLD)
             for i, label in enumerate(labels):
                 mark = "❯ " if i == picked else "  "
@@ -1248,7 +1272,15 @@ def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=()):
                 return None, False
     finally:
         stdscr.timeout(300)
-        stdscr.clear()
+        # No stdscr.clear() here on purpose. `clear()` doesn't blank the
+        # terminal itself -- it sets `clearok`, forcing a full physical
+        # clear on whichever refresh() happens next, from *anywhere*. The
+        # next full draw() call already erases before it repaints, so a
+        # standalone caller loses nothing; a caller chaining straight into
+        # another widget (the checkbox composer's own sequence) would
+        # otherwise have had the tree wiped the instant the next widget's
+        # first refresh() ran, blank behind a box that was never asked to
+        # blank anything.
 
 
 # The two escape sequences this terminal (tmux 2.7, TERM=screen) sends for
@@ -1301,7 +1333,7 @@ def wrap_for_display(text, width):
     return rows
 
 
-def text_box(stdscr, title, multiline=False, initial=""):
+def text_box(stdscr, title, multiline=False, initial="", ceiling=None):
     """The one text-entry primitive in this file -- everything else that takes
     free text (a queued prompt's body, an `at` trigger's time value) is this
     function with `multiline` set or not; a single-line box is a degenerate
@@ -1322,7 +1354,8 @@ def text_box(stdscr, title, multiline=False, initial=""):
     cancels here exactly like every other chooser in this file.
 
     Returns `(text, confirmed)`, the same contract `choose_from_list` already
-    returns to its own callers."""
+    returns to its own callers. `ceiling` is forwarded to `draw_popup_frame`
+    unchanged -- see its own docstring."""
     text = initial
     cursor = len(text)
     footer = ("⏎ submit   ⇧⏎ newline   esc cancel" if multiline
@@ -1356,7 +1389,8 @@ def text_box(stdscr, title, multiline=False, initial=""):
                 col -= len(line) + 1
             visible = max(min(max_rows, height - 4), 1)
             top = max(height - visible - 3, 0)
-            box_col, room = draw_popup_frame(stdscr, top, visible + 1, width)
+            box_col, room = draw_popup_frame(stdscr, top, visible + 1, width,
+                                             ceiling=ceiling)
             display_rows = wrap_for_display(text, room)
             vis_row, vis_col = len(display_rows) - 1, cursor - display_rows[-1][0]
             for i, (rstart, rtext) in enumerate(display_rows):
@@ -1438,7 +1472,13 @@ def text_box(stdscr, title, multiline=False, initial=""):
     finally:
         stdscr.timeout(300)
         curses.curs_set(0)
-        stdscr.clear()
+        # No stdscr.clear() -- see the note on `choose_from_list`'s own
+        # finally. This is the widget that actually surfaced the bug:
+        # composing a queued prompt chains checkbox -> maybe match -> a
+        # detail box -> this one, and a `clear()` anywhere upstream in that
+        # chain was blanking the tree the instant this box's first
+        # refresh() ran, leaving it looking like its own separate blank
+        # screen rather than a box inside plaude.
 
 
 def edit_bash_script(stdscr, node_id, now, seed_script=""):
@@ -1483,12 +1523,13 @@ CONDITION_ROWS = (
 )
 
 
-def choose_conditions(stdscr, checked=()):
+def choose_conditions(stdscr, checked=(), ceiling=None):
     """The checkbox step: `Space` toggles the row the arrows are on, `Enter`
     confirms once at least one row is checked (zero checked is a no-op, not a
     cancel), bare `Esc` cancels. Modelled on `choose_from_list`'s bottom-
     anchored loop, but a `picked` index alone is not enough here -- a second,
-    independent set tracks which rows are checked."""
+    independent set tracks which rows are checked. `ceiling` is forwarded to
+    `draw_popup_frame` unchanged -- see its own docstring."""
     checked = set(checked)
     picked = 0
     stdscr.timeout(-1)
@@ -1496,7 +1537,8 @@ def choose_conditions(stdscr, checked=()):
         while True:
             height, width = stdscr.getmaxyx()
             top = max(height - len(CONDITION_ROWS) - 3, 0)
-            col, room = draw_popup_frame(stdscr, top, len(CONDITION_ROWS) + 1, width)
+            col, room = draw_popup_frame(stdscr, top, len(CONDITION_ROWS) + 1, width,
+                                         ceiling=ceiling)
             stdscr.addnstr(top, col, "conditions".ljust(room), room,
                            curses.A_BOLD)
             for i, (kind, label) in enumerate(CONDITION_ROWS):
@@ -1524,16 +1566,21 @@ def choose_conditions(stdscr, checked=()):
                 return None, False
     finally:
         stdscr.timeout(300)
-        stdscr.clear()
+        # No stdscr.clear() -- see the note on `choose_from_list`'s own
+        # finally. This is the first widget in the checkbox composer's own
+        # chain, so it matters here most of all.
 
 
-def choose_match(stdscr, initial=0):
+def choose_match(stdscr, initial=0, ceiling=None):
     """The all/any follow-up, only shown when more than one row was checked --
-    same arrow-list shape as `choose_status`/`choose_model`."""
+    same arrow-list shape as `choose_status`/`choose_model`. `ceiling` is
+    forwarded to `choose_from_list` (and through it, `draw_popup_frame`)
+    unchanged."""
     labels = ["all -- needs ALL of these true at once",
               "any -- fires on the FIRST one true"]
     picked, confirmed = choose_from_list(stdscr, "match", labels,
-                                        "↑↓ pick   ⏎ set   esc cancel", initial=initial)
+                                        "↑↓ pick   ⏎ set   esc cancel",
+                                        initial=initial, ceiling=ceiling)
     return (("all", "any")[picked], True) if confirmed else (None, False)
 
 
@@ -1556,12 +1603,17 @@ def compose_conditions_and_text(stdscr, node_id, seed=None):
     already had between "cancelled" and "empty prompt -- nothing queued"."""
     seed = seed or {}
     seed_by_type = {cond["type"]: cond for cond in (seed.get("conditions") or ())}
-    checked, confirmed = choose_conditions(stdscr, checked=seed_by_type.keys())
+    # Shared across every step below -- see `draw_popup_frame`'s own
+    # docstring. One list, not a plain variable, so each step's own call
+    # mutates the same tracker rather than each getting its own.
+    ceiling = [None]
+    checked, confirmed = choose_conditions(stdscr, checked=seed_by_type.keys(),
+                                           ceiling=ceiling)
     if not confirmed:
         return None, None, None, False
     if len(checked) > 1:
         initial = 1 if seed.get("match") == "any" else 0
-        match, confirmed = choose_match(stdscr, initial=initial)
+        match, confirmed = choose_match(stdscr, initial=initial, ceiling=ceiling)
         if not confirmed:
             return None, None, None, False
     else:
@@ -1577,7 +1629,7 @@ def compose_conditions_and_text(stdscr, node_id, seed=None):
             when_text, confirmed = text_box(
                 stdscr, "when: (e.g. 2026-01-01 09:00, or a duration -- 30m, "
                         "2h, or 2h30m -- 'm'/'h' only, not min/hr/minutes)",
-                multiline=False, initial=when_seed)
+                multiline=False, initial=when_seed, ceiling=ceiling)
             if not confirmed:
                 return None, None, None, False
             when = parse_when(when_text, time.time()) if when_text else None
@@ -1589,13 +1641,17 @@ def compose_conditions_and_text(stdscr, node_id, seed=None):
             script_seed = ((existing.get("detail") or "") + "\n") if existing else ""
             script = edit_bash_script(stdscr, node_id, time.time(),
                                        seed_script=script_seed)
+            # nano (`run_detached`) already forced a real clear+refresh of
+            # the whole terminal on its own way out -- nothing is left for
+            # any later step to reclaim, so the tracker restarts clean.
+            ceiling[0] = None
             if not script:
                 return None, None, None, False
             conditions.append({"type": "bash", "detail": script})
         else:
             conditions.append({"type": kind, "detail": None})
     text, confirmed = text_box(stdscr, "prompt", multiline=True,
-                               initial=seed.get("text", ""))
+                               initial=seed.get("text", ""), ceiling=ceiling)
     if not confirmed:
         return None, None, None, False
     return conditions, match, text, True
@@ -1696,7 +1752,10 @@ def show_queue_list(stdscr, host, queue, now):
                 return ""
     finally:
         stdscr.timeout(300)
-        stdscr.clear()
+        # No stdscr.clear() -- see the note on `choose_from_list`'s own
+        # finally. `⏎`/`a` both chain into the checkbox composer and back
+        # out to this same loop, so this list has to stay redrawable
+        # without the tree behind it vanishing mid-visit too.
 
 
 _LOG = None
