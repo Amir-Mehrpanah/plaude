@@ -288,10 +288,12 @@ HELP = """plans tui -- keys
                      running session already -- s starts one. On a node that
                      already has a queue this opens the list instead: <CR>
                      reopens a job in the same composer, x cancels it, a queues
-                     another. plaude has to be running for a queued job to ever
-                     fire -- it is the only thing polling for the condition, and
-                     a job queued before it last quit just fires late on the
-                     next start rather than being lost
+                     another, e (after asking) sends one right now, skipping its
+                     own conditions but still waiting for a safe moment to type,
+                     same as anything else. plaude has to be running for a
+                     queued job to ever fire -- it is the only thing polling for
+                     the condition, and a job queued before it last quit just
+                     fires late on the next start rather than being lost
   t                  attach to whichever session is live on this row, without
                      ever starting one -- its own first, then a child-creation
                      session drafting under it, matching the icon order below
@@ -933,7 +935,10 @@ def load_queue():
     a `"bash"` condition's script (recomputed every poll regardless, so
     losing it costs nothing). `retried` rides along once a job reaches
     `"sending"`: whether the one extra `send_prompt` past
-    `QUEUE_DELIVER_GRACE` has already been spent."""
+    `QUEUE_DELIVER_GRACE` has already been spent. `forced`, set by `e` in
+    the queue list and cleared if the job is later revised, makes
+    `queue_ready` skip straight past the job's own conditions -- `send it
+    now` -- without touching `can_deliver`'s own gate."""
     try:
         with open(QUEUE_PATH, encoding="utf-8") as handle:
             queue = json.load(handle)
@@ -1000,9 +1005,16 @@ def queue_ready(job, info, quota, now):
 
     `info` is `None` when the node has no live session this poll (the session
     died, or the poll landed before one started); no condition is ever true
-    then."""
+    then -- `job["forced"]` (`e` in the queue list: send it now, skip the
+    conditions) does not override this, there being no session to type into
+    either way. It does override every condition below it: a forced job is
+    trivially ready, still subject to `can_deliver`'s own gate exactly like
+    any other, so it will not land mid-turn or over a chooser just because
+    it skipped its own trigger."""
     if info is None:
         return False
+    if job.get("forced"):
+        return True
     combine = all if job.get("match", "all") == "all" else any
     return combine(condition_ready(cond, job, info, quota, now)
                    for cond in job["conditions"])
@@ -1611,7 +1623,7 @@ def revise_queued_job(stdscr, job, queue, now):
         return "empty prompt -- job unchanged"
     job.update(conditions=conditions, match=match, text=text,
                state="queued", since=now)
-    for stale in ("idle_since", "bash_ready", "retried"):
+    for stale in ("idle_since", "bash_ready", "retried", "forced"):
         job.pop(stale, None)
     save_queue(queue)
     return "updated"
@@ -1620,7 +1632,11 @@ def revise_queued_job(stdscr, job, queue, now):
 def show_queue_list(stdscr, host, queue, now):
     """`q` on a node that already has a queue: the list instead of the
     composer. `⏎` re-opens a job in the composer, `x` cancels it after
-    asking, `a` composes another. One widget, three verbs."""
+    asking, `a` composes another, `e` (after asking) marks a still-`queued`
+    job `forced` -- `queue_ready` then treats it as trivially true next
+    poll, skipping its own conditions but not `can_deliver`'s gate, so it
+    still waits out a busy turn or a half-typed box rather than typing over
+    either."""
     node_id = host["plan"]
     picked = 0
     stdscr.timeout(-1)
@@ -1643,7 +1659,7 @@ def show_queue_list(stdscr, host, queue, now):
                                room, attr)
             stdscr.addnstr(
                 height - 1, 0,
-                "↑↓ pick   ⏎ edit   x cancel   a add   esc done"
+                "↑↓ pick   ⏎ edit   x cancel   a add   e send now   esc done"
                 .ljust(width - 1), width - 1, curses.A_DIM)
             stdscr.refresh()
             key = stdscr.getch()
@@ -1661,6 +1677,11 @@ def show_queue_list(stdscr, host, queue, now):
                 stdscr.timeout(-1)
             elif key == ord("a"):
                 compose_queued_prompt(stdscr, host, queue, time.time())
+                stdscr.timeout(-1)
+            elif key == ord("e") and jobs[picked]["state"] == "queued":
+                if ask(stdscr, "send this prompt now?"):
+                    jobs[picked]["forced"] = True
+                    save_queue(queue)
                 stdscr.timeout(-1)
             elif key == 27:
                 return ""
@@ -2749,7 +2770,7 @@ def queue_footer(job):
     head = job["text"] if len(job["text"]) <= 40 else job["text"][:37] + "..."
     state = job["state"]
     if state == "queued":
-        label = describe_conditions(job)
+        label = "send now" if job.get("forced") else describe_conditions(job)
     elif state == "sending":
         label = "sending"
     elif state == "stranded":
