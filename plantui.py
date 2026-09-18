@@ -2660,10 +2660,12 @@ def session_cells(info):
         # No shell count either wait: a wait that cannot be acted on has
         # nothing a shell count would tell you. The clock, when known, moves
         # into the model cell's suffix slot, which `SHELL_STATES` excluding
-        # every limit state leaves free -- the dark-red icon already says
-        # "waiting" on its own, so there is nothing to spell out when no
-        # clock is known.
-        clock = reset_clock(info.get("resets_at")) if state == "session_limit" else None
+        # every limit state leaves free. Shown for both members of the class:
+        # `resets_at` is the same five-hour-window fact whether the session
+        # auto-resumes there or has to be come back to, so `limited` gets the
+        # time it resumes exactly the way `session_limit` gets the time it
+        # unblocks -- only the colour and the footer still say which is which.
+        clock = reset_clock(info.get("resets_at"))
         icon = "⚠"
         model = model + (" " + clock if clock else "")
     else:
@@ -3053,13 +3055,15 @@ def footer_for(message, rows, selected, states, drafting, plans, progress, queue
         cue = own["state"]
     elif limited:
         # The two members of the class stop looking alike here: same glyph
-        # on the row, but only one of them says when to come back.
+        # on the row, same clock when one is known, but only one of them
+        # needs you to come back and do anything about it.
+        clock = reset_clock(limited.get("resets_at"))
         if limited["state"] == "limited":
-            footer = "⚠ waiting out a usage limit -- it resumes on its own"
+            footer = ("⚠ waiting out a usage limit -- resumes {}".format(clock)
+                      if clock else "⚠ waiting out a usage limit -- it resumes on its own")
         else:
-            clock = reset_clock(limited.get("resets_at"))
-            footer = "⚠ waiting out a session limit -- resets {}".format(
-                clock) if clock else "⚠ waiting out a session limit"
+            footer = ("⚠ waiting out a session limit -- resets {}".format(clock)
+                      if clock else "⚠ waiting out a session limit")
         cue = limited["state"]
     elif node_job:
         # Outranks the path the same way `writing`/`own` do: it is the one
@@ -3641,9 +3645,11 @@ def loop(stdscr, args):
                                  "prompt for when it stops?"):
                     message = "queued the hand-off prompt for " + name
             elif states[host["plan"]]["state"] == "limited":
+                clock = reset_clock(states[host["plan"]].get("resets_at"))
                 if queue_handoff(stdscr, queue, host, owner,
-                                 name + " is waiting out a usage limit -- queue "
-                                 "the hand-off prompt for when it resumes?"):
+                                 name + " is waiting out a usage limit -- queue the "
+                                 "hand-off prompt for when it resumes" +
+                                 (" at " + clock if clock else "") + "?"):
                     message = "queued the hand-off prompt for " + name
             elif states[host["plan"]]["state"] == "session_limit":
                 clock = reset_clock(states[host["plan"]].get("resets_at"))
