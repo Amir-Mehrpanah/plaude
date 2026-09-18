@@ -22,10 +22,21 @@ doctor`, an actual installer).
 
 The plan tree itself (`~/.claude/plans`), the log, fold state, and everything
 else `plantui.py`/`plantree.py` read or write under `~/.claude` are the user's
-working data, not source, and stay untracked. So do
-`~/.claude/agents/planner.md` and `~/.claude/statusline-command.sh`, two files
-this tool's behavior depends on that live outside this root; also inventoried
-by `plaude-install`.
+working data, not source, and stay untracked. So does
+`~/.claude/statusline-command.sh` — the contract `STATUS_LINE_RE` and friends
+parse, which lives outside this root and is inventoried by `plaude-install`.
+
+## The planner agent
+
+`agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`.
+It is not optional: nine seed strings in `plantui.py` tell a session to "use the
+planner agent", and with the file absent those seeds do not fail — they name an
+agent that does not exist and the session quietly plans without it.
+
+Like `bin/`, the tracked copy is a copy: the live file is the one Claude Code
+reads, and the two can drift without `git status` seeing it. Diff them before
+committing a change to either. `plaude-install` is what retires that, by making
+the installer the only thing that writes the live path.
 
 ## Commit convention
 
