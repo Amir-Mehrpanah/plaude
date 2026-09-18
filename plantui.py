@@ -1124,6 +1124,35 @@ def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=()):
         stdscr.clear()
 
 
+# The two escape sequences this terminal (tmux 2.7, TERM=screen) sends for
+# Ctrl+Right/Ctrl+Left -- confirmed by a raw byte capture, `ESC [ 1 ; 5 C`/
+# `... D`. Its terminfo has no key name for either, so ncurses hands them back
+# one raw byte at a time rather than folding them into a single getch() the
+# way a plain arrow key already does.
+CTRL_RIGHT_SEQ = tuple(ord(c) for c in "[1;5C")
+CTRL_LEFT_SEQ = tuple(ord(c) for c in "[1;5D")
+
+
+def word_boundary(text, cursor, forward):
+    """One word left or right of `cursor` -- skip the run of whitespace
+    `cursor` is sitting in (if any), then the run of non-whitespace beyond
+    it. `\\n` counts as whitespace, so this can cross a line break, same as
+    Left/Right already do on the flat string."""
+    n = len(text)
+    i = cursor
+    if forward:
+        while i < n and text[i].isspace():
+            i += 1
+        while i < n and not text[i].isspace():
+            i += 1
+    else:
+        while i > 0 and text[i - 1].isspace():
+            i -= 1
+        while i > 0 and not text[i - 1].isspace():
+            i -= 1
+    return i
+
+
 def text_box(stdscr, title, multiline=False, initial=""):
     """The one text-entry primitive in this file -- everything else that takes
     free text (a queued prompt's body, an `at` trigger's time value) is this
@@ -1196,11 +1225,20 @@ def text_box(stdscr, title, multiline=False, initial=""):
                 # already arrives pre-decoded as one such constant and never
                 # reaches this branch at all). Drain the rest of it -- more
                 # bytes keep arriving within the same short window a bare Esc
-                # would already have timed out in -- and ignore the whole
-                # thing rather than misreading its first byte as a bare Esc.
-                while stdscr.getch() != -1:
-                    pass
+                # would already have timed out in.
+                seq = [peek]
+                nxt = stdscr.getch()
+                while nxt != -1:
+                    seq.append(nxt)
+                    nxt = stdscr.getch()
                 stdscr.timeout(-1)
+                seq = tuple(seq)
+                if seq == CTRL_RIGHT_SEQ:
+                    cursor = word_boundary(text, cursor, forward=True)
+                elif seq == CTRL_LEFT_SEQ:
+                    cursor = word_boundary(text, cursor, forward=False)
+                # Anything else unrecognized: ignored rather than misread as
+                # a bare Esc, which would otherwise cancel on the first byte.
                 continue
             elif key in (curses.KEY_BACKSPACE, 127, 8):
                 if cursor > 0:
