@@ -1182,13 +1182,26 @@ def text_box(stdscr, title, multiline=False, initial=""):
             elif key == 27:
                 stdscr.timeout(30)
                 peek = stdscr.getch()
-                stdscr.timeout(-1)
+                if peek == -1:
+                    stdscr.timeout(-1)
+                    return None, False
                 if peek in (10, 13):
+                    stdscr.timeout(-1)
                     if multiline:
                         text = text[:cursor] + "\n" + text[cursor:]
                         cursor += 1
                     continue
-                return None, False
+                # Some other escape sequence this terminal's terminfo doesn't
+                # name a KEY_* constant for (a plain arrow/Home/End/Delete
+                # already arrives pre-decoded as one such constant and never
+                # reaches this branch at all). Drain the rest of it -- more
+                # bytes keep arriving within the same short window a bare Esc
+                # would already have timed out in -- and ignore the whole
+                # thing rather than misreading its first byte as a bare Esc.
+                while stdscr.getch() != -1:
+                    pass
+                stdscr.timeout(-1)
+                continue
             elif key in (curses.KEY_BACKSPACE, 127, 8):
                 if cursor > 0:
                     text = text[:cursor - 1] + text[cursor:]
@@ -1199,6 +1212,16 @@ def text_box(stdscr, title, multiline=False, initial=""):
                 cursor = max(0, cursor - 1)
             elif key == curses.KEY_RIGHT:
                 cursor = min(len(text), cursor + 1)
+            elif key == curses.KEY_UP and multiline and row > 0:
+                target = lines[row - 1]
+                cursor = sum(len(l) + 1 for l in lines[:row - 1]) + min(col, len(target))
+            elif key == curses.KEY_DOWN and multiline and row < len(lines) - 1:
+                target = lines[row + 1]
+                cursor = sum(len(l) + 1 for l in lines[:row + 1]) + min(col, len(target))
+            elif key == curses.KEY_HOME:
+                cursor -= col
+            elif key == curses.KEY_END:
+                cursor += len(lines[row]) - col
             elif 32 <= key < 127:
                 text = text[:cursor] + chr(key) + text[cursor:]
                 cursor += 1
@@ -2066,10 +2089,17 @@ def reset_clock(resets_at, now=None):
 # guarding against is a different cell (`ctx`, never the icon/model that
 # carry state colour), so a busy session's cyan icon and a nearly-full ctx
 # number sharing a hue is two true facts on one row, not one confused one.
-# The head is `39` (`#00afff`), not the path's own `21` (`#0000ff`) --
-# pure additive blue with no green at all read as purple too, which is why
-# every everyday "blue" (sky, azure, dodger) carries some green.
-CONTEXT_RAMP = (39, 33, 45, 50, 48, 46, 118, 190, 220, 208, 196)
+# The head is `33` (`#0087ff`), one step further round than the path's own
+# `21` (`#0000ff`) -- pure additive blue with no green at all read as
+# purple, which is why every everyday "blue" (sky, azure, dodger) carries
+# some green; `39` (`#00afff`), the previous head, was dropped in turn once
+# the run shifted forward and made it redundant with the new step 1.
+# The last bin breaks the walk on purpose: `context == 0` is a single point
+# (see `context_level`), not a band, and gets its own darker red (`52`,
+# `#5f0000`) instead of repeating step 9's already-bright `196` -- two
+# reds, the brighter one for "past the bar and falling" and the darker one
+# for "gone", rather than one red doing both jobs.
+CONTEXT_RAMP = (33, 45, 50, 48, 46, 118, 190, 220, 208, 196, 52)
 CONTEXT_PAIR_BASE = 10          # 1-9 are spoken for; 10-20 are these, see `loop`
 # Eleven slots on every terminal, so `context_level` means the same thing
 # everywhere -- the 8-colour fallback buckets along the same path in the
