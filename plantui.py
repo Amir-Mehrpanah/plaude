@@ -379,10 +379,14 @@ crawl an over-long status already uses, own session first. t and x follow
 that same order."""
 
 
-SESSIONS_DIR = os.path.expanduser("~/.claude/sessions")
+# Claude's own records, not plaude's, so these stay shared across every tree --
+# they are keyed by session id and pid, which mean the same thing whichever tree
+# is on screen. They follow `claude_dir()` because they are Claude's files, and
+# `CLAUDE_CONFIG_DIR` is what moves them.
+SESSIONS_DIR = os.path.join(plantree.claude_dir(), "sessions")
 # Where the status-line hook leaves the numbers it was handed, one file per session
 # id -- see `statusline_facts`.
-STATUSLINE_DIR = os.path.expanduser("~/.claude/statusline")
+STATUSLINE_DIR = os.path.join(plantree.claude_dir(), "statusline")
 # Claude Code's own vocabulary, from ~/.claude/sessions/<pid>.json. `waiting` is the
 # one a permission prompt reports, observed 2026-09-17: a session that has stopped
 # to ask for approval sits at `waiting` until it is answered. It was missing here,
@@ -631,7 +635,8 @@ def default_model():
     reads that tier rather than leaving the picker's parenthetical blank.""".format(
         PERMISSION_MODE)
     try:
-        with open(os.path.expanduser("~/.claude/settings.json"), encoding="utf-8") as handle:
+        with open(os.path.join(plantree.claude_dir(), "settings.json"),
+                  encoding="utf-8") as handle:
             model = json.load(handle).get("model")
     except (OSError, ValueError):
         model = None
@@ -940,18 +945,82 @@ def read_escape(stdscr):
     return body
 
 
-LOG_PATH = os.path.expanduser("~/.claude/plaude.log")
-COLLAPSED_PATH = os.path.expanduser("~/.claude/plaude-collapsed.json")
-QUEUE_PATH = os.path.expanduser("~/.claude/plaude-queue.json")
-# The composer's scratch files -- never `~/.claude/plans/`, which `plans check`
-# would read every frontmatter-less file in as drift.
-QUEUE_SCRATCH_DIR = os.path.expanduser("~/.claude/plaude-queue")
+# Everything plaude keeps for itself lives beside the tree it describes, in this
+# directory, rather than flat in `~/.claude` beside Claude's own files. The fold
+# set and the prompt queue are dictionaries keyed by plan id, and a plan id is
+# unique only *within* a tree -- so a second tree reading the first's state would
+# find its own ids' meanings already spoken for. Hanging them off `--plans-dir`
+# makes state follow the tree by construction, the way `.trash` already does, and
+# means no code has to know a tree's name to find the right file. `plantree.load`
+# lists one level and takes only `*.md`, so this directory is invisible to it for
+# the same reason `.trash` is.
+STATE_DIR = ".plaude"
+_STATE_DIR = os.path.join(plantree.PLANS_DIR, STATE_DIR)
+
+# What each of these was called back when they sat flat in `~/.claude`. Only the
+# default tree inherits them -- see `adopt_legacy_state`. The log is not here: a
+# log is worth nothing once it is behind you, and the queue scratch directory is
+# not either, holding only the script a composer had open.
+LEGACY_STATE = {
+    "collapsed.json": "plaude-collapsed.json",
+    "queue.json": "plaude-queue.json",
+}
+
+
+def state_path(name):
+    """A file of plaude's own state, under whichever tree this process is serving."""
+    return os.path.join(_STATE_DIR, name)
+
+
+def use_plans_dir(plans_dir):
+    """Point this process's state at `plans_dir`'s own, once, at startup.
+
+    A module-level target rather than an argument threaded through every caller,
+    because `load_queue`, `open_log` and `stepping_out_again` are reached from
+    three separate process entry points -- the TUI itself, a `--key` press, and
+    `--kill-plaude-queue-check` -- and none of the latter two is on a path that
+    carries the tree with it. Every entry point calls this instead."""
+    global _STATE_DIR
+    _STATE_DIR = os.path.join(plans_dir, STATE_DIR)
+    fresh = not os.path.isdir(_STATE_DIR)
+    try:
+        os.makedirs(_STATE_DIR)
+    except OSError:
+        if fresh:
+            return
+    if fresh and os.path.abspath(plans_dir) == os.path.abspath(plantree.PLANS_DIR):
+        adopt_legacy_state()
+
+
+def adopt_legacy_state():
+    """Move the flat `~/.claude/plaude-*.json` files into the default tree's state
+    directory, so the first run after they moved opens on the folds it was left
+    with rather than on a fully expanded tree.
+
+    Only the default tree adopts them, and only when it has no state of its own
+    yet: these files name plan ids, and a named tree's ids are its own, so handing
+    it another tree's folds would be exactly the collision this directory exists
+    to prevent. A move rather than a copy, so the question is asked once."""
+    for name, legacy in LEGACY_STATE.items():
+        target = state_path(name)
+        source = os.path.join(plantree.claude_dir(), legacy)
+        if os.path.exists(target) or not os.path.exists(source):
+            continue
+        try:
+            os.replace(source, target)
+        except OSError:
+            pass
+
+
+# The composer's scratch files -- never the plans directory itself, which
+# `plans check` would read every frontmatter-less file in as drift.
+QUEUE_SCRATCH = "queue"
 
 
 def load_collapsed():
     """Folds outlive the run, so reopening plaude shows the tree you left."""
     try:
-        with open(COLLAPSED_PATH, encoding="utf-8") as handle:
+        with open(state_path("collapsed.json"), encoding="utf-8") as handle:
             return set(json.load(handle))
     except (OSError, ValueError, TypeError):
         return set()
@@ -959,7 +1028,7 @@ def load_collapsed():
 
 def save_collapsed(collapsed):
     try:
-        with open(COLLAPSED_PATH, "w", encoding="utf-8") as handle:
+        with open(state_path("collapsed.json"), "w", encoding="utf-8") as handle:
             json.dump(sorted(collapsed), handle)
     except OSError:
         pass
@@ -994,7 +1063,7 @@ def load_queue():
     `queue_ready` skip straight past the job's own conditions -- `send it
     now` -- without touching `can_deliver`'s own gate."""
     try:
-        with open(QUEUE_PATH, encoding="utf-8") as handle:
+        with open(state_path("queue.json"), encoding="utf-8") as handle:
             queue = json.load(handle)
         return queue if isinstance(queue, list) else []
     except (OSError, ValueError, TypeError):
@@ -1003,7 +1072,7 @@ def load_queue():
 
 def save_queue(queue):
     try:
-        with open(QUEUE_PATH, "w", encoding="utf-8") as handle:
+        with open(state_path("queue.json"), "w", encoding="utf-8") as handle:
             json.dump(queue, handle)
     except OSError:
         pass
@@ -1587,8 +1656,9 @@ def edit_bash_script(stdscr, node_id, now, seed_script=""):
     `n`'s refusal to open a file a running session holds (`held_by_session`)
     does not apply -- this file is plaude's own scratch file, never the plan
     the session took as its context."""
-    os.makedirs(QUEUE_SCRATCH_DIR, exist_ok=True)
-    path = os.path.join(QUEUE_SCRATCH_DIR, "{}-bash-{}.sh".format(
+    scratch = state_path(QUEUE_SCRATCH)
+    os.makedirs(scratch, exist_ok=True)
+    path = os.path.join(scratch, "{}-bash-{}.sh".format(
         session_label(session_name(node_id)), int(now * 1000)))
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(BASH_CONDITION_TEMPLATE.format(node=node_id) + seed_script)
@@ -1887,13 +1957,14 @@ _LOG = None
 def open_log():
     """One handle for the run -- opening the file per keystroke is felt as lag."""
     global _LOG
+    log = state_path("plaude.log")
     try:
-        if os.path.getsize(LOG_PATH) > 1 << 20:
-            os.remove(LOG_PATH)
+        if os.path.getsize(log) > 1 << 20:
+            os.remove(log)
     except OSError:
         pass
     try:
-        _LOG = open(LOG_PATH, "a", encoding="utf-8")
+        _LOG = open(log, "a", encoding="utf-8")
     except OSError:
         _LOG = None
 
@@ -2232,7 +2303,7 @@ def start_session(under, seed, model, default_cwd, plans, **fields):
                        writing=seed in WRITING_SEEDS)
 
 
-STEPOUT_PATH = os.path.expanduser("~/.claude/plaude-stepout")
+STEPOUT_NAME = "stepout"
 # Long enough to cover the gap between two queued dispatches of one hold (~70 ms),
 # short enough that two deliberate presses are two presses.
 STEPOUT_HOLD = 0.4
@@ -2254,7 +2325,7 @@ def stepping_out_again(client):
     Measured: a held `<Left>` on an empty prompt walks the client from session to
     session, one hop per queued press. A window renewed by every suppressed decision
     ends the walk when the finger ends it."""
-    path = "{}-{}".format(STEPOUT_PATH, re.sub(r"\W", "_", client or ""))
+    path = state_path("{}-{}".format(STEPOUT_NAME, re.sub(r"\W", "_", client or "")))
     try:
         held = time.time() - os.path.getmtime(path) < STEPOUT_HOLD
     except OSError:
@@ -2341,7 +2412,20 @@ def key_path_python():
     return sys.executable
 
 
-def install_key_bindings():
+def key_runner(plans_dir):
+    """How the tmux bindings call back into this file.
+
+    The tree is named only when it is not the default one, so the binding a plain
+    `plaude` installs is character-for-character the one it installed before there
+    were trees to tell apart -- and a press dispatched by it reaches the same
+    state, because an absent `--plans-dir` resolves to the same default."""
+    runner = "{} {}".format(key_path_python(), os.path.abspath(__file__))
+    if os.path.abspath(plans_dir) != os.path.abspath(plantree.PLANS_DIR):
+        runner += " --plans-dir " + plans_dir
+    return runner
+
+
+def install_key_bindings(plans_dir):
     """Server-wide: the `-F` test is a plan session, and every other one passes through.
 
     Inside a plan session `Left` is tested once more, because reaching the decider costs
@@ -2352,7 +2436,7 @@ def install_key_bindings():
     a measured home column because its cheap branch can only ever send the key on, which
     is what the decider does for a non-empty prompt anyway -- a wrong reading costs a
     keystroke, where a home-column test that stopped matching would turn the key off."""
-    runner = "{} {}".format(key_path_python(), os.path.abspath(__file__))
+    runner = key_runner(plans_dir)
     for key in DETACH_KEYS:
         decide = ("run-shell '" + runner + " --key " + key
                   + " --pane #{pane_id} --client #{client_tty}'")
@@ -2366,7 +2450,7 @@ def install_key_bindings():
              "send-keys " + key)
 
 
-def install_kill_plaude_confirm():
+def install_kill_plaude_confirm(plans_dir):
     """`<prefix> x` on the persistent plaude session names what it is about to
     do to the prompt queue, instead of tmux's bare `kill-pane #P?` -- every
     other session's `x` is untouched.
@@ -2377,7 +2461,7 @@ def install_kill_plaude_confirm():
     every other one's. The test runs this file rather than a shell one-liner
     for the same reason `install_key_bindings` does: fork the same fast
     interpreter `key_path_python` already found, ask it, done."""
-    runner = "{} {}".format(key_path_python(), os.path.abspath(__file__))
+    runner = key_runner(plans_dir)
     test = runner + " --kill-plaude-queue-check --session #{session_name}"
     normal = "confirm-before -p 'kill-pane #P? (y/n)' kill-pane"
     warned = ("confirm-before -p 'killing plaude will drain the prompt queue"
@@ -3784,14 +3868,15 @@ def run(plans_dir, project=None):
     hands off to that one persistent session instead of starting a rival tree."""
     if not os.path.isdir(plans_dir):
         sys.exit("no plans directory: {}".format(plans_dir))
+    use_plans_dir(plans_dir)
     if current_tmux_session() != PLAUDE_SESSION:
         hand_off_to_plaude_session(plans_dir, project)
         return
     term = os.environ.get("TERM")
     if term in TERM_256_SIBLING:
         os.environ["TERM"] = TERM_256_SIBLING[term]
-    install_key_bindings()
-    install_kill_plaude_confirm()
+    install_key_bindings(plans_dir)
+    install_kill_plaude_confirm(plans_dir)
     install_step_out_binding()
     curses.wrapper(loop, argparse.Namespace(plans_dir=plans_dir, project=project))
 
@@ -3809,6 +3894,7 @@ def main():
     parser.add_argument("--session", help="with --kill-plaude-queue-check: the "
                                           "session <prefix> x is about to kill")
     args = parser.parse_args()
+    use_plans_dir(args.plans_dir)
     if args.kill_plaude_queue_check:
         sys.exit(0 if args.session == PLAUDE_SESSION and load_queue() else 1)
     if args.key:

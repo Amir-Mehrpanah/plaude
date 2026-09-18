@@ -27,7 +27,19 @@ import argparse
 import os
 import sys
 
-PLANS_DIR = os.path.expanduser("~/.claude/plans")
+
+def claude_dir():
+    """Claude Code's configuration directory: `CLAUDE_CONFIG_DIR` when it is set,
+    `~/.claude` when it is not.
+
+    Every path this tool keeps hangs off this one call rather than off its own
+    `~/.claude/...` literal, so a machine that moves the configuration directory
+    moves the whole tool with it instead of being split in half -- plans read
+    from one place, the state that indexes them written to another."""
+    return os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
+
+
+PLANS_DIR = os.path.join(claude_dir(), "plans")
 
 STATUS_STYLE = {
     "live": ("●", "1;32"),   # filled circle, bright green
