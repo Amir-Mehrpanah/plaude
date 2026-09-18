@@ -272,7 +272,12 @@ HELP = """plans tui -- keys
                      chain writes still belongs to the plan. The row reads
                      `handing off` until it completes; kill the plaude session
                      meanwhile and the record still gets written -- that happens
-                     in the other session -- only the restart is left to you
+                     in the other session -- only the restart is left to you.
+                     Busy, or waiting out a usage/session limit? c offers to
+                     queue the hand-off prompt instead, on q's own machinery
+                     -- it is typed in once the session goes idle, same as
+                     any other queued prompt, and the record lands from
+                     there. Nothing restarts the session onto it by itself
   q                  queue a prompt for this node's session: a checkbox picks
                      conditions -- time (once the when: line's time passes),
                      status (once the session goes idle), bash (a script you
@@ -1705,6 +1710,22 @@ def revise_queued_job(stdscr, job, queue, now, redraw=None):
         job.pop(stale, None)
     save_queue(queue)
     return "updated"
+
+
+def queue_handoff(stdscr, queue, host, owner, question):
+    """`c`'s answer to a session that cannot take the hand-off prompt right
+    now (busy, or waiting out a limit): queue `SEED_RECORD` itself, on a
+    `status` condition (idle) -- the same job `q`'s own composer would
+    produce, minus the checkbox, since `status` is the only condition that
+    makes sense for a hand-off. Returns whether a job was queued."""
+    if not ask(stdscr, question):
+        return False
+    queue.append({
+        "node": host["plan"], "text": seed_text(owner, SEED_RECORD),
+        "conditions": [{"type": "status", "detail": None}], "match": "all",
+        "state": "queued", "since": time.time()})
+    save_queue(queue)
+    return True
 
 
 def show_queue_list(stdscr, host, queue, now, redraw=None):
@@ -3533,13 +3554,22 @@ def loop(stdscr, args):
             elif host["plan"] in pending:
                 message = "already handing off " + name
             elif states[host["plan"]]["state"] == "busy":
-                message = name + " is working -- c once it stops"
+                if queue_handoff(stdscr, queue, host, owner,
+                                 name + " is working -- queue the hand-off "
+                                 "prompt for when it stops?"):
+                    message = "queued the hand-off prompt for " + name
             elif states[host["plan"]]["state"] == "limited":
-                message = name + " is waiting out a usage limit -- c once it resumes"
+                if queue_handoff(stdscr, queue, host, owner,
+                                 name + " is waiting out a usage limit -- queue "
+                                 "the hand-off prompt for when it resumes?"):
+                    message = "queued the hand-off prompt for " + name
             elif states[host["plan"]]["state"] == "session_limit":
                 clock = reset_clock(states[host["plan"]].get("resets_at"))
-                message = name + " is waiting out a session limit -- c once it resets" + (
-                    " at " + clock if clock else "")
+                if queue_handoff(stdscr, queue, host, owner,
+                                 name + " is waiting out a session limit -- queue the "
+                                 "hand-off prompt for when it resets" +
+                                 (" at " + clock if clock else "") + "?"):
+                    message = "queued the hand-off prompt for " + name
             elif ask(stdscr, "hand off {}? it writes its record, then restarts "
                              "on it".format(name)):
                 model, confirmed = choose_model(stdscr, fallback)
