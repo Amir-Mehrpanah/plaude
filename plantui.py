@@ -244,8 +244,9 @@ HELP = """plans tui -- keys
 
   <Down>             move down
   <Up>               move up
-  <Right>            expand, then descend -- on a leaf, or on a `·` record,
-                     attach to its session
+  <Right>            expand a folded row; on one already open -- a leaf, or a
+                     `·` record -- attach to its session, the same as t.
+                     It never steps down to a child: <Down> does that
   <Left>             collapse, then ascend
 
   <CR>  m            open this plan with Claude: attach to its session, or start
@@ -913,19 +914,21 @@ def load_queue():
     Each job: `node` (the target plan/record id), `text` (flattened to one
     line -- see `send_prompt`), `conditions` (a list of 1-3
     `{"type": "time" | "status" | "bash" | "quota", "detail": <value or
-    None>}` -- at most one of each type; only `"time"` ever carries a non-
-    `None` `detail`, epoch seconds), `match` (`"all"` or `"any"`, how the
-    list combines -- always present, even for one condition), `state`
-    ("queued" / "sending" / "delivered" / "stranded" / "expired" / "failed"),
-    `since` (epoch seconds of the last state change, as `pending`'s jobs use
-    it), and `armed` (for a `"bash"` condition: whether a shell count above
-    zero has been seen since the job was queued -- a job must not fire on a
-    session that never ran one). Two more fields ride along once
+    None>}` -- at most one of each type; `"time"`'s `detail` is epoch
+    seconds, `"bash"`'s is the script text `run_bash_condition` runs each
+    poll, `"status"`/`"quota"` carry `None`), `match` (`"all"` or `"any"`,
+    how the list combines -- always present, even for one condition),
+    `state` ("queued" / "sending" / "delivered" / "stranded" / "expired" /
+    "failed"), and `since` (epoch seconds of the last state change, as
+    `pending`'s jobs use it). Two more fields ride along once
     `advance_queue` starts working a job, both absent until then and
     harmless to lose across a restart: `idle_since`, the `"status"`
     condition's debounce (`queue_ready`) -- losing it only costs a few
-    polls' wait to rebuild -- and `retried`, whether the one extra
-    `send_prompt` past `QUEUE_DELIVER_GRACE` has already been spent."""
+    polls' wait to rebuild -- and `bash_ready`, the last poll's verdict from
+    a `"bash"` condition's script (recomputed every poll regardless, so
+    losing it costs nothing). `retried` rides along once a job reaches
+    `"sending"`: whether the one extra `send_prompt` past
+    `QUEUE_DELIVER_GRACE` has already been spent."""
     try:
         with open(QUEUE_PATH, encoding="utf-8") as handle:
             queue = json.load(handle)
@@ -961,7 +964,12 @@ def condition_ready(cond, job, info, quota, now):
         return (info["state"] == "idle" and idle_since is not None
                 and now - idle_since >= QUEUE_SETTLE * POLL_SECONDS)
     if kind == "bash":
-        return job.get("armed", False) and info["shells"] == 0
+        # The verdict itself is computed in `advance_queue` (already impure --
+        # it already shells out for `capture_pane`/`send_prompt`) by actually
+        # running the job's script every poll and reading its exit code; this
+        # stays a lookup so the trigger judgement here stays pure and testable
+        # by hand. See `run_bash_condition`.
+        return job.get("bash_ready", False)
     if kind == "time":
         detail = cond.get("detail")
         return detail is not None and now >= detail
@@ -993,6 +1001,44 @@ def queue_ready(job, info, quota, now):
     combine = all if job.get("match", "all") == "all" else any
     return combine(condition_ready(cond, job, info, quota, now)
                    for cond in job["conditions"])
+
+
+# A hard ceiling on how long a bash-condition script gets, run every poll --
+# without one, one stuck script would freeze `advance_queue`, and through it
+# the whole poll, since nothing here runs concurrently.
+BASH_CONDITION_TIMEOUT = 5.0
+
+
+def run_bash_condition(script, info, quota, job, now):
+    """Actually runs a queued job's bash-condition script and reports
+    whether it exited `0` -- the composer's own template
+    (`BASH_CONDITION_TEMPLATE`) documents this exact contract to whoever
+    writes the script. Unlike everything around it in this file, this one
+    is not pure: it spawns a real process, on purpose, every poll a job
+    with a `"bash"` condition is still `queued` -- `advance_queue` is
+    already the impure half of this machinery (it already shells out for
+    `capture_pane`/`send_prompt`), so this belongs there, not in
+    `condition_ready`. `info`/`quota`/`now` are handed to the script as
+    environment variables the template names for the user; anything short
+    of a clean exit -- a missing `bash`, a script that errors, one that
+    outlives `BASH_CONDITION_TIMEOUT` -- reads as "not ready yet", never a
+    crash."""
+    env = dict(os.environ)
+    env.update({
+        "PLAUDE_STATE": info["state"] if info else "",
+        "PLAUDE_SHELLS": str(info["shells"]) if info else "",
+        "PLAUDE_FIVE_HOUR": str(quota.get("five_hour", "")),
+        "PLAUDE_SEVEN_DAY": str(quota.get("seven_day", "")),
+        "PLAUDE_NOW": str(int(now)),
+        "PLAUDE_SINCE": str(int(job["since"])),
+    })
+    try:
+        result = subprocess.run(["bash", "-c", script], env=env,
+                                 timeout=BASH_CONDITION_TIMEOUT,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return result.returncode == 0
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
 
 
 def can_deliver(job, info, pane, pending):
@@ -1125,6 +1171,41 @@ def strip_queue_template(text):
         when = lines[0][len("when:"):].strip() or None
         lines = lines[1:]
     return " ".join(lines), when
+
+
+# The bash-condition composer's file, in the same spirit as `QUEUE_TEMPLATE` --
+# but read by a human writing a script, not by a curses widget, so it names
+# every environment variable `run_bash_condition` actually sets and the
+# exit-code contract it reads back, rather than one `when:` line.
+BASH_CONDITION_TEMPLATE = """\
+# Bash condition for {node} -- write the script below these lines, save,
+# and quit. Leaving nothing below them cancels this condition -- and the
+# whole prompt, the same rule an empty prompt box already follows.
+#
+# Runs every ~2s while this job is still queued, via `bash -c`, with these
+# set in its environment from plaude's own poll:
+#   PLAUDE_STATE       "busy" / "idle" / "needs" (empty if no live session)
+#   PLAUDE_SHELLS      background shell count, as a string
+#   PLAUDE_FIVE_HOUR   account quota used, 0-100 (empty if not known yet)
+#   PLAUDE_SEVEN_DAY   account quota used, 0-100 (empty if not known yet)
+#   PLAUDE_NOW         now, epoch seconds
+#   PLAUDE_SINCE       when this job was queued, epoch seconds
+#
+# Exit 0 once the condition is met, non-zero otherwise -- the same
+# convention `test`/`[ ]` already use. Nothing on stdout/stderr is read. A
+# script that errors or runs past a few seconds just reads as "not ready
+# yet", never a crash.
+"""
+
+
+def strip_comment_lines(text):
+    """A script's file, reduced to what `run_bash_condition` runs: `#`
+    comment lines and blank lines dropped, everything else kept with its
+    own line breaks -- unlike a prompt's text, a script's newlines are not
+    cosmetic, so this never flattens them the way `strip_queue_template`
+    flattens a prompt."""
+    return "\n".join(line for line in text.splitlines()
+                      if line.strip() and not line.strip().startswith("#"))
 
 
 def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=()):
@@ -1342,6 +1423,31 @@ def edit_prompt_file(stdscr, node_id, now, when_value=None, body_seed=""):
     return strip_queue_template(written)
 
 
+def edit_bash_script(stdscr, node_id, now, seed_script=""):
+    """The same template/editor/read-back/cleanup shape `edit_prompt_file`
+    already uses, for a bash condition's script instead of a prompt's text --
+    `BASH_CONDITION_TEMPLATE` and `strip_comment_lines` in place of
+    `QUEUE_TEMPLATE` and `strip_queue_template`, and no `when:` line to pull
+    out. Returns the script text alone (`""` if nothing survived stripping),
+    never a `(text, when)` pair -- there is nothing else in this file for a
+    bash condition to carry."""
+    os.makedirs(QUEUE_SCRATCH_DIR, exist_ok=True)
+    path = os.path.join(QUEUE_SCRATCH_DIR, "{}-bash-{}.sh".format(
+        session_label(session_name(node_id)), int(now * 1000)))
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(BASH_CONDITION_TEMPLATE.format(node=node_id) + seed_script)
+    run_detached(stdscr, [EDITOR, path])
+    try:
+        with open(path, encoding="utf-8") as handle:
+            written = handle.read()
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    return strip_comment_lines(written)
+
+
 def resolve_when(trigger, when_text, now, error_suffix):
     """`when:` parsed for an `at` trigger; any other trigger needs none, so
     `when` stays `None` without that being an error. Returns `(when, None)` on
@@ -1356,25 +1462,147 @@ def resolve_when(trigger, when_text, now, error_suffix):
     return when, None
 
 
+# The checkbox step's three rows, in the order they're drawn -- the same
+# order `CONDITION_ORDER` names them in, so a job's own wording (via
+# `describe_conditions`) never disagrees with the order they were offered in.
+# `quota` is not offered: it is still the always-false stub `condition_ready`
+# gives it, pending `plaude-escape-claimed`.
+CONDITION_ROWS = (
+    ("time", "time -- once the when: time passes"),
+    ("status", "status -- once the session goes idle"),
+    ("bash", "bash -- once a script you write exits 0"),
+)
+
+
+def choose_conditions(stdscr, checked=()):
+    """The checkbox step: `Space` toggles the row the arrows are on, `Enter`
+    confirms once at least one row is checked (zero checked is a no-op, not a
+    cancel), bare `Esc` cancels. Modelled on `choose_from_list`'s bottom-
+    anchored loop, but a `picked` index alone is not enough here -- a second,
+    independent set tracks which rows are checked."""
+    checked = set(checked)
+    picked = 0
+    stdscr.timeout(-1)
+    try:
+        while True:
+            height, width = stdscr.getmaxyx()
+            top = max(height - len(CONDITION_ROWS) - 3, 0)
+            stdscr.addnstr(top, 0, "conditions".ljust(width - 1), width - 1,
+                           curses.A_BOLD)
+            for i, (kind, label) in enumerate(CONDITION_ROWS):
+                box = "[x]" if kind in checked else "[ ]"
+                mark = "❯ " if i == picked else "  "
+                attr = curses.A_REVERSE if i == picked else 0
+                stdscr.addnstr(top + 1 + i, 0, (mark + box + " " + label).ljust(width - 1),
+                               width - 1, attr)
+            stdscr.addnstr(
+                height - 1, 0,
+                "↑↓ pick   space toggle   ⏎ confirm   esc cancel".ljust(width - 1),
+                width - 1, curses.A_DIM)
+            stdscr.refresh()
+            key = stdscr.getch()
+            if key == curses.KEY_DOWN:
+                picked = (picked + 1) % len(CONDITION_ROWS)
+            elif key == curses.KEY_UP:
+                picked = (picked - 1) % len(CONDITION_ROWS)
+            elif key == ord(" "):
+                checked.symmetric_difference_update({CONDITION_ROWS[picked][0]})
+            elif key in (10, 13, curses.KEY_ENTER):
+                if checked:
+                    return checked, True
+            elif key == 27:
+                return None, False
+    finally:
+        stdscr.timeout(300)
+        stdscr.clear()
+
+
+def choose_match(stdscr, initial=0):
+    """The all/any follow-up, only shown when more than one row was checked --
+    same arrow-list shape as `choose_trigger`/`choose_status`."""
+    labels = ["all -- needs ALL of these true at once",
+              "any -- fires on the FIRST one true"]
+    picked, confirmed = choose_from_list(stdscr, "match", labels,
+                                        "↑↓ pick   ⏎ set   esc cancel", initial=initial)
+    return (("all", "any")[picked], True) if confirmed else (None, False)
+
+
+def compose_conditions_and_text(stdscr, node_id, seed=None):
+    """The checkbox -> maybe all/any -> detail boxes -> prompt-text sequence,
+    shared between composing a brand new job (`compose_queued_prompt`) and
+    revising an existing one (a sibling child's rewrite of
+    `revise_queued_job`). `seed`, if given, is anything with
+    `conditions`/`match`/`text` keys -- a job dict works directly -- and
+    pre-fills every step from it; omitted, every step starts blank.
+
+    Returns `(conditions, match, text, confirmed)`. `confirmed` is `False`
+    the moment any step is cancelled -- a bare `Esc` at any of them, or (the
+    one case with no retry) a `time` box whose text `parse_when` cannot
+    read, cancelling the whole thing rather than looping on it, the same
+    rule the old file-based flow used for an unparseable `when:` line. It is
+    `True` once every step up to and including the final prompt box was
+    completed with `Enter` -- even if that box was left empty; the caller
+    decides what an empty prompt means, the same split `compose_queued_prompt`
+    already had between "cancelled" and "empty prompt -- nothing queued"."""
+    seed = seed or {}
+    seed_by_type = {cond["type"]: cond for cond in (seed.get("conditions") or ())}
+    checked, confirmed = choose_conditions(stdscr, checked=seed_by_type.keys())
+    if not confirmed:
+        return None, None, None, False
+    if len(checked) > 1:
+        initial = 1 if seed.get("match") == "any" else 0
+        match, confirmed = choose_match(stdscr, initial=initial)
+        if not confirmed:
+            return None, None, None, False
+    else:
+        match = "all"
+    conditions = []
+    for kind in CONDITION_ORDER:
+        if kind not in checked:
+            continue
+        if kind == "time":
+            existing = seed_by_type.get("time")
+            when_seed = (time.strftime("%Y-%m-%d %H:%M", time.localtime(existing["detail"]))
+                         if existing and existing.get("detail") is not None else "")
+            when_text, confirmed = text_box(
+                stdscr, "when: (e.g. 2026-01-01 09:00, or a duration like 2h)",
+                multiline=False, initial=when_seed)
+            if not confirmed:
+                return None, None, None, False
+            when = parse_when(when_text, time.time()) if when_text else None
+            if when is None:
+                return None, None, None, False
+            conditions.append({"type": "time", "detail": when})
+        elif kind == "bash":
+            existing = seed_by_type.get("bash")
+            script_seed = ((existing.get("detail") or "") + "\n") if existing else ""
+            script = edit_bash_script(stdscr, node_id, time.time(),
+                                       seed_script=script_seed)
+            if not script:
+                return None, None, None, False
+            conditions.append({"type": "bash", "detail": script})
+        else:
+            conditions.append({"type": kind, "detail": None})
+    text, confirmed = text_box(stdscr, "prompt", multiline=True,
+                               initial=seed.get("text", ""))
+    if not confirmed:
+        return None, None, None, False
+    return conditions, match, text, True
+
+
 def compose_queued_prompt(stdscr, host, queue, now):
-    """`q`'s whole flow on a node with no queue yet: template, editor, trigger
-    chooser, confirm. Mutates and persists `queue` on success; returns the
-    message to show either way."""
+    """`q`'s whole flow on a node with no queue yet: checkbox conditions,
+    maybe all/any, detail boxes, then the prompt-text box -- `Enter` there
+    queues directly, no separate `ask` confirm. Mutates and persists `queue`
+    on success; returns the message to show either way."""
     node_id = host["plan"]
-    text, when_text = edit_prompt_file(stdscr, node_id, now)
-    if not text:
-        return "empty prompt -- nothing queued"
-    trigger, confirmed = choose_trigger(stdscr)
+    conditions, match, text, confirmed = compose_conditions_and_text(stdscr, node_id)
     if not confirmed:
         return "cancelled"
-    when, error = resolve_when(trigger, when_text, now, "nothing queued")
-    if error:
-        return error
-    head = text if len(text) <= 60 else text[:57] + "..."
-    if not ask(stdscr, "queue on {} ({}): {}?".format(node_id, trigger, head)):
-        return "cancelled"
-    queue.append({"node": node_id, "text": text, "trigger": trigger, "when": when,
-                  "state": "queued", "since": now, "armed": False})
+    if not text:
+        return "empty prompt -- nothing queued"
+    queue.append({"node": node_id, "text": text, "conditions": conditions,
+                  "match": match, "state": "queued", "since": now})
     save_queue(queue)
     return "queued on " + node_id
 
@@ -2354,6 +2582,21 @@ def row_sessions(row, states, drafting, plans):
     return sessions
 
 
+def attach_row(stdscr, row, states, drafting, plans):
+    """Put the terminal on this row's session -- `t`'s whole body, shared with
+    `<Right>` so the two cannot drift apart. `(redraw, message)`; the message is
+    what to say when the row has no session to attach to, which is the only part
+    that depends on what kind of row it is."""
+    sessions = row_sessions(row, states, drafting, plans)
+    if sessions:
+        return attach_session(stdscr, sessions[0][0]), ""
+    if row.get("report"):
+        return False, "no session on this record -- s starts it"
+    if row.get("plan"):
+        return False, "no session for this plan -- <CR> opens one, s starts it detached"
+    return False, "no session here"
+
+
 def live_sessions(doomed_rows, states, drafting, plans):
     """Every session `x` would otherwise orphan by deleting these rows' files --
     each row's own session and any child-creation session it owns, own-first.
@@ -2853,8 +3096,10 @@ def advance_queue(queue, states, pending, quota, now):
                     job["idle_since"] = now
             else:
                 job["idle_since"] = None
-            if info is not None and info.get("shells", 0) > 0:
-                job["armed"] = True
+            bash_cond = next((c for c in job["conditions"] if c["type"] == "bash"), None)
+            if bash_cond is not None:
+                job["bash_ready"] = run_bash_condition(
+                    bash_cond["detail"], info, quota, job, now)
             if not queue_ready(job, info, quota, now):
                 continue
             name = session_name(node)
@@ -3050,19 +3295,18 @@ def loop(stdscr, args):
                 message = "nothing to move here"
             reload_now = True
         elif key == curses.KEY_RIGHT:
-            if report:
-                if report["plan"] in states:
-                    reload_now = attach_session(stdscr, session_name(report["plan"]))
-            elif not plan:
-                pass
-            elif plan["plan"] in collapsed:
+            # Unfold, or attach -- never descend. Walking to the first child was
+            # `<Down>`'s job under another key, and it cost the only arrow that
+            # could reasonably mean "go into this one" on a row that has both a
+            # session and children. So the fold is answered first, and once the
+            # children are already on screen the key means the session.
+            if plan and plan["plan"] in collapsed:
                 collapsed.discard(plan["plan"])
                 save_collapsed(collapsed)
                 reload_now = True
-            elif row["has_kids"]:
-                selected = move_selection(rows, selected, 1)
-            elif plan["plan"] in states:
-                reload_now = attach_session(stdscr, session_name(plan["plan"]))
+            elif row:
+                reload_now, message = attach_row(stdscr, row, states, drafting,
+                                                 plans)
         elif key == curses.KEY_LEFT:
             if not plan:
                 pass
@@ -3207,16 +3451,9 @@ def loop(stdscr, args):
             reload_now = True
         elif key in (ord("t"), 20) and row:
             # Own session first, then a child-creation session drafting under this
-            # row -- the same priority the marquee and `x` use.
-            sessions = row_sessions(row, states, drafting, plans)
-            if sessions:
-                reload_now = attach_session(stdscr, sessions[0][0])
-            elif report:
-                message = "no session on this record -- s starts it"
-            elif plan:
-                message = "no session for this plan -- <CR> opens one, s starts it detached"
-            else:
-                message = "no session here"
+            # row -- the same priority the marquee and `x` use. `<Right>` on an
+            # unfolded row runs the same code.
+            reload_now, message = attach_row(stdscr, row, states, drafting, plans)
         elif key in (ord("x"), 24) and report:
             # Context-sensitive: a live session on the row is killed first (its
             # own confirmation), and only once none remain does x delete the file.
