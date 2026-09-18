@@ -1183,39 +1183,16 @@ def strip_comment_lines(text):
                       if line.strip() and not line.strip().startswith("#"))
 
 
-def draw_popup_frame(stdscr, top, n_rows, width, ceiling=None):
+def draw_popup_frame(stdscr, top, n_rows, width):
     """A light box frame around a bottom-anchored popup -- top rule, side
     bars for its `n_rows` content rows, bottom rule -- so it reads as its
     own window rather than blending into the tree still drawn above it.
     The footer hint stays outside, on the terminal's own last row, the way
     a dialog's help text usually sits below the box rather than inside it.
 
-    `ceiling`, if given, is a one-element list shared across every popup
-    drawn in one multi-step composer (`compose_conditions_and_text`'s
-    checkbox -> maybe match -> detail box(es) -> prompt box) -- it tracks
-    the highest row any step's own box has reached so far (its top *rule*,
-    `top - 1`, not its content row -- the rule sits a row higher and is
-    exactly as much a part of the box as the content is), and blanks the
-    band a taller earlier step left behind the instant a later step's box
-    is shorter and starts lower. There is no tree left to reveal there
-    either way -- the earlier, taller step already overwrote it, and
-    nothing here erases the whole screen any more (see the note on
-    `choose_from_list`'s own `finally`) -- but a blank band reads better
-    than stale characters from a step that has already finished. Standalone
-    callers pass nothing and skip this entirely; there is no taller step
-    upstream to have left anything behind."""
-    if ceiling is not None:
-        rule_top = max(top - 1, 0)
-        if ceiling[0] is None or rule_top < ceiling[0]:
-            ceiling[0] = rule_top
-        elif rule_top > ceiling[0]:
-            for y in range(ceiling[0], rule_top):
-                try:
-                    stdscr.move(y, 0)
-                    stdscr.clrtoeol()
-                except curses.error:
-                    pass
-            ceiling[0] = rule_top
+    Draws only the frame -- it is the caller's job to have repainted
+    whatever the frame sits on top of first (see `redraw` on the widgets
+    that call this: `choose_from_list`, `choose_conditions`, `text_box`)."""
     if top > 0:
         try:
             stdscr.addnstr(top - 1, 0, "┌" + "─" * max(width - 3, 0) + "┐", width - 1)
@@ -1235,23 +1212,29 @@ def draw_popup_frame(stdscr, top, n_rows, width, ceiling=None):
 
 
 def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=(),
-                     ceiling=None):
+                     redraw=None):
     """The shape behind `choose_match`/`choose_model`/`choose_status`: a bold
     title, an arrow-picked `❯`-marked list anchored to the bottom of the
     screen inside `draw_popup_frame`'s box, a dimmed footer hint below it,
     and Up/Down/Enter/Escape -- plus whichever extra keys a caller also
     wants to cancel on (`choose_model`'s `q`). Returns the picked index and
     `True`, or `None` and `False` on Escape or a cancel key; the caller maps
-    the index back to its own value. `ceiling` is forwarded to
-    `draw_popup_frame` unchanged -- see its own docstring."""
+    the index back to its own value.
+
+    `redraw`, if given, is called with no arguments at the top of every
+    frame, before this box is drawn -- see the note on it in `text_box`,
+    which explains why (this is the widget that most needed it, but the
+    fix belongs at this level, shared by everything `draw_popup_frame`
+    draws on top of)."""
     picked = initial
     stdscr.timeout(-1)
     try:
         while True:
+            if redraw:
+                redraw()
             height, width = stdscr.getmaxyx()
             top = max(height - len(labels) - 3, 0)
-            col, room = draw_popup_frame(stdscr, top, len(labels) + 1, width,
-                                         ceiling=ceiling)
+            col, room = draw_popup_frame(stdscr, top, len(labels) + 1, width)
             stdscr.addnstr(top, col, title.ljust(room), room, curses.A_BOLD)
             for i, label in enumerate(labels):
                 mark = "❯ " if i == picked else "  "
@@ -1333,7 +1316,7 @@ def wrap_for_display(text, width):
     return rows
 
 
-def text_box(stdscr, title, multiline=False, initial="", ceiling=None):
+def text_box(stdscr, title, multiline=False, initial="", redraw=None):
     """The one text-entry primitive in this file -- everything else that takes
     free text (a queued prompt's body, an `at` trigger's time value) is this
     function with `multiline` set or not; a single-line box is a degenerate
@@ -1354,24 +1337,48 @@ def text_box(stdscr, title, multiline=False, initial="", ceiling=None):
     cancels here exactly like every other chooser in this file.
 
     Returns `(text, confirmed)`, the same contract `choose_from_list` already
-    returns to its own callers. `ceiling` is forwarded to `draw_popup_frame`
-    unchanged -- see its own docstring."""
+    returns to its own callers.
+
+    `redraw`, if given, is called with no arguments at the top of every
+    frame, before this box is drawn. Why this exists at all: this box used
+    to `stdscr.erase()` every frame, which is what first hid the tree
+    behind it entirely; dropping that (so a standalone box doesn't blank
+    the tree on its own) just moved the bug rather than fixing it, because
+    the checkbox composer chains several of these boxes back-to-back
+    before ever returning to the main loop -- with nothing erasing or
+    repainting between them, a later, differently-sized box left fragments
+    of an earlier one sitting around it, since curses has no compositing
+    model and there is nothing to composite *onto* otherwise. Chasing that
+    with a hand-tracked "how tall was the last box" reclaim helper fixed
+    the checkbox->box chain and then broke again the moment `show_queue_
+    list`'s own box (a third shape, elsewhere) returned from one -- it was
+    a patch, not a fix, and it was always going to need another patch next
+    time the shapes lined up differently. The actual fix is this: redraw
+    the real tree, the same call the main loop already makes on every
+    keypress, at the top of every frame everywhere a box like this one can
+    appear -- then it is simply never stale, for any box size, in any
+    order, because nothing is ever preserved across frames to go stale.
+    `compose_conditions_and_text`'s callers build the one closure this
+    needs and thread it through every step, including `show_queue_list`'s
+    own drawing."""
     text = initial
     cursor = len(text)
     footer = ("⏎ submit   ⇧⏎ newline   esc cancel" if multiline
               else "⏎ submit   esc cancel")
     # Fixed for the whole call, never recomputed from the current content --
     # a single-line box only ever needs one row, and a multiline one reserves
-    # the same handful of rows whether it holds one line or ten. This is what
-    # keeps `top` from moving as text is typed, which is what let this box
-    # stop erasing the whole screen every frame (below) the way every other
-    # popup in this file already didn't have to: their own content (a fixed
-    # list of labels/jobs) never changes size mid-call either.
+    # the same handful of rows whether it holds one line or ten. This has
+    # nothing to do with `redraw` above (that is about the *background*
+    # behind this box); it just keeps this box's own `top` from moving as
+    # text is typed, which would look like the box growing and shrinking
+    # under the cursor on every keystroke.
     max_rows = 8 if multiline else 1
     stdscr.timeout(-1)
     curses.curs_set(1)
     try:
         while True:
+            if redraw:
+                redraw()
             height, width = stdscr.getmaxyx()
             # Two notions of position, kept separate on purpose: `lines`/
             # `row`/`col` are the logical (real-newline-only) split that
@@ -1389,8 +1396,7 @@ def text_box(stdscr, title, multiline=False, initial="", ceiling=None):
                 col -= len(line) + 1
             visible = max(min(max_rows, height - 4), 1)
             top = max(height - visible - 3, 0)
-            box_col, room = draw_popup_frame(stdscr, top, visible + 1, width,
-                                             ceiling=ceiling)
+            box_col, room = draw_popup_frame(stdscr, top, visible + 1, width)
             display_rows = wrap_for_display(text, room)
             vis_row, vis_col = len(display_rows) - 1, cursor - display_rows[-1][0]
             for i, (rstart, rtext) in enumerate(display_rows):
@@ -1523,22 +1529,24 @@ CONDITION_ROWS = (
 )
 
 
-def choose_conditions(stdscr, checked=(), ceiling=None):
+def choose_conditions(stdscr, checked=(), redraw=None):
     """The checkbox step: `Space` toggles the row the arrows are on, `Enter`
     confirms once at least one row is checked (zero checked is a no-op, not a
     cancel), bare `Esc` cancels. Modelled on `choose_from_list`'s bottom-
     anchored loop, but a `picked` index alone is not enough here -- a second,
-    independent set tracks which rows are checked. `ceiling` is forwarded to
-    `draw_popup_frame` unchanged -- see its own docstring."""
+    independent set tracks which rows are checked. `redraw`, if given, is
+    called at the top of every frame before this box is drawn -- see the
+    note on it in `text_box`."""
     checked = set(checked)
     picked = 0
     stdscr.timeout(-1)
     try:
         while True:
+            if redraw:
+                redraw()
             height, width = stdscr.getmaxyx()
             top = max(height - len(CONDITION_ROWS) - 3, 0)
-            col, room = draw_popup_frame(stdscr, top, len(CONDITION_ROWS) + 1, width,
-                                         ceiling=ceiling)
+            col, room = draw_popup_frame(stdscr, top, len(CONDITION_ROWS) + 1, width)
             stdscr.addnstr(top, col, "conditions".ljust(room), room,
                            curses.A_BOLD)
             for i, (kind, label) in enumerate(CONDITION_ROWS):
@@ -1571,20 +1579,19 @@ def choose_conditions(stdscr, checked=(), ceiling=None):
         # chain, so it matters here most of all.
 
 
-def choose_match(stdscr, initial=0, ceiling=None):
+def choose_match(stdscr, initial=0, redraw=None):
     """The all/any follow-up, only shown when more than one row was checked --
-    same arrow-list shape as `choose_status`/`choose_model`. `ceiling` is
-    forwarded to `choose_from_list` (and through it, `draw_popup_frame`)
-    unchanged."""
+    same arrow-list shape as `choose_status`/`choose_model`. `redraw` is
+    forwarded to `choose_from_list` unchanged."""
     labels = ["all -- needs ALL of these true at once",
               "any -- fires on the FIRST one true"]
     picked, confirmed = choose_from_list(stdscr, "match", labels,
                                         "↑↓ pick   ⏎ set   esc cancel",
-                                        initial=initial, ceiling=ceiling)
+                                        initial=initial, redraw=redraw)
     return (("all", "any")[picked], True) if confirmed else (None, False)
 
 
-def compose_conditions_and_text(stdscr, node_id, seed=None):
+def compose_conditions_and_text(stdscr, node_id, seed=None, redraw=None):
     """The checkbox -> maybe all/any -> detail boxes -> prompt-text sequence,
     shared between composing a brand new job (`compose_queued_prompt`) and
     revising an existing one (a sibling child's rewrite of
@@ -1600,20 +1607,26 @@ def compose_conditions_and_text(stdscr, node_id, seed=None):
     `True` once every step up to and including the final prompt box was
     completed with `Enter` -- even if that box was left empty; the caller
     decides what an empty prompt means, the same split `compose_queued_prompt`
-    already had between "cancelled" and "empty prompt -- nothing queued"."""
+    already had between "cancelled" and "empty prompt -- nothing queued".
+
+    `redraw`, if given, is called at the top of every frame across every
+    step of this sequence, before that step's own box is drawn -- see the
+    note on it in `text_box`. `show_queue_list` passes its own (so its list
+    and this sequence's steps repaint the same way, on the way in and back
+    out); the standalone call (`q` on an empty queue) leaves it out, and
+    every step just draws its box with nothing repainted first -- there is
+    no tree drawn independently of this file's own main loop to redraw in
+    a throwaway harness, which is how every by-hand check in this redo's
+    verification ran before this existed."""
     seed = seed or {}
     seed_by_type = {cond["type"]: cond for cond in (seed.get("conditions") or ())}
-    # Shared across every step below -- see `draw_popup_frame`'s own
-    # docstring. One list, not a plain variable, so each step's own call
-    # mutates the same tracker rather than each getting its own.
-    ceiling = [None]
     checked, confirmed = choose_conditions(stdscr, checked=seed_by_type.keys(),
-                                           ceiling=ceiling)
+                                           redraw=redraw)
     if not confirmed:
         return None, None, None, False
     if len(checked) > 1:
         initial = 1 if seed.get("match") == "any" else 0
-        match, confirmed = choose_match(stdscr, initial=initial, ceiling=ceiling)
+        match, confirmed = choose_match(stdscr, initial=initial, redraw=redraw)
         if not confirmed:
             return None, None, None, False
     else:
@@ -1629,7 +1642,7 @@ def compose_conditions_and_text(stdscr, node_id, seed=None):
             when_text, confirmed = text_box(
                 stdscr, "when: (e.g. 2026-01-01 09:00, or a duration -- 30m, "
                         "2h, or 2h30m -- 'm'/'h' only, not min/hr/minutes)",
-                multiline=False, initial=when_seed, ceiling=ceiling)
+                multiline=False, initial=when_seed, redraw=redraw)
             if not confirmed:
                 return None, None, None, False
             when = parse_when(when_text, time.time()) if when_text else None
@@ -1641,29 +1654,28 @@ def compose_conditions_and_text(stdscr, node_id, seed=None):
             script_seed = ((existing.get("detail") or "") + "\n") if existing else ""
             script = edit_bash_script(stdscr, node_id, time.time(),
                                        seed_script=script_seed)
-            # nano (`run_detached`) already forced a real clear+refresh of
-            # the whole terminal on its own way out -- nothing is left for
-            # any later step to reclaim, so the tracker restarts clean.
-            ceiling[0] = None
             if not script:
                 return None, None, None, False
             conditions.append({"type": "bash", "detail": script})
         else:
             conditions.append({"type": kind, "detail": None})
     text, confirmed = text_box(stdscr, "prompt", multiline=True,
-                               initial=seed.get("text", ""), ceiling=ceiling)
+                               initial=seed.get("text", ""), redraw=redraw)
     if not confirmed:
         return None, None, None, False
     return conditions, match, text, True
 
 
-def compose_queued_prompt(stdscr, host, queue, now):
+def compose_queued_prompt(stdscr, host, queue, now, redraw=None):
     """`q`'s whole flow on a node with no queue yet: checkbox conditions,
     maybe all/any, detail boxes, then the prompt-text box -- `Enter` there
     queues directly, no separate `ask` confirm. Mutates and persists `queue`
-    on success; returns the message to show either way."""
+    on success; returns the message to show either way. `redraw` forwards
+    to `compose_conditions_and_text` unchanged -- see the note on it in
+    `text_box`."""
     node_id = host["plan"]
-    conditions, match, text, confirmed = compose_conditions_and_text(stdscr, node_id)
+    conditions, match, text, confirmed = compose_conditions_and_text(
+        stdscr, node_id, redraw=redraw)
     if not confirmed:
         return "cancelled"
     if not text:
@@ -1674,14 +1686,15 @@ def compose_queued_prompt(stdscr, host, queue, now):
     return "queued on " + node_id
 
 
-def revise_queued_job(stdscr, job, queue, now):
+def revise_queued_job(stdscr, job, queue, now, redraw=None):
     """`⏎` in the queue list: the same checkbox/match/detail/text sequence
     the composer uses for a brand-new job, seeded from this one and
     overwriting it in place rather than appending a new one. No `ask` --
     the list itself, with `x` right beside this key, is already the confirm
-    for a job that already exists."""
+    for a job that already exists. `redraw` forwards to
+    `compose_conditions_and_text` unchanged."""
     conditions, match, text, confirmed = compose_conditions_and_text(
-        stdscr, job["node"], seed=job)
+        stdscr, job["node"], seed=job, redraw=redraw)
     if not confirmed:
         return "unchanged"
     if not text:
@@ -1694,14 +1707,17 @@ def revise_queued_job(stdscr, job, queue, now):
     return "updated"
 
 
-def show_queue_list(stdscr, host, queue, now):
+def show_queue_list(stdscr, host, queue, now, redraw=None):
     """`q` on a node that already has a queue: the list instead of the
     composer. `⏎` re-opens a job in the composer, `x` cancels it after
     asking, `a` composes another, `e` (after asking) marks a still-`queued`
     job `forced` -- `queue_ready` then treats it as trivially true next
     poll, skipping its own conditions but not `can_deliver`'s gate, so it
     still waits out a busy turn or a half-typed box rather than typing over
-    either."""
+    either. `redraw`, if given, repaints the tree at the top of every frame
+    here too, not just inside `⏎`/`a`'s own composer sequence -- see the
+    note on it in `text_box`; this list's own box needs it exactly as much
+    as those do, on the way in and on the way back out of either key."""
     node_id = host["plan"]
     picked = 0
     stdscr.timeout(-1)
@@ -1711,6 +1727,8 @@ def show_queue_list(stdscr, host, queue, now):
             if not jobs:
                 return "queue is empty"
             picked = min(picked, len(jobs) - 1)
+            if redraw:
+                redraw()
             height, width = stdscr.getmaxyx()
             top = max(height - len(jobs) - 3, 0)
             col, room = draw_popup_frame(stdscr, top, len(jobs) + 1, width)
@@ -1733,7 +1751,8 @@ def show_queue_list(stdscr, host, queue, now):
             elif key == curses.KEY_UP:
                 picked = (picked - 1) % len(jobs)
             elif key in (10, 13, curses.KEY_ENTER):
-                revise_queued_job(stdscr, jobs[picked], queue, time.time())
+                revise_queued_job(stdscr, jobs[picked], queue, time.time(),
+                                  redraw=redraw)
                 stdscr.timeout(-1)
             elif key == ord("x"):
                 if ask(stdscr, "cancel the queued prompt on {}?".format(node_id)):
@@ -1741,7 +1760,8 @@ def show_queue_list(stdscr, host, queue, now):
                     save_queue(queue)
                 stdscr.timeout(-1)
             elif key == ord("a"):
-                compose_queued_prompt(stdscr, host, queue, time.time())
+                compose_queued_prompt(stdscr, host, queue, time.time(),
+                                      redraw=redraw)
                 stdscr.timeout(-1)
             elif key == ord("e") and jobs[picked]["state"] == "queued":
                 if ask(stdscr, "send this prompt now?"):
@@ -3542,10 +3562,23 @@ def loop(stdscr, args):
             host = plan or report
             if host["plan"] not in states:
                 message = "no session to queue a prompt for -- s starts one"
-            elif any(job["node"] == host["plan"] for job in queue):
-                message = show_queue_list(stdscr, host, queue, time.time())
             else:
-                message = compose_queued_prompt(stdscr, host, queue, time.time())
+                # The one full redraw everything under `q` composes against --
+                # see the note on `redraw` in `text_box` for why this exists:
+                # every checkbox/detail/prompt box (and the list itself, when
+                # there already is one) repaints the real tree fresh before
+                # drawing its own box on top, the same call this file's own
+                # main loop already makes on every keypress, rather than each
+                # box trying to preserve or patch around whatever came before.
+                def redraw():
+                    draw(stdscr, rows, selected, states, quota, top, message,
+                         args.plans_dir, scroll, drafting, plans, progress, queue)
+                if any(job["node"] == host["plan"] for job in queue):
+                    message = show_queue_list(stdscr, host, queue, time.time(),
+                                              redraw=redraw)
+                else:
+                    message = compose_queued_prompt(stdscr, host, queue, time.time(),
+                                                    redraw=redraw)
             reload_now = True
         elif key in (ord("t"), 20) and row:
             # Own session first, then a child-creation session drafting under this
