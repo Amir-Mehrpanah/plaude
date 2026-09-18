@@ -911,18 +911,21 @@ def load_queue():
     list is that order for free.
 
     Each job: `node` (the target plan/record id), `text` (flattened to one
-    line -- see `send_prompt`), `trigger` ("idle" / "shells" / "quota" /
-    "at"), `when` (epoch seconds for the "at" trigger, else None), `state`
+    line -- see `send_prompt`), `conditions` (a list of 1-3
+    `{"type": "time" | "status" | "bash" | "quota", "detail": <value or
+    None>}` -- at most one of each type; only `"time"` ever carries a non-
+    `None` `detail`, epoch seconds), `match` (`"all"` or `"any"`, how the
+    list combines -- always present, even for one condition), `state`
     ("queued" / "sending" / "delivered" / "stranded" / "expired" / "failed"),
     `since` (epoch seconds of the last state change, as `pending`'s jobs use
-    it), and `armed` (for "shells": whether a shell count above zero has been
-    seen since the job was queued -- a job must not fire on a session that
-    never ran one). Two more fields ride along once `advance_queue` starts
-    working a job, both absent until then and harmless to lose across a
-    restart: `idle_since`, the "idle" trigger's debounce (`queue_ready`) --
-    losing it only costs a few polls' wait to rebuild -- and `retried`,
-    whether the one extra `send_prompt` past `QUEUE_DELIVER_GRACE` has
-    already been spent."""
+    it), and `armed` (for a `"bash"` condition: whether a shell count above
+    zero has been seen since the job was queued -- a job must not fire on a
+    session that never ran one). Two more fields ride along once
+    `advance_queue` starts working a job, both absent until then and
+    harmless to lose across a restart: `idle_since`, the `"status"`
+    condition's debounce (`queue_ready`) -- losing it only costs a few
+    polls' wait to rebuild -- and `retried`, whether the one extra
+    `send_prompt` past `QUEUE_DELIVER_GRACE` has already been spent."""
     try:
         with open(QUEUE_PATH, encoding="utf-8") as handle:
             queue = json.load(handle)
@@ -945,32 +948,24 @@ def save_queue(queue):
 QUEUE_SETTLE = 3
 
 
-def queue_ready(job, info, quota, now):
-    """Has this job's trigger come true? Pure and tmux-free on purpose -- the
-    whole judgement is testable by constructing `job`/`info` by hand.
+def condition_ready(cond, job, info, quota, now):
+    """Has this one condition come true? `queue_ready` is this, folded over
+    a job's whole `conditions` list by `all()` or `any()` per `job["match"]`.
 
-    This is the trigger alone; whether the text can actually be typed in right
-    now is `can_deliver`'s question, not this one -- `shells` and `at` can both
-    come true while the session is still mid-turn.
-
-    `info` is `None` when the node has no live session this poll (the session
-    died, or the poll landed before one started); no trigger is ever true then.
     `job["idle_since"]` and `job["armed"]` are bookkeeping the caller
-    (`advance_queue`) maintains every poll before this is called -- a job that
-    has not yet seen either condition simply has neither key set."""
-    if info is None:
-        return False
-    trigger = job["trigger"]
-    if trigger == "idle":
+    (`advance_queue`) maintains every poll before this is called -- a job
+    that has not yet seen either condition simply has neither key set."""
+    kind = cond["type"]
+    if kind == "status":
         idle_since = job.get("idle_since")
         return (info["state"] == "idle" and idle_since is not None
                 and now - idle_since >= QUEUE_SETTLE * POLL_SECONDS)
-    if trigger == "shells":
+    if kind == "bash":
         return job.get("armed", False) and info["shells"] == 0
-    if trigger == "at":
-        when = job.get("when")
-        return when is not None and now >= when
-    if trigger == "quota":
+    if kind == "time":
+        detail = cond.get("detail")
+        return detail is not None and now >= detail
+    if kind == "quota":
         # plaude-escape-claimed (trial) owns "recognise a usage-limit wait" and
         # has not been confirmed done -- there is nothing honest to test here
         # yet. Swap this arm for the real reading once that plan lands; see
@@ -978,6 +973,26 @@ def queue_ready(job, info, quota, now):
         # reading of its own.
         return False
     return False
+
+
+def queue_ready(job, info, quota, now):
+    """Has this job's conditions come true, combined the way `job["match"]`
+    says? Pure and tmux-free on purpose -- the whole judgement is testable
+    by constructing `job`/`info` by hand.
+
+    This is the conditions alone; whether the text can actually be typed in
+    right now is `can_deliver`'s question, not this one -- a `"bash"` or
+    `"time"` condition can both come true while the session is still
+    mid-turn.
+
+    `info` is `None` when the node has no live session this poll (the session
+    died, or the poll landed before one started); no condition is ever true
+    then."""
+    if info is None:
+        return False
+    combine = all if job.get("match", "all") == "all" else any
+    return combine(condition_ready(cond, job, info, quota, now)
+                   for cond in job["conditions"])
 
 
 def can_deliver(job, info, pane, pending):
@@ -999,13 +1014,37 @@ def can_deliver(job, info, pane, pending):
 
 
 def queue_expired(job, now):
-    """Whether a still-`queued` job's trigger has had long enough and never
-    come true. An `at <time>` job counts from its own `when`, not from when it
-    was queued -- see `QUEUE_EXPIRY`."""
-    deadline = (job["when"] + QUEUE_EXPIRY
-                if job["trigger"] == "at" and job["when"] is not None
+    """Whether a still-`queued` job's conditions have had long enough and
+    never come true. A job with a `"time"` condition counts from that
+    condition's own deadline, not from when it was queued -- see
+    `QUEUE_EXPIRY`."""
+    time_cond = next((c for c in job["conditions"] if c["type"] == "time"), None)
+    deadline = (time_cond["detail"] + QUEUE_EXPIRY
+                if time_cond is not None and time_cond.get("detail") is not None
                 else job["since"] + QUEUE_EXPIRY)
     return now >= deadline
+
+
+# Conditions read in this order wherever more than one needs naming, so the
+# same job always reads the same way regardless of the order they were
+# checked in -- insertion order would otherwise depend on which checkbox row
+# happened to be ticked first.
+CONDITION_ORDER = ("time", "status", "bash", "quota")
+
+
+def describe_conditions(job):
+    """A short phrase for a job's whole condition list + match -- `"status"`
+    for one, `"status + bash (all)"` / `"status or bash"` for two or more.
+    Pure, so `queue_footer` and the queue list (a later child) can share the
+    exact same wording without either one re-deriving it."""
+    rank = {kind: i for i, kind in enumerate(CONDITION_ORDER)}
+    kinds = sorted((cond["type"] for cond in job["conditions"]),
+                   key=lambda kind: rank.get(kind, len(CONDITION_ORDER)))
+    if len(kinds) == 1:
+        return kinds[0]
+    if job.get("match", "all") == "any":
+        return " or ".join(kinds)
+    return " + ".join(kinds) + " (all)"
 
 
 def strand_queue(queue, node_ids):
@@ -2464,13 +2503,13 @@ def queue_footer(job):
     head = job["text"] if len(job["text"]) <= 40 else job["text"][:37] + "..."
     state = job["state"]
     if state == "queued":
-        label = job["trigger"]
+        label = describe_conditions(job)
     elif state == "sending":
         label = "sending"
     elif state == "stranded":
         label = "stranded -- its session is gone"
     elif state == "expired":
-        label = "expired -- " + job["trigger"] + " never came true"
+        label = "expired -- " + describe_conditions(job) + " never came true"
     else:
         label = "failed to send"
     return "{} {} -> \"{}\"".format(QUEUE_FOOTER_ICONS[state], label, head), state
@@ -2807,7 +2846,7 @@ def advance_queue(queue, states, pending, quota, now):
             if queue_expired(job, now):
                 job["state"] = "expired"
                 notes.append(node + "'s queued prompt expired -- "
-                             + job["trigger"] + " never came true")
+                             + describe_conditions(job) + " never came true")
                 continue
             if info is not None and info["state"] == "idle":
                 if job.get("idle_since") is None:
