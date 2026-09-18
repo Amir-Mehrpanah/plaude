@@ -273,20 +273,25 @@ HELP = """plans tui -- keys
                      `handing off` until it completes; kill the plaude session
                      meanwhile and the record still gets written -- that happens
                      in the other session -- only the restart is left to you
-  q                  queue a prompt for this node's session: write it in nano,
-                     then pick a trigger -- idle (once the session goes quiet),
-                     shells (once its background shells finish), quota (once
-                     its usage limit resets), or at a time you name. plaude
-                     types it into the session's own input box once the
-                     trigger fires and the box is safe to type into -- never
-                     mid-turn, never over a chooser or a half-typed prompt of
-                     your own. Needs a running session already -- s starts
-                     one. On a node that already has a queue this opens the
-                     list instead: <CR> re-opens a job in nano, x cancels it,
-                     a queues another. plaude has to be running for a queued
-                     job to ever fire -- it is the only thing polling for the
-                     trigger, and a job queued before it last quit just fires
-                     late on the next start rather than being lost
+  q                  queue a prompt for this node's session: a checkbox picks
+                     conditions -- time (once the when: line's time passes),
+                     status (once the session goes idle), bash (a script you
+                     write, checked every ~2s, ready once it exits 0 --
+                     composing it opens nano on a template naming what it reads
+                     and the exit-code rule). Check more than one and a second
+                     step asks all of them at once or the first one true. Then
+                     the prompt itself, in its own box -- Shift+Enter for a new
+                     line, plain Enter queues it directly. plaude types it into
+                     the session's own input box once the condition fires and
+                     the box is safe to type into -- never mid-turn, never over
+                     a chooser or a half-typed prompt of your own. Needs a
+                     running session already -- s starts one. On a node that
+                     already has a queue this opens the list instead: <CR>
+                     reopens a job in the same composer, x cancels it, a queues
+                     another. plaude has to be running for a queued job to ever
+                     fire -- it is the only thing polling for the condition, and
+                     a job queued before it last quit just fires late on the
+                     next start rather than being lost
   t                  attach to whichever session is live on this row, without
                      ever starting one -- its own first, then a child-creation
                      session drafting under it, matching the icon order below
@@ -1107,29 +1112,6 @@ def strand_queue(queue, node_ids):
     return notes
 
 
-# The triggers `q`'s chooser offers, in the order they're listed -- opens on
-# the first since there is no "current" trigger to default to, the way
-# `choose_status` defaults to the node's own status.
-TRIGGERS = (
-    ("idle", "idle -- once the session goes quiet"),
-    ("shells", "shells -- once its background shells finish"),
-    ("quota", "quota -- once its usage limit resets"),
-    ("at", "at <time> -- once the when: line's time passes"),
-)
-
-QUEUE_TEMPLATE = """\
-# Prompt to queue for {node} -- write it below these lines, save, and quit.
-# Leaving nothing below them cancels. What you write is joined into one line
-# before it is typed into the session's own input box (`send_prompt` types a
-# single line on purpose).
-#
-# The line below is read only if you pick the "at <time>" trigger next --
-# every other trigger ignores it. Fill in an absolute time or a duration from
-# now, e.g. "when: 2026-01-01 09:00" or "when: 2h". Leave it as "when:" for
-# any other trigger.
-when:
-"""
-
 WHEN_DURATION_RE = re.compile(r"^(?:(?P<hours>\d+)h)?(?:(?P<minutes>\d+)m)?$")
 WHEN_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d")
 
@@ -1154,27 +1136,8 @@ def parse_when(text, now):
     return None
 
 
-def strip_queue_template(text):
-    """The composer's file, reduced to what `advance_queue` needs: comment
-    lines are dropped, then the `when:` field -- the template's own first
-    surviving line, whatever the user left after its colon -- is pulled out
-    on its own, and what remains is flattened to one line, the same one-line
-    rule `send_prompt` was already built around.
-
-    Only that first line is ever read as `when:` -- a prompt that happens to
-    start a later line with the same word is just prompt text, not a second
-    field trying to override the first."""
-    lines = [line.strip() for line in text.splitlines()
-             if line.strip() and not line.strip().startswith("#")]
-    when = None
-    if lines and lines[0].lower().startswith("when:"):
-        when = lines[0][len("when:"):].strip() or None
-        lines = lines[1:]
-    return " ".join(lines), when
-
-
-# The bash-condition composer's file, in the same spirit as `QUEUE_TEMPLATE` --
-# but read by a human writing a script, not by a curses widget, so it names
+# The bash-condition composer's file, read by a human writing a script, not
+# by a curses widget, so it names
 # every environment variable `run_bash_condition` actually sets and the
 # exit-code contract it reads back, rather than one `when:` line.
 BASH_CONDITION_TEMPLATE = """\
@@ -1202,31 +1165,63 @@ def strip_comment_lines(text):
     """A script's file, reduced to what `run_bash_condition` runs: `#`
     comment lines and blank lines dropped, everything else kept with its
     own line breaks -- unlike a prompt's text, a script's newlines are not
-    cosmetic, so this never flattens them the way `strip_queue_template`
-    flattens a prompt."""
+    cosmetic, so this never flattens them the way a prompt gets flattened
+    to one line before delivery."""
     return "\n".join(line for line in text.splitlines()
                       if line.strip() and not line.strip().startswith("#"))
 
 
+def draw_popup_frame(stdscr, top, n_rows, width):
+    """A light box frame around a bottom-anchored popup -- top rule, side
+    bars for its `n_rows` content rows, bottom rule -- so it reads as its
+    own window rather than blending into the tree still drawn above it
+    (none of these popups erase the screen; only `text_box` does that).
+    The footer hint stays outside, on the terminal's own last row, the way
+    a dialog's help text usually sits below the box rather than inside it.
+
+    Returns `(content_col, content_width)` -- one column narrower on each
+    side than the caller's own content used to draw at, for the bars. Every
+    `addnstr` call here is wrapped against writing the terminal's last
+    cell, the same caution `ask`'s own comment already named."""
+    if top > 0:
+        try:
+            stdscr.addnstr(top - 1, 0, "┌" + "─" * max(width - 3, 0) + "┐", width - 1)
+        except curses.error:
+            pass
+    for y in range(top, top + n_rows):
+        try:
+            stdscr.addch(y, 0, "│")
+            stdscr.addch(y, width - 2, "│")
+        except curses.error:
+            pass
+    try:
+        stdscr.addnstr(top + n_rows, 0, "└" + "─" * max(width - 3, 0) + "┘", width - 1)
+    except curses.error:
+        pass
+    return 1, max(width - 3, 0)
+
+
 def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=()):
-    """The shape behind `choose_trigger`/`choose_model`/`choose_status`: a bold
+    """The shape behind `choose_match`/`choose_model`/`choose_status`: a bold
     title, an arrow-picked `❯`-marked list anchored to the bottom of the
-    screen, a dimmed footer hint, and Up/Down/Enter/Escape -- plus whichever
-    extra keys a caller also wants to cancel on (`choose_model`'s `q`).
-    Returns the picked index and `True`, or `None` and `False` on Escape or a
-    cancel key; the caller maps the index back to its own value."""
+    screen inside `draw_popup_frame`'s box, a dimmed footer hint below it,
+    and Up/Down/Enter/Escape -- plus whichever extra keys a caller also
+    wants to cancel on (`choose_model`'s `q`). Returns the picked index and
+    `True`, or `None` and `False` on Escape or a cancel key; the caller maps
+    the index back to its own value."""
     picked = initial
     stdscr.timeout(-1)
     try:
         while True:
             height, width = stdscr.getmaxyx()
             top = max(height - len(labels) - 3, 0)
-            stdscr.addnstr(top, 0, title.ljust(width - 1), width - 1, curses.A_BOLD)
+            col, room = draw_popup_frame(stdscr, top, len(labels) + 1, width)
+            stdscr.addnstr(top, col, title.ljust(room), room, curses.A_BOLD)
             for i, label in enumerate(labels):
                 mark = "❯ " if i == picked else "  "
                 attr = curses.A_REVERSE if i == picked else 0
-                stdscr.addnstr(top + 1 + i, 0, (mark + label).ljust(width - 1),
-                               width - 1, attr)
+                stdscr.addnstr(top + 1 + i, col, (mark + label).ljust(room),
+                               room, attr)
             stdscr.addnstr(height - 1, 0, footer.ljust(width - 1),
                            width - 1, curses.A_DIM)
             stdscr.refresh()
@@ -1273,6 +1268,27 @@ def word_boundary(text, cursor, forward):
     return i
 
 
+def wrap_for_display(text, width):
+    """`(start, row_text)` per screen row `text_box` actually draws -- a
+    hard break on every `\\n`, and a soft break every `width` columns within
+    a line too long to fit, so a long single-line prompt stays fully
+    visible (and reachable by the cursor) instead of running off the edge
+    of the screen. `start` is that row's own offset back into `text`, which
+    is what lets the cursor be placed correctly without a second notion of
+    position -- `cursor` stays the one flat index it always was."""
+    width = max(width, 1)
+    rows = []
+    start = 0
+    for line in text.split("\n"):
+        if not line:
+            rows.append((start, ""))
+        else:
+            for offset in range(0, len(line), width):
+                rows.append((start + offset, line[offset:offset + width]))
+        start += len(line) + 1
+    return rows
+
+
 def text_box(stdscr, title, multiline=False, initial=""):
     """The one text-entry primitive in this file -- everything else that takes
     free text (a queued prompt's body, an `at` trigger's time value) is this
@@ -1300,10 +1316,18 @@ def text_box(stdscr, title, multiline=False, initial=""):
     footer = ("⏎ submit   ⇧⏎ newline   esc cancel" if multiline
               else "⏎ submit   esc cancel")
     stdscr.timeout(-1)
+    curses.curs_set(1)
     try:
         while True:
             height, width = stdscr.getmaxyx()
             room = max(width - 1, 0)
+            # Two notions of position, kept separate on purpose: `lines`/
+            # `row`/`col` are the logical (real-newline-only) split that
+            # Up/Down/Home/End below still navigate by; `wrap_for_display`'s
+            # rows are screen rows, one logical line soft-broken into
+            # several when it doesn't fit -- rendering and cursor placement
+            # use these, so a long single-line prompt is never drawn off
+            # the edge of the box.
             lines = text.split("\n")
             row, col = len(lines) - 1, cursor
             for i, line in enumerate(lines):
@@ -1311,17 +1335,24 @@ def text_box(stdscr, title, multiline=False, initial=""):
                     row = i
                     break
                 col -= len(line) + 1
+            display_rows = wrap_for_display(text, room)
+            vis_row, vis_col = len(display_rows) - 1, cursor - display_rows[-1][0]
+            for i, (rstart, rtext) in enumerate(display_rows):
+                if cursor - rstart <= len(rtext):
+                    vis_row, vis_col = i, cursor - rstart
+                    break
             visible = max(height - 3, 1)
-            scroll = max(0, min(row - visible + 1, max(len(lines) - visible, 0)))
-            shown = lines[scroll:scroll + visible]
+            scroll = max(0, min(vis_row - visible + 1,
+                                 max(len(display_rows) - visible, 0)))
+            shown = display_rows[scroll:scroll + visible]
             top = max(height - len(shown) - 2, 0)
             stdscr.erase()
             stdscr.addnstr(top, 0, title.ljust(room), room, curses.A_BOLD)
-            for i, line in enumerate(shown):
-                stdscr.addnstr(top + 1 + i, 0, line.ljust(room), room)
+            for i, (_rstart, rtext) in enumerate(shown):
+                stdscr.addnstr(top + 1 + i, 0, rtext.ljust(room), room)
             stdscr.addnstr(height - 1, 0, footer.ljust(room), room, curses.A_DIM)
             try:
-                stdscr.move(top + 1 + (row - scroll), min(col, max(room - 1, 0)))
+                stdscr.move(top + 1 + (vis_row - scroll), min(vis_col, max(room - 1, 0)))
             except curses.error:
                 pass
             stdscr.refresh()
@@ -1385,52 +1416,23 @@ def text_box(stdscr, title, multiline=False, initial=""):
                 cursor += 1
     finally:
         stdscr.timeout(300)
+        curses.curs_set(0)
         stdscr.clear()
 
 
-def choose_trigger(stdscr):
-    """Modelled on `choose_status`: same arrow list, same footer."""
-    labels = [label for _, label in TRIGGERS]
-    picked, confirmed = choose_from_list(stdscr, "trigger", labels,
-                                        "↑↓ pick   ⏎ set   esc cancel")
-    return (TRIGGERS[picked][0], True) if confirmed else (None, False)
-
-
-def edit_prompt_file(stdscr, node_id, now, when_value=None, body_seed=""):
-    """Template, editor, read-back, cleanup -- the file-handling half shared
-    by composing a new queued prompt and revising an existing one.
+def edit_bash_script(stdscr, node_id, now, seed_script=""):
+    """Template, editor, read-back, cleanup for a bash condition's script --
+    the same file-handling shape composing a prompt used to share before
+    the checkbox composer replaced it entirely (`plaude-queued-prompt-list-
+    and-cleanup`); this is the one piece of that shape still in use, because
+    a script's syntax genuinely benefits from a real editor the way a
+    sentence or two of prompt text never needed to. Returns the script text
+    alone (`""` if nothing survived stripping) -- there is nothing else in
+    this file for a bash condition to carry.
 
     `n`'s refusal to open a file a running session holds (`held_by_session`)
     does not apply -- this file is plaude's own scratch file, never the plan
     the session took as its context."""
-    os.makedirs(QUEUE_SCRATCH_DIR, exist_ok=True)
-    path = os.path.join(QUEUE_SCRATCH_DIR, "{}-{}.txt".format(
-        session_label(session_name(node_id)), int(now * 1000)))
-    seed = QUEUE_TEMPLATE.format(node=node_id)
-    if when_value is not None:
-        seed = seed.replace("when:\n", "when: {}\n".format(when_value), 1)
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write(seed + body_seed)
-    run_detached(stdscr, [EDITOR, path])
-    try:
-        with open(path, encoding="utf-8") as handle:
-            written = handle.read()
-    finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-    return strip_queue_template(written)
-
-
-def edit_bash_script(stdscr, node_id, now, seed_script=""):
-    """The same template/editor/read-back/cleanup shape `edit_prompt_file`
-    already uses, for a bash condition's script instead of a prompt's text --
-    `BASH_CONDITION_TEMPLATE` and `strip_comment_lines` in place of
-    `QUEUE_TEMPLATE` and `strip_queue_template`, and no `when:` line to pull
-    out. Returns the script text alone (`""` if nothing survived stripping),
-    never a `(text, when)` pair -- there is nothing else in this file for a
-    bash condition to carry."""
     os.makedirs(QUEUE_SCRATCH_DIR, exist_ok=True)
     path = os.path.join(QUEUE_SCRATCH_DIR, "{}-bash-{}.sh".format(
         session_label(session_name(node_id)), int(now * 1000)))
@@ -1446,20 +1448,6 @@ def edit_bash_script(stdscr, node_id, now, seed_script=""):
         except OSError:
             pass
     return strip_comment_lines(written)
-
-
-def resolve_when(trigger, when_text, now, error_suffix):
-    """`when:` parsed for an `at` trigger; any other trigger needs none, so
-    `when` stays `None` without that being an error. Returns `(when, None)` on
-    success, or `(None, message)` once `at` was chosen but the `when:` line
-    didn't parse -- `compose_queued_prompt`/`revise_queued_job` differ only in
-    the trailing words of that message, supplied here as `error_suffix`."""
-    if trigger != "at":
-        return None, None
-    when = parse_when(when_text, now) if when_text else None
-    if when is None:
-        return None, "couldn't read a time from the when: line -- " + error_suffix
-    return when, None
 
 
 # The checkbox step's three rows, in the order they're drawn -- the same
@@ -1487,14 +1475,15 @@ def choose_conditions(stdscr, checked=()):
         while True:
             height, width = stdscr.getmaxyx()
             top = max(height - len(CONDITION_ROWS) - 3, 0)
-            stdscr.addnstr(top, 0, "conditions".ljust(width - 1), width - 1,
+            col, room = draw_popup_frame(stdscr, top, len(CONDITION_ROWS) + 1, width)
+            stdscr.addnstr(top, col, "conditions".ljust(room), room,
                            curses.A_BOLD)
             for i, (kind, label) in enumerate(CONDITION_ROWS):
                 box = "[x]" if kind in checked else "[ ]"
                 mark = "❯ " if i == picked else "  "
                 attr = curses.A_REVERSE if i == picked else 0
-                stdscr.addnstr(top + 1 + i, 0, (mark + box + " " + label).ljust(width - 1),
-                               width - 1, attr)
+                stdscr.addnstr(top + 1 + i, col, (mark + box + " " + label).ljust(room),
+                               room, attr)
             stdscr.addnstr(
                 height - 1, 0,
                 "↑↓ pick   space toggle   ⏎ confirm   esc cancel".ljust(width - 1),
@@ -1519,7 +1508,7 @@ def choose_conditions(stdscr, checked=()):
 
 def choose_match(stdscr, initial=0):
     """The all/any follow-up, only shown when more than one row was checked --
-    same arrow-list shape as `choose_trigger`/`choose_status`."""
+    same arrow-list shape as `choose_status`/`choose_model`."""
     labels = ["all -- needs ALL of these true at once",
               "any -- fires on the FIRST one true"]
     picked, confirmed = choose_from_list(stdscr, "match", labels,
@@ -1565,7 +1554,8 @@ def compose_conditions_and_text(stdscr, node_id, seed=None):
             when_seed = (time.strftime("%Y-%m-%d %H:%M", time.localtime(existing["detail"]))
                          if existing and existing.get("detail") is not None else "")
             when_text, confirmed = text_box(
-                stdscr, "when: (e.g. 2026-01-01 09:00, or a duration like 2h)",
+                stdscr, "when: (e.g. 2026-01-01 09:00, or a duration -- 30m, "
+                        "2h, or 2h30m -- 'm'/'h' only, not min/hr/minutes)",
                 multiline=False, initial=when_seed)
             if not confirmed:
                 return None, None, None, False
@@ -1608,25 +1598,20 @@ def compose_queued_prompt(stdscr, host, queue, now):
 
 
 def revise_queued_job(stdscr, job, queue, now):
-    """`⏎` in the queue list: the same template/editor/chooser dance,
-    seeded with the job's own text and `when`, overwriting it in place rather
-    than appending a new one. No `ask` -- the list itself, with `x` right
-    beside this key, is already the confirm for a job that already exists."""
-    when_value = (time.strftime("%Y-%m-%d %H:%M", time.localtime(job["when"]))
-                  if job["when"] is not None else None)
-    text, when_text = edit_prompt_file(stdscr, job["node"], now,
-                                       when_value=when_value,
-                                       body_seed=job["text"] + "\n")
-    if not text:
-        return "empty prompt -- job unchanged"
-    trigger, confirmed = choose_trigger(stdscr)
+    """`⏎` in the queue list: the same checkbox/match/detail/text sequence
+    the composer uses for a brand-new job, seeded from this one and
+    overwriting it in place rather than appending a new one. No `ask` --
+    the list itself, with `x` right beside this key, is already the confirm
+    for a job that already exists."""
+    conditions, match, text, confirmed = compose_conditions_and_text(
+        stdscr, job["node"], seed=job)
     if not confirmed:
         return "unchanged"
-    when, error = resolve_when(trigger, when_text, now, "job unchanged")
-    if error:
-        return error
-    job.update(text=text, trigger=trigger, when=when, state="queued", since=now)
-    for stale in ("idle_since", "armed", "retried"):
+    if not text:
+        return "empty prompt -- job unchanged"
+    job.update(conditions=conditions, match=match, text=text,
+               state="queued", since=now)
+    for stale in ("idle_since", "bash_ready", "retried"):
         job.pop(stale, None)
     save_queue(queue)
     return "updated"
@@ -1634,7 +1619,7 @@ def revise_queued_job(stdscr, job, queue, now):
 
 def show_queue_list(stdscr, host, queue, now):
     """`q` on a node that already has a queue: the list instead of the
-    composer. `⏎` re-opens a job in the editor, `x` cancels it after
+    composer. `⏎` re-opens a job in the composer, `x` cancels it after
     asking, `a` composes another. One widget, three verbs."""
     node_id = host["plan"]
     picked = 0
@@ -1647,14 +1632,15 @@ def show_queue_list(stdscr, host, queue, now):
             picked = min(picked, len(jobs) - 1)
             height, width = stdscr.getmaxyx()
             top = max(height - len(jobs) - 3, 0)
-            stdscr.addnstr(top, 0, ("queue for " + node_id).ljust(width - 1),
-                           width - 1, curses.A_BOLD)
+            col, room = draw_popup_frame(stdscr, top, len(jobs) + 1, width)
+            stdscr.addnstr(top, col, ("queue for " + node_id).ljust(room),
+                           room, curses.A_BOLD)
             for i, job in enumerate(jobs):
                 mark = "❯ " if i == picked else "  "
                 attr = curses.A_REVERSE if i == picked else 0
                 text, _cue = queue_footer(job)
-                stdscr.addnstr(top + 1 + i, 0, (mark + text).ljust(width - 1),
-                               width - 1, attr)
+                stdscr.addnstr(top + 1 + i, col, (mark + text).ljust(room),
+                               room, attr)
             stdscr.addnstr(
                 height - 1, 0,
                 "↑↓ pick   ⏎ edit   x cancel   a add   esc done"
@@ -2734,14 +2720,18 @@ WRITING_COLORS = {"idle": (2, curses.A_DIM), "busy": (5, 0),
                   "stranded": (3, curses.A_BOLD), "expired": (3, 0),
                   "failed": (3, curses.A_BOLD)}
 
-QUEUE_FOOTER_ICONS = {"queued": "⏳", "sending": "⏳",
+# "queued"/"sending" use U+29D7 (a plain hourglass outline), not U+23F3 --
+# the latter is emoji-presentation on most terminals (its own fixed colour,
+# reads oddly beside everything else here that takes a state colour).
+QUEUE_FOOTER_ICONS = {"queued": "⧗", "sending": "⧗",
                       "stranded": "⚠", "expired": "⚠", "failed": "⚠"}
 
 
 def queue_footer(job):
-    """The footer's queued-prompt cue: the trigger (or what happened instead)
-    and the head of the prompt -- the one thing about this row nothing else on
-    screen says. Pure so the wording is checkable without a curses screen.
+    """The footer's queued-prompt cue: the conditions (or what happened
+    instead) and the head of the prompt -- the one thing about this row
+    nothing else on screen says. Pure so the wording is checkable without a
+    curses screen.
     Returns `(text, cue)`; `cue` indexes `WRITING_COLORS`."""
     head = job["text"] if len(job["text"]) <= 40 else job["text"][:37] + "..."
     state = job["state"]
