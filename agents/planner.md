@@ -139,6 +139,24 @@ executing, cross it and stop at a clean boundary rather than running out mid-edi
 When a plan finishes, flip `status` and set its `note:` to what the outcome was --
 that is the whole edit. **Writing a progress file is not part of finishing a plan**;
 a record comes from a hand-off or not at all, as above.
+
+**If the work landed as a commit, the note names it: the short hash, beside the
+date.** `landed 5351b4a 2026-09-18`, not `landed 2026-09-18`. A date tells the
+next agent when to go looking; a hash tells it where, and `git show <hash>` is one
+command against an answer that cannot be ambiguous -- a date can cover a dozen
+commits from several sessions at once, which is exactly the day this convention was
+written. It also completes the join the repo already has in one direction: a commit
+carries a `plan: <node-id>` trailer, so with the hash in the note the node and the
+diff each name the other.
+
+- Read the hash, never guess it: `git rev-parse --short HEAD` in the repo the work
+  landed in, **after** committing. A hash for a commit that does not exist yet is
+  worse than no hash.
+- Several commits: name the last one, the one that made the goal met. The trailer
+  finds the rest.
+- Nothing was committed -- a decision, a plan rewrite, work that landed outside a
+  repo -- then there is no hash and the note says the outcome as before. Do not
+  invent one, and do not name an unpushed commit without saying so.
 When a plan supersedes another, mark the old one `stale` with a `note` naming the
 replacement -- in the same edit that creates the replacement.
 
@@ -158,7 +176,9 @@ and only mark `done` when the goal is actually met.
 ## `note:`
 
 A qualifier, not a summary: a few words, at most one short sentence. `next`,
-`blocked on the probe`, `step 4 -> 01-oxford-pet-production`. It sits on one line
+`blocked on the probe`, `step 4 -> 01-oxford-pet-production`, and on a finished
+node `landed 5351b4a 2026-09-18` (see `done` above -- a short hash is seven
+characters and buys a reader the diff). It sits on one line
 of a tree view beside the title, so anything longer is unreadable there and
 belongs in the plan's body or its progress file instead. If you catch yourself
 writing a clause with a semicolon in it, it is too long.

@@ -48,3 +48,7 @@ so a commit can be traced back to the node explaining why the change was
 made, and a node's claim can be checked against a diff. Git carries the diff
 and the order things changed; the plan tree carries why and what was
 rejected — neither replaces the other.
+
+The join runs both ways: a node flipped to `status: done` names the commit that
+landed it in its `note:` — the short hash beside the date, `landed 5351b4a
+2026-09-18`. `agents/planner.md` is where that rule is written.
