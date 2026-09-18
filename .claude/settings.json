@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME\"/.local/bin/plans --live --project plaude --color never 2>/dev/null | jq -Rs '{hookSpecificOutput:{hookEventName:\"SessionStart\",additionalContext:(\"Live plan tree for plaude (run `plans --project plaude` for the full tree, `plans path <id>` for a file):\\n\"+.)}}' 2>/dev/null || true",
+            "timeout": 10,
+            "statusMessage": "Loading plan tree"
+          }
+        ]
+      }
+    ]
+  }
+}
