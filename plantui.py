@@ -555,8 +555,8 @@ def drafting_owners(alive, by_tmux, by_job):
         else:
             continue
         pane = plain(capture_pane(EXACT + name + ":"))
-        info = statusline_facts(by_tmux.get(name)) or read_status_line(pane)
-        info.pop("_quota_mtime", None)
+        info, _ = reconcile_facts(statusline_facts(by_tmux.get(name)),
+                                  read_status_line(pane), time.time())
         info["name"] = name
         info["label"] = label
         info["kind"] = "child-creation"
@@ -661,24 +661,77 @@ def short_model(name):
 
 
 def read_status_line(pane):
-    """Model / context / quota, as the session's own status line reports them."""
+    """Model / context / quota, as the session's own status line reports them.
+
+    The status line itself is authoritative and ends the walk: the hook writes all
+    four numbers onto that one line, so when it is on screen nothing else gets a
+    say. Every other line is a guess, and among guesses the bottom-most -- the
+    most recently drawn -- wins, which is why a value already found is not
+    overwritten on the way up.
+
+    Both halves of that rule answer a real way this goes wrong. Taking the last
+    assignment walked the pane's scrollback and returned the *oldest* reading
+    whenever the status line failed `STATUS_LINE_RE` and never stopped the loop.
+    Taking the first reads too eagerly in the other direction: the mode line, the
+    agent list and whatever the session happens to be displaying all sit below
+    the status line and are walked first, so a session with this plan file open
+    would answer with a number quoted in prose. The status line overriding both
+    is what keeps either from mattering while it is visible."""
     found = {}
+
+    def take(key, match, override):
+        if match and (override or key not in found):
+            found[key] = int(match.group(1))
+
     for line in reversed(pane.splitlines()):
         if not line.strip():
             continue
-        context = CONTEXT_RE.search(line)
-        if context:
-            found["context"] = int(context.group(1))
-        five, seven = FIVE_HOUR_RE.search(line), SEVEN_DAY_RE.search(line)
-        if five:
-            found["five_hour"] = int(five.group(1))
-        if seven:
-            found["seven_day"] = int(seven.group(1))
         match = STATUS_LINE_RE.match(line)
-        if match and "❯" not in line and "$" not in line:
+        is_status = bool(match) and "❯" not in line and "$" not in line
+        take("context", CONTEXT_RE.search(line), is_status)
+        take("five_hour", FIVE_HOUR_RE.search(line), is_status)
+        take("seven_day", SEVEN_DAY_RE.search(line), is_status)
+        if is_status:
             found["model"] = short_model(match.group("model"))
             return found
     return found
+
+
+def reconcile_facts(filed, seen, now):
+    """One session's facts from its two sources, the pane adjudicating.
+
+    `filed` is the reading of `~/.claude/statusline/<session id>.json`, `seen` the
+    reading of the pane. `statusline-command.sh` writes the file and prints the
+    status line from one payload in one invocation, so the two cannot honestly
+    disagree -- and when they do, the file is not this session's.
+
+    A session id that changes under a live pane (a resume, a fork) leaves the old
+    id's file on disk: complete, parseable, carrying quota, and never written
+    again. Nothing inside it says so, so every guard here used to pass it
+    through -- it was read as `ctx 38%` for eighteen minutes while the pane it
+    belonged to said 28%. A contradicted file is therefore dropped **whole**
+    rather than per-field, because a file belonging to another session id is
+    wrong about its model and its quota too.
+
+    Silence is not contradiction. A detached pane is 80 columns and truncates
+    `Context left:` off the right edge, so `seen` carries no `context` and the
+    file stands unchallenged -- which is the case the file was introduced for.
+    Otherwise the file wins the fields it has (it is the unrounded, untruncated
+    one) and the pane fills what it lacks, which is how a file with `model` and
+    `context` but no `rate_limits` still gets a quota.
+
+    The two reads are microseconds apart, so the hook can fire between them and
+    leave the file one render newer. Preferring the pane then shows a number at
+    most one render old -- what is on the user's screen either way.
+
+    Returns `(facts, quota_mtime)`: the file's own mtime where the quota came
+    from the file, `now` where it came from the pane. Pure, so the rule is
+    checkable without a curses screen or a tmux server."""
+    contradicted = ("context" in filed and "context" in seen
+                    and filed["context"] != seen["context"])
+    facts = dict(seen) if contradicted else {**seen, **filed}
+    mtime = facts.pop("_quota_mtime", None)
+    return facts, (now if mtime is None else mtime)
 
 
 def shell_count(pane):
@@ -797,16 +850,12 @@ def poll_sessions(plans, progress):
         # the session left running.
         pane = plain(capture_pane(EXACT + name + ":"))
         record = by_tmux.get(name)
-        info = statusline_facts(record)
-        if "five_hour" not in info and "seven_day" not in info:
-            # The file gave nothing usable for quota specifically -- not "gave
-            # nothing at all", which used to skip this even when the file only
-            # had e.g. `model`/`context` and the pane still had a fresher `5h`.
-            fallback = read_status_line(pane)
-            if fallback:
-                fallback["_quota_mtime"] = time.time()
-                info = {**info, **fallback} if info else fallback
-        mtime = info.pop("_quota_mtime", None) or 0
+        # The pane is read every poll rather than only as a fallback: it costs no
+        # tmux call (`pane` is already in hand) and it is the only thing that can
+        # catch a statusline file that belongs to a session id this pane no
+        # longer uses. `reconcile_facts` holds the rule.
+        info, mtime = reconcile_facts(statusline_facts(record),
+                                      read_status_line(pane), time.time())
         info["state"] = session_state(pane, claude_status(name, by_tmux, by_job))
         info["shells"] = shell_count(pane)
         info["writing"] = alive[name]
