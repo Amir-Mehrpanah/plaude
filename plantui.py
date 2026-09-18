@@ -1430,7 +1430,17 @@ def text_box(stdscr, title, multiline=False, initial="", redraw=None):
             # Anything else unrecognized: ignored rather than misread as
             # a bare Esc, which would otherwise cancel on the first byte.
             return None
-        elif key in (curses.KEY_BACKSPACE, 127, 8):
+        elif key == 8:
+            # Ctrl+Backspace, delete the word behind the cursor -- the
+            # counterpart to Ctrl+Left's word-jump, sharing its
+            # `word_boundary`. This used to sit in the plain-backspace
+            # bucket below, which is why it only ever ate one character:
+            # a bare Backspace arrives as DEL (127), and a terminal that
+            # distinguishes Ctrl+Backspace at all sends BS (8) for it.
+            start = word_boundary(text, cursor, forward=False)
+            text = text[:start] + text[cursor:]
+            cursor = start
+        elif key in (curses.KEY_BACKSPACE, 127):
             if cursor > 0:
                 text = text[:cursor - 1] + text[cursor:]
                 cursor -= 1
