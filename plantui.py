@@ -2012,12 +2012,14 @@ def session_cells(info):
         # `⚠` replaces the kind icon rather than sitting beside it: while a
         # session cannot run, the limit outranks what the row is normally for.
         # No shell count either wait: a wait that cannot be acted on has
-        # nothing a shell count would tell you. The wait itself moves into the
-        # model cell's suffix slot, which `SHELL_STATES` excluding every limit
-        # state leaves free.
+        # nothing a shell count would tell you. The clock, when known, moves
+        # into the model cell's suffix slot, which `SHELL_STATES` excluding
+        # every limit state leaves free -- the dark-red icon already says
+        # "waiting" on its own, so there is nothing to spell out when no
+        # clock is known.
         clock = reset_clock(info.get("resets_at")) if state == "session_limit" else None
         icon = "⚠"
-        model = model + " " + (clock or "waiting")
+        model = model + (" " + clock if clock else "")
     else:
         icon = KIND_ICONS.get(info.get("kind"), "")
         model = model + shell_suffix(state, info.get("shells") or 0)
