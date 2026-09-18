@@ -1378,6 +1378,83 @@ def text_box(stdscr, title, multiline=False, initial="", redraw=None):
     # text is typed, which would look like the box growing and shrinking
     # under the cursor on every keystroke.
     max_rows = 8 if multiline else 1
+
+    def handle_key(key):
+        """One key against the current `text`/`cursor` (closed over,
+        mutated via `nonlocal`) -- `(text, confirmed)` to end the widget,
+        `None` to keep editing. Recomputes the logical `lines`/`row`/`col`
+        split itself rather than trusting a value from the render step,
+        because the loop below can call this several times between two
+        renders (see the note there) -- a held arrow key repeating faster
+        than a redraw needs each call to see the *previous* call's cursor
+        move, not the position from before the whole burst started."""
+        nonlocal text, cursor
+        lines = text.split("\n")
+        row, col = len(lines) - 1, cursor
+        for i, line in enumerate(lines):
+            if col <= len(line):
+                row = i
+                break
+            col -= len(line) + 1
+        if key in (10, 13, curses.KEY_ENTER):
+            return text, True
+        elif key == 27:
+            stdscr.timeout(30)
+            peek = stdscr.getch()
+            if peek == -1:
+                stdscr.timeout(-1)
+                return None, False
+            if peek in (10, 13):
+                stdscr.timeout(-1)
+                if multiline:
+                    text = text[:cursor] + "\n" + text[cursor:]
+                    cursor += 1
+                return None
+            # Some other escape sequence this terminal's terminfo doesn't
+            # name a KEY_* constant for (a plain arrow/Home/End/Delete
+            # already arrives pre-decoded as one such constant and never
+            # reaches this branch at all). Drain the rest of it -- more
+            # bytes keep arriving within the same short window a bare Esc
+            # would already have timed out in.
+            seq = [peek]
+            nxt = stdscr.getch()
+            while nxt != -1:
+                seq.append(nxt)
+                nxt = stdscr.getch()
+            stdscr.timeout(-1)
+            seq = tuple(seq)
+            if seq == CTRL_RIGHT_SEQ:
+                cursor = word_boundary(text, cursor, forward=True)
+            elif seq == CTRL_LEFT_SEQ:
+                cursor = word_boundary(text, cursor, forward=False)
+            # Anything else unrecognized: ignored rather than misread as
+            # a bare Esc, which would otherwise cancel on the first byte.
+            return None
+        elif key in (curses.KEY_BACKSPACE, 127, 8):
+            if cursor > 0:
+                text = text[:cursor - 1] + text[cursor:]
+                cursor -= 1
+        elif key == curses.KEY_DC:
+            text = text[:cursor] + text[cursor + 1:]
+        elif key == curses.KEY_LEFT:
+            cursor = max(0, cursor - 1)
+        elif key == curses.KEY_RIGHT:
+            cursor = min(len(text), cursor + 1)
+        elif key == curses.KEY_UP and multiline and row > 0:
+            target = lines[row - 1]
+            cursor = sum(len(l) + 1 for l in lines[:row - 1]) + min(col, len(target))
+        elif key == curses.KEY_DOWN and multiline and row < len(lines) - 1:
+            target = lines[row + 1]
+            cursor = sum(len(l) + 1 for l in lines[:row + 1]) + min(col, len(target))
+        elif key == curses.KEY_HOME:
+            cursor -= col
+        elif key == curses.KEY_END:
+            cursor += len(lines[row]) - col
+        elif 32 <= key < 127:
+            text = text[:cursor] + chr(key) + text[cursor:]
+            cursor += 1
+        return None
+
     stdscr.timeout(-1)
     curses.curs_set(1)
     try:
@@ -1385,20 +1462,6 @@ def text_box(stdscr, title, multiline=False, initial="", redraw=None):
             if redraw:
                 redraw()
             height, width = stdscr.getmaxyx()
-            # Two notions of position, kept separate on purpose: `lines`/
-            # `row`/`col` are the logical (real-newline-only) split that
-            # Up/Down/Home/End below still navigate by; `wrap_for_display`'s
-            # rows are screen rows, one logical line soft-broken into
-            # several when it doesn't fit -- rendering and cursor placement
-            # use these, so a long single-line prompt is never drawn off
-            # the edge of the box.
-            lines = text.split("\n")
-            row, col = len(lines) - 1, cursor
-            for i, line in enumerate(lines):
-                if col <= len(line):
-                    row = i
-                    break
-                col -= len(line) + 1
             visible = max(min(max_rows, height - 4), 1)
             top = max(height - visible - 3, 0)
             box_col, room = draw_popup_frame(stdscr, top, visible + 1, width)
@@ -1423,63 +1486,23 @@ def text_box(stdscr, title, multiline=False, initial="", redraw=None):
                 pass
             stdscr.refresh()
             key = stdscr.getch()
-            if key in (10, 13, curses.KEY_ENTER):
-                return text, True
-            elif key == 27:
-                stdscr.timeout(30)
-                peek = stdscr.getch()
-                if peek == -1:
-                    stdscr.timeout(-1)
-                    return None, False
-                if peek in (10, 13):
-                    stdscr.timeout(-1)
-                    if multiline:
-                        text = text[:cursor] + "\n" + text[cursor:]
-                        cursor += 1
-                    continue
-                # Some other escape sequence this terminal's terminfo doesn't
-                # name a KEY_* constant for (a plain arrow/Home/End/Delete
-                # already arrives pre-decoded as one such constant and never
-                # reaches this branch at all). Drain the rest of it -- more
-                # bytes keep arriving within the same short window a bare Esc
-                # would already have timed out in.
-                seq = [peek]
-                nxt = stdscr.getch()
-                while nxt != -1:
-                    seq.append(nxt)
-                    nxt = stdscr.getch()
+            # A paste lands as a burst of individual getch()es, not one
+            # event, and each `redraw()` above re-erases and repaints the
+            # whole tree -- doing that once per pasted character is what
+            # showed up live as on-screen flicker during a fast paste.
+            # Drain whatever is already buffered through `handle_key`
+            # before paying for another redraw; `timeout(0)` only peeks
+            # what already arrived, so this never waits past what was
+            # actually typed.
+            while True:
+                result = handle_key(key)
+                if result is not None:
+                    return result
+                stdscr.timeout(0)
+                key = stdscr.getch()
                 stdscr.timeout(-1)
-                seq = tuple(seq)
-                if seq == CTRL_RIGHT_SEQ:
-                    cursor = word_boundary(text, cursor, forward=True)
-                elif seq == CTRL_LEFT_SEQ:
-                    cursor = word_boundary(text, cursor, forward=False)
-                # Anything else unrecognized: ignored rather than misread as
-                # a bare Esc, which would otherwise cancel on the first byte.
-                continue
-            elif key in (curses.KEY_BACKSPACE, 127, 8):
-                if cursor > 0:
-                    text = text[:cursor - 1] + text[cursor:]
-                    cursor -= 1
-            elif key == curses.KEY_DC:
-                text = text[:cursor] + text[cursor + 1:]
-            elif key == curses.KEY_LEFT:
-                cursor = max(0, cursor - 1)
-            elif key == curses.KEY_RIGHT:
-                cursor = min(len(text), cursor + 1)
-            elif key == curses.KEY_UP and multiline and row > 0:
-                target = lines[row - 1]
-                cursor = sum(len(l) + 1 for l in lines[:row - 1]) + min(col, len(target))
-            elif key == curses.KEY_DOWN and multiline and row < len(lines) - 1:
-                target = lines[row + 1]
-                cursor = sum(len(l) + 1 for l in lines[:row + 1]) + min(col, len(target))
-            elif key == curses.KEY_HOME:
-                cursor -= col
-            elif key == curses.KEY_END:
-                cursor += len(lines[row]) - col
-            elif 32 <= key < 127:
-                text = text[:cursor] + chr(key) + text[cursor:]
-                cursor += 1
+                if key == -1:
+                    break
     finally:
         stdscr.timeout(300)
         curses.curs_set(0)
