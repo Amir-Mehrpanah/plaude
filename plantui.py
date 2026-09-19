@@ -408,6 +408,14 @@ CLAUDE_STATUS = {"busy": "busy", "idle": "idle", "waiting": "needs",
                  "blocked": "needs"}
 
 
+def live_pane_ids():
+    """Every pane id this server currently holds -- `{"%1", "%12", ...}`.
+
+    Asked for only when two records disagree about who owns a session, which is
+    rare enough that the call is not worth making on every poll."""
+    return set(tmux("list-panes", "-a", "-F", "#{pane_id}")[1].split())
+
+
 def session_records():
     """Claude's own session files, for processes that are still alive.
 
@@ -415,29 +423,57 @@ def session_records():
     parked session handed its work to, and by tmux session name -- a record
     spells its own `"tmux": "plan-<id>:@12.%12"`, so the session a row owns is
     a dict lookup rather than a `list-panes` call and a pid match.
-    """
-    by_job, by_tmux = {}, {}
+
+    **Two live records can claim one session**, and being alive is not enough to
+    settle it: a claude started in a pane that has since been replaced keeps
+    running -- its own pane gone, its record still naming the session by name --
+    while a fresh claude takes the same session over. Measured here with two
+    processes a day apart both spelling `plan-plaude-per-project-instances`.
+    Whichever `os.listdir` happened to yield last used to win, so a row's status
+    was a coin flip between the session you are watching and one that stopped
+    reporting hours ago -- and since `session_state` consults the screen only
+    when the record says nothing at all, a stale `idle` silenced the pane's own
+    spinner and the row read idle, in dim grey, while claude was plainly busy.
+
+    So the pane adjudicates, the same remedy the statusline twin got: a record
+    naming a pane this server still holds beats one that does not, and freshest
+    mtime breaks what is left. That leaves the answer right even when every
+    claimant's pane is gone, which is when there is no pane to ask."""
+    by_job, claims = {}, {}
     try:
         names = os.listdir(SESSIONS_DIR)
     except OSError:
-        return by_job, by_tmux
+        return by_job, {}
     for name in names:
         if not name.endswith(".json"):
             continue
+        path = os.path.join(SESSIONS_DIR, name)
         try:
-            with open(os.path.join(SESSIONS_DIR, name), encoding="utf-8") as handle:
+            with open(path, encoding="utf-8") as handle:
                 record = json.load(handle)
             pid = int(record["pid"])
+            stamp = os.path.getmtime(path)
         except (OSError, ValueError, KeyError, TypeError):
             continue
         if not os.path.isdir("/proc/{}".format(pid)):
             continue
         if record.get("jobId"):
             by_job[record["jobId"]] = record
-        # tmux forbids `:` and `.` in a session name, so the head is unambiguous.
+        # tmux forbids `:` and `.` in a session name, so the head is unambiguous;
+        # the tail is `@<window>.%<pane>`, and the pane is what is checked below.
         where = record.get("tmux")
         if where:
-            by_tmux[where.split(":", 1)[0]] = record
+            session, _, pane = where.partition(":")
+            claims.setdefault(session, []).append(
+                (stamp, pane.rsplit(".", 1)[-1], record))
+    by_tmux, panes = {}, None
+    for session, claimants in claims.items():
+        if len(claimants) > 1:
+            if panes is None:
+                panes = live_pane_ids()
+            on_a_pane = [c for c in claimants if c[1] in panes]
+            claimants = on_a_pane or claimants
+        by_tmux[session] = max(claimants, key=lambda c: c[0])[2]
     return by_job, by_tmux
 
 
