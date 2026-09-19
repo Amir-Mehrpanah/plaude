@@ -177,11 +177,15 @@ SEED_NEW_CHILD = (
     "and the same `project:`. If what I describe carries that plan on rather than "
     "decomposing it, say so -- that is a continuation sibling, not a child."
 )
-# `+ new project` is not dropped and does not make an instance behind your back:
-# a project's directory *is* how a tree is addressed, so the project it creates is
-# reachable as `plaude <name>` the moment it has a plan in it -- never the empty
-# tree the rule in the plan guards against, because the directory and its first
-# root are written together.
+# `+ new project` survives only in the tree that holds every project, where what
+# it writes lands one level down and is therefore on screen. It does not make an
+# instance behind your back: a project's directory *is* how a tree is addressed,
+# so the project it creates is reachable as `plaude <name>` the moment it has a
+# plan in it -- never the empty tree the rule in the plan guards against, because
+# the directory and its first root are written together. From inside an instance
+# that same row wrote into the plans directory, a sibling of the tree showing the
+# row, so the project never appeared where it was asked for; `plaude -n <name>`
+# is that gesture, with refusals this row had no way to make.
 SEED_NEW_PROJECT = (
     "Write a new root plan in a new directory {dir}/<project>/ named for the "
     "project, which has none yet. Ask me which project it starts and what it is "
@@ -259,11 +263,12 @@ HELP = """plans tui -- keys
   <CR>  m            open this plan with Claude: attach to its session, or start
                      one on `plan-<id>` and attach -- a session started this way
                      is told to modify the plan, and a `○` draft to write itself
-                     out. On a project row or a `+` slot it writes the root that
-                     goes there instead -- in a session of its own, same as a. On
-                     a `·` progress report it attaches to that record's own
-                     session if one is up, but never starts one -- s is the
-                     creator there
+                     out. On a `+` slot it writes the root that goes there
+                     instead -- in a session of its own, same as a. A project
+                     row writes nothing: it only attaches to a session already
+                     writing a root under it, if one is up. On a `·` progress
+                     report it attaches to that record's own session if one is
+                     up, but never starts one -- s is the creator there
   s                  start this node's session, or attach to one already
                      running -- x is what stops it. On a `·` progress report
                      it starts a session on the record itself, reading the
@@ -313,8 +318,12 @@ HELP = """plans tui -- keys
                      d to come back
   a                  write a new plan as a child of the selected one -- a `·`
                      progress report stands in for the plan it reports on. Roots
-                     are <CR> on a `+` slot (one closes each project, one sits at
-                     the bottom) or on a project row. The footer names which.
+                     are <CR> on the `+` slot closing each project, and only
+                     there, never on the project row itself. The footer names
+                     which. A whole new project is `plaude -n <name>` from the
+                     command line -- the tree that shows every project at once
+                     keeps a `+ new project` row for it as well, since that is
+                     the one tree the result would appear in
                      Like every claude plaude starts it gets a tmux session, and
                      this one attaches to it, since it asks what the plan is for.
                      There is no plan id to name that session after yet, so it is
@@ -1110,9 +1119,9 @@ def resolve_instance(name):
         sys.exit("{0} is a project, not an instance -- it groups roots inside a "
                  "tree rather than being one.\ninstances: {1}\n"
                  "for just that project's roots: plaude --project {0}".format(name, known))
-    sys.exit("no such instance: {}\ninstances: {}\n"
-             "to start one: press <CR> on `+ new project`, the last row of any "
-             "tree -- plaude opens trees, it does not create them".format(name, known))
+    sys.exit("no such instance: {0}\ninstances: {1}\n"
+             "to start one: plaude -n {0} -- plaude opens trees, it does not "
+             "create them".format(name, known))
 
 
 def create_instance(name):
@@ -2269,6 +2278,44 @@ def move_sibling(plans, plan, step):
     return "moved {} -- rewrote {} order fields".format(plan["plan"], renumber(siblings))
 
 
+def project_header_row(project):
+    """The blue row naming a project -- the one row a whole project block moves
+    from (`move_root` swaps roots *within* a project, so `alt` arrows on a root
+    cannot do it). It writes nothing: the `+` slot below it does that."""
+    return {
+        "kind": "header",
+        "key": "header:" + (project or ""),
+        "plan": None,
+        "report": None,
+        "project": project,
+        "text": project or "(no project)",
+        "status": "",
+        "has_kids": False,
+    }
+
+
+def is_instance_tree(plans_dir):
+    """True when this tree *is* one project's directory, rather than the plans
+    directory that holds every project -- `seed_dir`'s test, named and shared.
+
+    Two rows read off it: which tree may offer `+ new project` (only the one that
+    can show what it creates), and what an empty tree is called."""
+    here = os.path.abspath(plans_dir)
+    return os.path.dirname(here) == os.path.abspath(plantree.PLANS_DIR)
+
+
+def tree_project(plans_dir, project):
+    """The project an empty tree belongs to, for the rows it has no files to build.
+
+    `--project` says it outright, and `-n` sets that flag for exactly this. With
+    neither, a tree that *is* one project's directory is named by that directory.
+    The plans directory itself is no project at all, so a genuinely empty one
+    keeps its landing page rather than inventing a project called `plans`."""
+    if project:
+        return project
+    return os.path.basename(os.path.abspath(plans_dir)) if is_instance_tree(plans_dir) else None
+
+
 def new_root_row(project):
     """A slot where a root would go -- selectable, so `a`'s target is on screen."""
     return {
@@ -2317,8 +2364,17 @@ def queue_summary(jobs):
     return base
 
 
-def flatten(plans, progress, collapsed, queue):
-    """Renders the same shape `plantree.render` prints, as selectable rows."""
+def flatten(plans, progress, collapsed, queue, project=None, new_project=True):
+    """Renders the same shape `plantree.render` prints, as selectable rows.
+
+    `project` is the tree's own -- what an empty one is *for*, which its files
+    cannot say when there are none. See the empty branch below.
+
+    `new_project` is false in a tree that cannot show what that row would make:
+    `+ new project` writes to the plans directory, which is a *sibling* of an
+    instance and the parent of its rows, so pressed from inside one it started a
+    tree that never appeared here. `plaude -n <name>` is that gesture from the
+    command line, and it refuses the names this row could only fail on."""
     children = plantree.children_of(plans)
     by_node = {}
     for job in queue:
@@ -2379,8 +2435,17 @@ def flatten(plans, progress, collapsed, queue):
             walk(kid, child_prefix, i == len(kids) - 1, depth + 1)
 
     roots = plantree.roots_of(plans)
-    # An empty tree keeps its own landing page, which already says what `a` does.
+    # An empty tree is what `plaude -n blah` opens, and it still has one gesture:
+    # write the first root. So it gets the rows that gesture lives on rather than
+    # a landing page with nothing to press -- the header naming the project, and
+    # the slot that fills it. The name has to be handed in: with no plan files
+    # there is no `project:` field anywhere to read it off.
     if not roots:
+        if project:
+            rows.append(project_header_row(project))
+            rows.append(new_root_row(project))
+            if new_project:
+                rows.append(new_root_row(None))
         return rows
     project = None
     for root in roots:
@@ -2388,12 +2453,11 @@ def flatten(plans, progress, collapsed, queue):
             if project is not None:
                 rows.append(new_root_row(project))
             project = root.get("project")
-            rows.append({"kind": "header", "key": "header:" + (project or ""),
-                         "plan": None, "report": None, "project": project,
-                         "text": project or "(no project)", "status": "", "has_kids": False})
+            rows.append(project_header_row(project))
         walk(root, "", True, 0)
     rows.append(new_root_row(project))
-    rows.append(new_root_row(None))
+    if new_project:
+        rows.append(new_root_row(None))
     return rows
 
 
@@ -3276,7 +3340,17 @@ def hint_line(rows, selected, states, drafting, plans, progress, queue):
         delete_verb = "delete (blocked)"
     else:
         delete_verb = "delete"
-    if row and row["kind"] in ("new", "header"):
+    if row and row["kind"] == "header":
+        # Its own line rather than the shared one: a project row holds no plan,
+        # so the tokens for a session, a hand-off, a queue, the editor and a
+        # status would every one of them name a key that does nothing here. What
+        # is left is moving the project, and reaching the session writing a root
+        # under it -- which this row can attach to and stop, but no longer start.
+        drafts = row_sessions(row, states, drafting, plans)
+        return ("↑↓ move  alt↑↓ move project  {}  z undo  ? keys".format(
+            "⏎ t attach the session writing a root  x stop it" if drafts
+            else "the + row below writes a root here"))
+    if row and row["kind"] == "new":
         action = "⏎ new {}".format("root" if row.get("project") else "project")
         # This row's session is the one writing the root that goes here, and it
         # is the only one `x` can act on -- there is no file under a slot. Both
@@ -3292,10 +3366,11 @@ def hint_line(rows, selected, states, drafting, plans, progress, queue):
         action = "⏎ attach  a new child" if running else "a new child"
     else:
         action = "⏎ {}  a new child".format("attach" if running else "modify")
-    reorder = "move project" if row and row["kind"] == "header" else "reorder"
-    return ("↑↓ move  alt↑↓ {}  ←→ fold  {}  s {} session  c hand off  q {}  "
+    # No `move project` alternative here any more -- the only row that read that
+    # way returns its own line above.
+    return ("↑↓ move  alt↑↓ reorder  ←→ fold  {}  s {} session  c hand off  q {}  "
             "t attach  n edit  f status  x {}  z undo  ? keys".format(
-                reorder, action, verb, queue_phrase, delete_verb))
+                action, verb, queue_phrase, delete_verb))
 
 
 # Pair number and extra attribute per state -- shared by `session_cells`'s icon
@@ -3856,7 +3931,9 @@ def loop(stdscr, args):
             # one that got missed.
             save_queue(queue)
             polled, reload_now = now, False
-            rows = flatten(plans, progress, collapsed, queue)
+            rows = flatten(plans, progress, collapsed, queue,
+                           tree_project(args.plans_dir, args.project),
+                           not is_instance_tree(args.plans_dir))
             selected = next((i for i, row in enumerate(rows)
                              if row["key"] == keep), None)
             if selected is None:
@@ -3967,7 +4044,23 @@ def loop(stdscr, args):
         elif key in (ord("a"), 1) or (row and row["kind"] in ("new", "header")
                                       and key in (ord("m"), 10, 13, curses.KEY_ENTER,
                                                   ord("s"), 19)):
-            if row and row["kind"] in ("new", "header"):
+            if row and row["kind"] == "header":
+                # A project row is not a slot. It names a project that already
+                # exists, and every `+ new root in <project>` slot sits at the
+                # end of that project's own block, on screen whenever this row
+                # is -- so creating from here only ever duplicated the slot, on
+                # the one row whose own gesture is moving the project. It still
+                # *reaches* a root-drafting session already running under this
+                # project -- `draft_owner` puts one on this row, and `t`/`x`
+                # already attach to and stop it -- but it starts nothing.
+                drafts = row_sessions(row, states, drafting, plans)
+                if drafts and key not in (ord("a"), 1):
+                    reload_now = attach_session(stdscr, drafts[0][0])
+                else:
+                    message = "{} writes a root here -- this row only moves the project".format(
+                        "+ new root in " + row["project"] if row.get("project")
+                        else "+ new project")
+            elif row and row["kind"] == "new":
                 if key in (ord("a"), 1):
                     message = "<CR> writes the root here -- a writes a child under a plan"
                 else:
