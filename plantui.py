@@ -1079,6 +1079,37 @@ def resolve_instance(name):
              "tree -- plaude opens trees, it does not create them".format(name, known))
 
 
+def create_instance(name):
+    """`plaude -n <name>` -- make a tree, so starting a project does not mean
+    opening an unrelated one first.
+
+    Creation gets its own flag rather than being what a name that resolves to
+    nothing falls back to. That is the whole point of the split: `plaude <name>`
+    is the open gesture and must keep refusing a typo, while `-n` is the create
+    gesture and says so out loud. The rule this appears to break -- neither may
+    open an empty tree nor create one -- is about a name meant to *open*
+    something; an explicit `-n` is not a typo, and the tree it opens is empty for
+    exactly as long as it takes to write the first root into it.
+
+    The name becomes a directory name, so it has to be usable as one, and it must
+    not already name a tree: quietly turning `-n` into an open is how you end up
+    with two projects sharing one directory."""
+    if not name or name != os.path.basename(name) or name.startswith("."):
+        sys.exit("not a usable project name: {!r}".format(name))
+    if name in instance_dirs():
+        sys.exit("{0} already exists -- open it with: plaude {0}".format(name))
+    if name in tree_projects(plantree.PLANS_DIR):
+        sys.exit("{0} is already a project, with its plans somewhere other than a "
+                 "directory of its own -- move them into {1} rather than starting "
+                 "a second {0}".format(name, os.path.join(plantree.PLANS_DIR, name)))
+    path = os.path.join(plantree.PLANS_DIR, name)
+    try:
+        os.makedirs(path)
+    except OSError as problem:
+        sys.exit("could not create {}: {}".format(path, problem))
+    return path
+
+
 def tree_projects(plans_dir):
     """Every `project:` named in a tree -- what `resolve_instance` checks a
     rejected name against before it says the name means nothing at all."""
@@ -3886,7 +3917,12 @@ def loop(stdscr, args):
             else:
                 # A progress report stands in for the plan it reports on.
                 under = owning_plan(plans, plan, report)
+                # With no row to read a project off -- an empty tree, which is
+                # what `-n` opens -- the tree's own project is the answer, so the
+                # first root lands in it rather than starting a second project
+                # beside it.
                 message = create_plan(stdscr, fallback, args.plans_dir,
+                                      project=None if under else args.project,
                                       parent=under)
                 reload_now = True
         elif key in (ord("m"), 10, 13, curses.KEY_ENTER) and (plan or report):
@@ -4140,6 +4176,8 @@ def run(plans_dir, project=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("-n", "--new", metavar="NAME",
+                        help="start a new project: make its tree and open it")
     parser.add_argument("instance", nargs="?",
                         help="the tree to open, a directory under the plans "
                              "directory; omit for every project at once")
@@ -4158,6 +4196,11 @@ def main():
                                           "is about to kill, or the one "
                                           "--session-ended has lost its claude")
     args = parser.parse_args()
+    if args.new:
+        if args.instance or args.plans_dir != plantree.PLANS_DIR:
+            parser.error("-n makes a tree; it takes neither an instance nor --plans-dir")
+        args.plans_dir = create_instance(args.new)
+        args.project = args.project or args.new
     if args.instance:
         if args.plans_dir != plantree.PLANS_DIR:
             parser.error("give an instance or --plans-dir, not both")
