@@ -1061,9 +1061,11 @@ def resolve_instance(name):
     project`, `foo`, `plaude foo` quietly becomes a directory nobody meant to
     make, which then starts collecting files.
 
-    So this says what the name is not and lists the trees that do exist. A
-    project's name gets the extra line, because wanting one project's roots is a
-    reasonable thing to have wanted and `--project` is how you ask for it."""
+    So this says what the name is not and lists the trees that do exist -- and,
+    because refusing to open a name is otherwise indistinguishable from refusing
+    to *start* one, where starting one lives. A project's name gets a different
+    extra line, because wanting one project's roots is a reasonable thing to have
+    wanted and `--project` is how you ask for it."""
     dirs = instance_dirs()
     if name in dirs:
         return dirs[name]
@@ -1072,7 +1074,9 @@ def resolve_instance(name):
         sys.exit("{0} is a project, not an instance -- it groups roots inside a "
                  "tree rather than being one.\ninstances: {1}\n"
                  "for just that project's roots: plaude --project {0}".format(name, known))
-    sys.exit("no such instance: {}\ninstances: {}".format(name, known))
+    sys.exit("no such instance: {}\ninstances: {}\n"
+             "to start one: press <CR> on `+ new project`, the last row of any "
+             "tree -- plaude opens trees, it does not create them".format(name, known))
 
 
 def tree_projects(plans_dir):
