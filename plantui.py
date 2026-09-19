@@ -324,11 +324,14 @@ HELP = """plans tui -- keys
                      session's context -- which is how you mark a plan `↻` redo
                      while the session that was meant to finish it is still up.
                      It leaves `note:` alone, and z does not undo it
-  x                  kill every session running on this row -- or, for a plan,
-                     on it and its reports -- at once, naming each in one
-                     confirmation. Once none remain, x instead deletes it into
+  x                  kill every session running on this row, naming each in one
+                     confirmation -- this row's own sessions and no others, so
+                     a plan and a record it handed off to are killed a row at a
+                     time. Once none remain, x instead deletes it into
                      plans/.trash/ -- a plan takes its reports -- with its
-                     own, separate confirmation
+                     own, separate confirmation. That delete waits while a
+                     session is still live on one of those reports, since it
+                     would trash the file out from under it
   z                  put back the last delete -- this session's deletes only
 
   <M-Up> <M-Down>    move this plan among its siblings -- on a root, among its
@@ -2899,10 +2902,9 @@ def live_sessions(doomed_rows, states, drafting, plans):
 
     Deduplicated by name, because the rows overlap on purpose: `draft_owner`
     maps a `·` record back to the plan it reports on, so that the draft cue
-    shows on both rows a hand-off leaves pointing at one plan -- and a plan
-    passed here together with its records would otherwise name its one
-    child-creation session once per record, count them all, and kill the same
-    session that many times."""
+    shows on both rows a hand-off leaves pointing at one plan -- and several
+    records of one plan would otherwise name its single child-creation session
+    once each, count them all, and kill the same session that many times."""
     sessions, seen = [], set()
     for row in doomed_rows:
         for name, info in row_sessions(row, states, drafting, plans):
@@ -2976,14 +2978,20 @@ def hint_line(rows, selected, states, drafting, plans, progress, queue):
     verb = "attach" if running else "start"
     queued = bool(node) and any(job["node"] == node["plan"] for job in queue)
     queue_phrase = "review its queue" if queued else "queue a prompt"
+    # Mirrors the `x` handler's two scopes: what it would kill here, and what
+    # would block the delete without being killed by this row's own x.
     if row and row["kind"] == "plan":
-        group = [row] + report_stub_rows(progress.get(row["key"], []))
+        mine, held_by = [row], report_stub_rows(progress.get(row["key"], []))
     elif row and row["kind"] == "report":
-        group = [row]
+        mine, held_by = [row], []
     else:
-        group = []
-    delete_verb = "kill" if any(row_sessions(g, states, drafting, plans)
-                                for g in group) else "delete"
+        mine, held_by = [], []
+    if any(row_sessions(g, states, drafting, plans) for g in mine):
+        delete_verb = "kill"
+    elif any(row_sessions(g, states, drafting, plans) for g in held_by):
+        delete_verb = "delete (blocked)"
+    else:
+        delete_verb = "delete"
     if row and row["kind"] in ("new", "header"):
         action = "⏎ new {}".format("root" if row.get("project") else "project")
     elif row and row["kind"] == "report":
@@ -3808,12 +3816,23 @@ def loop(stdscr, args):
             reports = progress.get(plan["plan"], [])
             report_rows = report_stub_rows(reports)
             group_ids = [plan["plan"]] + [r["plan"] for r in reports]
-            live = live_sessions([row] + report_rows, states, drafting, plans)
+            # Two scopes, on purpose. The kill takes this row's own sessions and
+            # stops there -- a record's session is the record row's business, and
+            # nothing about killing a plan's session implies killing the one
+            # reading its record. The delete below is the opposite case: it trashes
+            # the records' files along with the plan's, so it stays blocked while a
+            # session is live on any of them rather than deleting it out from under
+            # a running claude.
+            live = live_sessions([row], states, drafting, plans)
+            held = live_sessions(report_rows, states, drafting, plans)
             if live:
-                result = kill_live_sessions(stdscr, live, queue, group_ids)
+                result = kill_live_sessions(stdscr, live, queue, (plan["plan"],))
                 if result:
                     message = result
                     reload_now = True
+            elif held:
+                message = "deleting takes its record(s) too -- x on {} first".format(
+                    ", ".join(name for name, _info in held))
             else:
                 question = "delete " + plan["file"]
                 if reports:
