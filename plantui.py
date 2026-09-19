@@ -977,6 +977,11 @@ def read_escape(stdscr):
 # the same reason `.trash` is.
 STATE_DIR = ".plaude"
 _STATE_DIR = os.path.join(plantree.PLANS_DIR, STATE_DIR)
+# The tree itself, kept beside the state directory for the same reason: the tmux
+# bindings and hooks this file installs have to name their tree back on the
+# command line, and the two callers that install one from deep inside a session
+# start -- `new_session`'s end-of-session hook -- have no tree threaded to them.
+_PLANS_DIR = plantree.PLANS_DIR
 
 # What each of these was called back when they sat flat in `~/.claude`. Only the
 # default tree inherits them -- see `adopt_legacy_state`. The log is not here: a
@@ -1107,7 +1112,8 @@ def use_plans_dir(plans_dir):
     three separate process entry points -- the TUI itself, a `--key` press, and
     `--kill-plaude-queue-check` -- and none of the latter two is on a path that
     carries the tree with it. Every entry point calls this instead."""
-    global _SOCKET, _STATE_DIR
+    global _SOCKET, _STATE_DIR, _PLANS_DIR
+    _PLANS_DIR = plans_dir
     _STATE_DIR = os.path.join(plans_dir, STATE_DIR)
     _SOCKET = instance_socket(plans_dir)
     fresh = not os.path.isdir(_STATE_DIR)
@@ -2390,7 +2396,77 @@ def new_session(name, cwd, argv, writing=False):
         # A second call because the option is a session's and the session has to
         # exist to carry it; `new-session` has no flag that would set one.
         tmux("set-option", "-t", EXACT + name, WRITING_OPTION, "1")
+    if code == 0 and name.startswith(SESSION_PREFIX):
+        install_session_end_hook(name)
     return code == 0, None if code == 0 else "could not start " + name
+
+
+def install_session_end_hook(name):
+    """Claude leaving a plan session must not take the terminal out of tmux with it.
+
+    Claude is the session's only pane, so when it exits -- `ctrl+D` twice, `/exit`,
+    a crash -- tmux destroys the session around it, and `detach-on-destroy`, on by
+    default, detaches every client that was watching: the terminal falls out of
+    tmux altogether rather than back to the tree it came from. `remain-on-exit`
+    keeps the dead pane just long enough for `pane-died` to fire, and the hook
+    sends those clients home before letting the session go.
+
+    The hook forks this file rather than switching in pure tmux, which the
+    `<prefix> d` binding can afford to do. A hook has no client of its own:
+    `switch-client` inside one moves whichever client tmux considers current, and
+    measured on tmux 2.7 that is *not* the client losing its session -- a client
+    sitting on an unrelated plan was the one moved to the tree, while the one
+    whose session had just died was detached anyway. Only naming each client of
+    the dead session by its tty gets this right, and that needs a list.
+
+    `remain-on-exit` is the window's option, not the session's, hence
+    `set-window-option`; a plan session has the one window to set it on.
+    `session_name` leaves nothing in `name` that a single-quoted shell word
+    would reinterpret."""
+    tmux("set-window-option", "-t", EXACT + name, "remain-on-exit", "on")
+    tmux("set-hook", "-t", EXACT + name, "pane-died",
+         "run-shell '{} --session-ended --session {}'".format(key_runner(), name))
+
+
+def install_session_end_hooks():
+    """The same hook over the plan sessions that are already up, at every start.
+
+    A session outlives the tree process that started it -- plaude is killed and
+    run again while its claudes keep going -- so without this sweep the sessions
+    of a previous run would keep tmux's own destroy behaviour for the rest of
+    their lives, which is exactly the terminal-falls-out-of-tmux this prevents.
+    Setting a hook that is already set is a no-op, so the cost is one tmux call
+    per running plan session, once."""
+    _, listing = tmux("list-sessions", "-F", "#{session_name}")
+    for name in listing.split():
+        if name.startswith(SESSION_PREFIX):
+            install_session_end_hook(name)
+
+
+def session_ended(name):
+    """`pane-died` in a plan session: put its clients back on the tree, then let
+    the dead session go.
+
+    Killing it is what keeps the tree honest -- `session_exists` is how a row
+    reads "running", and a session held open by `remain-on-exit` around a dead
+    pane would read as running for good and refuse to start again under its own
+    name. The pane's exit status is logged rather than shown: by the time this
+    runs the client is on the tree, with nowhere to put it.
+
+    A client is only ever moved to a tree that is actually there; detaching it is
+    what tmux would have done unasked, and is right when there is nothing to step
+    back into."""
+    _, listing = tmux("list-clients", "-t", EXACT + name, "-F", "#{client_tty}")
+    _, status = tmux("display-message", "-p", "-t", name, "#{pane_dead_status}")
+    clients = listing.split()
+    for client in clients:
+        if not (session_exists(PLAUDE_SESSION)
+                and tmux("switch-client", "-c", client,
+                         "-t", EXACT + PLAUDE_SESSION)[0] == 0):
+            tmux("detach-client", "-t", client)
+    tmux("kill-session", "-t", EXACT + name)
+    log("ended {} clients {} status {}".format(
+        name, ",".join(clients) or "none", status.strip() or "?"))
 
 
 def hand_off_to_plaude_session(plans_dir, project):
@@ -2548,13 +2624,17 @@ def key_path_python():
     return sys.executable
 
 
-def key_runner(plans_dir):
-    """How the tmux bindings call back into this file.
+def key_runner(plans_dir=None):
+    """How the tmux bindings and hooks call back into this file.
 
     The tree is named only when it is not the default one, so the binding a plain
     `plaude` installs is character-for-character the one it installed before there
     were trees to tell apart -- and a press dispatched by it reaches the same
-    state, because an absent `--plans-dir` resolves to the same default."""
+    state, because an absent `--plans-dir` resolves to the same default.
+
+    Omitting the tree asks for the one this process serves: `install_session_end_hook`
+    runs under a session start, which carries a node and a cwd but no tree."""
+    plans_dir = plans_dir or _PLANS_DIR
     runner = "{} {}".format(key_path_python(), os.path.abspath(__file__))
     if os.path.abspath(plans_dir) != os.path.abspath(plantree.PLANS_DIR):
         runner += " --plans-dir " + plans_dir
@@ -4050,6 +4130,7 @@ def run(plans_dir, project=None):
     install_key_bindings(plans_dir)
     install_kill_plaude_confirm(plans_dir)
     install_step_out_binding()
+    install_session_end_hooks()
     curses.wrapper(loop, argparse.Namespace(plans_dir=plans_dir, project=project))
 
 
@@ -4066,8 +4147,12 @@ def main():
     parser.add_argument("--client", help="with --key: the client that pressed it")
     parser.add_argument("--kill-plaude-queue-check", action="store_true",
                         help="exit 0 iff --session is plaude's and its queue is not empty")
-    parser.add_argument("--session", help="with --kill-plaude-queue-check: the "
-                                          "session <prefix> x is about to kill")
+    parser.add_argument("--session-ended", action="store_true",
+                        help="what the pane-died hook calls: send --session's "
+                             "clients back to the tree and kill it")
+    parser.add_argument("--session", help="the session --kill-plaude-queue-check "
+                                          "is about to kill, or the one "
+                                          "--session-ended has lost its claude")
     args = parser.parse_args()
     if args.instance:
         if args.plans_dir != plantree.PLANS_DIR:
@@ -4078,6 +4163,12 @@ def main():
     use_plans_dir(args.plans_dir)
     if args.kill_plaude_queue_check:
         sys.exit(0 if args.session == PLAUDE_SESSION and load_queue() else 1)
+    if args.session_ended:
+        if not args.session:
+            parser.error("--session-ended needs --session")
+        open_log()
+        session_ended(args.session)
+        return
     if args.key:
         if not (args.pane and args.client):
             parser.error("--key needs --pane and --client")
