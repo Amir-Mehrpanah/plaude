@@ -3900,8 +3900,22 @@ def loop(stdscr, args):
 
         if key == ord("?"):
             show_help(stdscr)
-        elif key == ord("r") or key == curses.KEY_RESIZE:
+        elif key == ord("r"):
             reload_now = True
+        elif key == curses.KEY_RESIZE:
+            # Deliberately *not* `reload_now`. A resize changes the geometry, not
+            # the files: `flatten` takes no width, and every width-dependent
+            # decision is made inside `draw`, which the foot of this loop reaches
+            # on the next pass regardless. Asking for a reload instead put a
+            # `plantree.load` of the whole tree plus a `poll_sessions` -- measured
+            # at ~156ms together -- between the resize and the first paint, and
+            # tmux has already cleared the screen by the time it tells us, so
+            # that wait was visible as a blank tree.
+            #
+            # Which is where the flash on a dying plan session came from: its
+            # clients are switched to a tree whose window tmux then resizes to
+            # fit them, so the way home went through exactly this path.
+            pass
         elif key == curses.KEY_DOWN:
             selected = move_selection(rows, selected, 1)
         elif key == curses.KEY_UP:
