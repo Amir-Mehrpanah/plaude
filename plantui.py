@@ -3278,6 +3278,15 @@ def hint_line(rows, selected, states, drafting, plans, progress, queue):
         delete_verb = "delete"
     if row and row["kind"] in ("new", "header"):
         action = "⏎ new {}".format("root" if row.get("project") else "project")
+        # This row's session is the one writing the root that goes here, and it
+        # is the only one `x` can act on -- there is no file under a slot. Both
+        # words have to come off that session rather than off `node`, which is
+        # `None` here: `verb` would otherwise read `start` while one is already
+        # running, and `delete_verb` would promise a delete with nothing to
+        # delete.
+        drafts = row_sessions(row, states, drafting, plans)
+        verb = "attach" if drafts else "start"
+        delete_verb = "stop" if drafts else "--"
     elif row and row["kind"] == "report":
         # <CR> attaches on a record but never creates -- `s` is the creator there.
         action = "⏎ attach  a new child" if running else "a new child"
@@ -3942,11 +3951,20 @@ def loop(stdscr, args):
                         selected = i
                         break
         elif key in (ord("a"), 1) or (row and row["kind"] in ("new", "header")
-                                      and key in (ord("m"), 10, 13, curses.KEY_ENTER)):
+                                      and key in (ord("m"), 10, 13, curses.KEY_ENTER,
+                                                  ord("s"), 19)):
             if row and row["kind"] in ("new", "header"):
                 if key in (ord("a"), 1):
                     message = "<CR> writes the root here -- a writes a child under a plan"
                 else:
+                    # `s` reaches this too, not just `<CR>`. Starting the session
+                    # that writes the root *is* what "start this node's session"
+                    # means on a row whose node does not exist yet, and
+                    # `new_plan_session_name` is idempotent, so a second press
+                    # attaches to the one already writing it -- the same promise
+                    # `s` keeps on every other row. Before this, `s` here fell
+                    # past every guard to `unhandled key`, on the one row that
+                    # was already *drawing* a live session's model and context.
                     message = create_plan(stdscr, fallback, args.plans_dir,
                                           project=row.get("project"))
                     reload_now = True
@@ -4161,6 +4179,21 @@ def loop(stdscr, args):
                         message = "moved {} files to {}/{}".format(
                             len(entries), args.plans_dir, TRASH_DIR)
                     message += " -- z puts it back"
+                    reload_now = True
+        elif key in (ord("x"), 24) and row and row["kind"] in ("new", "header"):
+            # The kill half of `x`, without the delete half: a slot is not a
+            # file. `draft_owner` already puts a root-writing session's block on
+            # this row and `t` already attaches to it, so `x` refusing to see it
+            # left the one session you could watch here the one you could not
+            # stop. No `group_ids` to strand: a plan being written has no id yet,
+            # so nothing in the queue can be pointing at it.
+            live = live_sessions([row], states, drafting, plans)
+            if not live:
+                message = "nothing to stop here -- a slot is not a file"
+            else:
+                result = kill_live_sessions(stdscr, live, queue, ())
+                if result:
+                    message = result
                     reload_now = True
         elif key in (ord("z"), 26):
             if not undo:
