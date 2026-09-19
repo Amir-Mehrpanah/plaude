@@ -651,10 +651,21 @@ def default_model():
     return "opus" if any(hint in tier for hint in OPUS_DEFAULT_SEAT_HINTS) else "sonnet"
 
 
-def tmux(*args):
+def tmux_argv(*args):
+    """`tmux` plus this tree's socket, for the two callers that need the argv
+    rather than the call -- both replace or detach this process, so neither can
+    go through `tmux()`."""
+    return ["tmux"] + (["-L", _SOCKET] if _SOCKET else []) + list(args)
+
+
+def tmux(*args, ambient=False):
+    """`ambient` asks the server this terminal is *on* rather than the one this
+    tree's sessions live on -- the two differ whenever a `plaude` pointed at one
+    tree is run from inside another's session, and only questions about the
+    terminal itself want the ambient one."""
     try:
         done = subprocess.run(
-            ("tmux",) + args,
+            (["tmux"] + list(args)) if ambient else tmux_argv(*args),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             universal_newlines=True,
@@ -970,6 +981,52 @@ LEGACY_STATE = {
 }
 
 
+# The tmux server this tree's sessions live on -- `None` is tmux's own default
+# socket. See `instance_socket` for why a server rather than a naming scheme.
+_SOCKET = None
+
+
+def instance_socket(plans_dir):
+    """The tmux socket this tree's sessions live on, or None for tmux's default.
+
+    A server per tree rather than tree-qualified session names, because a tmux
+    key table is server-wide: `bind-key -n Left` is one binding for the whole
+    server, so two trees sharing a server means the last one to start owns the
+    key. Since the bindings began carrying a `--plans-dir`, that is no longer
+    merely redundant -- the press would be *dispatched against the wrong tree's
+    state*. Separate servers make it unrepresentable, and they settle session
+    names and step-out targets in the same move: `plan-01-setup` in two trees is
+    two sessions on two servers, not the collision `start_session` would refuse.
+
+    Measured on tmux 2.7 here, and the reason nothing else has to be told which
+    server it is on: a `run-shell` or `if-shell` child inherits `$TMUX` pointing
+    at its own server's socket, so every callback this file installs -- and the
+    pure-tmux `tmux has-session` inside `install_step_out_binding` -- reaches the
+    right server unaided.
+
+    The default tree keeps tmux's default socket, and has to: that is where the
+    `plaude` session and every `plan-*` session already live, so naming a socket
+    for it would hide all of them at once."""
+    if os.path.abspath(plans_dir) == os.path.abspath(plantree.PLANS_DIR):
+        return None
+    return "plaude-" + re.sub(r"[^A-Za-z0-9_-]", "-",
+                              os.path.basename(os.path.abspath(plans_dir)))
+
+
+def on_instance_server():
+    """Whether this terminal's tmux server is the one this tree's sessions live on.
+
+    `$TMUX`'s first field is the socket path, and its basename is the name `-L`
+    takes -- `default` when none was given. Asked because `current_tmux_session`
+    answering `plaude` is no longer enough on its own: every tree has a session
+    by that name, so the name alone cannot say whose tree this terminal is on."""
+    where = os.environ.get("TMUX")
+    if not where:
+        return False
+    socket = os.path.basename(where.split(",")[0])
+    return socket == (_SOCKET or "default")
+
+
 def state_path(name):
     """A file of plaude's own state, under whichever tree this process is serving."""
     return os.path.join(_STATE_DIR, name)
@@ -983,8 +1040,9 @@ def use_plans_dir(plans_dir):
     three separate process entry points -- the TUI itself, a `--key` press, and
     `--kill-plaude-queue-check` -- and none of the latter two is on a path that
     carries the tree with it. Every entry point calls this instead."""
-    global _STATE_DIR
+    global _SOCKET, _STATE_DIR
     _STATE_DIR = os.path.join(plans_dir, STATE_DIR)
+    _SOCKET = instance_socket(plans_dir)
     fresh = not os.path.isdir(_STATE_DIR)
     try:
         os.makedirs(_STATE_DIR)
@@ -2215,7 +2273,7 @@ def attach_session(stdscr, name):
         # Inside tmux already: tmux refuses to nest, so move this client instead.
         tmux("switch-client", "-t", EXACT + name)
         return False
-    run_detached(stdscr, ["tmux", "attach-session", "-t", EXACT + name])
+    run_detached(stdscr, tmux_argv("attach-session", "-t", EXACT + name))
     return True
 
 
@@ -2225,7 +2283,7 @@ def current_tmux_session():
     reachable, not which session this terminal is actually on."""
     if not os.environ.get("TMUX"):
         return None
-    code, name = tmux("display-message", "-p", "#{session_name}")
+    code, name = tmux("display-message", "-p", "#{session_name}", ambient=True)
     return name.strip() if code == 0 else None
 
 
@@ -2282,13 +2340,21 @@ def hand_off_to_plaude_session(plans_dir, project):
         started, problem = new_session(PLAUDE_SESSION, os.getcwd(), argv)
         if not started:
             sys.exit(problem)
-    if os.environ.get("TMUX"):
+    if os.environ.get("TMUX") and on_instance_server():
         # Inside tmux already: tmux refuses to nest, so move this client instead.
         tmux("switch-client", "-t", EXACT + PLAUDE_SESSION)
     else:
         # Replaces this process outright -- there is no local tree loop to return
         # to once the user detaches, so there is nothing `run_detached` would buy.
-        os.execvp("tmux", ["tmux", "attach-session", "-t", EXACT + PLAUDE_SESSION])
+        #
+        # `$TMUX` is dropped because this branch now also covers *another* tree's
+        # session: `switch-client` cannot move a client between servers, so
+        # crossing to this tree means attaching, and tmux refuses to attach while
+        # `$TMUX` is set no matter which server the variable names.
+        env = dict(os.environ)
+        env.pop("TMUX", None)
+        os.execvpe("tmux", tmux_argv("attach-session", "-t", EXACT + PLAUDE_SESSION),
+                   env)
 
 
 def start_session(under, seed, model, default_cwd, plans, **fields):
@@ -3888,7 +3954,7 @@ def run(plans_dir, project=None):
     if not os.path.isdir(plans_dir):
         sys.exit("no plans directory: {}".format(plans_dir))
     use_plans_dir(plans_dir)
-    if current_tmux_session() != PLAUDE_SESSION:
+    if not on_instance_server() or current_tmux_session() != PLAUDE_SESSION:
         hand_off_to_plaude_session(plans_dir, project)
         return
     term = os.environ.get("TERM")
