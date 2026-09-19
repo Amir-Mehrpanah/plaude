@@ -41,6 +41,31 @@ def claude_dir():
 
 PLANS_DIR = os.path.join(claude_dir(), "plans")
 
+
+def default_plans_dir():
+    """What a bare `plans` reads: `PLANS_DIR` from the environment when it names a
+    directory, the whole plans directory when it does not.
+
+    This is how a *session* is fenced to one project. The SessionStart hook scopes
+    what a session is handed, but an agent spawned inside it runs `plans` for
+    itself, and a bare `plans` used to print every project -- 97 lines against 29,
+    of which two thirds are another project's plans the agent will never touch.
+    A directory's own `.claude/settings.json` sets the variable, so the fence is a
+    static marker in the directory rather than a rule this tool derives from the
+    working directory, which is the same shape the SessionStart hook already uses
+    and the reason cwd-based selection stayed declined.
+
+    A fence, not a wall: an agent asked outright to look at another project passes
+    `--plans-dir` and gets the whole tree back. Deliberately *not* `plantui`'s
+    default -- the instance argument, `-n` and `key_runner`'s "is this the default
+    tree?" test all compare against `PLANS_DIR` itself, and a default that moved
+    with the environment would bake a tree into a tmux binding that outlives the
+    process that set it."""
+    named = os.environ.get("PLANS_DIR")
+    if not named:
+        return PLANS_DIR
+    return os.path.expanduser(os.path.expandvars(named))
+
 STATUS_STYLE = {
     "live": ("●", "1;32"),   # filled circle, bright green
     "trial": ("◐", "38;5;208"),  # half-filled circle, 256-colour orange -- raw ANSI,
@@ -278,7 +303,7 @@ def main():
     parser.add_argument("--live", action="store_true",
                         help="only unfinished nodes (live, redo) and their ancestors")
     parser.add_argument("--stale", action="store_true", help="only stale nodes and their ancestors")
-    parser.add_argument("--plans-dir", default=PLANS_DIR)
+    parser.add_argument("--plans-dir", default=default_plans_dir())
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto")
     args = parser.parse_args()
 

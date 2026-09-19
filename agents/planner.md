@@ -10,8 +10,10 @@ their frontmatter; nothing about the hierarchy is ever maintained by hand.
 
 ## The tree
 
-Every plan lives in `~/.claude/plans/` (global -- several projects' roots coexist
-there). Each file declares only its own position:
+Every plan lives in `~/.claude/plans/<project>/`, one directory per project.
+A tree is a directory: the plans directory is every project, one project's
+directory is that project, read by the same one-level walk from a different
+starting point. Each file declares only its own position:
 
 ```yaml
 ---
@@ -37,8 +39,7 @@ coordination and there is no index file to contend on or let rot.
 Run `plans` -- never `cat`/`grep` the directory to reconstruct the hierarchy.
 
 ```
-plans                      # every root, colored, with status
-plans --project nfl-xai    # one project
+plans                      # this project's roots, colored, with status
 plans --live               # live nodes and their ancestors
 plans --stale              # stale nodes, i.e. the deletion candidates
 plans path <plan-id>       # absolute path -- use before Read/Edit
@@ -46,6 +47,25 @@ plans check                # drift: unknown parents, bad status, orphans, cycles
 plans tui                  # the user's interactive view (`plaude`) -- not for agent use
                            #   (arrows, ? for keys, one tmux session per plan)
 ```
+
+**`plans` is fenced to the project you are working in**, because a directory's
+own `.claude/settings.json` sets `PLANS_DIR` to that project's directory. So a
+bare `plans` is already the whole tree you want, and another project's plans are
+not in it -- neither in `plans`, nor in `plans check`, nor findable by `plans
+path`. That is deliberate: reading every project's tree to place one plan spends
+context on plans you will never touch.
+
+It is a fence, not a wall. **When you are asked outright to look at another
+project**, name its tree:
+
+```
+plans --plans-dir ~/.claude/plans --project nfl-xai   # another project's tree
+plans --plans-dir ~/.claude/plans                     # every project at once
+plans path <plan-id> --plans-dir ~/.claude/plans      # then Read the file
+```
+
+Do that when the user asks for it, not on your own initiative -- and write plans
+into the fenced tree unless they said otherwise.
 
 `plans` prints a `drift:` section automatically when something is inconsistent.
 Fix drift when you see it; do not report it and move on.
@@ -110,7 +130,8 @@ executing, cross it and stop at a clean boundary rather than running out mid-edi
 
 ## Writing a plan
 
-1. `plans --project <p>` first. Place the new plan under a real parent.
+1. `plans` first. Place the new plan under a real parent. A new file goes in
+   its project's directory -- the same one `plans path` on any sibling prints.
 2. Filename = the `plan` id. Use the parent's prefix for a child of a numbered
    delivery step (`01-oxford-pet` ⇒ `01-oxford-pet-production`). Never keep the
    auto-generated slug Claude Code's plan mode produces (`i-have-this-main-cozy-dove`
