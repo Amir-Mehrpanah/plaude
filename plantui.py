@@ -177,10 +177,16 @@ SEED_NEW_CHILD = (
     "and the same `project:`. If what I describe carries that plan on rather than "
     "decomposing it, say so -- that is a continuation sibling, not a child."
 )
+# `+ new project` is not dropped and does not make an instance behind your back:
+# a project's directory *is* how a tree is addressed, so the project it creates is
+# reachable as `plaude <name>` the moment it has a plan in it -- never the empty
+# tree the rule in the plan guards against, because the directory and its first
+# root are written together.
 SEED_NEW_PROJECT = (
-    "Write a new root plan in {dir}, starting a project that has none yet. Ask me "
-    "which project it starts and what it is for, then use the planner agent to "
-    "write it -- a root declares `plan:` and `project:` and no `parent:`."
+    "Write a new root plan in a new directory {dir}/<project>/ named for the "
+    "project, which has none yet. Ask me which project it starts and what it is "
+    "for, then use the planner agent to write it -- a root declares `plan:` and "
+    "`project:` and no `parent:`."
 )
 # `c` drives both halves: the running session writes the record, then a fresh one
 # picks that record up. Single-line on purpose -- it is typed into the input box.
@@ -3425,6 +3431,26 @@ def claude_argv(plan, seed, model, **fields):
     ]
 
 
+def seed_dir(plans_dir, project, parent):
+    """Where the plan a new-plan seed asks for should be written.
+
+    One rule -- a plan file lives in its project's directory -- read off three
+    ways. A child goes beside the plan it decomposes, which settles it without
+    having to know what that project's directory is called. A new root goes in
+    its project's. A new project goes beside the *other* projects: the tree
+    itself when that is the plans directory, and its parent when the tree is one
+    project's directory, so `+ new project` from inside an instance makes a
+    project the default tree can still see rather than one buried a level too
+    deep for its one-level walk."""
+    if parent:
+        return os.path.dirname(parent["path"])
+    if project:
+        return plantree.project_dir(plans_dir, project)
+    root = os.path.abspath(plantree.PLANS_DIR)
+    here = os.path.abspath(plans_dir)
+    return root if os.path.dirname(here) == root else here
+
+
 def claude_new_argv(seed, model, plans_dir, project=None, parent=None):
     """No plan to name or read yet -- the session's job is to produce one.
 
@@ -3434,7 +3460,7 @@ def claude_new_argv(seed, model, plans_dir, project=None, parent=None):
     which was which. `new_plan_session_name` is already that answer."""
     return claude_base(model) + [
         "-n", session_label(new_plan_session_name(project, parent)),
-        seed.format(dir=plans_dir, project=project,
+        seed.format(dir=seed_dir(plans_dir, project, parent), project=project,
                     parent=parent["plan"] if parent else None,
                     path=parent["path"] if parent else None),
     ]

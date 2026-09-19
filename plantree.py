@@ -75,12 +75,49 @@ def parse_frontmatter(path):
     return None
 
 
+def project_dir(plans_dir, project):
+    """Where this project's plan files belong in this tree.
+
+    A tree is either the plans directory, holding a directory per project, or one
+    of those directories opened on its own. So this is the subdirectory named for
+    the project when there is one, and the tree itself when there is not -- which
+    also covers a tree whose files are still flat."""
+    if project:
+        named = os.path.join(plans_dir, project)
+        if os.path.isdir(named):
+            return named
+    return plans_dir
+
+
+def plan_files(plans_dir):
+    """Every plan file in a tree: the directory's own, then one level down.
+
+    A tree is either the plans directory -- every project at once, which is what
+    a bare `plaude` means -- or one project's directory inside it. Loading the
+    parent therefore has to reach into the children, and loading a child reaches
+    only its own files: the same walk from a different starting point, which is
+    why an instance needs no loader of its own.
+
+    Exactly one level. A dot-directory is a tree's own furniture -- `.trash`,
+    `.plaude` -- and anything deeper is not addressable as a tree, so neither is
+    offered as plans.
+
+    `file` stays the bare filename rather than the path relative to the tree: it
+    is what a trashed copy is named after and what a plan's reports are keyed by,
+    and neither wants a directory in it. `path` is what says where the file is."""
+    for name in sorted(os.listdir(plans_dir)):
+        path = os.path.join(plans_dir, name)
+        if name.endswith(".md"):
+            yield path, name
+        elif not name.startswith(".") and os.path.isdir(path):
+            for inner in sorted(os.listdir(path)):
+                if inner.endswith(".md"):
+                    yield os.path.join(path, inner), inner
+
+
 def load(plans_dir):
     plans, progress, unmarked = {}, {}, []
-    for name in sorted(os.listdir(plans_dir)):
-        if not name.endswith(".md"):
-            continue
-        path = os.path.join(plans_dir, name)
+    for path, name in plan_files(plans_dir):
         fields = parse_frontmatter(path)
         if fields is None or "plan" not in fields:
             unmarked.append(name)
@@ -90,6 +127,13 @@ def load(plans_dir):
         if "progress_for" in fields:
             progress.setdefault(fields["progress_for"], []).append(fields)
         else:
+            shadowed = plans.get(fields["plan"])
+            if shadowed is not None:
+                # Several directories can now feed one tree, and the plan id is
+                # the handle everything else addresses a plan by -- so a repeated
+                # id does not merely draw a row twice, it hides one file behind
+                # another. `check` is where that gets said out loud.
+                fields["shadows"] = shadowed["path"]
             plans[fields["plan"]] = fields
     return plans, progress, unmarked
 
@@ -192,6 +236,9 @@ def check(plans, progress, unmarked, out):
         parent = plan.get("parent")
         if parent and parent not in ids:
             out.append("  unknown parent: {} -> {}".format(plan["file"], parent))
+        if "shadows" in plan:
+            out.append("  duplicate plan id: {} hides {}".format(
+                plan["path"], plan["shadows"]))
         if plan.get("status") not in STATUS_STYLE:
             out.append("  unknown status: {} -> {!r}".format(plan["file"], plan.get("status")))
         # A continuation carries on the same goal, so it must sit beside what it
