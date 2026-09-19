@@ -28,6 +28,7 @@ Optional frontmatter key, read via `plantree.KEYS`:
 import argparse
 import curses
 import functools
+import hashlib
 import json
 import os
 import re
@@ -1009,8 +1010,68 @@ def instance_socket(plans_dir):
     for it would hide all of them at once."""
     if os.path.abspath(plans_dir) == os.path.abspath(plantree.PLANS_DIR):
         return None
-    return "plaude-" + re.sub(r"[^A-Za-z0-9_-]", "-",
-                              os.path.basename(os.path.abspath(plans_dir)))
+    path = os.path.abspath(plans_dir)
+    socket = "plaude-" + re.sub(r"[^A-Za-z0-9_-]", "-", os.path.basename(path))
+    if os.path.dirname(path) != os.path.abspath(plantree.PLANS_DIR):
+        # A tree reached by `--plans-dir` from somewhere else can share a basename
+        # with a real instance, and two trees on one socket is the silent
+        # wrong-tree attach this whole step exists to stop. Instances proper are
+        # siblings under one directory, so their names cannot collide and they
+        # keep the readable socket.
+        socket += "-" + hashlib.sha1(path.encode("utf-8")).hexdigest()[:8]
+    return socket
+
+
+def instance_dirs():
+    """The named trees that exist: the plans directory's own subdirectories.
+
+    Dot-directories are skipped because `.trash` and `.plaude` are a tree's own
+    furniture, not trees standing beside it -- the same reason `plantree.load`
+    cannot see them."""
+    found = {}
+    try:
+        names = os.listdir(plantree.PLANS_DIR)
+    except OSError:
+        return found
+    for name in sorted(names):
+        path = os.path.join(plantree.PLANS_DIR, name)
+        if not name.startswith(".") and os.path.isdir(path):
+            found[name] = path
+    return found
+
+
+def resolve_instance(name):
+    """`plaude <name>` -> the tree it names, or a refusal that says what exists.
+
+    Resolves an *instance*, never a project. The two ways of getting it wrong end
+    the same way on purpose: a name that groups roots *inside* a tree is not a
+    tree of its own, and a name that matches nothing is not one either. Neither
+    may open an empty tree and neither may create one -- do that and `+ new
+    project`, `foo`, `plaude foo` quietly becomes a directory nobody meant to
+    make, which then starts collecting files.
+
+    So this says what the name is not and lists the trees that do exist. A
+    project's name gets the extra line, because wanting one project's roots is a
+    reasonable thing to have wanted and `--project` is how you ask for it."""
+    dirs = instance_dirs()
+    if name in dirs:
+        return dirs[name]
+    known = ", ".join(sorted(dirs)) if dirs else "none yet"
+    if name in tree_projects(plantree.PLANS_DIR):
+        sys.exit("{0} is a project, not an instance -- it groups roots inside a "
+                 "tree rather than being one.\ninstances: {1}\n"
+                 "for just that project's roots: plaude --project {0}".format(name, known))
+    sys.exit("no such instance: {}\ninstances: {}".format(name, known))
+
+
+def tree_projects(plans_dir):
+    """Every `project:` named in a tree -- what `resolve_instance` checks a
+    rejected name against before it says the name means nothing at all."""
+    try:
+        plans, _progress, _unmarked = plantree.load(plans_dir)
+    except OSError:
+        return set()
+    return {plan.get("project") for plan in plans.values() if plan.get("project")}
 
 
 def on_instance_server():
@@ -3968,6 +4029,9 @@ def run(plans_dir, project=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("instance", nargs="?",
+                        help="the tree to open, a directory under the plans "
+                             "directory; omit for every project at once")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--plans-dir", default=plantree.PLANS_DIR)
     parser.add_argument("--key", choices=DETACH_KEYS,
@@ -3979,6 +4043,12 @@ def main():
     parser.add_argument("--session", help="with --kill-plaude-queue-check: the "
                                           "session <prefix> x is about to kill")
     args = parser.parse_args()
+    if args.instance:
+        if args.plans_dir != plantree.PLANS_DIR:
+            parser.error("give an instance or --plans-dir, not both")
+        # Before `use_plans_dir`, so a name that means nothing never gets as far
+        # as making a state directory for itself.
+        args.plans_dir = resolve_instance(args.instance)
     use_plans_dir(args.plans_dir)
     if args.kill_plaude_queue_check:
         sys.exit(0 if args.session == PLAUDE_SESSION and load_queue() else 1)
