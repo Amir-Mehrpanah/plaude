@@ -3947,60 +3947,131 @@ def advance_handoffs(pending, plans, progress, states, default_cwd, queue):
     return notes
 
 
+# The job states nothing will move off again: whatever put a job here, no
+# poll advances it. `q` is what re-targets or drops one.
+QUEUE_TERMINAL = ("delivered", "stranded", "expired", "failed")
+
+# Per-poll bookkeeping a step's own conditions read, and the retry count of an
+# action in flight -- all of it belongs to the step being worked, so it is
+# dropped the moment the next step becomes current rather than being inherited.
+STEP_SCRATCH = ("idle_since", "bash_ready", "retried")
+
+
+def track_conditions(job, step, info, quota, now):
+    """The per-poll bookkeeping `condition_ready` then reads as a lookup.
+
+    Kept out of the conditions themselves so the judgement stays pure and
+    testable by hand: this is the half that watches the clock and shells out,
+    `condition_ready` is the half that decides."""
+    if info is not None and info["state"] == "idle":
+        if job.get("idle_since") is None:
+            job["idle_since"] = now
+    else:
+        job["idle_since"] = None
+    bash_cond = next((c for c in step["conditions"] if c["type"] == "bash"), None)
+    if bash_cond is not None:
+        job["bash_ready"] = run_bash_condition(
+            bash_cond["detail"], info, quota, job, now)
+
+
+def act_send(job, step, node, info, pending, now):
+    """Type the step's text into the node's session, and confirm it landed.
+
+    Returns `(done, notes)`; `done` says the step is finished and the runner
+    may move to the next one. The whole `queued` -> `sending` -> landed
+    protocol is this action's own business, including the delivery gate
+    (`can_deliver`: an empty prompt box, no hand-off already pending) -- a
+    gate about typing into a session, which is what this action does and not
+    what every action must do.
+
+    `sending` is the job state while this action is in flight. It is the only
+    action that has an in-flight state today; a second one either completes in
+    the poll it starts or needs a word of its own here."""
+    name = session_name(node)
+    if job["state"] == "queued":
+        pane = capture_pane(EXACT + name + ":")
+        if not can_deliver(job, info, pane, pending):
+            return False, []
+        if not send_prompt(name, step["do"]["text"]):
+            return False, []
+        job["state"], job["since"] = "sending", now
+        return False, ["queued prompt sent to " + node]
+    landed = info is not None and (
+        info["state"] == "busy"
+        or not prompt_is_empty(capture_pane(EXACT + name + ":")))
+    if landed:
+        return True, [node + " picked up the queued prompt"]
+    if now - job["since"] < QUEUE_DELIVER_GRACE:
+        return False, []
+    if not job.get("retried"):
+        job["retried"], job["since"] = True, now
+        send_prompt(name, step["do"]["text"])
+        return False, []
+    job["state"] = "failed"
+    return False, [node + "'s queued prompt failed to land"]
+
+
+# What a step can do, dispatched by `step["do"]["type"]` the same way
+# `condition_ready` dispatches what a step can wait for. Both are meant to be
+# extended by adding an entry, never by branching on what kind of job this is.
+ACTIONS = {"send": act_send}
+
+
+def finish_step(job, now):
+    """The current step is done: move to the next one, or finish the job.
+
+    This is the whole of "a job is an ordered list of steps" -- one step is
+    the everyday queued prompt and behaves exactly as it did, since there is
+    no next step and the job goes straight to `delivered`. A job with a next
+    step goes back to `queued` and waits on that step's own conditions, with
+    the previous step's scratch dropped so nothing it measured is inherited."""
+    if job["step"] + 1 >= len(job["steps"]):
+        job["state"] = "delivered"
+        return
+    job["step"] += 1
+    job["state"], job["since"] = "queued", now
+    for stale in STEP_SCRATCH:
+        job.pop(stale, None)
+
+
 def advance_queue(queue, states, pending, quota, now):
-    """Move every `queued` job through its trigger and gate, and every
-    `sending` job through delivery confirmation. Mutates `queue` and its jobs
-    in place; the caller persists with `save_queue` after.
+    """Advance every job by its current step: wait for that step's conditions,
+    then run its action, then move to the next step. Mutates `queue` and its
+    jobs in place; the caller persists with `save_queue` after.
+
+    One loop, and nothing in it asks what kind of job it is holding: what a
+    step waits for is a condition type, what it then does is an action type,
+    and a hand-off is two steps where a queued prompt is one.
 
     A job is looked up by `job["node"]` in `states`, the same dict
     `poll_sessions` built this poll -- `info` is `None` when the node has no
     live session right now."""
     notes = []
     for job in queue:
+        if job["state"] in QUEUE_TERMINAL:
+            continue
         node = job["node"]
         info = states.get(node)
+        step = current_step(job)
+        action = ACTIONS.get(step["do"]["type"])
+        if action is None:
+            # A queue file written by a plaude that knows an action this one
+            # does not. Leaving the job alone keeps it for the plaude that
+            # does, where dropping it would lose work nothing can recover.
+            continue
         if job["state"] == "queued":
             if queue_expired(job, now):
                 job["state"] = "expired"
                 notes.append(node + "'s queued prompt expired -- "
                              + describe_conditions(job) + " never came true")
                 continue
-            if info is not None and info["state"] == "idle":
-                if job.get("idle_since") is None:
-                    job["idle_since"] = now
-            else:
-                job["idle_since"] = None
-            bash_cond = next((c for c in current_step(job)["conditions"]
-                              if c["type"] == "bash"), None)
-            if bash_cond is not None:
-                job["bash_ready"] = run_bash_condition(
-                    bash_cond["detail"], info, quota, job, now)
+            track_conditions(job, step, info, quota, now)
             if not queue_ready(job, info, quota, now):
                 continue
-            name = session_name(node)
-            pane = capture_pane(EXACT + name + ":")
-            if not can_deliver(job, info, pane, pending):
-                continue
-            if send_prompt(name, current_step(job)["do"]["text"]):
-                job["state"], job["since"] = "sending", now
-                notes.append("queued prompt sent to " + node)
-        elif job["state"] == "sending":
-            name = session_name(node)
-            landed = info is not None and (
-                info["state"] == "busy"
-                or not prompt_is_empty(capture_pane(EXACT + name + ":")))
-            if landed:
-                job["state"] = "delivered"
-                notes.append(node + " picked up the queued prompt")
-                continue
-            if now - job["since"] < QUEUE_DELIVER_GRACE:
-                continue
-            if not job.get("retried"):
-                job["retried"], job["since"] = True, now
-                send_prompt(name, current_step(job)["do"]["text"])
-                continue
-            job["state"] = "failed"
-            notes.append(node + "'s queued prompt failed to land")
+        done, acted = action(job, step, node, info, pending, now)
+        notes.extend(acted)
+        if done:
+            finish_step(job, now)
     queue[:] = [job for job in queue if job["state"] != "delivered"]
     return notes
 
