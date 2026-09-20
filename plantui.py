@@ -266,12 +266,11 @@ UNKNOWN_COLOR = (7, False)
 STATUS_ORDER = ("backlog", "live", "redo", "trial", "done", "stale", "draft")
 # `live`/`done` sits before it and stays put; only what follows it crawls.
 STATUS_SEPARATOR = " · "
-# How long to wait for a handed-off session to write its record before giving up.
+# How long a hand-off's `restart` step waits for something to land before it
+# gives up -- `restart_step` puts it on the step as its `expires`.
 HANDOFF_TIMEOUT = 900.0
-# It may not have started the turn yet when the next poll comes round.
-HANDOFF_GRACE = 20.0
-# Same reasoning as `HANDOFF_GRACE`, for a queued prompt: `send_prompt` returning
-# true is not the turn starting, and a poll can land in the gap between them.
+# `send_prompt` returning true is not the turn starting, and a poll can land in
+# the gap between them.
 QUEUE_DELIVER_GRACE = 20.0
 # How long a trigger gets to come true before its job gives up and says so,
 # rather than sitting silently forever. An `at <time>` job counts from its own
@@ -309,18 +308,19 @@ HELP = """plans tui -- keys
                      the plan row goes back to holding no session and <CR> there
                      opens a claude on the plan again. It works on a `·` row
                      too -- that is what chains a hand-off, and the record the
-                     chain writes still belongs to the plan. While one is in
-                     flight the row's model cell reads `⇥ m:ss` in bold cyan --
-                     how long before plaude stops waiting for the record -- and
-                     the footer spells out what the clock is counting towards;
-                     kill the plaude session
-                     meanwhile and the record still gets written -- that happens
-                     in the other session -- only the restart is left to you.
-                     Busy, or waiting out a usage/session limit? c offers to
-                     queue the hand-off prompt instead, on q's own machinery
-                     -- it is typed in once the session goes idle, same as
-                     any other queued prompt, and the record lands from
-                     there. Nothing restarts the session onto it by itself
+                     chain writes still belongs to the plan. One key whatever
+                     the session is doing: busy, or waiting out a usage or
+                     session limit, it is asked the moment it stops, and the
+                     restart follows by itself. Until it is asked the row
+                     carries q's own 目 and the job shows in q's list, where
+                     x cancels it and e asks now; once it has been asked the
+                     model cell reads `⇥ m:ss` in bold cyan -- how long before
+                     plaude stops waiting for the record -- and the footer
+                     spells out what the clock is counting towards. A hand-off
+                     lives in the queue file, so quitting plaude mid-flight
+                     does not lose it: the record is written in the other
+                     session either way, and the restart is picked up again
+                     when plaude comes back
   q                  queue a prompt for this node's session: a checkbox picks
                      conditions -- time (once the when: line's time passes),
                      status (once the session goes idle), bash (a script you
@@ -1307,16 +1307,16 @@ def save_collapsed(collapsed):
 
 def load_queue():
     """Queued prompts outlive the run -- a job may wait hours on a quota reset,
-    so it must survive a plaude restart the way `pending` (process memory only)
-    does not need to. A list, not a dict keyed by node: two jobs on the same
+    or be a hand-off waiting for a record, so it has to survive a plaude
+    restart. A list, not a dict keyed by node: two jobs on the same
     node are delivered one at a time, in the order they were composed, and a
     list is that order for free.
 
     Each job: `node` (the target plan/record id), `steps` and `step` (which
     of them is current -- see `current_step`), `state` ("queued" /
     "sending" / "delivered" / "stranded" / "expired" / "failed"), and
-    `since` (epoch seconds of the last state change, as `pending`'s jobs
-    use it).
+    `since` (epoch seconds of the last state change, which for a job past
+    its first step is when that step became current).
 
     Each step: `conditions` (a list of 1-3
     `{"type": "time" | "status" | "bash" | "quota", "detail": <value or
@@ -1407,7 +1407,8 @@ def condition_ready(cond, job, info, quota, now):
     kind = cond["type"]
     if kind == "status":
         idle_since = job.get("idle_since")
-        return (info["state"] == "idle" and idle_since is not None
+        return (info is not None and info["state"] == "idle"
+                and idle_since is not None
                 and now - idle_since >= QUEUE_SETTLE * POLL_SECONDS)
     if kind == "placed":
         # Same split as `"bash"` below: `track_conditions` does the looking,
@@ -1446,15 +1447,16 @@ def queue_ready(job, info, quota, now):
     mid-turn.
 
     `info` is `None` when the node has no live session this poll (the session
-    died, or the poll landed before one started); no condition is ever true
-    then -- `job["forced"]` (`e` in the queue list: send it now, skip the
-    conditions) does not override this, there being no session to type into
-    either way. It does override every condition below it: a forced job is
-    trivially ready, still subject to `can_deliver`'s own gate exactly like
-    any other, so it will not land mid-turn or over a chooser just because
-    it skipped its own trigger."""
-    if info is None:
-        return False
+    died, or the poll landed before one started). That is fatal to a step that
+    still has to *type* something, and `can_deliver` refuses it there -- but it
+    is not fatal to a step that is only watching the tree, because whether a
+    node was placed is a fact about the tree and the tree outlives the session.
+    So no session is not judged here.
+
+    `job["forced"]` (`e` in the queue list: send it now, skip the conditions)
+    overrides every condition below it: a forced job is trivially ready, still
+    subject to `can_deliver`'s own gate exactly like any other, so it will not
+    land mid-turn or over a chooser just because it skipped its own trigger."""
     if job.get("forced"):
         return True
     step = current_step(job)
@@ -1501,7 +1503,25 @@ def run_bash_condition(script, info, quota, job, now):
         return False
 
 
-def can_deliver(job, info, pane, pending):
+def handing_off(queue):
+    """Every node with a hand-off in flight, and the moment it gives up.
+
+    A hand-off is not a kind of job -- it is any job whose current step is a
+    `restart`, which is to say one that has already asked for a record and is
+    now waiting on it. Read straight off the job table so the row, the footer
+    and the thing that actually gives up cannot disagree: they are the same
+    `since` and the same `expires`."""
+    waiting = {}
+    for job in queue:
+        if job["state"] in QUEUE_TERMINAL:
+            continue
+        step = current_step(job)
+        if step["do"]["type"] == "restart":
+            waiting[job["node"]] = job["since"] + step.get("expires", QUEUE_EXPIRY)
+    return waiting
+
+
+def can_deliver(job, info, pane, queue):
     """The delivery gate, separate from the trigger on purpose: `idle` is both
     a trigger and the one precondition every trigger shares, because typing
     into a session that is busy lands mid-turn and typing into one asking a
@@ -1509,12 +1529,18 @@ def can_deliver(job, info, pane, pending):
 
     `pane` is the styled capture -- `capture_pane`'s `-e` output, unstripped --
     because `prompt_is_empty` needs the dim runs to tell Claude's own ghost
-    suggestion from text a human actually typed."""
+    suggestion from text a human actually typed.
+
+    The last clause used to read a second table, `pending`: nothing may be typed
+    into a session that is mid-hand-off, because it is about to be killed and
+    the prompt would die with it. Now that a hand-off is a job like any other,
+    that question is asked of the job table -- of *other* jobs, since the
+    hand-off's own steps are exactly the ones that must still run."""
     if info is None or info["state"] != "idle":
         return False
     if not prompt_is_empty(pane):
         return False
-    if job["node"] in pending:
+    if job["node"] in handing_off([other for other in queue if other is not job]):
         return False
     return True
 
@@ -1524,11 +1550,16 @@ def queue_expired(job, now):
     never come true. A job with a `"time"` condition counts from that
     condition's own deadline, not from when it was queued -- see
     `QUEUE_EXPIRY`."""
-    time_cond = next((c for c in current_step(job)["conditions"]
-                      if c["type"] == "time"), None)
-    deadline = (time_cond["detail"] + QUEUE_EXPIRY
+    step = current_step(job)
+    # A step may name how long its own conditions get; `QUEUE_EXPIRY` is what a
+    # step that does not care gets. `job["since"]` is when *this* step became
+    # current (`finish_step` resets it), so a later step's clock never starts
+    # counting from when the job was composed.
+    limit = step.get("expires", QUEUE_EXPIRY)
+    time_cond = next((c for c in step["conditions"] if c["type"] == "time"), None)
+    deadline = (time_cond["detail"] + limit
                 if time_cond is not None and time_cond.get("detail") is not None
-                else job["since"] + QUEUE_EXPIRY)
+                else job["since"] + limit)
     return now >= deadline
 
 
@@ -1555,17 +1586,49 @@ def describe_conditions(job):
     return " + ".join(kinds) + " (all)"
 
 
-def strand_queue(queue, node_ids):
+def describe_action(do):
+    """A short phrase for what a step will do, for whatever has to name it.
+
+    Dispatched on the action type like everything else about a step, so a new
+    action gets a reading here rather than a caller learning to special-case
+    it. The old wording for a `send` -- the quoted head of the prompt -- is
+    what this returns for one, unchanged."""
+    if do["type"] == "send":
+        text = do.get("text", "")
+        return '"{}"'.format(text if len(text) <= 40 else text[:37] + "...")
+    if do["type"] == "restart":
+        return "restart on what it placed"
+    return do["type"]
+
+
+# What to call a job in a sentence, by what its current step does. A hand-off
+# that gives up should not report itself as a queued prompt that did.
+ACTION_NOUNS = {"send": "queued prompt", "restart": "hand-off"}
+
+
+def action_noun(job):
+    return ACTION_NOUNS.get(current_step(job)["do"]["type"], "job")
+
+
+def strand_queue(queue, node_ids, keep=None):
     """Marks every not-yet-delivered job on any of `node_ids` as `stranded` --
     the session that could read it is gone, and typing into whatever starts
     next on that node would land somewhere the prompt was never written for.
     Never removes a job; `q` is what re-targets or drops it. Returns the notes
-    worth putting on the message line."""
+    worth putting on the message line.
+
+    `keep` is the one job this does not apply to. A hand-off's own `restart`
+    kills the session it is standing on, and it is the reason the next one
+    exists -- stranding itself there was previously avoided only by the order
+    of two statements, and is now said outright."""
     notes = []
     for job in queue:
+        if job is keep:
+            continue
         if job["node"] in node_ids and job["state"] in ("queued", "sending"):
             job["state"] = "stranded"
-            notes.append(job["node"] + "'s queued prompt is stranded -- its session is gone")
+            notes.append("{}'s {} is stranded -- its session is gone".format(
+                job["node"], action_noun(job)))
     return notes
 
 
@@ -2189,23 +2252,6 @@ def revise_queued_job(stdscr, job, queue, now, redraw=None):
         job.pop(stale, None)
     save_queue(queue)
     return "updated"
-
-
-def queue_handoff(stdscr, queue, host, owner, question):
-    """`c`'s answer to a session that cannot take the hand-off prompt right
-    now (busy, or waiting out a limit): queue `SEED_RECORD` itself, on a
-    `status` condition (idle) -- the same job `q`'s own composer would
-    produce, minus the checkbox, since `status` is the only condition that
-    makes sense for a hand-off. Returns whether a job was queued."""
-    if not ask(stdscr, question):
-        return False
-    queue.append({
-        "node": host["plan"], "step": 0,
-        "steps": [one_step([{"type": "status", "detail": None}], "all",
-                           seed_text(owner, SEED_RECORD))],
-        "state": "queued", "since": time.time()})
-    save_queue(queue)
-    return True
 
 
 def show_queue_list(stdscr, host, queue, now, redraw=None):
@@ -3100,11 +3146,13 @@ def shell_suffix(state, shells):
 def handoff_left(deadline):
     """`3:30` -- time to a hand-off's deadline, `+0:12` once it is past.
 
-    Counting up behind a `+` rather than freezing at `0:00`: `advance_handoffs`
-    tests a busy session's state *before* its deadline and `continue`s, so an
-    overdue job genuinely does sit there until the first idle poll, and a
-    stopped clock would read as plaude having died rather than as plaude still
-    waiting."""
+    Counting up behind a `+` rather than freezing at `0:00`, which is a
+    narrower case than it was: `queue_expired` now judges the `restart` step at
+    the top of every poll, so an overdue hand-off expires on the next one and
+    the `+` is only ever seen in the gap between the deadline and that poll.
+    Kept because a stopped clock in that gap would still read as plaude having
+    died rather than as plaude about to give up -- and because nothing here
+    should assume how promptly the runner gets to it."""
     now = time.time()
     left = int(abs(deadline - now))
     return "{}{}:{:02d}".format("" if deadline > now else "+", left // 60, left % 60)
@@ -3564,8 +3612,7 @@ def queue_footer(job):
     nothing else on screen says. Pure so the wording is checkable without a
     curses screen.
     Returns `(text, cue)`; `cue` indexes `WRITING_COLORS`."""
-    text = current_step(job)["do"]["text"]
-    head = text if len(text) <= 40 else text[:37] + "..."
+    head = describe_action(current_step(job)["do"])
     state = job["state"]
     if state == "queued":
         label = "send now" if job.get("forced") else describe_conditions(job)
@@ -3577,7 +3624,7 @@ def queue_footer(job):
         label = "expired -- " + describe_conditions(job) + " never came true"
     else:
         label = "failed to send"
-    return "{} {} -> \"{}\"".format(QUEUE_FOOTER_ICONS[state], label, head), state
+    return "{} {} -> {}".format(QUEUE_FOOTER_ICONS[state], label, head), state
 
 
 def session_text(info):
@@ -3921,62 +3968,6 @@ def handoff_target(plan_id, plans, progress, seen_plans, seen_reports):
     return None, None, None, []
 
 
-def advance_handoffs(pending, plans, progress, states, default_cwd, queue):
-    """Finish a hand-off once its session has recorded what happened and stopped.
-
-    `pending` is keyed by the host that was handed off -- a plan id, or a record's
-    id when `c` was pressed on a `·` row -- and each job carries `"plan"`, the id
-    whose tree is diffed and whose records are watched.
-
-    A queued prompt targeting `host_id` is stranded wherever that host's
-    session actually ends here -- never at the `pending` entry merely
-    existing, since a hand-off that times out (`HANDOFF_TIMEOUT` below) never
-    calls `kill_claude` and leaves the original session, and its queue, alone."""
-    notes = []
-    for host_id in list(pending):
-        job, info = pending[host_id], states.get(host_id)
-        plan_id = job["plan"]
-        if plans.get(plan_id) is None or info is None:
-            notes.append("hand-off of {} lost its session".format(host_id))
-            notes.extend(strand_queue(queue, (host_id,)))
-            del pending[host_id]
-            continue
-        if info["state"] in ("busy", "limited", "session_limit"):
-            # A usage-limit wait mid-hand-off is not the session stopping --
-            # it resumes the same turn once the limit lifts, whichever of the
-            # two wordings put it there.
-            job["seen_busy"] = True
-            continue
-        host, subject, report, ambiguous = handoff_target(
-            plan_id, plans, progress, job["plans"], job["reports"])
-        if host is None:
-            limit = HANDOFF_TIMEOUT if job["seen_busy"] else HANDOFF_GRACE
-            if time.time() - job["since"] < limit:
-                continue
-            # Two different silences, and calling the second one "nothing" would
-            # send whoever reads it looking for a record that is on disk.
-            notes.append(
-                "{} placed {} and none continues: it -- left it running"
-                .format(host_id, ", ".join(ambiguous)) if ambiguous else
-                "{} recorded nothing -- left it running".format(host_id))
-            del pending[host_id]
-            continue
-        kill_claude(session_name(host_id))
-        notes.extend(strand_queue(queue, (host_id,)))
-        name = session_name(host["plan"])
-        seed = SEED_FROM_PROGRESS if report else SEED_CARRY_ON
-        fields = ({"progress": report["path"], "path": subject["path"]}
-                  if report else {})
-        # Through `start_session`, so the duplicate refusal lives in one place. If
-        # it refuses, the record is still on disk and only the restart is lost --
-        # clobbering a session the user started would throw away a turn.
-        started, problem = start_session(host, seed, job["model"], default_cwd,
-                                         plans, **fields)
-        notes.append("handed off onto " + name if started else problem)
-        del pending[host_id]
-    return notes
-
-
 # The job states nothing will move off again: whatever put a job here, no
 # poll advances it. `q` is what re-targets or drops one.
 QUEUE_TERMINAL = ("delivered", "stranded", "expired", "failed")
@@ -4032,23 +4023,29 @@ def track_conditions(job, step, info, quota, now, plans, progress):
         job["placed_ready"] = placed_now(job, plans, progress)[0] is not None
 
 
-def act_send(job, step, node, info, pending, now):
+def act_send(job, step, ctx):
     """Type the step's text into the node's session, and confirm it landed.
 
     Returns `(done, notes)`; `done` says the step is finished and the runner
     may move to the next one. The whole `queued` -> `sending` -> landed
     protocol is this action's own business, including the delivery gate
-    (`can_deliver`: an empty prompt box, no hand-off already pending) -- a
+    (`can_deliver`: an empty prompt box, nothing else mid-hand-off here) -- a
     gate about typing into a session, which is what this action does and not
     what every action must do.
 
     `sending` is the job state while this action is in flight. It is the only
-    action that has an in-flight state today; a second one either completes in
-    the poll it starts or needs a word of its own here."""
+    action that has an in-flight state today; `restart` completes in the poll
+    it starts, so it never sets one.
+
+    Known wrong, and not this function's to fix: `landed` reads a non-empty
+    prompt box as proof the text was taken up, so a prompt that was typed and
+    never submitted confirms exactly like one that was -- see
+    `plaude-prompt-sits-unsent`. A hand-off inherits it at step 0."""
+    node, info, now = ctx["node"], ctx["info"], ctx["now"]
     name = session_name(node)
     if job["state"] == "queued":
         pane = capture_pane(EXACT + name + ":")
-        if not can_deliver(job, info, pane, pending):
+        if not can_deliver(job, info, pane, ctx["queue"]):
             return False, []
         if not send_prompt(name, step["do"]["text"]):
             return False, []
@@ -4069,10 +4066,71 @@ def act_send(job, step, node, info, pending, now):
     return False, [node + "'s queued prompt failed to land"]
 
 
+def act_restart(job, step, ctx):
+    """Kill the session this job stands on and start one on what it placed.
+
+    Only ever reached with a `placed` condition satisfied, and it resolves the
+    target through the same `placed_now` that condition used, so the node it
+    restarts on is the node the condition was true about.
+
+    The kill strands every *other* job waiting on this node -- their session is
+    about to be gone -- and spares this one, which is the job doing the killing.
+    That used to be true only because of the order of two statements."""
+    plans, node = ctx["plans"], ctx["node"]
+    host, subject, report, _ambiguous = placed_now(job, plans, ctx["progress"])
+    if host is None:
+        # The condition said otherwise this same poll; nothing to do but wait.
+        return False, []
+    kill_claude(session_name(node))
+    notes = strand_queue(ctx["queue"], (node,), keep=job)
+    seed = SEED_FROM_PROGRESS if report else SEED_CARRY_ON
+    fields = ({"progress": report["path"], "path": subject["path"]}
+              if report else {})
+    # Through `start_session`, so the duplicate refusal lives in one place. If
+    # it refuses, the record is still on disk and only the restart is lost --
+    # clobbering a session the user started would throw away a turn.
+    started, problem = start_session(host, seed, step["do"].get("model"),
+                                     ctx["default_cwd"], plans, **fields)
+    name = session_name(host["plan"])
+    notes.append("handed off onto " + name if started else problem)
+    return True, notes
+
+
 # What a step can do, dispatched by `step["do"]["type"]` the same way
 # `condition_ready` dispatches what a step can wait for. Both are meant to be
 # extended by adding an entry, never by branching on what kind of job this is.
-ACTIONS = {"send": act_send}
+ACTIONS = {"send": act_send, "restart": act_restart}
+
+
+def restart_step(model):
+    """The second half of a hand-off: once something has landed, restart on it.
+
+    `expires` is what `HANDOFF_TIMEOUT` used to mean inside `advance_handoffs`,
+    now said as a property of this step rather than of hand-offs. The old grace
+    of `HANDOFF_GRACE` has no counterpart and needs none: this step only becomes
+    current once the seed has been taken up, which is the thing the grace was
+    waiting to find out."""
+    return {"conditions": [{"type": "placed", "detail": None}], "match": "all",
+            "do": {"type": "restart", "model": model},
+            "expires": HANDOFF_TIMEOUT}
+
+
+def handoff_job(host, owner, model, now):
+    """`c`'s whole answer, whatever the session is doing when it is pressed.
+
+    Two steps: ask for the record, then restart on what it placed. There is no
+    second shape for a session that is busy or waiting out a limit -- a
+    `status` condition already means "once it stops", and on an idle session it
+    means "once it has been idle `QUEUE_SETTLE` polls", which is a debounce
+    worth having rather than a delay worth avoiding: a turn can pass through
+    `idle` for a single tick on its way somewhere else.
+
+    The record is the plan's record whichever session wrote it, so
+    `SEED_RECORD` is formatted from the plan and not from the host."""
+    return {"node": host["plan"], "step": 0, "state": "queued", "since": now,
+            "steps": [one_step([{"type": "status", "detail": None}], "all",
+                               seed_text(owner, SEED_RECORD)),
+                      restart_step(model)]}
 
 
 def finish_step(job, now):
@@ -4092,7 +4150,7 @@ def finish_step(job, now):
         job.pop(stale, None)
 
 
-def advance_queue(queue, states, pending, quota, now, plans, progress):
+def advance_queue(queue, states, quota, now, plans, progress, default_cwd):
     """Advance every job by its current step: wait for that step's conditions,
     then run its action, then move to the next step. Mutates `queue` and its
     jobs in place; the caller persists with `save_queue` after.
@@ -4120,13 +4178,16 @@ def advance_queue(queue, states, pending, quota, now, plans, progress):
         if job["state"] == "queued":
             if queue_expired(job, now):
                 job["state"] = "expired"
-                notes.append(node + "'s queued prompt expired -- "
-                             + describe_conditions(job) + " never came true")
+                notes.append("{}'s {} expired -- {} never came true".format(
+                    node, action_noun(job), describe_conditions(job)))
                 continue
             track_conditions(job, step, info, quota, now, plans, progress)
             if not queue_ready(job, info, quota, now):
                 continue
-        done, acted = action(job, step, node, info, pending, now)
+        ctx = {"node": node, "info": info, "now": now, "queue": queue,
+               "plans": plans, "progress": progress,
+               "default_cwd": default_cwd}
+        done, acted = action(job, step, ctx)
         notes.extend(acted)
         if done:
             finish_step(job, now)
@@ -4201,7 +4262,7 @@ def loop(stdscr, args):
     default_cwd = os.getcwd()
     collapsed = load_collapsed()
     queue = load_queue()
-    undo, pending, scroll = [], {}, {}
+    undo, scroll = [], {}
     selected, top, message = 0, 0, ""
     plans, progress, states, quota, polled = {}, {}, {}, {}, 0.0
     drafting = {}
@@ -4216,24 +4277,17 @@ def loop(stdscr, args):
             if args.project:
                 plans = {n: p for n, p in plans.items() if p.get("project") == args.project}
             states, quota, drafting = poll_sessions(plans, progress)
-            for note in advance_handoffs(pending, plans, progress, states,
-                                         default_cwd, queue):
-                message = note
-            for plan_id in pending:
+            queue_notes = advance_queue(queue, states, quota, now,
+                                        plans, progress, default_cwd)
+            # `session_cells` and `footer_for` see only `info`, so the job's own
+            # deadline has to ride there for either to show a countdown. Read
+            # off the job table, after the runner has moved it, so the number on
+            # screen and the step that actually gives up are the same `since`
+            # and the same `expires` -- not two readings that can drift apart.
+            for plan_id, deadline in handing_off(queue).items():
                 if plan_id in states:
                     states[plan_id]["state"] = "handoff"
-                    # `session_cells` and `footer_for` see only `info`, so the
-                    # job's own deadline has to ride there for either to show a
-                    # countdown. Read the same way `advance_handoffs` reads it,
-                    # from the same two constants -- including that `seen_busy`
-                    # raises the limit from the grace to the full timeout the
-                    # first poll that catches the session busy, so the number on
-                    # screen steps *up* once, early, rather than being wrong.
-                    job = pending[plan_id]
-                    states[plan_id]["handoff_deadline"] = job["since"] + (
-                        HANDOFF_TIMEOUT if job["seen_busy"] else HANDOFF_GRACE)
-            queue_notes = advance_queue(queue, states, pending, quota, now,
-                                        plans, progress)
+                    states[plan_id]["handoff_deadline"] = deadline
             if queue_notes:
                 message = queue_notes[-1]
             # Cheap and small: written every poll rather than tracked through
@@ -4473,41 +4527,30 @@ def loop(stdscr, args):
                 message = "that report's plan is gone"
             elif host["plan"] not in states:
                 message = "no session to hand off -- s starts one"
-            elif host["plan"] in pending:
+            elif host["plan"] in handing_off(queue):
                 message = "already handing off " + name
-            elif states[host["plan"]]["state"] == "busy":
-                if queue_handoff(stdscr, queue, host, owner,
-                                 name + " is working -- queue the hand-off "
-                                 "prompt for when it stops?"):
-                    message = "queued the hand-off prompt for " + name
-            elif states[host["plan"]]["state"] == "limited":
+            else:
+                # One question and one job, whatever the session is doing: the
+                # job's own `status` condition is what "when it stops" means,
+                # so the wording differs and the machinery does not.
+                state = states[host["plan"]]["state"]
                 clock = reset_clock(states[host["plan"]].get("resets_at"))
-                if queue_handoff(stdscr, queue, host, owner,
-                                 name + " is waiting out a usage limit -- queue the "
-                                 "hand-off prompt for when it resumes" +
-                                 (" at " + clock if clock else "") + "?"):
-                    message = "queued the hand-off prompt for " + name
-            elif states[host["plan"]]["state"] == "session_limit":
-                clock = reset_clock(states[host["plan"]].get("resets_at"))
-                if queue_handoff(stdscr, queue, host, owner,
-                                 name + " is waiting out a session limit -- queue the "
-                                 "hand-off prompt for when it resets" +
-                                 (" at " + clock if clock else "") + "?"):
-                    message = "queued the hand-off prompt for " + name
-            elif ask(stdscr, "hand off {}? it writes its record, then restarts "
-                             "on it".format(name)):
-                model, confirmed = choose_model(stdscr, fallback)
-                # The record is the plan's record whichever session wrote it, so
-                # SEED_RECORD is formatted from the plan.
-                if confirmed and send_prompt(name, seed_text(owner, SEED_RECORD)):
-                    pending[host["plan"]] = {
-                        "model": model, "since": time.time(), "seen_busy": False,
-                        "plan": owner["plan"],
-                        "reports": report_files(progress, owner["plan"]),
-                        "plans": set(plans)}
-                    message = "asked {} for its record -- restarting when it lands".format(name)
-                elif confirmed:
-                    message = "could not reach " + name
+                waiting = " at " + clock if clock else ""
+                question = {
+                    "busy": name + " is working -- hand off when it stops?",
+                    "limited": name + " is waiting out a usage limit -- hand off "
+                               "when it resumes" + waiting + "?",
+                    "session_limit": name + " is waiting out a session limit -- "
+                                     "hand off when it resets" + waiting + "?",
+                }.get(state, "hand off {}? it writes its record, then restarts "
+                             "on it".format(name))
+                if ask(stdscr, question):
+                    model, confirmed = choose_model(stdscr, fallback)
+                    if confirmed:
+                        queue.append(handoff_job(host, owner, model, time.time()))
+                        save_queue(queue)
+                        message = ("handing off " + name if state == "idle" else
+                                   "will hand off " + name + " when it stops")
             reload_now = True
         elif key in (ord("q"), 17) and (plan or report):
             # `c`'s guard, copied in spirit: a queued prompt targets a live
