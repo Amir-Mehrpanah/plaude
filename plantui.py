@@ -1288,33 +1288,74 @@ def load_queue():
     node are delivered one at a time, in the order they were composed, and a
     list is that order for free.
 
-    Each job: `node` (the target plan/record id), `text` (flattened to one
-    line -- see `send_prompt`), `conditions` (a list of 1-3
+    Each job: `node` (the target plan/record id), `steps` and `step` (which
+    of them is current -- see `current_step`), `state` ("queued" /
+    "sending" / "delivered" / "stranded" / "expired" / "failed"), and
+    `since` (epoch seconds of the last state change, as `pending`'s jobs
+    use it).
+
+    Each step: `conditions` (a list of 1-3
     `{"type": "time" | "status" | "bash" | "quota", "detail": <value or
     None>}` -- at most one of each type; `"time"`'s `detail` is epoch
     seconds, `"bash"`'s is the script text `run_bash_condition` runs each
     poll, `"status"`/`"quota"` carry `None`), `match` (`"all"` or `"any"`,
-    how the list combines -- always present, even for one condition),
-    `state` ("queued" / "sending" / "delivered" / "stranded" / "expired" /
-    "failed"), and `since` (epoch seconds of the last state change, as
-    `pending`'s jobs use it). Two more fields ride along once
+    how the list combines -- always present, even for one condition), and
+    `do`, the action to take once they are all true -- `{"type": "send",
+    "text": ...}`, the text flattened to one line (see `send_prompt`).
+
+    Two more fields ride along once
     `advance_queue` starts working a job, both absent until then and
     harmless to lose across a restart: `idle_since`, the `"status"`
     condition's debounce (`queue_ready`) -- losing it only costs a few
     polls' wait to rebuild -- and `bash_ready`, the last poll's verdict from
     a `"bash"` condition's script (recomputed every poll regardless, so
-    losing it costs nothing). `retried` rides along once a job reaches
+    losing it costs nothing). Both still hang off the job rather than the
+    step, which is indistinguishable while every job has exactly one step;
+    whatever adds a second one has to move them. `retried` rides along once a job reaches
     `"sending"`: whether the one extra `send_prompt` past
     `QUEUE_DELIVER_GRACE` has already been spent. `forced`, set by `e` in
     the queue list and cleared if the job is later revised, makes
-    `queue_ready` skip straight past the job's own conditions -- `send it
-    now` -- without touching `can_deliver`'s own gate."""
+    `queue_ready` skip straight past the current step's conditions -- `send
+    it now` -- without touching `can_deliver`'s own gate."""
     try:
         with open(state_path("queue.json"), encoding="utf-8") as handle:
             queue = json.load(handle)
-        return queue if isinstance(queue, list) else []
+        return [migrate_job(job) for job in queue] if isinstance(queue, list) else []
     except (OSError, ValueError, TypeError):
         return []
+
+
+def one_step(conditions, match, text):
+    """The step every job had before jobs had steps: wait, then send text."""
+    return {"conditions": conditions, "match": match,
+            "do": {"type": "send", "text": text}}
+
+
+def migrate_job(job):
+    """A job written before steps existed is a job with one `send` step.
+
+    Migration happens on load rather than by rewriting `queue.json` in place,
+    so a queue file left behind by an older plaude still loads, delivers and
+    expires exactly as it did; `save_queue` writes the new shape the next
+    time anything touches the queue."""
+    if "steps" in job:
+        return job
+    job["steps"] = [one_step(job.pop("conditions", []),
+                             job.pop("match", "all"), job.pop("text", ""))]
+    job["step"] = 0
+    return job
+
+
+def current_step(job):
+    """The one step a job is working right now.
+
+    A job is an ordered list of steps and each step is (conditions, action):
+    wait for these to come true, then do that. A plain queued prompt is one
+    step, a hand-off is two, and the difference is the length of a list --
+    data, not a code path. Everything that used to read `job["conditions"]`,
+    `job["match"]` or `job["text"]` reads them off this instead, so nothing
+    has to ask what kind of job it is holding."""
+    return job["steps"][job["step"]]
 
 
 def save_queue(queue):
@@ -1333,7 +1374,8 @@ QUEUE_SETTLE = 3
 
 def condition_ready(cond, job, info, quota, now):
     """Has this one condition come true? `queue_ready` is this, folded over
-    a job's whole `conditions` list by `all()` or `any()` per `job["match"]`.
+    the current step's whole `conditions` list by `all()` or `any()` per its
+    own `match`.
 
     `job["idle_since"]` and `job["armed"]` are bookkeeping the caller
     (`advance_queue`) maintains every poll before this is called -- a job
@@ -1364,8 +1406,8 @@ def condition_ready(cond, job, info, quota, now):
 
 
 def queue_ready(job, info, quota, now):
-    """Has this job's conditions come true, combined the way `job["match"]`
-    says? Pure and tmux-free on purpose -- the whole judgement is testable
+    """Has the current step's conditions come true, combined the way its
+    `match` says? Pure and tmux-free on purpose -- the whole judgement is testable
     by constructing `job`/`info` by hand.
 
     This is the conditions alone; whether the text can actually be typed in
@@ -1385,9 +1427,10 @@ def queue_ready(job, info, quota, now):
         return False
     if job.get("forced"):
         return True
-    combine = all if job.get("match", "all") == "all" else any
+    step = current_step(job)
+    combine = all if step.get("match", "all") == "all" else any
     return combine(condition_ready(cond, job, info, quota, now)
-                   for cond in job["conditions"])
+                   for cond in step["conditions"])
 
 
 # A hard ceiling on how long a bash-condition script gets, run every poll --
@@ -1451,7 +1494,8 @@ def queue_expired(job, now):
     never come true. A job with a `"time"` condition counts from that
     condition's own deadline, not from when it was queued -- see
     `QUEUE_EXPIRY`."""
-    time_cond = next((c for c in job["conditions"] if c["type"] == "time"), None)
+    time_cond = next((c for c in current_step(job)["conditions"]
+                      if c["type"] == "time"), None)
     deadline = (time_cond["detail"] + QUEUE_EXPIRY
                 if time_cond is not None and time_cond.get("detail") is not None
                 else job["since"] + QUEUE_EXPIRY)
@@ -1466,16 +1510,17 @@ CONDITION_ORDER = ("time", "status", "bash", "quota")
 
 
 def describe_conditions(job):
-    """A short phrase for a job's whole condition list + match -- `"status"`
+    """A short phrase for the current step's whole condition list + match -- `"status"`
     for one, `"status + bash (all)"` / `"status or bash"` for two or more.
     Pure, so `queue_footer` and the queue list (a later child) can share the
     exact same wording without either one re-deriving it."""
+    step = current_step(job)
     rank = {kind: i for i, kind in enumerate(CONDITION_ORDER)}
-    kinds = sorted((cond["type"] for cond in job["conditions"]),
+    kinds = sorted((cond["type"] for cond in step["conditions"]),
                    key=lambda kind: rank.get(kind, len(CONDITION_ORDER)))
     if len(kinds) == 1:
         return kinds[0]
-    if job.get("match", "all") == "any":
+    if step.get("match", "all") == "any":
         return " or ".join(kinds)
     return " + ".join(kinds) + " (all)"
 
@@ -2000,8 +2045,9 @@ def compose_conditions_and_text(stdscr, node_id, seed=None, redraw=None):
     shared between composing a brand new job (`compose_queued_prompt`) and
     revising an existing one (a sibling child's rewrite of
     `revise_queued_job`). `seed`, if given, is anything with
-    `conditions`/`match`/`text` keys -- a job dict works directly -- and
-    pre-fills every step from it; omitted, every step starts blank.
+    `conditions`/`match`/`text` keys -- `revise_queued_job` builds one from
+    the step it is revising, a step keeping its text inside `do` -- and
+    pre-fills every box from it; omitted, every step starts blank.
 
     Returns `(conditions, match, text, confirmed)`. `confirmed` is `False`
     the moment any step is cancelled -- a bare `Esc` at any of them, or (the
@@ -2084,8 +2130,9 @@ def compose_queued_prompt(stdscr, host, queue, now, redraw=None):
         return "cancelled"
     if not text:
         return "empty prompt -- nothing queued"
-    queue.append({"node": node_id, "text": text, "conditions": conditions,
-                  "match": match, "state": "queued", "since": now})
+    queue.append({"node": node_id, "step": 0,
+                  "steps": [one_step(conditions, match, text)],
+                  "state": "queued", "since": now})
     save_queue(queue)
     return "queued on " + node_id
 
@@ -2097,14 +2144,17 @@ def revise_queued_job(stdscr, job, queue, now, redraw=None):
     the list itself, with `x` right beside this key, is already the confirm
     for a job that already exists. `redraw` forwards to
     `compose_conditions_and_text` unchanged."""
+    step = current_step(job)
+    seed = {"conditions": step["conditions"], "match": step.get("match", "all"),
+            "text": step["do"].get("text", "")}
     conditions, match, text, confirmed = compose_conditions_and_text(
-        stdscr, job["node"], seed=job, redraw=redraw)
+        stdscr, job["node"], seed=seed, redraw=redraw)
     if not confirmed:
         return "unchanged"
     if not text:
         return "empty prompt -- job unchanged"
-    job.update(conditions=conditions, match=match, text=text,
-               state="queued", since=now)
+    job["steps"][job["step"]] = one_step(conditions, match, text)
+    job.update(state="queued", since=now)
     for stale in ("idle_since", "bash_ready", "retried", "forced"):
         job.pop(stale, None)
     save_queue(queue)
@@ -2120,8 +2170,9 @@ def queue_handoff(stdscr, queue, host, owner, question):
     if not ask(stdscr, question):
         return False
     queue.append({
-        "node": host["plan"], "text": seed_text(owner, SEED_RECORD),
-        "conditions": [{"type": "status", "detail": None}], "match": "all",
+        "node": host["plan"], "step": 0,
+        "steps": [one_step([{"type": "status", "detail": None}], "all",
+                           seed_text(owner, SEED_RECORD))],
         "state": "queued", "since": time.time()})
     save_queue(queue)
     return True
@@ -3483,7 +3534,8 @@ def queue_footer(job):
     nothing else on screen says. Pure so the wording is checkable without a
     curses screen.
     Returns `(text, cue)`; `cue` indexes `WRITING_COLORS`."""
-    head = job["text"] if len(job["text"]) <= 40 else job["text"][:37] + "..."
+    text = current_step(job)["do"]["text"]
+    head = text if len(text) <= 40 else text[:37] + "..."
     state = job["state"]
     if state == "queued":
         label = "send now" if job.get("forced") else describe_conditions(job)
@@ -3918,7 +3970,8 @@ def advance_queue(queue, states, pending, quota, now):
                     job["idle_since"] = now
             else:
                 job["idle_since"] = None
-            bash_cond = next((c for c in job["conditions"] if c["type"] == "bash"), None)
+            bash_cond = next((c for c in current_step(job)["conditions"]
+                              if c["type"] == "bash"), None)
             if bash_cond is not None:
                 job["bash_ready"] = run_bash_condition(
                     bash_cond["detail"], info, quota, job, now)
@@ -3928,7 +3981,7 @@ def advance_queue(queue, states, pending, quota, now):
             pane = capture_pane(EXACT + name + ":")
             if not can_deliver(job, info, pane, pending):
                 continue
-            if send_prompt(name, job["text"]):
+            if send_prompt(name, current_step(job)["do"]["text"]):
                 job["state"], job["since"] = "sending", now
                 notes.append("queued prompt sent to " + node)
         elif job["state"] == "sending":
@@ -3944,7 +3997,7 @@ def advance_queue(queue, states, pending, quota, now):
                 continue
             if not job.get("retried"):
                 job["retried"], job["since"] = True, now
-                send_prompt(name, job["text"])
+                send_prompt(name, current_step(job)["do"]["text"])
                 continue
             job["state"] = "failed"
             notes.append(node + "'s queued prompt failed to land")
