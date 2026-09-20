@@ -3796,25 +3796,47 @@ def handoff_target(plan_id, plans, progress, job):
     A continuation needs no progress file -- the new plan's own opening section is
     the handoff -- so either one ending the wait is correct.
 
-    Returns `(host, subject, report)`. The host names the tmux session and owns the
-    row; the subject is what the seed tells the claude to read. When only a record
-    landed the record is the host, so the plan's own reserved name stays free and
-    <CR> on the plan row still opens a claude on the plan rather than on the record."""
-    placed = [plans[new] for new in sorted(set(plans) - job["plans"])
-              if plans[new].get("parent") == plan_id
-              or plans[new].get("continues") == plan_id
-              or plans[new].get("parent") == plans[plan_id].get("parent")]
+    Returns `(host, subject, report, ambiguous)`. The host names the tmux session
+    and owns the row; the subject is what the seed tells the claude to read. When
+    only a record landed the record is the host, so the plan's own reserved name
+    stays free and <CR> on the plan row still opens a claude on the plan rather
+    than on the record. `ambiguous` names the candidates when there is no honest
+    way to choose between them, and is empty otherwise.
+
+    Which new plan continues the work is answered by `continues: plan_id` when one
+    carries it -- an authored back-reference, already load-bearing in `plans
+    check`'s "a continuation is not a sibling" rule -- and only otherwise by the
+    looser "landed under me, or beside me" match. The loose match is the one that
+    goes wrong: an unrelated plan written elsewhere in the same window shares the
+    parent and so matches, and by sorted id it can outrank the real continuation.
+
+    When the preference leaves more than one candidate there is no canonical signal
+    left, so this returns no host rather than picking. Waiting is what "nothing has
+    landed yet" already does, and a wrong restart costs a turn on the wrong node;
+    the candidates ride back so the caller can say what it saw instead of reporting
+    the silence it did not find."""
+    new_ids = sorted(set(plans) - job["plans"])
+    carried = [plans[new] for new in new_ids
+               if plans[new].get("continues") == plan_id]
+    placed = carried or [plans[new] for new in new_ids
+                         if plans[new].get("parent") == plan_id
+                         or plans[new].get("parent") == plans[plan_id].get("parent")]
     # Tree order, not file-name order: the two agree only until a record carries
     # `order:`, and the restart must run on the last `·` row actually on screen.
     written = report_files(progress, plan_id) - job["reports"]
     fresh = [report for report in reports_of(progress, plan_id)
              if report["file"] in written]
     report = fresh[-1] if fresh else None
+    if len(placed) > 1:
+        # Not even the record breaks this tie: restarting on it would answer, in
+        # the one way still open, the very question just declared unanswerable,
+        # and nobody would learn a second candidate existed.
+        return None, None, None, [plan["plan"] for plan in placed]
     if placed:
-        return placed[0], placed[0], report
+        return placed[0], placed[0], report, []
     if report:
-        return report, plans[plan_id], report
-    return None, None, None
+        return report, plans[plan_id], report, []
+    return None, None, None, []
 
 
 def advance_handoffs(pending, plans, progress, states, default_cwd, queue):
@@ -3843,12 +3865,18 @@ def advance_handoffs(pending, plans, progress, states, default_cwd, queue):
             # two wordings put it there.
             job["seen_busy"] = True
             continue
-        host, subject, report = handoff_target(plan_id, plans, progress, job)
+        host, subject, report, ambiguous = handoff_target(plan_id, plans,
+                                                          progress, job)
         if host is None:
             limit = HANDOFF_TIMEOUT if job["seen_busy"] else HANDOFF_GRACE
             if time.time() - job["since"] < limit:
                 continue
-            notes.append("{} recorded nothing -- left it running".format(host_id))
+            # Two different silences, and calling the second one "nothing" would
+            # send whoever reads it looking for a record that is on disk.
+            notes.append(
+                "{} placed {} and none continues: it -- left it running"
+                .format(host_id, ", ".join(ambiguous)) if ambiguous else
+                "{} recorded nothing -- left it running".format(host_id))
             del pending[host_id]
             continue
         kill_claude(session_name(host_id))
