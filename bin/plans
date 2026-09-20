@@ -1,2 +1,0 @@
-#!/bin/bash
-exec /usr/bin/python3 "$HOME/.claude/tools/plantree.py" "$@"

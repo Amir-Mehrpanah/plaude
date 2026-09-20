@@ -7,16 +7,25 @@ plus `tmux` for the `plan-<id>` sessions the TUI opens.
 ## Live paths
 
 The installed entry points are `~/.local/bin/plaude` and `~/.local/bin/plans`,
-two-line bash wrappers that `exec /usr/bin/python3` against
-`~/.claude/tools/plantui.py` and `~/.claude/tools/plantree.py` respectively.
+both **symlinks to `bin/plaude-shim`** in this repo. That one script picks its
+module from the name it was invoked under — `plaude` → `plantui.py`, `plans` →
+`plantree.py` — so the two entry points cannot drift from each other, and a
+third is one `case` arm and one more symlink rather than a third copy to keep in
+step. It is not a package in any sense: those two names on `$PATH` are the whole
+install, and they exec the `.py` files where they sit, so a `git pull` here is
+already an update.
+
 `plantui.py` inserts its own directory onto `sys.path` before importing
 `plantree`, so the two `.py` files must stay co-located.
 
-`bin/plaude` and `bin/plans` in this repo are **copies** of those live shims,
-not the installed thing — diffed against `~/.local/bin/*` when committed, not
-regenerated from this repo. Nothing here installs them; that's the job of the
-`plaude-install` plan node (config-dir resolver, interpreter probe, `plans
-doctor`, an actual installer).
+The shim resolves the interpreter **on every run**, taking the first `python3`
+on `$PATH` that meets the 3.6 floor — and, for `plaude` only, can `import
+curses`. Nothing is written into the shim at install time, because one machine
+answers `python3` two ways: with a conda env active it is that env's
+interpreter, without one it is `/usr/bin/python3`. `$PLAUDE_PYTHON` names one
+explicitly; `$PLAUDE_TOOLS` points at a checkout somewhere other than
+`~/.claude/tools`. When nothing qualifies, the shim says what it tried and why
+each candidate was rejected rather than failing as a traceback.
 
 ## What's not here
 
@@ -33,10 +42,11 @@ It is not optional: nine seed strings in `plantui.py` tell a session to "use the
 planner agent", and with the file absent those seeds do not fail — they name an
 agent that does not exist and the session quietly plans without it.
 
-Like `bin/`, the tracked copy is a copy: the live file is the one Claude Code
-reads, and the two can drift without `git status` seeing it. Diff them before
-committing a change to either. `plaude-install` is what retires that, by making
-the installer the only thing that writes the live path.
+The tracked copy is a copy: the live file is the one Claude Code reads, and the
+two can drift without `git status` seeing it. Diff them before committing a
+change to either. `plaude-install`'s installer step is what retires that, by
+making the installer the only thing that writes the live path — the entry-point
+shims got there first, by becoming symlinks to the tracked file.
 
 ## Commit convention
 

@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -135,7 +136,34 @@ MODEL_CHOICES = (None, "opus", "sonnet", "haiku", "fable")
 # used to open on is asked once per machine -- the answer lives in settings.json
 # under `autoMode`, so a session started here opens on its plan.
 PERMISSION_MODE = "auto"
-EDITOR = "nano"
+
+# `n` hands the real terminal to an editor, so it has to be the editor this
+# machine's owner actually uses -- `$VISUAL` before `$EDITOR` because that is
+# exactly the distinction the two variables have always drawn, and `run_detached`
+# gives a child the full screen, which is what `$VISUAL` promises. `nano` stays as
+# the floor rather than failing, since an unset `$EDITOR` is the common case on a
+# fresh machine and it is what this opened for its first year.
+#
+# Split into an argv rather than taken whole, because both variables are routinely
+# set with flags -- `code -w`, `emacsclient -t`, `vim -p` -- and `run_detached`
+# execs a list, not a shell string: unsplit, the flags would be read as part of
+# the program's name and every `n` would fail with ENOENT.
+EDITOR_FALLBACK = "nano"
+
+
+def editor_argv():
+    """The editor `n` opens, as an argv. Unparseable (an unbalanced quote) falls
+    back rather than raising: `n` is one key on a tree of plans, and a typo in an
+    exported variable should cost the editor of choice, not the keypress."""
+    named = os.environ.get("VISUAL") or os.environ.get("EDITOR") or EDITOR_FALLBACK
+    try:
+        argv = shlex.split(named)
+    except ValueError:
+        argv = []
+    return argv or [EDITOR_FALLBACK]
+
+
+EDITOR = editor_argv()
 
 # Claude Code has no "leave this session" action, and tmux cannot see whether the
 # prompt box is empty -- so these keys run `--key` below, which reads the pane and
@@ -294,9 +322,9 @@ HELP = """plans tui -- keys
                      conditions -- time (once the when: line's time passes),
                      status (once the session goes idle), bash (a script you
                      write, checked every ~2s, ready once it exits 0 --
-                     composing it opens nano on a template naming what it reads
-                     and the exit-code rule). Check more than one and a second
-                     step asks all of them at once or the first one true. Then
+                     composing it opens your editor on a template naming what
+                     it reads and the exit-code rule). Check more than one and a
+                     second step asks all at once or the first one true. Then
                      the prompt itself, in its own box -- Shift+Enter for a new
                      line, plain Enter queues it directly. plaude types it into
                      the session's own input box once the condition fires and
@@ -332,7 +360,8 @@ HELP = """plans tui -- keys
                      It does not show in the tree, having no row to show on, and
                      once the plan is written the `plan-<id>` session that <CR>
                      opens on it is a different one
-  n                  open the plan file, or a `·` progress report, in nano
+  n                  open the plan file, or a `·` progress report, in your
+                     editor -- $VISUAL, else $EDITOR, else nano
   f                  set its status from a short list, without opening the file.
                      The list opens on the status it already has, so <CR>
                      straight through changes nothing. Allowed while a session
@@ -1876,7 +1905,7 @@ def edit_bash_script(stdscr, node_id, now, seed_script=""):
         session_label(session_name(node_id)), int(now * 1000)))
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(BASH_CONDITION_TEMPLATE.format(node=node_id) + seed_script)
-    run_detached(stdscr, [EDITOR, path])
+    run_detached(stdscr, EDITOR + [path])
     try:
         with open(path, encoding="utf-8") as handle:
             written = handle.read()
@@ -4112,7 +4141,7 @@ def loop(stdscr, args):
             if node["plan"] in states:
                 message = held_by_session(node)
             else:
-                run_detached(stdscr, [EDITOR, node["path"]])
+                run_detached(stdscr, EDITOR + [node["path"]])
                 reload_now = True
         elif key in (ord("f"), 6) and (plan or report):
             # The only write plaude makes to a plan file itself, and one key of

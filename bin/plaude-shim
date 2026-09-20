@@ -1,0 +1,130 @@
+#!/bin/bash
+# The one entry point behind both `plaude` and `plans`.
+#
+# `~/.local/bin/plaude` and `~/.local/bin/plans` are symlinks to this file, and
+# it picks which module to run from the name it was invoked under. One file
+# rather than two copies of the same six lines: the two shims are the same
+# program with one word different, and a second copy is a second thing to keep
+# in step -- which is exactly what went wrong before, where the repo's `bin/`
+# held hand-diffed copies of the live shims and nothing but care kept them
+# honest. A symlink cannot drift from its target, so a third entry point is one
+# more `case` arm and one more link, not a third copy to forget.
+#
+# Nothing here is installed in any packaging sense: these two names on `$PATH`
+# are the whole install, and they exec the `.py` files where they sit, so a
+# `git pull` in the tools directory is already an update.
+
+set -u
+
+# Overridable so a checkout somewhere else can be run without being installed --
+# which is how step 5 tests an install under a throwaway `HOME`.
+TOOLS="${PLAUDE_TOOLS:-$HOME/.claude/tools}"
+
+# `curses` only for the TUI. It is part of the test rather than a detail left to
+# fail later because it is the one stdlib module that a real python3 can be
+# built or packaged without -- a conda or pyenv interpreter that satisfies every
+# version check and then dies on `import curses` is the failure this catches, and
+# `plans` genuinely does not need it: it prints and exits.
+case "${0##*/}" in
+    plaude) MODULE=plantui.py;  NEEDS_CURSES=1 ;;
+    plans)  MODULE=plantree.py; NEEDS_CURSES=0 ;;
+    *)
+        printf '%s: not a plaude entry point -- run this as `plaude` or `plans`,\n' "${0##*/}" >&2
+        printf 'which are symlinks to it (see %s).\n' "$0" >&2
+        exit 2
+        ;;
+esac
+
+if [ ! -f "$TOOLS/$MODULE" ]; then
+    printf '%s: %s is missing.\n' "${0##*/}" "$TOOLS/$MODULE" >&2
+    printf 'This command is a symlink into the tools directory; set $PLAUDE_TOOLS\n' >&2
+    printf 'if it lives somewhere other than $HOME/.claude/tools.\n' >&2
+    exit 2
+fi
+
+# The floor is 3.6 and it is real: the code is written to compile under it (no
+# f-strings, no walrus, `universal_newlines=` rather than `text=`).
+FLOOR='import sys
+if sys.version_info[:2] < (3, 6):
+    raise SystemExit(1)'
+if [ "$NEEDS_CURSES" = 1 ]; then
+    FLOOR="$FLOOR
+import curses"
+fi
+
+# Every `python3` on `$PATH` in `$PATH` order, then `/usr/bin/python3` in case
+# `$PATH` carries none at all. Resolved on every run rather than written into
+# this file at install time, because one machine answers `python3` two ways: with
+# a conda env active it is that env's interpreter, and without one it is
+# `/usr/bin/python3`. A pinned answer is right only for the shell it was pinned
+# from.
+candidates() {
+    if [ -n "${PLAUDE_PYTHON:-}" ]; then
+        printf '%s\n' "$PLAUDE_PYTHON"
+        return
+    fi
+    type -a -P python3 2>/dev/null
+    printf '%s\n' /usr/bin/python3
+}
+
+usable() {
+    [ -x "$1" ] && "$1" -c "$FLOOR" >/dev/null 2>&1
+}
+
+# `TRIED` accumulates the deduped candidates in the order they were tried, so the
+# failure message below reports exactly what this run looked at -- no second
+# dedup pass to get subtly wrong.
+SEEN=""
+TRIED=""
+PYTHON=""
+while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    case "$SEEN" in *"<$candidate>"*) continue ;; esac
+    SEEN="$SEEN<$candidate>"
+    TRIED="$TRIED$candidate
+"
+    if usable "$candidate"; then
+        PYTHON="$candidate"
+        break
+    fi
+done <<< "$(candidates)"
+
+if [ -n "$PYTHON" ]; then
+    exec "$PYTHON" "$TOOLS/$MODULE" "$@"
+fi
+
+# Cold path, so it can afford a second pass: a bare "no python found" would send
+# someone hunting for a missing interpreter when what they have is a present one
+# built without curses.
+{
+    if [ -n "${PLAUDE_PYTHON:-}" ]; then
+        printf '%s: $PLAUDE_PYTHON does not meet the requirements.\n' "${0##*/}"
+    else
+        printf '%s: no python3 meets the requirements.\n' "${0##*/}"
+    fi
+    if [ "$NEEDS_CURSES" = 1 ]; then
+        printf 'Needs python 3.6 or newer, with curses.\n'
+    else
+        printf 'Needs python 3.6 or newer.\n'
+    fi
+    printf 'Tried:\n'
+    while IFS= read -r candidate; do
+        [ -n "$candidate" ] || continue
+        if [ ! -x "$candidate" ]; then
+            printf '  %-28s not there\n' "$candidate"
+            continue
+        fi
+        version="$("$candidate" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null)"
+        if [ -z "$version" ]; then
+            printf '  %-28s will not run\n' "$candidate"
+        elif ! "$candidate" -c 'import sys
+if sys.version_info[:2] < (3, 6):
+    raise SystemExit(1)' >/dev/null 2>&1; then
+            printf '  %-28s %s, below the 3.6 floor\n' "$candidate" "$version"
+        else
+            printf '  %-28s %s, but no curses\n' "$candidate" "$version"
+        fi
+    done <<< "$TRIED"
+    printf 'Set $PLAUDE_PYTHON to name one explicitly.\n'
+} >&2
+exit 2
