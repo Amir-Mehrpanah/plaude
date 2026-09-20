@@ -1,0 +1,159 @@
+#!/bin/bash
+# Put plaude on this machine. Idempotent: run it again after a `git pull` and it
+# will say "already linked" to everything it did last time.
+#
+# There is no packaging format here on purpose -- no pip, no venv, no wheel, no
+# distro package. The install is two names on `$PATH` and three files where
+# Claude Code looks for them, and every one of those is a *symlink into this
+# checkout*, so `git pull` is the update and nothing can drift from the tracked
+# copy. That is the whole of it, and it is why this is a shell script and not a
+# build system.
+#
+# What it deliberately does not do:
+#
+#   * write your shell rc. It says what `$PATH` needs and leaves the file alone.
+#   * touch anything host-local -- sessions, tmux state, folds, logs, the trash.
+#     Those describe *this* machine and mean nothing on another one; see the list
+#     it prints at the end.
+#   * write a project's `.claude/settings.json`. The plan-tree SessionStart hook
+#     is per project, and lives in the project directory it fences.
+
+set -u
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+TOOLS="${PLAUDE_TOOLS:-$HOME/.claude/tools}"
+CONFIG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+BIN="$HOME/.local/bin"
+SETTINGS="$CONFIG/settings.json"
+BACKUP_SUFFIX=".before-plaude-install"
+
+# The shims resolve their modules through `$PLAUDE_TOOLS`, defaulting to
+# `~/.claude/tools`, so a checkout anywhere else would be installed and then not
+# found. Rather than baking this checkout's path into the links -- which makes
+# the tool depend on a directory nobody remembers choosing -- say so and stop.
+if [ "$HERE" != "$TOOLS" ]; then
+    printf 'This checkout is at %s, but plaude looks for its files in %s.\n\n' "$HERE" "$TOOLS" >&2
+    printf 'Either clone it there:\n' >&2
+    printf '    git clone git@github.com:Amir-Mehrpanah/plaude.git %s\n\n' "$TOOLS" >&2
+    printf 'or point plaude at this one, in the same environment you run it from:\n' >&2
+    printf '    export PLAUDE_TOOLS=%s\n' "$HERE" >&2
+    exit 2
+fi
+
+say() { printf '  %-14s %s\n' "$1" "$2"; }
+
+link() {
+    # `$2` becomes a symlink to `$1`. An existing symlink already pointing there is
+    # left alone; an existing *file* is compared before anything happens to it --
+    # identical content is replaced by the link, and anything else is moved aside
+    # rather than overwritten, because a file here may be one someone wrote.
+    target="$1"
+    path="$2"
+    if [ -L "$path" ] && [ "$(readlink "$path")" = "$target" ]; then
+        say "already" "$path"
+        return
+    fi
+    if [ -e "$path" ] && [ ! -L "$path" ]; then
+        if cmp -s "$path" "$target"; then
+            rm -f "$path"
+        else
+            mv -f "$path" "$path$BACKUP_SUFFIX" || return 1
+            say "kept a copy" "$path$BACKUP_SUFFIX"
+        fi
+    fi
+    ln -sfn "$target" "$path" && say "linked" "$path"
+}
+
+# Any python3 will do for one JSON edit -- this is not the question of which
+# interpreter plaude runs under, which the shim answers per exec and `plans
+# doctor` reports. Keeping the two apart is the point: an installer that picked
+# the interpreter would be a second policy to keep in step with the first.
+PY=""
+for candidate in $(type -a -P python3 2>/dev/null) /usr/bin/python3; do
+    if [ -x "$candidate" ]; then
+        PY="$candidate"
+        break
+    fi
+done
+if [ -z "$PY" ]; then
+    printf 'No python3 found, and plaude is a python program.\n' >&2
+    exit 2
+fi
+
+printf 'plaude -> %s\n\n' "$TOOLS"
+
+mkdir -p "$BIN" "$CONFIG/agents" "$CONFIG/plans" || exit 1
+
+link "$TOOLS/bin/plaude-shim"      "$BIN/plaude"           || exit 1
+link "$TOOLS/bin/plaude-shim"      "$BIN/plans"            || exit 1
+# Not optional and it fails silently: every seed string tells the session to use
+# the planner agent, and without this file they name one that is not there.
+link "$TOOLS/agents/planner.md"    "$CONFIG/agents/planner.md" || exit 1
+# The contract `STATUS_LINE_RE` and friends parse, and the writer of the
+# per-session JSON that plaude prefers over scraping a pane.
+link "$TOOLS/statusline-command.sh" "$CONFIG/statusline-command.sh" || exit 1
+
+# One key, and only if it is not already what it should be. Everything else in
+# this file is the user's -- model, permissions, autoMode, hooks -- and a
+# rewrite that "helpfully" normalised any of it would be a bug that ate settings.
+STATUSLINE_PATH="$CONFIG/statusline-command.sh"
+case "$STATUSLINE_PATH" in
+    "$HOME"/*) STATUSLINE_PATH="~${STATUSLINE_PATH#$HOME}" ;;
+esac
+"$PY" - "$SETTINGS" "bash $STATUSLINE_PATH" "$BACKUP_SUFFIX" <<'PYEOF'
+import collections
+import json
+import os
+import shutil
+import sys
+
+path, command, suffix = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(path, encoding="utf-8") as handle:
+        settings = json.load(handle, object_pairs_hook=collections.OrderedDict)
+except (IOError, OSError):
+    settings = collections.OrderedDict()
+except ValueError as exc:
+    sys.stderr.write("  settings.json is not valid JSON, left alone: {}\n".format(exc))
+    raise SystemExit(0)
+
+want = collections.OrderedDict((("type", "command"), ("command", command)))
+if settings.get("statusLine") == want:
+    print("  {:<14} {}".format("already", "statusLine in " + path))
+    raise SystemExit(0)
+
+if os.path.exists(path) and not os.path.exists(path + suffix):
+    shutil.copy2(path, path + suffix)
+    print("  {:<14} {}".format("kept a copy", path + suffix))
+
+settings["statusLine"] = want
+temp = path + ".plaude-install.tmp"
+with open(temp, "w", encoding="utf-8") as handle:
+    json.dump(settings, handle, indent=2)
+    handle.write("\n")
+os.replace(temp, path)
+print("  {:<14} {}".format("set", "statusLine in " + path))
+PYEOF
+
+printf '\nNot touched, and never copied between machines -- each of these describes\n'
+printf 'this host and is created fresh as it is needed:\n'
+say "sessions" "$CONFIG/sessions/<pid>.json"
+say "statusline" "$CONFIG/statusline/<session id>.json"
+say "tree state" "<plans dir>/.plaude/ -- folds, queue, log, step-out markers"
+say "trash" "<plans dir>/.trash/"
+say "tmux" "the plan-<id> sessions, and the per-tree server they live on"
+
+case ":$PATH:" in
+    *":$BIN:"*) ;;
+    *)
+        printf '\n%s is not on your $PATH, so `plaude` and `plans` will not be found.\n' "$BIN"
+        printf 'Add this to your shell rc yourself -- this script does not edit it:\n'
+        printf '    export PATH="%s:$PATH"\n' "$BIN"
+        ;;
+esac
+
+printf '\nA project directory carries its own .claude/settings.json to fence a session\n'
+printf 'to one project tree; this installer does not write one. See the copy in\n'
+printf '%s/.claude/settings.json.\n\n' "$TOOLS"
+
+exec "$PY" "$TOOLS/plantree.py" doctor

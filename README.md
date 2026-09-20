@@ -4,6 +4,32 @@ A terminal UI (`plantui.py`) and CLI (`plantree.py`) for a hierarchical plan tre
 kept as markdown files under `~/.claude/plans`. Stdlib-only Python (3.6 floor),
 plus `tmux` for the `plan-<id>` sessions the TUI opens.
 
+## Install
+
+    git clone git@github.com:Amir-Mehrpanah/plaude.git ~/.claude/tools
+    ~/.claude/tools/install.sh
+
+That is the whole of it, and it is not a package in any sense — no pip, no venv,
+no wheel, no distro package. `install.sh` creates two names on `$PATH` and three
+files where Claude Code looks for them, and **every one of them is a symlink
+into this checkout**, so `git pull` is the update and nothing can drift from the
+tracked copy. It is idempotent: run it again and it says "already" to whatever it
+did last time.
+
+The checkout has to be at `~/.claude/tools`, or `$PLAUDE_TOOLS` has to name it —
+the shims resolve their modules through that path, so a checkout anywhere else
+installs fine and is then not found. The installer says so and stops rather than
+baking its own location into the links.
+
+It refuses to edit your shell rc: if `~/.local/bin` is not on `$PATH` it prints
+the line to add. It never touches host-local state — sessions, tmux, folds, the
+log, the trash — and prints that list. It patches exactly one key in
+`~/.claude/settings.json` (`statusLine`), keeping a `.before-plaude-install` copy
+of anything it changes or moves aside, and it does not write a project's
+`.claude/settings.json`, because the plan-tree SessionStart hook is per project
+and lives in the project it fences. It ends by running `plans doctor`, and exits
+with its status.
+
 ## Live paths
 
 The installed entry points are `~/.local/bin/plaude` and `~/.local/bin/plans`,
@@ -46,9 +72,18 @@ reason to pay for `subprocess`.
 
 The plan tree itself (`~/.claude/plans`), the log, fold state, and everything
 else `plantui.py`/`plantree.py` read or write under `~/.claude` are the user's
-working data, not source, and stay untracked. So does
-`~/.claude/statusline-command.sh` — the contract `STATUS_LINE_RE` and friends
-parse, which lives outside this root and is inventoried by `plaude-install`.
+working data, not source, and stay untracked. Nor is any of it portable: a
+session record is keyed by a PID, a fold set by plan ids belonging to one tree,
+a step-out marker by a tty. The installer names them and leaves them alone.
+
+`statusline-command.sh` **is** tracked here, and installs to
+`~/.claude/statusline-command.sh`. It is the contract `STATUS_LINE_RE` and
+friends parse, and the writer of the per-session JSON plaude prefers over
+scraping a pane, so it is as much a part of the tool as the `.py` files. It
+reads `${CLAUDE_CONFIG_DIR:-$HOME/.claude}` rather than `$HOME/.claude`: with
+the config directory moved, the old literal wrote its JSON where plaude was not
+reading, and every session's model, context and quota silently fell back to the
+pane. `plans doctor` is what found that, and reports it if it ever returns.
 
 ## The planner agent
 
@@ -57,11 +92,9 @@ It is not optional: nine seed strings in `plantui.py` tell a session to "use the
 planner agent", and with the file absent those seeds do not fail — they name an
 agent that does not exist and the session quietly plans without it.
 
-The tracked copy is a copy: the live file is the one Claude Code reads, and the
-two can drift without `git status` seeing it. Diff them before committing a
-change to either. `plaude-install`'s installer step is what retires that, by
-making the installer the only thing that writes the live path — the entry-point
-shims got there first, by becoming symlinks to the tracked file.
+The live path is a symlink to the tracked file, so there is one file and
+editing either edits both. It used to be a copy that drifted without `git
+status` seeing it; nothing has to be diffed before committing any more.
 
 ## Commit convention
 
