@@ -2415,12 +2415,6 @@ def flatten(plans, progress, collapsed, queue, project=None, new_project=True):
     rows = []
 
     def walk(plan, prefix, is_last, depth):
-        if depth == 0:
-            connector = ""
-        elif plan.get("continues"):
-            connector = "↳─ "
-        else:
-            connector = "└─ " if is_last else "├─ "
         glyph = plantree.STATUS_STYLE.get(plan.get("status", ""), plantree.UNKNOWN_STYLE)[0]
         kids = children.get(plan["plan"], [])
         reports = reports_of(progress, plan["plan"])
@@ -2440,7 +2434,8 @@ def flatten(plans, progress, collapsed, queue, project=None, new_project=True):
             "plan": plan,
             "report": None,
             "text": "{}{}{} {}{}".format(
-                prefix, connector, glyph, plan.get("title") or plan["plan"],
+                prefix, plantree.connector(plan, is_last, depth), glyph,
+                plan.get("title") or plan["plan"],
                 "  (+{})".format(hidden) if folded else "",
             ),
             "status": status,
@@ -2448,7 +2443,7 @@ def flatten(plans, progress, collapsed, queue, project=None, new_project=True):
         })
         if folded:
             return
-        child_prefix = prefix + ("" if depth == 0 else ("   " if is_last else "│  "))
+        kid_prefix = plantree.child_prefix(prefix, plan, is_last, depth)
         for report in reports:
             report_status = "progress"
             summary = queue_summary(by_node.get(report["plan"], []))
@@ -2460,12 +2455,12 @@ def flatten(plans, progress, collapsed, queue, project=None, new_project=True):
                 "plan": None,
                 "report": report,
                 "text": "{}· {}".format(
-                    child_prefix, report.get("title") or report["plan"]),
+                    kid_prefix, report.get("title") or report["plan"]),
                 "status": report_status,
                 "has_kids": False,
             })
         for i, kid in enumerate(kids):
-            walk(kid, child_prefix, i == len(kids) - 1, depth + 1)
+            walk(kid, kid_prefix, i == len(kids) - 1, depth + 1)
 
     roots = plantree.roots_of(plans)
     # An empty tree is what `plaude -n blah` opens, and it still has one gesture:
