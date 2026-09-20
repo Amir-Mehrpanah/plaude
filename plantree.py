@@ -297,7 +297,7 @@ def check(plans, progress, unmarked, out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
-                        choices=("tree", "path", "check", "tui"))
+                        choices=("tree", "path", "check", "tui", "doctor"))
     parser.add_argument("target", nargs="?", help="plan id, for `path`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
@@ -307,6 +307,15 @@ def main():
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto")
     args = parser.parse_args()
 
+    color = args.color == "always" or (args.color == "auto" and sys.stdout.isatty())
+
+    # Before the directory guard on purpose: a missing plans directory is one of
+    # the things `doctor` is asked to report, and a command that diagnoses an
+    # install must not be the one command an incomplete install cannot run.
+    if args.command == "doctor":
+        import plandoctor
+        return plandoctor.report(args.plans_dir, color)
+
     if not os.path.isdir(args.plans_dir):
         sys.exit("no plans directory: {}".format(args.plans_dir))
 
@@ -315,7 +324,6 @@ def main():
         return plantui.run(args.plans_dir, args.project)
 
     plans, progress, unmarked = load(args.plans_dir)
-    color = args.color == "always" or (args.color == "auto" and sys.stdout.isatty())
 
     if args.command == "path":
         if not args.target:
@@ -367,4 +375,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # `doctor` answers with an exit status, which is how a script asks "is this
+    # machine ready" without reading the report; every other command returns None.
+    sys.exit(main())

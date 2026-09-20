@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""`plans doctor` -- every external thing plaude needs, measured rather than assumed.
+
+This is how "does it run correctly there" gets answered on a machine nobody has
+tried yet. Each line says what was *found*, not just a verdict, because a bare
+`ok`/`fail` column sends someone hunting: `tmux 2.7` and `no #{m:} -- <Left> will
+not come back to the tree` are the same verdict and different afternoons.
+
+Only a `FAIL` -- something plaude genuinely cannot run without -- sets the exit
+status. A `warn` names what is lost and keeps going, because most of what this
+checks degrades rather than breaks: no `git` costs the status line's branch, a
+`$TERM` without `kUP5` costs Ctrl+arrows and leaves `K`/`J` doing the same job,
+an unwritable state directory costs folds and the log and nothing else.
+
+A separate module, not more of `plantree`, because `plans tree` runs on every
+session start through the SessionStart hook and this file imports `subprocess`
+and forks tmux. `plantree` imports it only when `doctor` is the command, so the
+hot path weighs what it always did.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import plantree
+
+OK, WARN, FAIL = "ok", "warn", "FAIL"
+STYLE = {OK: "32", WARN: "33", FAIL: "1;31"}
+FLOOR = (3, 6)
+
+# Deliberately not a real session id: it is written into the status line's own
+# directory, where plaude reads one file per live session, and a plausible id
+# would be a ghost session in the tree until someone worked out where it came
+# from. Removed again at the end of the check that writes it.
+PROBE_SESSION = "plans-doctor-probe"
+
+
+def capture(argv, stdin=None, timeout=15):
+    """`(exit code, stdout, stderr)`, or `(None, "", reason)` when the command could
+    not be run at all -- which is a different finding from a command that ran and
+    said no, and the checks below tell them apart."""
+    try:
+        done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True, input=stdin, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, "", str(exc)
+    return done.returncode, done.stdout or "", done.stderr or ""
+
+
+def load_plantui():
+    """`plantui`, or None. Imported lazily and allowed to fail: the status-line
+    contract and `key_path_python` live there, but importing it needs `curses`, and
+    the interpreter running `plans` is deliberately not required to have it."""
+    try:
+        import plantui
+        return plantui
+    except Exception:
+        return None
+
+
+def check_python():
+    version = ".".join(str(part) for part in sys.version_info[:3])
+    where = sys.executable or "?"
+    if sys.version_info[:2] < FLOOR:
+        return [(FAIL, "python", "{} at {} -- below the {}.{} floor".format(
+            version, where, FLOOR[0], FLOOR[1]))]
+    return [(OK, "python", "{} at {}".format(version, where))]
+
+
+def check_entry_points():
+    """Both names on `$PATH`, and whether `plaude` actually starts.
+
+    `plaude --help` is the whole interpreter probe end to end -- the shim's
+    candidate walk, the 3.6 floor and the `import curses` requirement -- so this
+    asks the shim rather than reimplementing its policy here and letting the two
+    drift, which is the failure the shim itself exists to prevent."""
+    found = []
+    for name in ("plans", "plaude"):
+        path = shutil.which(name)
+        if path is None:
+            found.append((WARN, name, "not on $PATH -- the installer states where it puts it"))
+            continue
+        target = os.path.realpath(path)
+        where = path if target == path else "{} -> {}".format(path, target)
+        if name == "plans":
+            found.append((OK, name, where))
+            continue
+        code, _, err = capture([path, "--help"])
+        if code == 0:
+            found.append((OK, name, "starts; " + where))
+        else:
+            first = (err.strip().splitlines() or ["no output"])[0]
+            found.append((FAIL, name, "{} does not start -- {}".format(where, first)))
+    return found
+
+
+def check_curses():
+    try:
+        import curses  # noqa: F401
+    except Exception as exc:
+        return [(WARN, "curses", "not importable here ({}) -- `plans` is fine, and the "
+                                 "shim looks for another interpreter for `plaude`".format(exc))]
+    return [(OK, "curses", "importable under this interpreter")]
+
+
+def check_binding_python(ui):
+    """Which interpreter the tmux bindings will name, which is *not* the one the
+    shim picked: `key_path_python` prefers a fast-starting system python because the
+    bindings fork this file once per keypress, where an Anaconda start costs a third
+    of a second. Both are printed because a doctor that prints one of them reads as
+    a contradiction of the other."""
+    if ui is None:
+        return [(WARN, "binding python", "unknown -- plantui would not import")]
+    try:
+        chosen = ui.key_path_python()
+    except Exception as exc:
+        return [(WARN, "binding python", "probe failed: {}".format(exc))]
+    same = " (the same one)" if chosen == sys.executable else " (not the one running this)"
+    return [(OK, "binding python", chosen + same)]
+
+
+def check_tmux():
+    """tmux, and the four features that a genuinely old one lacks.
+
+    Probed on a throwaway server rather than inferred from the version string: a
+    version number says what was shipped, not what this build does, and every one
+    of these four is load-bearing enough that guessing it is how `<Left>` silently
+    stops coming back to the tree."""
+    path = shutil.which("tmux")
+    if path is None:
+        return [(FAIL, "tmux", "not on $PATH -- plaude has no sessions without it")]
+    code, out, _ = capture([path, "-V"])
+    version = out.strip() or "unknown version"
+    found = [(OK, "tmux", "{} at {}".format(version, path))]
+
+    socket = "plans-doctor-{}".format(os.getpid())
+    base = [path, "-L", socket]
+    # Two names sharing a prefix, because that is what `EXACT` exists for: the
+    # question is not whether a target resolves but whether it resolves to the
+    # wrong session.
+    code, _, err = capture(base + ["new-session", "-d", "-s", "plansdoc-two"])
+    if code != 0:
+        found.append((FAIL, "tmux -L", "cannot start a server on its own socket: {}".format(
+            (err.strip().splitlines() or ["no output"])[0])))
+        return found
+    found.append((OK, "tmux -L", "a server per tree works on this build"))
+    # Asked while the server is alive, because `kill-server` leaves the socket file
+    # behind and only the server knows where it put it -- `$TMUX_TMPDIR` moves the
+    # directory. A doctor that litters one dead socket per run is a doctor nobody
+    # runs twice.
+    _, socket_path, _ = capture(base + ["display-message", "-p", "#{socket_path}"])
+    socket_path = socket_path.strip()
+    try:
+        # `=plansdoc-two:` and not `=plansdoc-two`: a bare `=name` is not a pane
+        # target on 2.7 and answers "can't find pane", which reads exactly like an
+        # unsupported format and is how this check first reported a false failure
+        # against a tmux that was fine. The trailing colon makes it a window target.
+        # Both halves of what `plantui` writes are exercised together -- the `m:`
+        # modifier and the `#{session_name}` it matches against -- because that
+        # pair, not the modifier alone, is what `if-shell -F` evaluates per press.
+        code, out, err = capture(base + ["display-message", "-p", "-t", "=plansdoc-two:",
+                                         "#{m:plansdoc-*,#{session_name}}"])
+        if code == 0 and out.strip() == "1":
+            found.append((OK, "tmux #{m:}", "format match works against #{session_name}"))
+        else:
+            said = out.strip() or err.strip() or "nothing"
+            found.append((FAIL, "tmux #{m:}", "unsupported (said {!r}) -- <Left> and <Esc> "
+                                              "will not step back to the tree".format(said)))
+
+        exact, _, _ = capture(base + ["has-session", "-t", "=plansdoc"])
+        prefix, _, _ = capture(base + ["has-session", "-t", "plansdoc"])
+        if exact != 0 and prefix == 0:
+            found.append((OK, "tmux = targets", "exact match refuses the prefix"))
+        elif exact == 0:
+            found.append((FAIL, "tmux = targets", "`=name` still matched a longer session -- "
+                                                  "keys would reach the wrong session"))
+        else:
+            found.append((WARN, "tmux = targets", "inconclusive: no session matched either way"))
+
+        code, _, err = capture(base + ["set-hook", "-t", "=plansdoc-two", "pane-died",
+                                       "display-message probe"])
+        if code == 0:
+            found.append((OK, "tmux pane-died", "hook accepted"))
+        else:
+            found.append((WARN, "tmux pane-died", "unsupported -- a session that ends will not "
+                                                  "send its clients back to the tree"))
+    finally:
+        capture(base + ["kill-server"])
+        if socket_path:
+            try:
+                os.remove(socket_path)
+            except OSError:
+                pass
+    return found
+
+
+def check_commands():
+    found = []
+    for name, verdict, why in (
+            ("claude", FAIL, "plaude's sessions are claude sessions"),
+            ("jq", WARN, "the status line and the SessionStart hook both pipe through it"),
+            ("git", WARN, "only the status line's branch segment")):
+        path = shutil.which(name)
+        if path is None:
+            found.append((verdict, name, "not on $PATH -- " + why))
+        else:
+            found.append((OK, name, path))
+    return found
+
+
+def check_term():
+    """Never a failure. `TERM=screen` is what tmux hands every pane here and it
+    carries no `kUP5`, which is exactly why `<`/`>` and `K`/`J` exist: the letter
+    bindings are the guarantee and the arrows are the bonus. Reported because a new
+    machine's terminal is a new draw and this says which draw it got."""
+    term = os.environ.get("TERM") or "(unset)"
+    try:
+        import curses
+        curses.setupterm(term=os.environ.get("TERM"), fd=sys.__stdout__.fileno())
+        has = [name for name in ("kUP5", "kDN5") if curses.tigetstr(name)]
+    except Exception as exc:
+        return [(WARN, "terminfo", "$TERM={} -- could not read terminfo ({})".format(term, exc))]
+    if len(has) == 2:
+        return [(OK, "terminfo", "$TERM={} carries kUP5/kDN5, so Ctrl+arrows arrive named".format(term))]
+    return [(OK, "terminfo", "$TERM={} has no {} -- Ctrl+arrows arrive raw behind <Esc>; "
+                             "K/J and </> are unaffected".format(
+                                 term, "/".join(n for n in ("kUP5", "kDN5") if n not in has)))]
+
+
+def statusline_command():
+    """The script `settings.json` points `statusLine` at, resolved to a path.
+
+    The setting is a shell command (`bash ~/.claude/statusline-command.sh`), not a
+    path, so the last word that looks like a file is taken and expanded."""
+    try:
+        with open(os.path.join(plantree.claude_dir(), "settings.json"),
+                  encoding="utf-8") as handle:
+            settings = json.load(handle)
+    except (OSError, ValueError) as exc:
+        return None, "settings.json unreadable ({})".format(exc)
+    line = settings.get("statusLine") or {}
+    command = line.get("command") if isinstance(line, dict) else None
+    if not command:
+        return None, "no statusLine in settings.json -- plaude falls back to scraping panes"
+    for word in reversed(command.split()):
+        candidate = os.path.expanduser(os.path.expandvars(word))
+        if os.path.isfile(candidate):
+            return candidate, command
+    return None, "statusLine names no readable file: {}".format(command)
+
+
+def check_statusline(ui):
+    """Run the real script on a synthetic payload and hold its output against the
+    regexes that parse it, rather than trusting that a file exists.
+
+    Two separate things are being checked and they fail apart: the *line* is the
+    fallback `STATUS_LINE_RE` scrapes off a pane, and the *file* is what
+    `statusline_facts` prefers. A script that prints a good line but drops its JSON
+    somewhere plaude does not look leaves every session's numbers a guess."""
+    script, detail = statusline_command()
+    if script is None:
+        return [(WARN, "statusLine", detail)]
+
+    payload = json.dumps({
+        "session_id": PROBE_SESSION,
+        "model": {"display_name": "Doctor"},
+        "workspace": {"current_dir": os.path.expanduser("~/.claude/tools")},
+        "context_window": {"remaining_percentage": 42},
+        "rate_limits": {"five_hour": {"used_percentage": 7},
+                        "seven_day": {"used_percentage": 13}},
+    })
+    where = plantree.claude_dir()
+    mine = os.path.join(where, "statusline", PROBE_SESSION + ".json")
+    elsewhere = os.path.expanduser(os.path.join("~/.claude", "statusline",
+                                                PROBE_SESSION + ".json"))
+    for stale in (mine, elsewhere):
+        try:
+            os.remove(stale)
+        except OSError:
+            pass
+
+    code, out, err = capture(["bash", script], stdin=payload)
+    found = []
+    try:
+        if code != 0:
+            first = (err.strip().splitlines() or ["no output"])[0]
+            # `capture` answers None when the command could not be started at all,
+            # and "exited None" is not a sentence anyone can act on.
+            said = "could not be run" if code is None else "exited {}".format(code)
+            return [(WARN, "statusLine", "{} {} -- {}".format(script, said, first))]
+
+        if ui is None:
+            found.append((WARN, "statusLine", "ran, but plantui would not import, so the "
+                                              "regexes it is parsed by could not be applied"))
+        else:
+            plain = ui.SGR_RE.sub("", out)
+            parsed = []
+            if ui.STATUS_LINE_RE.match(plain):
+                parsed.append("model")
+            for name, pattern, want in (("context", ui.CONTEXT_RE, "42"),
+                                        ("5h", ui.FIVE_HOUR_RE, "7"),
+                                        ("7d", ui.SEVEN_DAY_RE, "13")):
+                hit = pattern.search(plain)
+                if hit and hit.group(1) == want:
+                    parsed.append(name)
+            missed = [n for n in ("model", "context", "5h", "7d") if n not in parsed]
+            if missed:
+                found.append((WARN, "statusLine", "line does not parse: {} missing from {!r}".format(
+                    ", ".join(missed), plain.strip()[:60])))
+            else:
+                found.append((OK, "statusLine", "{} renders a line all four regexes read".format(
+                    script)))
+
+        if os.path.isfile(mine):
+            found.append((OK, "statusline files", "written where plaude reads them ({})".format(
+                os.path.dirname(mine))))
+        elif os.path.isfile(elsewhere):
+            # The script says `$HOME/.claude` in so many words while plaude reads
+            # `claude_dir()`. Identical until `CLAUDE_CONFIG_DIR` is set, and a
+            # split tool the moment it is -- exactly the failure the resolver was
+            # added to end, surviving in the one file that is not python.
+            found.append((FAIL, "statusline files", "written to {} but plaude reads {} -- "
+                                                    "the script hardcodes $HOME/.claude".format(
+                                                        os.path.dirname(elsewhere),
+                                                        os.path.dirname(mine))))
+        else:
+            found.append((WARN, "statusline files", "no file appeared; plaude falls back to "
+                                                    "scraping the pane for every session"))
+    finally:
+        for stale in (mine, elsewhere):
+            try:
+                os.remove(stale)
+            except OSError:
+                pass
+    return found
+
+
+def check_planner():
+    """Not optional, and it fails quietly: every seed string tells the session to
+    use the planner agent, and with the file absent they name an agent that is not
+    there and the session plans without it."""
+    path = os.path.join(plantree.claude_dir(), "agents", "planner.md")
+    if not os.path.isfile(path):
+        return [(FAIL, "planner agent", "{} is missing -- every seed names an agent that "
+                                        "does not exist".format(path))]
+    size = os.path.getsize(path)
+    if size == 0:
+        return [(FAIL, "planner agent", path + " is empty")]
+    return [(OK, "planner agent", "{} ({} bytes)".format(path, size))]
+
+
+def writable(path):
+    """Whether a directory can actually be written, asked by writing -- `os.access`
+    answers from the permission bits, which is a different question on a read-only
+    mount or under a quota."""
+    probe = os.path.join(path, ".plans-doctor-write-probe")
+    try:
+        with open(probe, "w") as handle:
+            handle.write("")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def check_dirs(plans_dir):
+    found = []
+    if not os.path.isdir(plans_dir):
+        found.append((FAIL, "plans dir", plans_dir + " does not exist"))
+        return found
+    if writable(plans_dir):
+        found.append((OK, "plans dir", plans_dir))
+    else:
+        found.append((FAIL, "plans dir", plans_dir + " is not writable -- no plan can be written"))
+
+    ui = load_plantui()
+    name = ui.STATE_DIR if ui else ".plaude"
+    state = os.path.join(plans_dir, name)
+    try:
+        os.makedirs(state, exist_ok=True)
+    except OSError:
+        pass
+    if os.path.isdir(state) and writable(state):
+        found.append((OK, "state dir", state))
+    else:
+        found.append((WARN, "state dir", "{} is not writable -- plaude runs without folds, "
+                                         "queue or log".format(state)))
+    return found
+
+
+def report(plans_dir, color):
+    ui = load_plantui()
+    findings = []
+    findings += check_python()
+    findings += check_curses()
+    findings += check_entry_points()
+    findings += check_binding_python(ui)
+    findings += check_tmux()
+    findings += check_commands()
+    findings += check_term()
+    findings += check_statusline(ui)
+    findings += check_planner()
+    findings += check_dirs(plans_dir)
+
+    out = ["plans doctor -- {}".format(plans_dir), ""]
+    for verdict, name, detail in findings:
+        out.append("{}  {}  {}".format(
+            plantree.paint(verdict.ljust(4), STYLE[verdict], color), name.ljust(16), detail))
+
+    fails = [f for f in findings if f[0] == FAIL]
+    warns = [f for f in findings if f[0] == WARN]
+    out.append("")
+    if not fails and not warns:
+        out.append("everything plaude needs is here.")
+    else:
+        out.append("{} failure{}, {} warning{}.".format(
+            len(fails), "" if len(fails) == 1 else "s",
+            len(warns), "" if len(warns) == 1 else "s"))
+    print("\n".join(out))
+    return 1 if fails else 0

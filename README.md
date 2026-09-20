@@ -27,6 +27,21 @@ explicitly; `$PLAUDE_TOOLS` points at a checkout somewhere other than
 `~/.claude/tools`. When nothing qualifies, the shim says what it tried and why
 each candidate was rejected rather than failing as a traceback.
 
+## Checking an install
+
+`plans doctor` names every external thing plaude needs with a verdict and what
+it found: the interpreter the shim picked and the separate one `key_path_python`
+hands the tmux bindings, `tmux` plus live probes of the four features an older
+one lacks (`-L`, `#{m:}`, `=` targets, `pane-died`), `claude`/`jq`/`git`,
+`$TERM`'s terminfo, the `statusLine` contract run on a synthetic payload and
+matched against the regexes that parse it, `agents/planner.md`, and the plans
+and state directories. Only a `FAIL` sets the exit status, so `plans doctor` is
+also the yes/no a script can ask.
+
+It lives in `plandoctor.py`, imported only when `doctor` is the command: `plans
+tree` runs on every session start through the SessionStart hook and has no
+reason to pay for `subprocess`.
+
 ## What's not here
 
 The plan tree itself (`~/.claude/plans`), the log, fold state, and everything
