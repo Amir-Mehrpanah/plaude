@@ -309,8 +309,11 @@ HELP = """plans tui -- keys
                      the plan row goes back to holding no session and <CR> there
                      opens a claude on the plan again. It works on a `·` row
                      too -- that is what chains a hand-off, and the record the
-                     chain writes still belongs to the plan. The row reads
-                     `handing off` until it completes; kill the plaude session
+                     chain writes still belongs to the plan. While one is in
+                     flight the row's model cell reads `⇥ m:ss` in bold cyan --
+                     how long before plaude stops waiting for the record -- and
+                     the footer spells out what the clock is counting towards;
+                     kill the plaude session
                      meanwhile and the record still gets written -- that happens
                      in the other session -- only the restart is left to you.
                      Busy, or waiting out a usage/session limit? c offers to
@@ -413,8 +416,9 @@ not anything read off its screen.
 Its columns carry no state word: an icon leads the block, glued to the model --
 ⚡ executing, ✎ editing the plan, + writing a child under this row -- and
 colour alone says its state, across the icon and the model, the way the
-columns and the old `✎` mark both already agreed on: idle grey, busy or
-handing off cyan, needs you bold yellow.
+columns and the old `✎` mark both already agreed on: idle grey, busy cyan,
+handing off the same cyan in bold with its own countdown beside the model,
+needs you bold yellow.
 `ctx` answers to its own number instead: blue at full running down to red at
 empty, and bold once a session is past the 30% hand-off bar -- pick it up.
 A busy or idle session that left background shells running says so as
@@ -3017,6 +3021,30 @@ def shell_suffix(state, shells):
     return " + ❮{}❯".format(shells)
 
 
+def handoff_left(deadline):
+    """`3:30` -- time to a hand-off's deadline, `+0:12` once it is past.
+
+    Counting up behind a `+` rather than freezing at `0:00`: `advance_handoffs`
+    tests a busy session's state *before* its deadline and `continue`s, so an
+    overdue job genuinely does sit there until the first idle poll, and a
+    stopped clock would read as plaude having died rather than as plaude still
+    waiting."""
+    now = time.time()
+    left = int(abs(deadline - now))
+    return "{}{}:{:02d}".format("" if deadline > now else "+", left // 60, left % 60)
+
+
+def handoff_suffix(deadline):
+    """The countdown as the model cell's suffix -- `⇥ 3:30`.
+
+    Relative where `reset_clock` is absolute, because the two are read
+    differently: a limit resets at a time you might plan the rest of the hour
+    around, while this is only ever "how much longer". Fits the same seven
+    columns `shell_suffix` reserves at its widest -- `⇥ 15:00` is the longest
+    `HANDOFF_TIMEOUT` can make it."""
+    return "⇥" if deadline is None else "⇥ " + handoff_left(deadline)
+
+
 # Icon per session kind -- drawn in the leading column instead of a state word;
 # `execution`/`edit` share the `plan-<id>` name and tell apart by `info["writing"]`,
 # `child-creation` is a `plan-new-*` session with no id yet. `WRITING_MARK` is the
@@ -3132,6 +3160,15 @@ def session_cells(info):
         clock = reset_clock(info.get("resets_at"))
         icon = "⚠"
         model = model + (" " + clock if clock else "")
+    elif state == "handoff":
+        # The suffix slot the limit states spell their clock in, free here for
+        # the same reason it is free there: `SHELL_STATES` excludes `handoff`,
+        # so no shell count competes for it. The kind icon stays rather than
+        # being replaced the way `⚠` replaces it under a limit -- the session is
+        # still executing, and what is different is that plaude is now waiting
+        # on its record.
+        icon = KIND_ICONS.get(info.get("kind"), "")
+        model = model + " " + handoff_suffix(info.get("handoff_deadline"))
     else:
         icon = KIND_ICONS.get(info.get("kind"), "")
         model = model + shell_suffix(state, info.get("shells") or 0)
@@ -3403,8 +3440,13 @@ def hint_line(rows, selected, states, drafting, plans, progress, queue):
 
 
 # Pair number and extra attribute per state -- shared by `session_cells`'s icon
-# and model columns and the footer's cue. `handoff` reads as `busy`: a hand-off
-# in flight is a kind of busy, not a kind of needing you. `idle` is dimmed rather
+# and model columns and the footer's cue. `handoff` is `busy`'s hue and not
+# `needs`'s -- a hand-off in flight is a kind of busy, not a kind of needing you
+# -- but bold, because it was byte for byte `busy`'s pair until a live test
+# showed the cost: the row said `busy` for fifteen minutes and nothing on screen
+# distinguished a session working from one plaude was waiting on. The model
+# cell's suffix carries the countdown that says which (see `session_cells`);
+# this is only what makes the row worth looking at. `idle` is dimmed rather
 # than left in the default foreground: with no word beside it to name the state,
 # a plain icon and a yellow one are the only two a glance would tell apart, and
 # grey/cyan/yellow is three. `limited` gets the plain foreground `idle` gave up,
@@ -3412,7 +3454,8 @@ def hint_line(rows, selected, states, drafting, plans, progress, queue):
 # state where you cannot; the model cell's suffix spells the word instead, so
 # plain-vs-idle is not asked to carry the distinction alone (see `session_cells`).
 WRITING_COLORS = {"idle": (2, curses.A_DIM), "busy": (5, 0),
-                  "needs": (4, curses.A_BOLD), "handoff": (5, 0),
+                  "needs": (4, curses.A_BOLD),
+                  "handoff": (5, curses.A_BOLD),
                   "limited": (2, 0),
                   # Dark red, not `needs`'s yellow: a hit session limit is the
                   # one row you want to find from across the tree, and this is
@@ -3514,8 +3557,13 @@ def footer_for(message, rows, selected, states, drafting, plans, progress, queue
     """The footer line's text and attribute. A key just pressed still wins
     (`message`); below that, the cue that outranks the plain path, because it
     is the one thing here you cannot see anywhere else -- writing > own >
-    limited > queued job > path. No curses calls, so `draw` just paints
-    whatever this returns."""
+    handing off > limited > queued job > path. No curses calls, so `draw` just
+    paints whatever this returns.
+
+    A hand-off outranks a limit because it subsumes one: the poll writes
+    `handoff` over whatever state the session was in, so a session handed off
+    while waiting out a usage limit reads as handing off here and `limited` is
+    already `None` by the time that branch is asked."""
     footer, attr = message, curses.A_DIM
     if footer or not (0 <= selected < len(rows)):
         return footer, attr
@@ -3528,6 +3576,7 @@ def footer_for(message, rows, selected, states, drafting, plans, progress, queue
                if rows[selected]["kind"] in ("plan", "report") else None)
     limited = own_info if own_info and own_info["state"] in (
         "limited", "session_limit") else None
+    handing_off = own_info if own_info and own_info["state"] == "handoff" else None
     cue = None
     if writing:
         # `a` on a header or a `+` slot declines and points at <CR>, so the cue
@@ -3542,6 +3591,22 @@ def footer_for(message, rows, selected, states, drafting, plans, progress, queue
         footer = "{} this session is editing the plan -- ⏎ attaches".format(
             WRITING_MARK)
         cue = own["state"]
+    elif handing_off:
+        # The model cell already carries the clock; what it cannot say in seven
+        # columns is what the clock is counting towards, which is the whole
+        # difference between this row and a busy one.
+        deadline = handing_off.get("handoff_deadline")
+        if deadline is None:
+            footer = "⇥ handing off -- waiting for its record"
+        elif deadline > time.time():
+            footer = ("⇥ handing off -- waiting for its record, gives up in "
+                      + handoff_left(deadline))
+        else:
+            # Past the deadline only a poll that finds the session idle can act
+            # on it, so this, not "gave up", is what is true meanwhile.
+            footer = ("⇥ handing off -- overdue by {}, gives up once the session "
+                      "is idle".format(handoff_left(deadline).lstrip("+")))
+        cue = handing_off["state"]
     elif limited:
         # The two members of the class stop looking alike here: same glyph
         # on the row, same clock when one is known, but only one of them
@@ -3952,6 +4017,16 @@ def loop(stdscr, args):
             for plan_id in pending:
                 if plan_id in states:
                     states[plan_id]["state"] = "handoff"
+                    # `session_cells` and `footer_for` see only `info`, so the
+                    # job's own deadline has to ride there for either to show a
+                    # countdown. Read the same way `advance_handoffs` reads it,
+                    # from the same two constants -- including that `seen_busy`
+                    # raises the limit from the grace to the full timeout the
+                    # first poll that catches the session busy, so the number on
+                    # screen steps *up* once, early, rather than being wrong.
+                    job = pending[plan_id]
+                    states[plan_id]["handoff_deadline"] = job["since"] + (
+                        HANDOFF_TIMEOUT if job["seen_busy"] else HANDOFF_GRACE)
             queue_notes = advance_queue(queue, states, pending, quota, now)
             if queue_notes:
                 message = queue_notes[-1]
