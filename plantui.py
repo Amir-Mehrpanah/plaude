@@ -1003,6 +1003,30 @@ def reports_of(progress, plan_id):
                   key=lambda report: (int(report.get("order") or 0), report["plan"]))
 
 
+def node_by_id(node_id, plans, progress):
+    """The node an id names -- a plan, or one of the `·` records under one.
+
+    Everything that holds an id rather than a row needs this: a queued job
+    carries `node`, and the tree it refers to is re-read every poll, so the
+    dict it named last poll is not the dict it names now."""
+    if node_id in plans:
+        return plans[node_id]
+    for reports in progress.values():
+        for report in reports:
+            if report["plan"] == node_id:
+                return report
+    return None
+
+
+def owner_of_id(node_id, plans, progress):
+    """The plan whose work an id is doing -- itself, or what its record reports
+    on. `owning_plan` says the rule; this reaches it from an id alone."""
+    node = node_by_id(node_id, plans, progress)
+    if node is None:
+        return None
+    return owning_plan(plans, plans.get(node_id), node)
+
+
 def plan_cwd(plan, default):
     return os.path.expanduser(plan.get("cwd") or default)
 
@@ -1385,6 +1409,12 @@ def condition_ready(cond, job, info, quota, now):
         idle_since = job.get("idle_since")
         return (info["state"] == "idle" and idle_since is not None
                 and now - idle_since >= QUEUE_SETTLE * POLL_SECONDS)
+    if kind == "placed":
+        # Same split as `"bash"` below: `track_conditions` does the looking,
+        # this stays a lookup so the judgement is pure. Ambiguity -- several
+        # candidates and none carrying `continues:` -- is simply not satisfied,
+        # which is what `handoff_target` returning no host already means.
+        return job.get("placed_ready", False)
     if kind == "bash":
         # The verdict itself is computed in `advance_queue` (already impure --
         # it already shells out for `capture_pane`/`send_prompt`) by actually
@@ -1506,7 +1536,7 @@ def queue_expired(job, now):
 # same job always reads the same way regardless of the order they were
 # checked in -- insertion order would otherwise depend on which checkbox row
 # happened to be ticked first.
-CONDITION_ORDER = ("time", "status", "bash", "quota")
+CONDITION_ORDER = ("time", "status", "bash", "quota", "placed")
 
 
 def describe_conditions(job):
@@ -3842,7 +3872,7 @@ def claude_new_argv(seed, model, plans_dir, project=None, parent=None):
     ]
 
 
-def handoff_target(plan_id, plans, progress, job):
+def handoff_target(plan_id, plans, progress, seen_plans, seen_reports):
     """Where the restart lands, what it reads, and the record it found.
 
     A continuation needs no progress file -- the new plan's own opening section is
@@ -3867,7 +3897,7 @@ def handoff_target(plan_id, plans, progress, job):
     landed yet" already does, and a wrong restart costs a turn on the wrong node;
     the candidates ride back so the caller can say what it saw instead of reporting
     the silence it did not find."""
-    new_ids = sorted(set(plans) - job["plans"])
+    new_ids = sorted(set(plans) - seen_plans)
     carried = [plans[new] for new in new_ids
                if plans[new].get("continues") == plan_id]
     placed = carried or [plans[new] for new in new_ids
@@ -3875,7 +3905,7 @@ def handoff_target(plan_id, plans, progress, job):
                          or plans[new].get("parent") == plans[plan_id].get("parent")]
     # Tree order, not file-name order: the two agree only until a record carries
     # `order:`, and the restart must run on the last `·` row actually on screen.
-    written = report_files(progress, plan_id) - job["reports"]
+    written = report_files(progress, plan_id) - seen_reports
     fresh = [report for report in reports_of(progress, plan_id)
              if report["file"] in written]
     report = fresh[-1] if fresh else None
@@ -3917,8 +3947,8 @@ def advance_handoffs(pending, plans, progress, states, default_cwd, queue):
             # two wordings put it there.
             job["seen_busy"] = True
             continue
-        host, subject, report, ambiguous = handoff_target(plan_id, plans,
-                                                          progress, job)
+        host, subject, report, ambiguous = handoff_target(
+            plan_id, plans, progress, job["plans"], job["reports"])
         if host is None:
             limit = HANDOFF_TIMEOUT if job["seen_busy"] else HANDOFF_GRACE
             if time.time() - job["since"] < limit:
@@ -3954,15 +3984,39 @@ QUEUE_TERMINAL = ("delivered", "stranded", "expired", "failed")
 # Per-poll bookkeeping a step's own conditions read, and the retry count of an
 # action in flight -- all of it belongs to the step being worked, so it is
 # dropped the moment the next step becomes current rather than being inherited.
-STEP_SCRATCH = ("idle_since", "bash_ready", "retried")
+STEP_SCRATCH = ("idle_since", "bash_ready", "retried", "placed_seen",
+                "placed_ready")
 
 
-def track_conditions(job, step, info, quota, now):
+def placed_snapshot(job, plans, progress):
+    """The tree as it was when this step became current, by id and filename.
+
+    Taken on the first poll the step is worked and not before: a job can sit
+    waiting out a quota for hours, and a snapshot from when it was queued would
+    count every unrelated node created in between as this step's own output.
+    Ids and filenames rather than positions, so nothing here goes stale when
+    the tree is reordered under it."""
+    owner = owner_of_id(job["node"], plans, progress)
+    plan_id = owner["plan"] if owner else job["node"]
+    return {"plan": plan_id, "plans": sorted(plans),
+            "reports": sorted(report_files(progress, plan_id))}
+
+
+def placed_now(job, plans, progress):
+    """What has landed under this step's plan since the snapshot, resolved the
+    one way `handoff_target` resolves it -- so the condition and the action
+    that follows it can never disagree about which node that is."""
+    seen = job["placed_seen"]
+    return handoff_target(seen["plan"], plans, progress,
+                          set(seen["plans"]), set(seen["reports"]))
+
+
+def track_conditions(job, step, info, quota, now, plans, progress):
     """The per-poll bookkeeping `condition_ready` then reads as a lookup.
 
     Kept out of the conditions themselves so the judgement stays pure and
-    testable by hand: this is the half that watches the clock and shells out,
-    `condition_ready` is the half that decides."""
+    testable by hand: this is the half that watches the clock, shells out and
+    reads the tree, `condition_ready` is the half that decides."""
     if info is not None and info["state"] == "idle":
         if job.get("idle_since") is None:
             job["idle_since"] = now
@@ -3972,6 +4026,10 @@ def track_conditions(job, step, info, quota, now):
     if bash_cond is not None:
         job["bash_ready"] = run_bash_condition(
             bash_cond["detail"], info, quota, job, now)
+    if any(cond["type"] == "placed" for cond in step["conditions"]):
+        if job.get("placed_seen") is None:
+            job["placed_seen"] = placed_snapshot(job, plans, progress)
+        job["placed_ready"] = placed_now(job, plans, progress)[0] is not None
 
 
 def act_send(job, step, node, info, pending, now):
@@ -4034,7 +4092,7 @@ def finish_step(job, now):
         job.pop(stale, None)
 
 
-def advance_queue(queue, states, pending, quota, now):
+def advance_queue(queue, states, pending, quota, now, plans, progress):
     """Advance every job by its current step: wait for that step's conditions,
     then run its action, then move to the next step. Mutates `queue` and its
     jobs in place; the caller persists with `save_queue` after.
@@ -4065,7 +4123,7 @@ def advance_queue(queue, states, pending, quota, now):
                 notes.append(node + "'s queued prompt expired -- "
                              + describe_conditions(job) + " never came true")
                 continue
-            track_conditions(job, step, info, quota, now)
+            track_conditions(job, step, info, quota, now, plans, progress)
             if not queue_ready(job, info, quota, now):
                 continue
         done, acted = action(job, step, node, info, pending, now)
@@ -4174,7 +4232,8 @@ def loop(stdscr, args):
                     job = pending[plan_id]
                     states[plan_id]["handoff_deadline"] = job["since"] + (
                         HANDOFF_TIMEOUT if job["seen_busy"] else HANDOFF_GRACE)
-            queue_notes = advance_queue(queue, states, pending, quota, now)
+            queue_notes = advance_queue(queue, states, pending, quota, now,
+                                        plans, progress)
             if queue_notes:
                 message = queue_notes[-1]
             # Cheap and small: written every poll rather than tracked through
