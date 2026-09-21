@@ -2766,7 +2766,29 @@ def session_ended(name):
 
     A client is only ever moved to a tree that is actually there; detaching it is
     what tmux would have done unasked, and is right when there is nothing to step
-    back into."""
+    back into.
+
+    A pane dying is not the session ending. `remain-on-exit` and the hook are both
+    the *window's*, so they answer for every pane in it, not only claude's -- and
+    the moment anyone splits the window (`prefix %`) an ordinary `ctrl+D` in the
+    new pane fired this and took claude down with it. So the rule is the one tmux
+    keeps itself when `remain-on-exit` is off: a session ends when its *last* pane
+    dies. While any pane is still live the dead ones are simply reaped, which is
+    also what closes a split that `remain-on-exit` would otherwise leave on screen
+    reading "Pane is dead"."""
+    _, panes = tmux("list-panes", "-s", "-t", EXACT + name,
+                    "-F", "#{pane_id} #{pane_dead}")
+    live, dead = [], []
+    for line in panes.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            (dead if parts[1] == "1" else live).append(parts[0])
+    if live:
+        for pane in dead:
+            tmux("kill-pane", "-t", pane)
+        log("reaped {} in {} -- {} pane(s) still live".format(
+            ",".join(dead) or "nothing", name, len(live)))
+        return
     _, listing = tmux("list-clients", "-t", EXACT + name, "-F", "#{client_tty}")
     _, status = tmux("display-message", "-p", "-t", name, "#{pane_dead_status}")
     clients = listing.split()
