@@ -213,40 +213,33 @@ def paint(text, code, color):
     return "\033[{}m{}\033[0m".format(code, text) if color else text
 
 
-def connector(plan, is_last, depth):
+def connector(is_last, depth):
     """The rail drawn to the left of a plan's glyph: a tee for a middle child, an
-    elbow for the last one, and `↳─` for a plan that carries on its sibling rather
-    than decomposing it.
+    elbow for the last one, nothing for a root.
 
-    A root that continues another root gets `↳` and a space -- no dash, because a
-    dash draws a rail toward a sibling that is not beside it. `roots_of` keeps the
-    two roots adjacent in the root list, but the first one's whole subtree renders
-    between them, and a root's children hang off no rail this could join. What the
-    two columns say instead is that the block below is inset under the block above
-    rather than starting flush with it. A root that continues nothing still gets
-    nothing.
+    A continuation is drawn as exactly what it is -- an ordinary sibling. It used
+    to get a `↳`, which cost three rules (this one, the inset in `child_prefix`,
+    and a suppressed blank line between root blocks) to mark a relationship the
+    tree cannot really show: what a continuation continues may be a whole subtree
+    away, and nothing keeps the two adjacent but a hand-set `order:`. The
+    `continues:` field stays and is still load-bearing -- `check` reads it for the
+    sibling rule and the hand-off reads it to know which new plan carries the work
+    -- but it is a fact about the plans, not a shape in the rail.
 
     `plantui` draws the same tree and calls this rather than keeping its own copy:
     the two views disagreeing about the tree's shape is a bug this project has
     already fixed once, in `roots_of`."""
     if depth == 0:
-        return "↳ " if plan.get("continues") else ""
-    if plan.get("continues"):
-        return "↳─ "
+        return ""
     return "└─ " if is_last else "├─ "
 
 
-def child_prefix(prefix, plan, is_last, depth):
-    """What `plan`'s children hang their own connectors off: the rail runs on past
+def child_prefix(prefix, is_last, depth):
+    """What a plan's children hang their own connectors off: the rail runs on past
     a middle child and stops at the last one. A root's children start flush,
-    because the root's own glyph is at column 0.
-
-    Takes the plan, not just its position, because a continuation root's glyph is
-    not at column 0 -- `connector` moved it right by two, and its children have to
-    move with it or the subtree hangs off nothing. The whole continuation block
-    shifts together."""
+    because the root's own glyph is at column 0."""
     if depth == 0:
-        return prefix + ("  " if plan.get("continues") else "")
+        return prefix
     return prefix + ("   " if is_last else "│  ")
 
 
@@ -260,10 +253,10 @@ def render(plan, children, progress, prefix, is_last, out, color, depth):
     if reports:
         status += " · +{} progress".format(len(reports))
     line = "{}{}{} {}".format(
-        prefix, connector(plan, is_last, depth), paint(glyph, code, color), label)
+        prefix, connector(is_last, depth), paint(glyph, code, color), label)
     out.append("{}  {}".format(line.ljust(58), paint(status, code, color)))
     kids = children.get(plan["plan"], [])
-    kid_prefix = child_prefix(prefix, plan, is_last, depth)
+    kid_prefix = child_prefix(prefix, is_last, depth)
     for i, kid in enumerate(kids):
         render(kid, children, progress, kid_prefix, i == len(kids) - 1, out, color, depth + 1)
 
@@ -393,20 +386,13 @@ def main():
         return
     out = []
     project = None
-    for i, root in enumerate(roots):
+    for root in roots:
         # A project may hold several roots; the header names the project, not the root.
         if root.get("project") != project:
             project = root.get("project")
             out.append(paint(project or "(no project)", "1;36", color))
         render(root, children, progress, "", True, out, color, 0)
-        # The blank is the gap between one root's block and whatever follows -- but
-        # a continuation carries on the block above it, and joining those two is the
-        # point of the `↳`. The gap before a new project header is untouched: the
-        # first root of the next project continues nothing here. The TUI has no such
-        # gap to close, which is what brings the two views to the same reading.
-        nxt = roots[i + 1] if i + 1 < len(roots) else None
-        if not (nxt and nxt.get("continues") == root["plan"]):
-            out.append("")
+        out.append("")
     print("\n".join(out).rstrip())
     if problems:
         print(paint("\ndrift:", "31", color))

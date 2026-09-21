@@ -423,7 +423,6 @@ needs you bold yellow.
 empty, and bold once a session is past the 30% hand-off bar -- pick it up.
 A busy or idle session that left background shells running says so as
 `+ ❮2❯` right after the model -- the turn ended, the work did not.
-`↳` marks a plan that continues its sibling rather than decomposing it.
 A row can hold two sessions at once: its own, and a child-creation session
 being drafted under it. Both render, but only on the selected row and only
 once they no longer fit side by side -- there they cycle through the same
@@ -2561,7 +2560,7 @@ def flatten(plans, progress, collapsed, queue, project=None, new_project=True):
             "plan": plan,
             "report": None,
             "text": "{}{}{} {}{}".format(
-                prefix, plantree.connector(plan, is_last, depth), glyph,
+                prefix, plantree.connector(is_last, depth), glyph,
                 plan.get("title") or plan["plan"],
                 "  (+{})".format(hidden) if folded else "",
             ),
@@ -2570,7 +2569,7 @@ def flatten(plans, progress, collapsed, queue, project=None, new_project=True):
         })
         if folded:
             return
-        kid_prefix = plantree.child_prefix(prefix, plan, is_last, depth)
+        kid_prefix = plantree.child_prefix(prefix, is_last, depth)
         for report in reports:
             report_status = "progress"
             summary = queue_summary(by_node.get(report["plan"], []))

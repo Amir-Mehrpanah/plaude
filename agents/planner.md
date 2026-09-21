@@ -80,7 +80,7 @@ Running out of context and discovering hidden structure are different events:
 
 - **Continuation** -- the goal is unchanged, the session merely ended. The work
   carries on as a **sibling**: same `parent`, next `order`, plus
-  `continues: <previous plan id>`, which renders as `↳` and is checked by
+  `continues: <previous plan id>`, which is checked by
   `plans check` (a continuation whose `parent` differs from what it continues is
   drift). Depth does not move.
 - **Decomposition** -- executing a step revealed that it holds its own multi-step
