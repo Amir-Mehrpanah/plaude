@@ -3452,6 +3452,23 @@ def attach_row(stdscr, row, states, drafting, plans):
     return False, "no session here"
 
 
+def carried_sessions(row, states, drafting, plans):
+    """`row_sessions` minus the draft a row only *reaches*, which is what the
+    columns draw.
+
+    A project header reaches the root-draft under it -- `<CR>`, `t` and `x` all
+    work there, and the help line and footer say so -- but it does not carry it.
+    The `+ new root in <project>` slot carries it, and that slot sits at the end
+    of the same block, on screen whenever its header is. So columns drawn off
+    what a row *reaches* put one session's icon, model and context on two rows at
+    once, which reads as two sessions rather than one reachable from two places.
+    Reach is a property of the keys; carrying is what a row can show. Only the
+    drawing asks this -- every key keeps asking `row_sessions`."""
+    if row["kind"] == "header":
+        return []
+    return row_sessions(row, states, drafting, plans)
+
+
 def live_sessions(doomed_rows, states, drafting, plans):
     """Every session `x` would otherwise orphan by deleting these rows' files --
     each row's own session and any child-creation session it owns, own-first.
@@ -3727,8 +3744,8 @@ def footer_for(message, rows, selected, states, drafting, plans, progress, queue
         # `a` on a header or a `+` slot declines and points at <CR>, so the cue
         # has to name the key that row actually attaches through.
         back = "a" if rows[selected]["kind"] in ("plan", "report") else "⏎"
-        footer = "{} a session is writing {} -- {} attaches".format(
-            KIND_ICONS["child-creation"], writing["label"], back)
+        footer = "a session is writing {} -- {} attaches".format(
+            writing["label"], back)
         cue = writing["state"]
     elif own:
         # The columns beside it already say a session is here; what they cannot
@@ -3799,7 +3816,7 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
             break
         row = rows[index]
         attr = curses.A_REVERSE if index == selected else 0
-        sessions = [info for _name, info in row_sessions(row, states, drafting, plans)]
+        sessions = [info for _name, info in carried_sessions(row, states, drafting, plans)]
         if row["kind"] == "header":
             stdscr.addnstr(i, 0, row["text"], width - 1,
                            curses.color_pair(6) | curses.A_BOLD | attr)
