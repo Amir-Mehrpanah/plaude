@@ -23,6 +23,8 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 import plantree
 
@@ -179,13 +181,7 @@ def check_tmux():
         else:
             found.append((WARN, "tmux = targets", "inconclusive: no session matched either way"))
 
-        code, _, err = capture(base + ["set-hook", "-t", "=plansdoc-two", "pane-died",
-                                       "display-message probe"])
-        if code == 0:
-            found.append((OK, "tmux pane-died", "hook accepted"))
-        else:
-            found.append((WARN, "tmux pane-died", "unsupported -- a session that ends will not "
-                                                  "send its clients back to the tree"))
+        found.append(probe_pane_died(base))
     finally:
         capture(base + ["kill-server"])
         if socket_path:
@@ -194,6 +190,54 @@ def check_tmux():
             except OSError:
                 pass
     return found
+
+
+def probe_pane_died(base):
+    """Whether a dying pane actually *runs* its `pane-died` hook.
+
+    Asking whether `set-hook` succeeded measures the wrong thing: tmux 2.7 accepts
+    `set-hook no-such-hook` with exit 0 and stores it, so this check was green on a
+    build that validates nothing, while the call plaude really makes was failing on
+    3.4 for an unrelated reason -- the target. Exit status could not tell those
+    apart. Firing can.
+
+    `remain-on-exit` is armed too because it is half of the mechanism and not a
+    detail: without it tmux destroys the session around the dead pane and
+    `pane-died` never comes at all. The pair is what `install_session_end_hook`
+    writes, so the pair is what is probed, through the same `=name:` target.
+
+    The session runs `read`, so it dies when this function says so rather than on a
+    timer, and the hook writes into a directory this owns and removes.
+    """
+    name = "plansdochook"
+    target = "=" + name + ":"
+    tmp = tempfile.mkdtemp(prefix="plans-doctor-")
+    fired = os.path.join(tmp, "fired")
+    try:
+        code, _, err = capture(base + ["new-session", "-d", "-s", name,
+                                       'sh -c "read x; exit 7"'])
+        if code != 0:
+            return (WARN, "tmux pane-died", "could not be probed: {}".format(
+                (err.strip().splitlines() or ["no output"])[0]))
+        capture(base + ["set-window-option", "-t", target, "remain-on-exit", "on"])
+        code, _, err = capture(base + ["set-hook", "-t", target, "pane-died",
+                                       "run-shell 'echo fired > {}'".format(fired)])
+        if code != 0:
+            return (WARN, "tmux pane-died", "refused ({}) -- a session that ends will "
+                                            "not send its clients back to the tree".format(
+                                                (err.strip().splitlines() or ["no output"])[0]))
+        capture(base + ["send-keys", "-t", target, "Enter"])
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            if os.path.exists(fired):
+                return (OK, "tmux pane-died", "armed, and a dying pane ran it")
+            time.sleep(0.1)
+        return (WARN, "tmux pane-died", "accepted but never ran on a dying pane -- a "
+                                        "session that ends will not send its clients "
+                                        "back to the tree")
+    finally:
+        capture(base + ["kill-session", "-t", "=" + name])
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def check_commands():

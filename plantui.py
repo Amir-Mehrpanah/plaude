@@ -645,7 +645,7 @@ def drafting_owners(alive, by_tmux, by_job):
             owner, label = NEW_PROJECT_OWNER, "a new project"
         else:
             continue
-        pane = plain(capture_pane(EXACT + name + ":"))
+        pane = plain(capture_pane(window_target(name)))
         info, _ = reconcile_facts(statusline_facts(by_tmux.get(name)),
                                   read_status_line(pane), time.time())
         info["name"] = name
@@ -687,9 +687,31 @@ def session_exists(name):
     """tmux asked directly -- `states` is a poll old and only holds plans in the tree.
 
     `=` is what makes the match exact: without it a target matches by prefix, and
-    `plan-plaude` would answer for `plan-plaude-orphan-worker`. It is accepted on a
-    session target only; the pane-target calls below must not grow one."""
+    `plan-plaude` would answer for `plan-plaude-orphan-worker`. A bare `EXACT + name`
+    is right here because `has-session` takes a *session* target; everything that
+    takes a window or a pane goes through `window_target`."""
     return tmux("has-session", "-t", EXACT + name)[0] == 0
+
+
+def window_target(name):
+    """A plan session's window, which is `=name:` and never a bare `=name`.
+
+    The trailing colon is not punctuation. `set-option`, `set-hook` and
+    `capture-pane` take a window or pane target rather than a session one, and a
+    bare `=name` satisfies that only on tmux 2.x. Measured on 3.4, the same string
+    answers `no such window` to `set-hook` and `no such session` to `set-option`,
+    and since none of these calls check their exit status the effect is a silent
+    no-op: the writing mark never gets set, the end-of-session hook never gets
+    armed. `=name:` names the session's current window and is accepted by 2.7 and
+    3.4 alike -- and on both it leaves `set-option` at *session* scope, so
+    `@plaude-writing` still reads back off `#{session_name}` rather than moving to
+    the window where nothing looks for it.
+
+    `has-session`, `kill-session`, `switch-client`, `attach-session` and
+    `list-clients` keep the bare form: their `-t` is a session target on every
+    version.
+    """
+    return EXACT + name + ":"
 
 
 # Seat tiers billed like this default a bare `claude` (no --model, no settings
@@ -951,7 +973,7 @@ def poll_sessions(plans, progress):
         # The pane is still read for the two things no file carries: whether a
         # finished turn ended by asking you something, and the background shells
         # the session left running.
-        pane = plain(capture_pane(EXACT + name + ":"))
+        pane = plain(capture_pane(window_target(name)))
         record = by_tmux.get(name)
         # The pane is read every poll rather than only as a fallback: it costs no
         # tmux call (`pane` is already in hand) and it is the only thing that can
@@ -982,7 +1004,7 @@ def send_prompt(name, text):
 
     `=name:` is the exact form of a pane target: without it `plan-x` would type
     into `plan-x-progress`."""
-    pane = EXACT + name + ":"
+    pane = window_target(name)
     if tmux("send-keys", "-t", pane, "-l", text)[0] != 0:
         return False
     return tmux("send-keys", "-t", pane, "Enter")[0] == 0
@@ -2684,7 +2706,7 @@ def new_session(name, cwd, argv, writing=False):
     if code == 0 and writing:
         # A second call because the option is a session's and the session has to
         # exist to carry it; `new-session` has no flag that would set one.
-        tmux("set-option", "-t", EXACT + name, WRITING_OPTION, "1")
+        tmux("set-option", "-t", window_target(name), WRITING_OPTION, "1")
     if code == 0 and name.startswith(SESSION_PREFIX):
         install_session_end_hook(name)
     return code == 0, None if code == 0 else "could not start " + name
@@ -2712,8 +2734,8 @@ def install_session_end_hook(name):
     `set-window-option`; a plan session has the one window to set it on.
     `session_name` leaves nothing in `name` that a single-quoted shell word
     would reinterpret."""
-    tmux("set-window-option", "-t", EXACT + name, "remain-on-exit", "on")
-    tmux("set-hook", "-t", EXACT + name, "pane-died",
+    tmux("set-window-option", "-t", window_target(name), "remain-on-exit", "on")
+    tmux("set-hook", "-t", window_target(name), "pane-died",
          "run-shell '{} --session-ended --session {}'".format(key_runner(), name))
 
 
@@ -4043,7 +4065,7 @@ def act_send(job, step, ctx):
     node, info, now = ctx["node"], ctx["info"], ctx["now"]
     name = session_name(node)
     if job["state"] == "queued":
-        pane = capture_pane(EXACT + name + ":")
+        pane = capture_pane(window_target(name))
         if not can_deliver(job, info, pane, ctx["queue"]):
             return False, []
         if not send_prompt(name, step["do"]["text"]):
@@ -4052,7 +4074,7 @@ def act_send(job, step, ctx):
         return False, ["queued prompt sent to " + node]
     landed = info is not None and (
         info["state"] == "busy"
-        or not prompt_is_empty(capture_pane(EXACT + name + ":")))
+        or not prompt_is_empty(capture_pane(window_target(name))))
     if landed:
         return True, [node + " picked up the queued prompt"]
     if now - job["since"] < QUEUE_DELIVER_GRACE:
