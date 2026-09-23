@@ -27,6 +27,7 @@ Optional frontmatter key, read via `plantree.KEYS`:
 
 import argparse
 import atexit
+import base64
 import curses
 import functools
 import hashlib
@@ -1097,20 +1098,16 @@ ESCAPE_SEQUENCES = {
 
 
 # Any-event tracking plus SGR encoding: the modes the claude sessions beside this
-# tree hold continuously -- `#{mouse_all_flag}` 1 on their panes, which was checked
-# against `\033[?1007h` (claude has that one too) and is set by nothing but 1003.
-# They hold it while text is selected out of them, so the terminal does allow both,
-# and this is the configuration that demonstrably does.
+# tree hold continuously -- `#{mouse_all_flag}` 1 on their panes.
 #
-# Mode 1000 was tried and does not: it was in place for the two rounds where
-# selecting stayed impossible. What else was wrong then -- acting on the button
-# press, which repaints the cursor row and so wipes a selection the moment a drag
-# begins -- is fixed separately, and this is the half of the pair that was never
-# tested with that fix in place.
-#
-# The motion reports 1003 brings are dropped in the loop, and are no longer able to
-# do harm on the way: the marquee they used to race is paced by a clock now, and a
-# redraw that changes nothing writes nothing.
+# Holding the mouse at all means the terminal's own click-drag selection never
+# happens: every drag is a stream of reports to this process, under 1000 and 1003
+# alike, which is why neither mode nor leaving the press alone ever brought it
+# back. The claude sessions select anyway because they do the selecting
+# themselves -- they draw the dragged cells reversed and copy them out with OSC 52
+# (its `setClipboard` in the 2.1.280 binary, wrapped in tmux's passthrough DCS).
+# So does this: button-1 motion is the drag, `drag_spans` draws it, and the
+# release hands the text to `copy_to_clipboard`.
 #
 # Asked for by writing the escapes rather than through `curses.mousemask`, and
 # decoded by `parse_mouse` rather than by `getmouse`, because ncurses here is mouse
@@ -4041,7 +4038,7 @@ def footer_for(message, rows, selected, states, drafting, plans, progress, queue
 
 
 def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
-         drafting=None, plans=None, progress=None, queue=()):
+         drafting=None, plans=None, progress=None, queue=(), marked=()):
     drafting, plans, progress = drafting or {}, plans or {}, progress or {}
     stdscr.erase()
     height, width = stdscr.getmaxyx()
@@ -4101,6 +4098,11 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
     stdscr.addnstr(height - 1, 0,
                    hint_line(rows, selected, states, drafting, plans, progress, queue)[: width - 1],
                    width - 1, curses.A_DIM)
+    for y, start, end in marked:
+        try:
+            stdscr.chgat(y, start, end - start, curses.A_REVERSE)
+        except curses.error:
+            pass
     stdscr.refresh()
 
 
@@ -4138,6 +4140,64 @@ def mouse_row(rows, top, height, y):
     selection."""
     index = top + y
     return index if 0 <= y < height and index < len(rows) else None
+
+
+def drag_spans(anchor, head, height, width):
+    """The cells a drag from `anchor` to `head` covers, as `(y, start, end)` per
+    screen line with `end` exclusive -- in reading order, the way a terminal's own
+    selection runs: the first line from where the drag began to the right edge,
+    the lines between whole, the last up to and including the cell let go on."""
+    (ax, ay), (hx, hy) = sorted(((min(x, width - 1), min(y, height - 1))
+                                 for x, y in (anchor, head)),
+                                key=lambda cell: (cell[1], cell[0]))
+    return [(y, ax if y == ay else 0, hx + 1 if y == hy else width)
+            for y in range(ay, hy + 1)]
+
+
+def cells(line, start, end):
+    """The characters of `line` in columns `start` up to `end`, wide glyphs
+    counted as the two columns they are drawn in."""
+    kept, column = [], 0
+    for ch in line:
+        if start <= column < end:
+            kept.append(ch)
+        column += text_width(ch)
+    return "".join(kept)
+
+
+def drag_text(spans):
+    """What the spans cover, read back off this pane rather than off curses:
+    `instr` returns bytes a cell at a time and cannot give back `●` or `├`, and
+    the pane is what was actually on screen when the drag ended."""
+    pane = os.environ.get("TMUX_PANE")
+    if not pane or not spans:
+        return ""
+    status, text = tmux("capture-pane", "-p", "-t", pane,
+                        "-S", str(spans[0][0]), "-E", str(spans[-1][0]),
+                        ambient=True)
+    if status:
+        return ""
+    lines = text.split("\n")
+    return "\n".join(cells(lines[i] if i < len(lines) else "", start, end).rstrip()
+                     for i, (_y, start, end) in enumerate(spans))
+
+
+def copy_to_clipboard(text):
+    """Put `text` on the clipboard of the terminal this is drawn in, with OSC 52 --
+    what the claude sessions beside this tree do with a drag, and the only way
+    that reaches a terminal on another machine. Inside tmux it is wrapped in a
+    passthrough DCS, because tmux's `set-clipboard` is `external` here and a bare
+    OSC 52 from a pane would stop at tmux."""
+    sequence = "\033]52;c;{}\a".format(
+        base64.b64encode(text.encode("utf-8")).decode("ascii"))
+    if os.environ.get("TMUX"):
+        sequence = "\033Ptmux;{}\033\\".format(sequence.replace("\033", "\033\033"))
+    try:
+        sys.stdout.write(sequence)
+        sys.stdout.flush()
+    except (IOError, ValueError):
+        return False
+    return True
 
 
 # How close two presses on one row have to be to read as a double-click. Timed
@@ -4580,30 +4640,7 @@ def loop(stdscr, args):
     curses.curs_set(0)
     curses.raw()
     curses.use_default_colors()
-    # Mode 1000 -- plain button reporting -- and deliberately not the any-event
-    # tracking (1003) the claude sessions beside this tree ask for, though that
-    # was tried first and is reachable: `mousemask` alone leaves the pane at
-    # `#{mouse_standard_flag}` 1, and writing `\033[?1003h` by hand flips it to
-    # `#{mouse_all_flag}` 1, claude's exact fingerprint, with clicks still
-    # decoding.
-    #
-    # It is not copied because this ncurses is mouse version 1, and there a
-    # motion report cannot be told from a button one: measured by injection, a
-    # drag (motion with button 1 held) arrives as `BUTTON1_PRESSED`, exactly like
-    # a press, and a bare hover arrives as `BUTTON1_RELEASED`. So under 1003 the
-    # cursor would chase a click-drag down the tree -- and a click-drag is the
-    # text-selection gesture itself. Under 1000 no motion is reported at all, so
-    # a drag is one press where it started and a release where it ended.
-    #
-    # Whether asking for the mouse at all costs this terminal its selection is a
-    # property of the terminal, not of the mode, and is not measurable from here:
-    # it takes one drag in the pane to settle.
-    #
-    # No wheel either way: mouse version 1 has no `BUTTON5_PRESSED`, so buttons 4
-    # and 5 cannot be reported however they are asked for. Under `TERM=screen`
-    # `kmous` is the legacy `\E[M` and the SGR form arrives as raw keys, which is
-    # why the decoded `y` is trusted and nothing is parsed by hand. tmux forwards
-    # rather than eating any of it: its own `mouse` option is off.
+    # See MOUSE_ON for the modes and why a drag is ours to draw and copy.
     set_mouse(True)
     atexit.register(set_mouse, False)
     for pair, color in ((1, curses.COLOR_GREEN), (2, -1), (3, curses.COLOR_RED),
@@ -4638,6 +4675,9 @@ def loop(stdscr, args):
     collapsed = load_collapsed()
     queue = load_queue()
     undo, scroll, last_click, pressed = [], {}, (None, 0.0), None
+    # A drag in progress or just finished: where it began, where the pointer is,
+    # and the cells between, drawn reversed until the next press or key.
+    anchor, marked = None, []
     selected, top, message = 0, 0, ""
     plans, progress, states, quota, polled = {}, {}, {}, {}, 0.0
     drafting = {}
@@ -4682,18 +4722,33 @@ def loop(stdscr, args):
         top = min(top, selected)
         top = max(top, selected - height + 1, 0)
         draw(stdscr, rows, selected, states, quota, top, message, args.plans_dir,
-             scroll, drafting, plans, progress, queue)
+             scroll, drafting, plans, progress, queue, marked)
 
         key = stdscr.getch()
         if key == -1:
             continue
-        message = ""
-        log("getch {} name={}".format(key, key_name(key).decode("ascii", "replace")))
+        shown, message = message, ""
+        if key != 27:
+            log("getch {} name={}".format(key, key_name(key).decode("ascii", "replace")))
         if key == 27:
             sequence = read_escape(stdscr)
             mouse = parse_mouse(sequence)
             if mouse:
-                kind, code, _x, y = mouse
+                kind, code, x, y = mouse
+                if kind == "motion" and code & 3 == 3:
+                    # The pointer crossing a cell with no button down: not an
+                    # event, and not a reason to wipe what the footer says.
+                    message = shown
+                    continue
+                if kind == "motion" and anchor is not None and not code & 3:
+                    # Button 1 held and moving: a drag, drawn as it goes, the
+                    # way the claude sessions beside this tree draw theirs.
+                    marked = drag_spans(anchor, (x, y), height + 2,
+                                        stdscr.getmaxyx()[1])
+                    message = shown
+                    continue
+                log("mouse {!r}".format(sequence))
+                marked = []
                 if kind == "wheel":
                     # 64 is up, 65 is down; a notch is a row, and wraps like
                     # every other way of moving.
@@ -4703,27 +4758,29 @@ def loop(stdscr, args):
                     # Buttons 2 and 3 are nobody's here.
                     continue
                 if kind == "press":
-                    # Remembered, not acted on. A press is the first half of a
-                    # click *and* the first half of a drag, and the terminal's
-                    # own text selection cannot survive the difference being
-                    # guessed wrong: xterm.js drops a selection the moment the
-                    # buffer under it is written, so moving the cursor row here
-                    # would repaint it and kill the drag before it began. That
-                    # is what made selecting impossible under mode 1000 and 1003
-                    # alike -- the mode was never what did it. The claude
-                    # sessions beside this tree hold the mouse continuously and
-                    # still let text be selected, because a press draws them
-                    # nothing either.
-                    pressed = mouse_row(rows, top, height, y)
+                    # Remembered, not acted on: a press is the first half of a
+                    # click *and* of a drag, and only the release can tell which.
+                    pressed, anchor = mouse_row(rows, top, height, y), (x, y)
                     continue
                 if kind != "release":
                     continue
                 landed = mouse_row(rows, top, height, y)
                 clicked, pressed = pressed, None
+                began, anchor = anchor, None
+                if began is not None and began != (x, y):
+                    # Let go somewhere else than it began: a drag, and the text
+                    # it covered goes to the clipboard. The cells stay reversed
+                    # so what was copied is what can be seen.
+                    marked = drag_spans(began, (x, y), height + 2,
+                                        stdscr.getmaxyx()[1])
+                    text = drag_text(marked)
+                    if text and copy_to_clipboard(text):
+                        message = "copied {} characters".format(len(text))
+                    else:
+                        marked, message = [], "nothing copied"
+                    log("drag {} -> {} copied {!r}".format(began, (x, y), text))
+                    continue
                 if clicked is None or landed != clicked:
-                    # Off the list, or let go somewhere else: a drag, which
-                    # belongs to whoever is selecting text with it. Nothing is
-                    # drawn, so nothing is disturbed.
                     continue
                 key, last_click = click_key(clicked, rows, last_click,
                                             states, drafting, plans)
@@ -4750,6 +4807,8 @@ def loop(stdscr, args):
             key = CTRL_UP
         elif key_name(key) == b"kDN5" or key == curses.KEY_SF:
             key = CTRL_DOWN
+        # A key is the end of looking at what was copied.
+        marked = []
         row = rows[selected] if 0 <= selected < len(rows) else None
         plan = row["plan"] if row else None
         report = row["report"] if row else None
