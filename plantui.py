@@ -888,6 +888,21 @@ def capture_pane(target):
     return text
 
 
+def text_left_of_cursor(pane):
+    """Whether the cursor's own row holds anything but blanks and the prompt mark
+    before it -- a tmux reading of the cursor and of that one row, not a verdict
+    on what the session is doing. Measured 2026-09-23 on 2.1.280: idle or busy,
+    an empty prompt's cursor sits on the `❯ ` row at column 2. A row that could
+    not be read counts as empty, so a failure steps out rather than sending."""
+    _, where = tmux("display-message", "-p", "-t", pane, "#{cursor_x} #{cursor_y}")
+    try:
+        x, y = (int(part) for part in where.split())
+    except ValueError:
+        return False
+    _, row = tmux("capture-pane", "-p", "-t", pane, "-S", str(y), "-E", str(y))
+    return bool(row.rstrip("\n")[:x].replace(PROMPT_MARK, "").strip())
+
+
 def plain(text):
     return SGR_RE.sub("", text)
 
@@ -2984,10 +2999,22 @@ def claims_key(state, key):
 def dispatch_key(key, pane, client):
     """One of DETACH_KEYS, pressed in a plan session: step out, or pass it on."""
     started = time.time()
-    text = capture_pane(pane)
-    state = session_state(plain(text))
-    claimed = claims_key(state, key)
-    if claimed or not prompt_is_empty(text):
+    if key == "Left":
+        # `<Left>` asks tmux one question and never reads what Claude has said:
+        # its whole state classification is a guess from pane text, and "Do you
+        # want" in a reply of Claude's own read as a dialog, claimed the key and
+        # handed it to Claude -- whose empty-prompt `<Left>` is the agents view,
+        # hardcoded, with no keybinding to unset. Text before the cursor is the
+        # one case Claude's `<Left>` is a cursor move, so that is the one case
+        # it is sent; anything else steps out, the only thing a wrong answer
+        # here costs being a trip to the tree with the session left as it was.
+        state = "text" if text_left_of_cursor(pane) else "home"
+        claimed = state == "text"
+    else:
+        text = capture_pane(pane)
+        state = session_state(plain(text))
+        claimed = claims_key(state, key) or not prompt_is_empty(text)
+    if claimed:
         tmux("send-keys", "-t", pane, key)
         decision = "send"
     elif not client_still_here(pane, client):
