@@ -1249,6 +1249,38 @@ def create_instance(name):
     return path
 
 
+def instance_sessions(path):
+    """The tmux sessions up on a tree's own server -- asked of that server
+    directly rather than through `tmux()`, which answers for the tree this
+    process serves."""
+    try:
+        listed = subprocess.run(["tmux", "-L", instance_socket(path), "list-sessions",
+                                 "-F", "#{session_name}"], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, universal_newlines=True)
+    except OSError:
+        return []
+    return listed.stdout.split() if listed.returncode == 0 else []
+
+
+def list_instances():
+    """`plaude -l` -- one line per tree: its name, how many plans it holds, and
+    which sessions are up on it, so `plaude <name>` and `-d <name>` have a
+    name to take without opening anything."""
+    dirs = instance_dirs()
+    if not dirs:
+        print("no projects yet -- start one with: plaude -n <name>")
+        return
+    width = max(len(name) for name in dirs)
+    for name, path in dirs.items():
+        try:
+            plans, _progress, _unmarked = plantree.load(path)
+        except OSError:
+            plans = {}
+        sessions = instance_sessions(path)
+        live = ("  live: " + ", ".join(sessions)) if sessions else ""
+        print("{}  {:>3} plan(s){}".format(name.ljust(width), len(plans), live))
+
+
 def delete_instance(name):
     """`plaude -d <name>` -- the inverse of `-n`: move a tree to the plans
     directory's own `.trash` after a y/N on the terminal.
@@ -1266,13 +1298,7 @@ def delete_instance(name):
         sys.exit("no such instance: {}\ninstances: {}".format(name, known))
     path = dirs[name]
     socket = instance_socket(path)
-    try:
-        listed = subprocess.run(["tmux", "-L", socket, "list-sessions", "-F",
-                                 "#{session_name}"], stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, universal_newlines=True)
-        sessions = listed.stdout.split() if listed.returncode == 0 else []
-    except OSError:
-        sessions = []
+    sessions = instance_sessions(path)
     if sessions:
         sys.exit("{} has live sessions: {} -- quit them first (x in plaude {}, "
                  "or: tmux -L {} kill-server)".format(
@@ -4883,6 +4909,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("-n", "--new", metavar="NAME",
                         help="start a new project: make its tree and open it")
+    parser.add_argument("-l", "--list", action="store_true",
+                        help="list the projects, with their plan counts and "
+                             "live sessions")
     parser.add_argument("-d", "--delete", metavar="NAME",
                         help="delete a project: move its tree to the trash, "
                              "after confirming")
@@ -4904,6 +4933,11 @@ def main():
                                           "is about to kill, or the one "
                                           "--session-ended has lost its claude")
     args = parser.parse_args()
+    if args.list:
+        if args.new or args.delete or args.instance or args.plans_dir != plantree.PLANS_DIR:
+            parser.error("-l lists the trees; it takes nothing else")
+        list_instances()
+        return
     if args.delete:
         if args.new or args.instance or args.plans_dir != plantree.PLANS_DIR:
             parser.error("-d deletes a tree; it takes nothing else")
