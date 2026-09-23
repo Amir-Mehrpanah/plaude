@@ -2703,13 +2703,48 @@ def run_detached(stdscr, argv, cwd=None):
     stdscr.refresh()
 
 
+def take_over_session(name):
+    """Detach every *other* client holding `name`, so this terminal's size wins.
+
+    tmux sizes a session's windows to the **smallest** client attached to it, and a
+    connection that drops does not close its socket: the server keeps that client,
+    at that size, until a write to it fails -- which on a half-open link may be
+    never. Reattaching from a bigger screen therefore lands in a window still cut to
+    the terminal that is gone, padded out to the edges. Measured on tmux 2.7 with two
+    real pty clients: an 80x24 client alone gives an 80x23 window, a 186x48 client
+    attaching beside it leaves it 80x23, and taking the small one away lifts it to
+    186x47 -- by attaching and by switching alike.
+
+    tmux 2.9 answers this properly with `window-size latest`, which follows the most
+    recent client and detaches nobody. 2.7 does not have the option at all -- it
+    answers `unknown option: window-size` -- so the portable answer is the one tmux
+    itself documents for attaching, `attach-session -d`. This is its `switch-client`
+    equivalent, since that flag has none, and it runs *before* the switch: after it,
+    this client is on the session too and would detach itself.
+
+    Named client by client rather than `detach-client -s`, which is the same thing in
+    one call but cannot spare us: a plaude run from a split inside the very session
+    it is about to switch to would take its own terminal out.
+
+    The cost is that attaching is a take-over -- two terminals can no longer
+    deliberately share one session. That is the trade `-d` makes everywhere it is
+    used, and it is the one asked for: a session should come up at the size of the
+    screen looking at it, whatever that is."""
+    _, listing = tmux("list-clients", "-t", EXACT + name, "-F", "#{client_tty}")
+    _, mine = tmux("display-message", "-p", "#{client_tty}", ambient=True)
+    for tty in listing.split():
+        if tty != mine.strip():
+            tmux("detach-client", "-t", tty)
+
+
 def attach_session(stdscr, name):
     """Puts the terminal on this session; True if the tree has to be redrawn after."""
     if os.environ.get("TMUX"):
         # Inside tmux already: tmux refuses to nest, so move this client instead.
+        take_over_session(name)
         tmux("switch-client", "-t", EXACT + name)
         return False
-    run_detached(stdscr, tmux_argv("attach-session", "-t", EXACT + name))
+    run_detached(stdscr, tmux_argv("attach-session", "-d", "-t", EXACT + name))
     return True
 
 
@@ -2870,6 +2905,7 @@ def hand_off_to_plaude_session(plans_dir, project):
             sys.exit(problem)
     if os.environ.get("TMUX") and on_instance_server():
         # Inside tmux already: tmux refuses to nest, so move this client instead.
+        take_over_session(PLAUDE_SESSION)
         tmux("switch-client", "-t", EXACT + PLAUDE_SESSION)
     else:
         # Replaces this process outright -- there is no local tree loop to return
@@ -2881,7 +2917,8 @@ def hand_off_to_plaude_session(plans_dir, project):
         # `$TMUX` is set no matter which server the variable names.
         env = dict(os.environ)
         env.pop("TMUX", None)
-        os.execvpe("tmux", tmux_argv("attach-session", "-t", EXACT + PLAUDE_SESSION),
+        os.execvpe("tmux",
+                   tmux_argv("attach-session", "-d", "-t", EXACT + PLAUDE_SESSION),
                    env)
 
 
