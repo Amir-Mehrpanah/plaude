@@ -20,7 +20,7 @@ starting point. Each file declares only its own position:
 plan: 01-oxford-pet-production     # id, = filename stem (required)
 project: nfl-xai                   # groups roots into trees (required)
 parent: 01-oxford-pet              # omit ⇒ this is a root
-status: live                       # live | done | stale | draft | redo
+status: live                       # draft | backlog | live | trial | done | stale | redo
 order: 5                           # sort key among siblings
 title: Pet production run          # shown in the tree
 note: next                         # short qualifier, optional -- see below
@@ -147,12 +147,21 @@ executing, cross it and stop at a clean boundary rather than running out mid-edi
 
 ## Status discipline
 
-- `live` -- being worked, or next. Usually exactly one per project. A plan that
+- `draft` -- a stub. It may collect information and observations, and its scope is
+  fixed by its parent, but it needs a visit to actually write the plan. A written
+  child does not promote its parent; the parent's own body decides.
+- `backlog` -- written, but attended to later. Nothing is being run off it yet.
+- `live` -- written and being worked now. **Running jobs off a node makes it
+  `live`**; results are not needed to flip `backlog` to `live`. Several nodes may be
+  live at once when several lines of work are genuinely in motion. A plan that
   handed off mid-run is still `live`.
+- `trial` -- believed done (e.g. a feature landed) but not yet verified by manual
+  testing. Rarely useful in a project without a manual testing phase.
 - `done` -- the plan's own goal is met. Not "a session ended", and not "a progress
   file exists".
-- `stale` -- superseded. Keep the file (it may hold reasoning) but never follow it.
-- `draft` -- a stub whose scope is fixed by its parent but which is not written.
+- `stale` -- no longer wanted: its results are not of interest, or the project
+  drifted so the node no longer serves the overarching goal (e.g. a dataset retired
+  for low label quality). Keep the file (it may hold reasoning) but never follow it.
 - `redo` -- was called finished and was not: the work landed but did not hold.
   Unfinished like `live`, and `plans --live` lists it, but it keeps the record of
   what was already tried instead of pretending the plan never ran.
