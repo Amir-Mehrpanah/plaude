@@ -354,7 +354,8 @@ HELP = """plans tui -- keys
                      which. A whole new project is `plaude -n <name>` from the
                      command line -- the tree that shows every project at once
                      keeps a `+ new project` row for it as well, since that is
-                     the one tree the result would appear in
+                     the one tree the result would appear in. `plaude -d <name>`
+                     deletes one, after a y/N, into plans/.trash/
                      Like every claude plaude starts it gets a tmux session, and
                      this one attaches to it, since it asks what the plan is for.
                      There is no plan id to name that session after yet, so it is
@@ -1231,6 +1232,57 @@ def create_instance(name):
     except OSError as problem:
         sys.exit("could not create {}: {}".format(path, problem))
     return path
+
+
+def delete_instance(name):
+    """`plaude -d <name>` -- the inverse of `-n`: move a tree to the plans
+    directory's own `.trash` after a y/N on the terminal.
+
+    A move, not an `rm -r`, for the reason `x` moves a plan rather than
+    unlinking it -- except there is no `z` outside the TUI, so the message says
+    where it went and putting it back is a `mv`. The tree's `.plaude` state (its
+    queue, its folds) goes with it, since it means nothing without the ids it
+    names. Refused while anything is up on the tree's tmux server: a live
+    claude read its plan when it started and would go on writing into a tree
+    that is no longer there, and the `plaude` session itself would redraw one."""
+    dirs = instance_dirs()
+    if name not in dirs:
+        known = ", ".join(sorted(dirs)) if dirs else "none"
+        sys.exit("no such instance: {}\ninstances: {}".format(name, known))
+    path = dirs[name]
+    socket = instance_socket(path)
+    try:
+        listed = subprocess.run(["tmux", "-L", socket, "list-sessions", "-F",
+                                 "#{session_name}"], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, universal_newlines=True)
+        sessions = listed.stdout.split() if listed.returncode == 0 else []
+    except OSError:
+        sessions = []
+    if sessions:
+        sys.exit("{} has live sessions: {} -- quit them first (x in plaude {}, "
+                 "or: tmux -L {} kill-server)".format(
+                     name, ", ".join(sessions), name, socket))
+    try:
+        plans, progress, _unmarked = plantree.load(path)
+    except OSError:
+        plans, progress = {}, {}
+    reports = sum(len(found) for found in progress.values())
+    question = "delete project {} ({} plan(s), {} progress report(s), {})? [y/N] ".format(
+        name, len(plans), reports, path)
+    try:
+        answer = input(question)
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        sys.exit("kept " + name)
+    trash_dir = os.path.join(plantree.PLANS_DIR, TRASH_DIR)
+    target = os.path.join(trash_dir, "{}-{}".format(int(time.time()), name))
+    try:
+        os.makedirs(trash_dir, exist_ok=True)
+        os.rename(path, target)
+    except OSError as problem:
+        sys.exit("could not move {}: {}".format(path, problem))
+    print("moved {} to {} -- mv it back to restore".format(path, target))
 
 
 def tree_projects(plans_dir):
@@ -4767,6 +4819,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("-n", "--new", metavar="NAME",
                         help="start a new project: make its tree and open it")
+    parser.add_argument("-d", "--delete", metavar="NAME",
+                        help="delete a project: move its tree to the trash, "
+                             "after confirming")
     parser.add_argument("instance", nargs="?",
                         help="the tree to open, a directory under the plans "
                              "directory; omit for every project at once")
@@ -4785,6 +4840,11 @@ def main():
                                           "is about to kill, or the one "
                                           "--session-ended has lost its claude")
     args = parser.parse_args()
+    if args.delete:
+        if args.new or args.instance or args.plans_dir != plantree.PLANS_DIR:
+            parser.error("-d deletes a tree; it takes nothing else")
+        delete_instance(args.delete)
+        return
     if args.new:
         if args.instance or args.plans_dir != plantree.PLANS_DIR:
             parser.error("-n makes a tree; it takes neither an instance nor --plans-dir")
