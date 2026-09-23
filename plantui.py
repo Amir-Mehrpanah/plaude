@@ -26,6 +26,7 @@ Optional frontmatter key, read via `plantree.KEYS`:
 """
 
 import argparse
+import atexit
 import curses
 import functools
 import hashlib
@@ -286,6 +287,12 @@ HELP = """plans tui -- keys
                      `·` record -- attach to its session, the same as t.
                      It never steps down to a child: <Down> does that
   <Left>             collapse, then ascend
+  click              select the row under the pointer. A click past the last
+                     row, or on the footer, selects nothing
+  double-click       the same as t on a row that has a session, and the same as
+                     s on one that does not -- attach, or start and attach
+  wheel              one row a notch, wrapping like the arrows
+  <Up>/<Down> wrap   past either end, the same way every picker here does
 
   <CR>  m            open this plan with Claude: attach to its session, or start
                      one on `plan-<id>` and attach -- a session started this way
@@ -1089,12 +1096,67 @@ ESCAPE_SEQUENCES = {
 }
 
 
+# xterm's any-event tracking plus SGR encoding, which is what the claude sessions
+# running beside this tree ask for -- `#{mouse_all_flag}` 1 on their panes -- and
+# the mode this file was pointed at as the working example.
+#
+# Asked for by writing the escapes rather than through `curses.mousemask`, and
+# decoded by `parse_mouse` rather than by `getmouse`, because ncurses here is
+# mouse version 1 and measurably cannot do the job: two presses 120ms apart, which
+# is what a double-click *is*, arrive as one `KEY_MOUSE` -- sometimes with the lost
+# one surfacing as a `getmouse` error, sometimes vanishing silently -- and buttons
+# 4 and 5 have no constant to be reported through, so a wheel cannot arrive at all.
+# Parsed by hand the same pair arrives as two presses, and the wheel arrives.
+#
+# SGR also lifts the 223-column ceiling of the `\E[M` encoding, and ends every
+# report with `M` or `m`, which is exactly the alphabetic terminator `read_escape`
+# already stops on.
+MOUSE_ON = "\033[?1003h\033[?1006h"
+MOUSE_OFF = "\033[?1006l\033[?1003l"
+# `[<button;col;rowM` for a press, lowercase `m` for a release. Bit 5 of the
+# button marks motion, bit 6 marks the wheel; the low two bits are which button.
+SGR_MOUSE = re.compile(r"^\[<(\d+);(\d+);(\d+)([Mm])$")
+
+
+def set_mouse(on):
+    """Ask the terminal for mouse reports, or stop asking.
+
+    Turned off again whenever the terminal is handed to a child and when plaude
+    exits: a terminal left in this mode sends the escapes to whatever has it next,
+    and a shell that gets them prints them as rubbish on every click."""
+    try:
+        sys.stdout.write(MOUSE_ON if on else MOUSE_OFF)
+        sys.stdout.flush()
+    except (IOError, ValueError):
+        # A closed or unwritable stdout is not a reason to lose the tree; the
+        # terminal simply never starts reporting.
+        pass
+
+
+def parse_mouse(sequence):
+    """An SGR mouse report as `(kind, code, x, y)` in 0-based cells, or None.
+
+    `code` is the raw button number, so the wheel keeps its 64/65 rather than
+    being folded into the low bits it shares with buttons 1 and 2."""
+    found = SGR_MOUSE.match(sequence)
+    if not found:
+        return None
+    code, x, y, final = (int(found.group(1)), int(found.group(2)),
+                         int(found.group(3)), found.group(4))
+    kind = ("wheel" if code & 64 else
+            "motion" if code & 32 else
+            "release" if final == "m" else "press")
+    return kind, code, x - 1, y - 1
+
+
 def read_escape(stdscr):
     """What followed an <Esc>, or "" if nothing did -- a bare <Esc> is the caller's
     to handle (it used to quit; see `loop`)."""
     stdscr.timeout(30)
     body = ""
-    while len(body) < 12:
+    # 12 was enough for the arrow sequences this was written for; an SGR mouse
+    # report is `[<64;200;100M` at full width, which is 13.
+    while len(body) < 32:
         key = stdscr.getch()
         if key == -1:
             break
@@ -2732,6 +2794,7 @@ def flatten(plans, progress, collapsed, queue, project=None, new_project=True):
 
 def run_detached(stdscr, argv, cwd=None):
     """Hands the real terminal to a child, then takes it back."""
+    set_mouse(False)
     curses.def_prog_mode()
     curses.endwin()
     try:
@@ -2740,6 +2803,7 @@ def run_detached(stdscr, argv, cwd=None):
         pass
     curses.reset_prog_mode()
     curses.raw()
+    set_mouse(True)
     stdscr.clear()
     stdscr.refresh()
 
@@ -4022,8 +4086,72 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
 
 
 def move_selection(rows, selected, step):
-    index = selected + step
-    return index if 0 <= index < len(rows) else selected
+    """One row along, wrapping at both ends.
+
+    The three popup pickers -- the model list, the condition rows, the queued
+    jobs -- have always wrapped, with a plain `% len(...)` on each of their own
+    `KEY_UP`/`KEY_DOWN`. The tree was the one list that stopped dead instead, so
+    this is the outlier joining them rather than a behaviour being invented.
+
+    `KEY_HOME` and `KEY_END` are spelled as a step from just outside the list, and
+    still land where they did: `(-1 + 1) % n` is 0, and `(n - 1) % n` is n - 1.
+    An empty tree has no row to move to and keeps `selected` untouched, which is
+    also what saves the modulo from a zero divisor."""
+    if not rows:
+        return selected
+    return (selected + step) % len(rows)
+
+
+def mouse_row(rows, top, height, y):
+    """The row a click landed on, or None if it landed on nothing.
+
+    `draw` puts `rows[top + i]` on screen line `i` for `i` below `height`, and the
+    last two lines are the footer and the hint. So the click's own `y` is the
+    whole of the arithmetic -- no measuring of text, no guessing from what is
+    drawn there. A click past the last row, or on the footer, selects nothing
+    rather than the nearest thing.
+
+    `getmouse` raises when the queue has been drained already, which happens when
+    a mask is narrowed or an event arrives torn; there is nothing to select then.
+
+    Which events are worth asking about is the caller's: any-event tracking sends
+    one report per cell the pointer crosses, and only a button-1 press is a
+    selection."""
+    index = top + y
+    return index if 0 <= y < height and index < len(rows) else None
+
+
+# How close two presses on one row have to be to read as a double-click. Timed
+# here rather than left to ncurses: asking for `BUTTON1_DOUBLE_CLICKED` puts
+# ncurses into click synthesis, and measured under this build that never once
+# reported a double-click *and* turned a plain press into `BUTTON1_RELEASED`,
+# which is the single click that already works. Half a second is slower than a
+# desktop's default so a deliberate double is not missed over a slow link, and a
+# second click that late on the same row is not a gesture anyone means as two.
+DOUBLE_CLICK_SECONDS = 0.5
+
+
+def click_key(index, rows, last_click, states, drafting, plans):
+    """A click's synthetic keystroke, and the click to remember.
+
+    A single click only moves the cursor, so it has no key. A second click on the
+    same row inside `DOUBLE_CLICK_SECONDS` is `t` when that row carries a session
+    and `s` when it does not -- which is not a third behaviour but the two that
+    are already bound, reached through the same handlers so they cannot drift.
+    `row_sessions` is the test because it is the one `attach_row` itself uses, so
+    "double-click attaches" is true of exactly the rows where `t` would.
+
+    Returning the key instead of acting means the cursor has already moved to the
+    clicked row by the time the handler reads `rows[selected]`, so a double-click
+    acts on what was clicked and never on what was selected before."""
+    now = time.time()
+    was, when = last_click
+    if was != index or now - when > DOUBLE_CLICK_SECONDS:
+        return -1, (index, now)
+    running = row_sessions(rows[index], states, drafting, plans)
+    # The pair is cleared, not carried: a third click is a fresh first one, so a
+    # slow flurry cannot fire the action once per press.
+    return (ord("t") if running else ord("s")), (None, 0.0)
 
 
 def trash(plan, plans_dir):
@@ -4433,6 +4561,32 @@ def loop(stdscr, args):
     curses.curs_set(0)
     curses.raw()
     curses.use_default_colors()
+    # Mode 1000 -- plain button reporting -- and deliberately not the any-event
+    # tracking (1003) the claude sessions beside this tree ask for, though that
+    # was tried first and is reachable: `mousemask` alone leaves the pane at
+    # `#{mouse_standard_flag}` 1, and writing `\033[?1003h` by hand flips it to
+    # `#{mouse_all_flag}` 1, claude's exact fingerprint, with clicks still
+    # decoding.
+    #
+    # It is not copied because this ncurses is mouse version 1, and there a
+    # motion report cannot be told from a button one: measured by injection, a
+    # drag (motion with button 1 held) arrives as `BUTTON1_PRESSED`, exactly like
+    # a press, and a bare hover arrives as `BUTTON1_RELEASED`. So under 1003 the
+    # cursor would chase a click-drag down the tree -- and a click-drag is the
+    # text-selection gesture itself. Under 1000 no motion is reported at all, so
+    # a drag is one press where it started and a release where it ended.
+    #
+    # Whether asking for the mouse at all costs this terminal its selection is a
+    # property of the terminal, not of the mode, and is not measurable from here:
+    # it takes one drag in the pane to settle.
+    #
+    # No wheel either way: mouse version 1 has no `BUTTON5_PRESSED`, so buttons 4
+    # and 5 cannot be reported however they are asked for. Under `TERM=screen`
+    # `kmous` is the legacy `\E[M` and the SGR form arrives as raw keys, which is
+    # why the decoded `y` is trusted and nothing is parsed by hand. tmux forwards
+    # rather than eating any of it: its own `mouse` option is off.
+    set_mouse(True)
+    atexit.register(set_mouse, False)
     for pair, color in ((1, curses.COLOR_GREEN), (2, -1), (3, curses.COLOR_RED),
                         (4, curses.COLOR_YELLOW), (5, curses.COLOR_CYAN),
                         (6, curses.COLOR_CYAN), (7, curses.COLOR_MAGENTA),
@@ -4464,7 +4618,7 @@ def loop(stdscr, args):
     default_cwd = os.getcwd()
     collapsed = load_collapsed()
     queue = load_queue()
-    undo, scroll = [], {}
+    undo, scroll, last_click = [], {}, (None, 0.0)
     selected, top, message = 0, 0, ""
     plans, progress, states, quota, polled = {}, {}, {}, {}, 0.0
     drafting = {}
@@ -4518,19 +4672,44 @@ def loop(stdscr, args):
         log("getch {} name={}".format(key, key_name(key).decode("ascii", "replace")))
         if key == 27:
             sequence = read_escape(stdscr)
-            log("escape {!r}".format(sequence))
-            if not sequence:
+            mouse = parse_mouse(sequence)
+            if mouse:
+                kind, code, _x, y = mouse
+                if kind == "wheel":
+                    # 64 is up, 65 is down; a notch is a row, and wraps like
+                    # every other way of moving.
+                    selected = move_selection(rows, selected, 1 if code & 1 else -1)
+                    continue
+                if kind != "press" or code & 3:
+                    # Releases, drags, and buttons 2 and 3. Any-event tracking
+                    # sends a report per cell crossed, so this is most of them,
+                    # and none is a selection -- dropped before the log line so a
+                    # pointer moving across the tree cannot fill the log.
+                    continue
+                clicked = mouse_row(rows, top, height, y)
+                if clicked is None:
+                    continue
+                key, last_click = click_key(clicked, rows, last_click,
+                                            states, drafting, plans)
+                log("click row={} -> key={!r}".format(clicked, key))
+                selected, message = clicked, ""
+                if key == -1:
+                    continue
+            elif not sequence:
                 # This is PLAUDE_SESSION's only pane (`run` guarantees it), so
                 # quitting here would kill the persistent session outright rather
                 # than leave a tree to come back to -- tmux's own kill-pane is the
                 # right tool for that, not a key plaude reads itself.
+                log("escape {!r}".format(sequence))
                 message = "to kill plaude: {} x".format(tmux_prefix_label())
                 continue
-            key = ESCAPE_SEQUENCES.get(sequence)
-            if key is None:
-                message = "unhandled: <Esc> {!r}".format(sequence)
-                log(message)
-                continue
+            else:
+                log("escape {!r}".format(sequence))
+                key = ESCAPE_SEQUENCES.get(sequence)
+                if key is None:
+                    message = "unhandled: <Esc> {!r}".format(sequence)
+                    log(message)
+                    continue
         elif key_name(key) == b"kUP5" or key == curses.KEY_SR:
             key = CTRL_UP
         elif key_name(key) == b"kDN5" or key == curses.KEY_SF:
