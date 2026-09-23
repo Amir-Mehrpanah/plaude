@@ -1096,28 +1096,33 @@ ESCAPE_SEQUENCES = {
 }
 
 
-# Button reporting plus SGR encoding: presses, releases and the wheel, and
-# deliberately *not* the any-event tracking (1003) the claude sessions beside this
-# tree use, which was tried and reverted. Under 1003 the terminal sends a report
-# per cell the pointer crosses; each one woke the loop and redrew, which raced the
-# note marquee, and it took the terminal's own click-drag text selection with it.
-# Mode 1000 sends nothing at all until a button moves, and measurably loses none
-# of what is used here: the same 120ms double-click arrives as two presses, and
-# the wheel still arrives as buttons 64 and 65.
+# Any-event tracking plus SGR encoding: the modes the claude sessions beside this
+# tree hold continuously -- `#{mouse_all_flag}` 1 on their panes, which was checked
+# against `\033[?1007h` (claude has that one too) and is set by nothing but 1003.
+# They hold it while text is selected out of them, so the terminal does allow both,
+# and this is the configuration that demonstrably does.
+#
+# Mode 1000 was tried and does not: it was in place for the two rounds where
+# selecting stayed impossible. What else was wrong then -- acting on the button
+# press, which repaints the cursor row and so wipes a selection the moment a drag
+# begins -- is fixed separately, and this is the half of the pair that was never
+# tested with that fix in place.
+#
+# The motion reports 1003 brings are dropped in the loop, and are no longer able to
+# do harm on the way: the marquee they used to race is paced by a clock now, and a
+# redraw that changes nothing writes nothing.
 #
 # Asked for by writing the escapes rather than through `curses.mousemask`, and
-# decoded by `parse_mouse` rather than by `getmouse`, because ncurses here is
-# mouse version 1 and measurably cannot do the job: two presses 120ms apart --
-# which is what a double-click *is* -- arrive as one `KEY_MOUSE`, the lost one
-# surfacing as a `getmouse` error in one run and vanishing silently in another,
-# and buttons 4 and 5 have no constant to be reported through, so a wheel cannot
-# arrive at all.
+# decoded by `parse_mouse` rather than by `getmouse`, because ncurses here is mouse
+# version 1 and measurably cannot do the job: two presses 120ms apart -- which is
+# what a double-click *is* -- arrive as one `KEY_MOUSE`, and buttons 4 and 5 have
+# no constant to be reported through, so a wheel cannot arrive at all.
 #
 # SGR also lifts the 223-column ceiling of the `\E[M` encoding, and ends every
 # report with `M` or `m`, which is exactly the alphabetic terminator `read_escape`
 # already stops on.
-MOUSE_ON = "\033[?1000h\033[?1006h"
-MOUSE_OFF = "\033[?1006l\033[?1000l"
+MOUSE_ON = "\033[?1003h\033[?1006h"
+MOUSE_OFF = "\033[?1006l\033[?1003l"
 # `[<button;col;rowM` for a press, lowercase `m` for a release. Bit 5 of the
 # button marks motion, bit 6 marks the wheel; the low two bits are which button.
 SGR_MOUSE = re.compile(r"^\[<(\d+);(\d+);(\d+)([Mm])$")
