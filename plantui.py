@@ -43,6 +43,8 @@ import unicodedata
 
 # ncurses otherwise waits a full second on a bare Escape before reporting it.
 os.environ.setdefault("ESCDELAY", "25")
+# The same wait, asked of tmux: see `install_escape_time`.
+ESCAPE_TIME_MS = "25"
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import plantree
@@ -1174,6 +1176,96 @@ def read_escape(stdscr):
     return body
 
 
+
+def popup_key(stdscr, clicks=False):
+    """`getch` for a box drawn over the tree, which blocks until a key: a mouse
+    report is handled here rather than read as the `<Esc>` it begins with. The
+    tree holds any-event tracking, so every cell the pointer crosses is a report,
+    and each one used to cancel the box it arrived in.
+
+    A drag selects and copies here the way it does on the tree, over whatever the
+    box has drawn: the screen is kept as it was before the drag and put back
+    under each new extent, so no box has to know how to repaint for it. Any other
+    sequence behind an `<Esc>` is skipped -- only a bare `<Esc>` is one.
+
+    With `clicks`, a press let go on the cell it began is returned as that cell,
+    an `(x, y)` tuple, for a box whose rows can be clicked; without it a click is
+    nothing, so a box that compares keys never mistakes one for an answer."""
+    anchor, saved = None, None
+    while True:
+        key = stdscr.getch()
+        if key != 27:
+            break
+        sequence = read_escape(stdscr)
+        stdscr.timeout(-1)
+        if not sequence:
+            break
+        mouse = parse_mouse(sequence)
+        if not mouse or mouse[0] == "wheel" or mouse[1] & 3:
+            continue
+        kind, _code, x, y = mouse
+        if kind == "press":
+            anchor = (x, y)
+            if saved is not None:
+                saved.overwrite(stdscr)
+                stdscr.refresh()
+            continue
+        if anchor is None or (kind == "release" and anchor == (x, y)):
+            clicked, anchor = anchor, None
+            if clicks and clicked is not None:
+                key = clicked
+                break
+            continue
+        height, width = stdscr.getmaxyx()
+        if saved is None:
+            saved = curses.newwin(height, width, 0, 0)
+            stdscr.overwrite(saved)
+        saved.overwrite(stdscr)
+        spans = drag_spans(anchor, (x, y), height, width)
+        for line, start, end in spans:
+            try:
+                stdscr.chgat(line, start, end - start, curses.A_REVERSE)
+            except curses.error:
+                pass
+        stdscr.refresh()
+        if kind == "release":
+            text = drag_text(spans)
+            if text:
+                copy_to_clipboard(text)
+            log("popup drag {} -> {} copied {!r}".format(anchor, (x, y), text))
+            anchor = None
+    if saved is not None:
+        saved.overwrite(stdscr)
+    return key
+
+
+def inside_box(cell, top, n_rows, width):
+    """Whether a click at `cell` landed on the box `draw_popup_frame` drew for
+    `top` and `n_rows` -- its rules and bars included, its footer hint not,
+    since that sits on the terminal's own last row outside the frame."""
+    x, y = cell
+    return top - 1 <= y <= top + n_rows and x <= width - 2
+
+
+def list_click(cell, top, count, width, last_click):
+    """What a click on a list box means, and the click to remember: `(index,
+    None)` for one on a row, `(index, "double")` for the second on the same
+    row within `DOUBLE_CLICK_SECONDS` -- the tree's own window -- `(None,
+    "outside")` for one off the box, which every box reads as `<Esc>`, and
+    `(None, None)` for its title or frame. The boxes draw their title on `top`
+    and row `i` on `top + 1 + i`, so the click's `y` is the whole of the
+    arithmetic, as `mouse_row` is on the tree."""
+    if not inside_box(cell, top, count + 1, width):
+        return None, "outside", (None, 0.0)
+    index = cell[1] - top - 1
+    if not 0 <= index < count:
+        return None, None, (None, 0.0)
+    now = time.time()
+    was, when = last_click
+    if was == index and now - when <= DOUBLE_CLICK_SECONDS:
+        return index, "double", (None, 0.0)
+    return index, None, (index, now)
+
 # Everything plaude keeps for itself lives beside the tree it describes, in this
 # directory, rather than flat in `~/.claude` beside Claude's own files. The fold
 # set and the prompt queue are dictionaries keyed by plan id, and a plan id is
@@ -1917,7 +2009,7 @@ def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=(),
     which explains why (this is the widget that most needed it, but the
     fix belongs at this level, shared by everything `draw_popup_frame`
     draws on top of)."""
-    picked = initial
+    picked, last_click = initial, (None, 0.0)
     stdscr.timeout(-1)
     try:
         while True:
@@ -1935,8 +2027,18 @@ def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=(),
             stdscr.addnstr(height - 1, 0, footer.ljust(width - 1),
                            width - 1, curses.A_DIM)
             stdscr.refresh()
-            key = stdscr.getch()
-            if key == curses.KEY_DOWN:
+            key = popup_key(stdscr, clicks=True)
+            if isinstance(key, tuple):
+                # A click picks its row; a double-click is <CR> on it; a click off the box is <Esc>.
+                index, gesture, last_click = list_click(key, top, len(labels),
+                                                        width, last_click)
+                if gesture == "outside":
+                    return None, False
+                if index is not None:
+                    picked = index
+                    if gesture == "double":
+                        return picked, True
+            elif key == curses.KEY_DOWN:
                 picked = (picked + 1) % len(labels)
             elif key == curses.KEY_UP:
                 picked = (picked - 1) % len(labels)
@@ -2064,6 +2166,7 @@ def text_box(stdscr, title, multiline=False, initial="", redraw=None):
     # text is typed, which would look like the box growing and shrinking
     # under the cursor on every keystroke.
     max_rows = 8 if multiline else 1
+    box = (0, 0, 0)
 
     def handle_key(key):
         """One key against the current `text`/`cursor` (closed over,
@@ -2113,6 +2216,16 @@ def text_box(stdscr, title, multiline=False, initial="", redraw=None):
                 cursor = word_boundary(text, cursor, forward=True)
             elif seq == CTRL_LEFT_SEQ:
                 cursor = word_boundary(text, cursor, forward=False)
+            else:
+                # A click off the box is <Esc>, as on every other box. The
+                # drain can hold several reports at once -- a press and its
+                # release arrive together -- so each is read on its own.
+                for found in re.finditer(r"\[<\d+;\d+;\d+[Mm]",
+                                         "".join(chr(c) for c in seq)):
+                    mouse = parse_mouse(found.group(0))
+                    if (mouse and mouse[0] == "release" and not mouse[1] & 3
+                            and not inside_box(mouse[2:], *box)):
+                        return None, False
             # Anything else unrecognized: ignored rather than misread as
             # a bare Esc, which would otherwise cancel on the first byte.
             return None
@@ -2161,6 +2274,7 @@ def text_box(stdscr, title, multiline=False, initial="", redraw=None):
             visible = max(min(max_rows, height - 4), 1)
             top = max(height - visible - 3, 0)
             box_col, room = draw_popup_frame(stdscr, top, visible + 1, width)
+            box = (top, visible + 1, width)
             display_rows = wrap_for_display(text, room)
             vis_row, vis_col = len(display_rows) - 1, cursor - display_rows[-1][0]
             for i, (rstart, rtext) in enumerate(display_rows):
@@ -2263,7 +2377,7 @@ def choose_conditions(stdscr, checked=(), redraw=None):
     called at the top of every frame before this box is drawn -- see the
     note on it in `text_box`."""
     checked = set(checked)
-    picked = 0
+    picked, last_click = 0, (None, 0.0)
     stdscr.timeout(-1)
     try:
         while True:
@@ -2285,8 +2399,18 @@ def choose_conditions(stdscr, checked=(), redraw=None):
                 "↑↓ pick   space toggle   ⏎ confirm   esc cancel".ljust(width - 1),
                 width - 1, curses.A_DIM)
             stdscr.refresh()
-            key = stdscr.getch()
-            if key == curses.KEY_DOWN:
+            key = popup_key(stdscr, clicks=True)
+            if isinstance(key, tuple):
+                # A click picks its row; a double-click is <Space> on it; a click off the box is <Esc>.
+                index, gesture, last_click = list_click(key, top, len(CONDITION_ROWS),
+                                                        width, last_click)
+                if gesture == "outside":
+                    return None, False
+                if index is not None:
+                    picked = index
+                    if gesture == "double":
+                        checked.symmetric_difference_update({CONDITION_ROWS[picked][0]})
+            elif key == curses.KEY_DOWN:
                 picked = (picked + 1) % len(CONDITION_ROWS)
             elif key == curses.KEY_UP:
                 picked = (picked - 1) % len(CONDITION_ROWS)
@@ -2449,7 +2573,7 @@ def show_queue_list(stdscr, host, queue, now, redraw=None):
     note on it in `text_box`; this list's own box needs it exactly as much
     as those do, on the way in and on the way back out of either key."""
     node_id = host["plan"]
-    picked = 0
+    picked, last_click = 0, (None, 0.0)
     stdscr.timeout(-1)
     try:
         while True:
@@ -2475,8 +2599,20 @@ def show_queue_list(stdscr, host, queue, now, redraw=None):
                 "↑↓ pick   ⏎ edit   x cancel   a add   e send now   esc done"
                 .ljust(width - 1), width - 1, curses.A_DIM)
             stdscr.refresh()
-            key = stdscr.getch()
-            if key == curses.KEY_DOWN:
+            key = popup_key(stdscr, clicks=True)
+            if isinstance(key, tuple):
+                # A click picks its row; a double-click is <CR> on it; a click off the box is <Esc>.
+                index, gesture, last_click = list_click(key, top, len(jobs),
+                                                        width, last_click)
+                if gesture == "outside":
+                    return ""
+                if index is not None:
+                    picked = index
+                if gesture == "double":
+                    revise_queued_job(stdscr, jobs[picked], queue, time.time(),
+                                      redraw=redraw)
+                    stdscr.timeout(-1)
+            elif key == curses.KEY_DOWN:
                 picked = (picked + 1) % len(jobs)
             elif key == curses.KEY_UP:
                 picked = (picked - 1) % len(jobs)
@@ -3212,6 +3348,15 @@ def install_key_bindings(plans_dir):
              "send-keys " + key)
 
 
+def install_escape_time():
+    """tmux's `escape-time`, the wait after an `<Esc>` for the rest of a sequence,
+    down from the server's 500ms to the 25 `ESCDELAY` already gives curses here --
+    at 500 every `<Esc>` that closes a box arrives half a second after the key.
+    Server-wide, like the bindings: a plan session's `<Esc>` to claude is the same
+    key and was paying the same wait."""
+    tmux("set-option", "-s", "escape-time", ESCAPE_TIME_MS)
+
+
 def install_kill_plaude_confirm(plans_dir):
     """`<prefix> x` on the persistent plaude session names what it is about to
     do to the prompt queue, instead of tmux's bare `kill-pane #P?` -- every
@@ -3302,7 +3447,7 @@ def ask(stdscr, question):
     stdscr.addnstr(height - 1, 0, text, len(text), curses.color_pair(4))
     stdscr.refresh()
     stdscr.timeout(-1)
-    key = stdscr.getch()
+    key = popup_key(stdscr)
     stdscr.timeout(300)
     return key in (ord("y"), ord("Y"))
 
@@ -3358,7 +3503,7 @@ def show_help(stdscr):
                     top + 1, min(top + page, len(lines)), len(lines))
             stdscr.addnstr(height - 1, 1, fit_width(foot, room)[0], room, curses.A_DIM)
             stdscr.refresh()
-            key = stdscr.getch()
+            key = popup_key(stdscr)
             if key in (curses.KEY_DOWN, ord("j")):
                 top += 1
             elif key in (curses.KEY_UP, ord("k")):
@@ -5173,6 +5318,7 @@ def run(plans_dir, project=None):
     if term in TERM_256_SIBLING:
         os.environ["TERM"] = TERM_256_SIBLING[term]
     install_key_bindings(plans_dir)
+    install_escape_time()
     install_kill_plaude_confirm(plans_dir)
     install_step_out_binding()
     install_session_end_hooks()
