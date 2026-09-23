@@ -1096,23 +1096,28 @@ ESCAPE_SEQUENCES = {
 }
 
 
-# xterm's any-event tracking plus SGR encoding, which is what the claude sessions
-# running beside this tree ask for -- `#{mouse_all_flag}` 1 on their panes -- and
-# the mode this file was pointed at as the working example.
+# Button reporting plus SGR encoding: presses, releases and the wheel, and
+# deliberately *not* the any-event tracking (1003) the claude sessions beside this
+# tree use, which was tried and reverted. Under 1003 the terminal sends a report
+# per cell the pointer crosses; each one woke the loop and redrew, which raced the
+# note marquee, and it took the terminal's own click-drag text selection with it.
+# Mode 1000 sends nothing at all until a button moves, and measurably loses none
+# of what is used here: the same 120ms double-click arrives as two presses, and
+# the wheel still arrives as buttons 64 and 65.
 #
 # Asked for by writing the escapes rather than through `curses.mousemask`, and
 # decoded by `parse_mouse` rather than by `getmouse`, because ncurses here is
-# mouse version 1 and measurably cannot do the job: two presses 120ms apart, which
-# is what a double-click *is*, arrive as one `KEY_MOUSE` -- sometimes with the lost
-# one surfacing as a `getmouse` error, sometimes vanishing silently -- and buttons
-# 4 and 5 have no constant to be reported through, so a wheel cannot arrive at all.
-# Parsed by hand the same pair arrives as two presses, and the wheel arrives.
+# mouse version 1 and measurably cannot do the job: two presses 120ms apart --
+# which is what a double-click *is* -- arrive as one `KEY_MOUSE`, the lost one
+# surfacing as a `getmouse` error in one run and vanishing silently in another,
+# and buttons 4 and 5 have no constant to be reported through, so a wheel cannot
+# arrive at all.
 #
 # SGR also lifts the 223-column ceiling of the `\E[M` encoding, and ends every
 # report with `M` or `m`, which is exactly the alphabetic terminator `read_escape`
 # already stops on.
-MOUSE_ON = "\033[?1003h\033[?1006h"
-MOUSE_OFF = "\033[?1006l\033[?1003l"
+MOUSE_ON = "\033[?1000h\033[?1006h"
+MOUSE_OFF = "\033[?1006l\033[?1000l"
 # `[<button;col;rowM` for a press, lowercase `m` for a release. Bit 5 of the
 # button marks motion, bit 6 marks the wheel; the low two bits are which button.
 SGR_MOUSE = re.compile(r"^\[<(\d+);(\d+);(\d+)([Mm])$")
@@ -3622,18 +3627,27 @@ def session_layout(width):
 
 # A long note crawls only on the row the cursor is on: ticks to wait first, then
 # characters per tick, at the loop's own 300 ms poll.
-MARQUEE_HOLD, MARQUEE_GAP = 4, "   --   "
+# Seconds, not draws. This used to count `draw` calls -- one character per call,
+# after four calls of stillness -- which made the crawl's speed a function of how
+# often the screen happened to be painted: twice as fast on a row carrying
+# sessions, because both marquees advanced the one shared counter, and away with
+# itself entirely the moment anything redrew in a hurry. A pointer moving over the
+# tree under mode 1003 was what made that visible. The numbers are the old ones
+# priced at the loop's 300ms idle timeout, so a resting marquee reads as it did.
+MARQUEE_HOLD_SECONDS, MARQUEE_STEP_SECONDS = 1.2, 0.3
+MARQUEE_GAP = "   --   "
 
 
 def marquee(text, width, state, key):
     """A status too long for its column, crawling once the cursor rests on it."""
+    now = time.time()
     if state.get("key") != key:
         state.clear()
-        state.update(key=key, tick=0)
+        state.update(key=key, since=now)
     if width <= 0 or len(text) <= width:
         return text[:max(width, 0)]
-    state["tick"] += 1
-    step = max(0, state["tick"] - MARQUEE_HOLD)
+    waited = now - state["since"] - MARQUEE_HOLD_SECONDS
+    step = int(waited / MARQUEE_STEP_SECONDS) if waited > 0 else 0
     run = text + MARQUEE_GAP
     start = step % len(run)
     return (run + run)[start:start + width]
