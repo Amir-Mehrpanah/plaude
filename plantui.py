@@ -4632,7 +4632,7 @@ def loop(stdscr, args):
     default_cwd = os.getcwd()
     collapsed = load_collapsed()
     queue = load_queue()
-    undo, scroll, last_click = [], {}, (None, 0.0)
+    undo, scroll, last_click, pressed = [], {}, (None, 0.0), None
     selected, top, message = 0, 0, ""
     plans, progress, states, quota, polled = {}, {}, {}, {}, 0.0
     drafting = {}
@@ -4694,14 +4694,31 @@ def loop(stdscr, args):
                     # every other way of moving.
                     selected = move_selection(rows, selected, 1 if code & 1 else -1)
                     continue
-                if kind != "press" or code & 3:
-                    # Releases, drags, and buttons 2 and 3. Any-event tracking
-                    # sends a report per cell crossed, so this is most of them,
-                    # and none is a selection -- dropped before the log line so a
-                    # pointer moving across the tree cannot fill the log.
+                if code & 3:
+                    # Buttons 2 and 3 are nobody's here.
                     continue
-                clicked = mouse_row(rows, top, height, y)
-                if clicked is None:
+                if kind == "press":
+                    # Remembered, not acted on. A press is the first half of a
+                    # click *and* the first half of a drag, and the terminal's
+                    # own text selection cannot survive the difference being
+                    # guessed wrong: xterm.js drops a selection the moment the
+                    # buffer under it is written, so moving the cursor row here
+                    # would repaint it and kill the drag before it began. That
+                    # is what made selecting impossible under mode 1000 and 1003
+                    # alike -- the mode was never what did it. The claude
+                    # sessions beside this tree hold the mouse continuously and
+                    # still let text be selected, because a press draws them
+                    # nothing either.
+                    pressed = mouse_row(rows, top, height, y)
+                    continue
+                if kind != "release":
+                    continue
+                landed = mouse_row(rows, top, height, y)
+                clicked, pressed = pressed, None
+                if clicked is None or landed != clicked:
+                    # Off the list, or let go somewhere else: a drag, which
+                    # belongs to whoever is selecting text with it. Nothing is
+                    # drawn, so nothing is disturbed.
                     continue
                 key, last_click = click_key(clicked, rows, last_click,
                                             states, drafting, plans)
