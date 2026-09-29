@@ -3212,6 +3212,13 @@ def claims_key(state, key):
     return state == "needs" or (state in ("busy", "limited") and key == "Escape")
 
 
+def pane_status(pane):
+    """What Claude's own record says the session in `pane` is doing, or None."""
+    _, name = tmux("display-message", "-p", "-t", pane, "#{session_name}")
+    by_job, by_tmux = session_records()
+    return claude_status(name.strip(), by_tmux, by_job)
+
+
 def dispatch_key(key, pane, client):
     """One of DETACH_KEYS, pressed in a plan session: step out, or pass it on."""
     started = time.time()
@@ -3224,14 +3231,16 @@ def dispatch_key(key, pane, client):
         # one case Claude's `<Left>` is a cursor move, so that is the one case
         # it is sent; anything else steps out, the only thing a wrong answer
         # here costs being a trip to the tree with the session left as it was.
-        state = "text" if text_left_of_cursor(pane) else "home"
-        claimed = state == "text"
+        # The other case is a dialog, where `<Left>` walks back to the previous
+        # question -- and that one is Claude's record saying `waiting`, not text.
+        if pane_status(pane) == "needs":
+            state = "needs"
+        else:
+            state = "text" if text_left_of_cursor(pane) else "home"
+        claimed = state in ("needs", "text")
     else:
         text = capture_pane(pane)
-        _, name = tmux("display-message", "-p", "-t", pane, "#{session_name}")
-        by_job, by_tmux = session_records()
-        state = session_state(plain(text),
-                              claude_status(name.strip(), by_tmux, by_job))
+        state = session_state(plain(text), pane_status(pane))
         claimed = claims_key(state, key) or not prompt_is_empty(text)
     if claimed:
         tmux("send-keys", "-t", pane, key)
