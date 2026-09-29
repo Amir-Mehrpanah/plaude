@@ -420,8 +420,9 @@ In an attached session <Left> on an empty prompt comes back here, and so does
 Tmux prefix then d does the same from any plan session, whatever is in the
 prompt -- tmux takes the key before Claude ever sees it -- and lands back here;
 press it again from here to actually detach the client.
-Tmux prefix then x kills plaude, from here or from any plan session; the plan
-session itself keeps running -- x on its row is what stops one.
+Tmux prefix then x kills plaude, from here or from any plan session; from a plan
+session it detaches the client too, and the plan session itself keeps running --
+x on its row is what stops one.
 Every action also answers to <C-a> <C-f> <C-m> <C-n> <C-q> <C-s> <C-t> <C-x> <C-z>.
 A session is a detached tmux session `plan-<id>`, on a plan or on a record, and
 outlives this TUI;
