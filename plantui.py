@@ -411,6 +411,8 @@ In an attached session <Left> on an empty prompt comes back here, and so does
 Tmux prefix then d does the same from any plan session, whatever is in the
 prompt -- tmux takes the key before Claude ever sees it -- and lands back here;
 press it again from here to actually detach the client.
+Tmux prefix then x kills plaude, from here or from any plan session; the plan
+session itself keeps running -- x on its row is what stops one.
 Every action also answers to <C-a> <C-f> <C-m> <C-n> <C-q> <C-s> <C-t> <C-x> <C-z>.
 A session is a detached tmux session `plan-<id>`, on a plan or on a record, and
 outlives this TUI;
@@ -3342,22 +3344,38 @@ def install_escape_time():
 
 
 def install_kill_plaude_confirm(plans_dir):
-    """`<prefix> x` on the persistent plaude session names what it is about to
-    do to the prompt queue, instead of tmux's bare `kill-pane #P?` -- every
-    other session's `x` is untouched.
+    """`<prefix> x` kills plaude, from plaude itself or from any plan session --
+    a plan session is stopped with the tree's own `x`, never by tmux's bare
+    `kill-pane`, which left no queue warning and no worker cleanup behind it.
+    Every other session's `x` is untouched.
 
-    One global binding tested at press-time, the same shape `install_key_bindings`
-    uses for the root table: tmux key tables are server-wide, not session-scoped,
-    so there is no other way to make one session's `x` read differently from
-    every other one's. The test runs this file rather than a shell one-liner
-    for the same reason `install_key_bindings` does: fork the same fast
-    interpreter `key_path_python` already found, ask it, done."""
+    Both prompts name what killing plaude does to the prompt queue when it holds
+    anything. One global binding tested at press-time, the same shape
+    `install_key_bindings` uses for the root table: tmux key tables are
+    server-wide, not session-scoped, so there is no other way to make one
+    session's `x` read differently from every other one's. The queue test runs
+    this file rather than a shell one-liner for the same reason
+    `install_key_bindings` does: fork the same fast interpreter `key_path_python`
+    already found, ask it, done.
+
+    tmux 2.7 has no `{}` blocks, so the plan-session branch is one string holding
+    exactly one more level of quotes; `kill-session` fails with tmux's own
+    `can't find session` when plaude is not up, which is the message wanted."""
     runner = key_runner(plans_dir)
     test = runner + " --kill-plaude-queue-check --session #{session_name}"
     normal = "confirm-before -p 'kill-pane #P? (y/n)' kill-pane"
     warned = ("confirm-before -p 'killing plaude will drain the prompt queue"
               " -- kill-pane #P? (y/n)' kill-pane")
-    tmux("bind-key", "x", "if-shell", test, warned, normal)
+    here = 'if-shell "{}" "{}" "{}"'.format(test, warned, normal)
+    kill = '"kill-session -t {}{}"'.format(EXACT, PLAUDE_SESSION)
+    from_plan = ('if-shell "{} --kill-plaude-queue-check --session {}"'
+                 " 'confirm-before -p \"killing plaude will drain the prompt queue"
+                 " -- kill plaude? (y/n)\" {kill}'"
+                 " 'confirm-before -p \"kill plaude? (y/n)\" {kill}'").format(
+        runner, PLAUDE_SESSION, kill=kill)
+    tmux("bind-key", "x",
+         "if-shell", "-F", "#{m:" + SESSION_PREFIX + "*,#{session_name}}",
+         from_plan, here)
 
 
 def install_step_out_binding():
