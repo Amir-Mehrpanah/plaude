@@ -172,6 +172,10 @@ EDITOR = editor_argv()
 # either steps back out to the tree or passes the key on through.
 DETACH_KEYS = ("Escape", "Left")
 PROMPT_MARK = "❯"
+# The input box's top edge, and how far above the cursor `text_left_of_cursor`
+# looks for the `❯ ` row that opens a multi-line prompt.
+BOX_RULE = "───"
+PROMPT_ROWS_UP = 200
 SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 # Claude Code offers a suggested prompt inside the empty box, dim. As text it is
 # what someone typed, so the styled capture is the only thing that tells them apart.
@@ -911,18 +915,33 @@ def capture_pane(target):
 
 
 def text_left_of_cursor(pane):
-    """Whether the cursor's own row holds anything but blanks and the prompt mark
-    before it -- a tmux reading of the cursor and of that one row, not a verdict
-    on what the session is doing. Measured 2026-09-23 on 2.1.280: idle or busy,
-    an empty prompt's cursor sits on the `❯ ` row at column 2. A row that could
-    not be read counts as empty, so a failure steps out rather than sending."""
+    """Whether the box holds anything before the cursor -- a tmux reading of the
+    cursor and of the rows up to it, not a verdict on what the session is doing.
+    Measured 2026-09-23 on 2.1.280: idle or busy, an empty prompt's cursor sits
+    on the `❯ ` row at column 2. A continuation row of a multi-line prompt has no
+    mark of its own, so a cursor at its start has the lines above it to the left,
+    even when its own row is blank: that is what finding the `❯ ` row above it,
+    before the box's top rule, says. A row that could not be read counts as
+    empty, so a failure steps out rather than sending."""
     _, where = tmux("display-message", "-p", "-t", pane, "#{cursor_x} #{cursor_y}")
     try:
         x, y = (int(part) for part in where.split())
     except ValueError:
         return False
-    _, row = tmux("capture-pane", "-p", "-t", pane, "-S", str(y), "-E", str(y))
-    return bool(row.rstrip("\n")[:x].replace(PROMPT_MARK, "").strip())
+    _, rows = tmux("capture-pane", "-p", "-t", pane,
+                   "-S", str(y - PROMPT_ROWS_UP), "-E", str(y))
+    # One newline ends the capture; an empty cursor row is the one before it.
+    rows = (rows[:-1] if rows.endswith("\n") else rows).split("\n")
+    if bool(rows[-1][:x].replace(PROMPT_MARK, "").strip()):
+        return True
+    if rows[-1].lstrip().startswith(PROMPT_MARK):
+        return False
+    for row in reversed(rows[:-1]):
+        if row.lstrip().startswith(PROMPT_MARK):
+            return True
+        if row.strip().startswith(BOX_RULE):
+            return False
+    return False
 
 
 def plain(text):
