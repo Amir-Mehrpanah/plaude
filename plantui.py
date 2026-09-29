@@ -15,10 +15,11 @@ come from the numbers Claude hands its own status-line hook, which
 for `statusline_facts` to read. So this shows exactly what the session shows,
 without the rendered line being the contract. What a session is *doing* comes
 from its own record in `~/.claude/sessions/<pid>.json` -- `status`, and the
-`tmux` session it names itself. The pane is still read for the two things neither
-file carries: whether a finished turn ended by asking you something, and the
-background shells it left running. `STATUS_LINE_RE` and friends below stay as the
-fallback for a session whose hook has not written a file yet.
+`tmux` session it names itself -- including whether it is waiting on you, which
+is never read off the screen. The pane is still read for the one thing neither
+file carries: the background shells it left running. `STATUS_LINE_RE` and
+friends below stay as the fallback for a session whose hook has not written a
+file yet.
 
 Optional frontmatter key, read via `plantree.KEYS`:
 
@@ -75,14 +76,6 @@ TRASH_DIR = ".trash"
 POLL_SECONDS = 2.0
 CAPTURE_LINES = 40
 
-# A pane is read as text, so these are the phrases Claude Code puts on screen --
-# tune them here rather than in the polling code.
-WAITING_MARKERS = ("Do you want", "Would you like", "❯ 1.", "1. Yes", "(y/n)")
-# A numbered chooser, e.g. `1 to review · 2 to send · 0 to dismiss`.
-CHOOSER_RE = re.compile(r"\b\d+ to \w+(?:\s*·\s*\d+ to \w+)+")
-# Frame, prompt and status lines are not the session's last word; a turn that
-# ended on a question is waiting on you just as much as a permission box is.
-CHROME_RE = re.compile(r"^[\s│┃|╭╮╰╯─━┌┐└┘]*$")
 BUSY_MARKERS = ("esc to interrupt",)
 # Current builds drop that hint and leave only `<Verb>… (<elapsed> · …)`.
 BUSY_RE = re.compile(r"…\s*\(\s*\d")
@@ -454,10 +447,13 @@ STATUSLINE_DIR = os.path.join(plantree.claude_dir(), "statusline")
 # to ask for approval sits at `waiting` until it is answered. It was missing here,
 # and an unmapped status reads as "Claude has not said", which sent exactly the row
 # that needs you to the screen-reading fallback instead. The three below it are kept
-# as Claude Code's documented names for the same condition.
+# as Claude Code's documented names for the same condition. `shell` is the same gap
+# again, observed 2026-09-29 on 2.1.278: a turn that ended with a background shell
+# still running used to report `busy` and now reports `shell`. It maps to what it
+# used to say, so `+ ❮1❯` shows again.
 CLAUDE_STATUS = {"busy": "busy", "idle": "idle", "waiting": "needs",
                  "needs_input": "needs", "needs_approval": "needs",
-                 "blocked": "needs"}
+                 "blocked": "needs", "shell": "busy"}
 
 
 def live_pane_ids():
@@ -917,34 +913,23 @@ def plain(text):
     return SGR_RE.sub("", text)
 
 
-def asks_a_question(pane):
-    """The last thing on screen that is not frame, prompt or status ends in `?`."""
-    for line in reversed(pane.splitlines()):
-        if CHROME_RE.match(line) or PROMPT_MARK in line or STATUS_LINE_RE.match(line):
-            continue
-        text = line.strip().strip("│┃|").strip()
-        if not text or text.startswith("⏵⏵"):
-            continue
-        return text.endswith("?")
-    return False
-
-
 def session_state(pane, status=None):
     """Claude's own status where it has one; its screen only where it has not.
 
-    Claude calls a finished turn `idle` even when it ended by asking you
-    something, so that one reading is still taken off the screen."""
+    `needs` comes from the record alone -- `waiting` for a permission prompt
+    (measured 2026-09-17) and for an AskUserQuestion dialog (2026-09-29). It was
+    also read off the pane, from phrases (`Do you want`, `(y/n)`), a numbered
+    chooser, and a last line ending in `?`; any reply quoting another program's
+    prompt painted an idle session yellow, so no text on screen can make one."""
     if status == "busy" or status == "needs":
         return status
     tail = "\n".join(pane.splitlines()[-BUSY_TAIL_LINES:])
     if status is None:
-        if any(marker in pane for marker in WAITING_MARKERS):
-            return "needs"
         if BUSY_RE.search(tail) or any(marker in tail for marker in BUSY_MARKERS):
             return "busy"
-    # This one runs even when Claude has already said `idle`, for the same reason
-    # the chooser/question check below does: a usage-limit wait reports `idle`, or
-    # nothing at all, while the screen still names `<Esc>` as its own.
+    # This one runs even when Claude has already said `idle`: a usage-limit wait
+    # reports `idle`, or nothing at all, while the screen still names `<Esc>` as
+    # its own.
     if ESC_CLAIM_RE.search(tail):
         return "limited"
     # Same reasoning, for the wording that stops rather than auto-resuming --
@@ -952,9 +937,6 @@ def session_state(pane, status=None):
     if any(LIMIT_TOKEN_RE.search(line) and LIMIT_RESETS_RE.search(line)
            for line in tail.splitlines()):
         return "session_limit"
-    # Neither of these blocks the session, so a live spinner still wins.
-    if CHOOSER_RE.search(pane) or asks_a_question(pane):
-        return "needs"
     return "idle"
 
 
@@ -996,9 +978,8 @@ def poll_sessions(plans, progress):
             continue
         # `plan-x` is a strict prefix of `plan-x-progress` now that both exist, and
         # a pane target matches by prefix unless it is spelled `=name:`.
-        # The pane is still read for the two things no file carries: whether a
-        # finished turn ended by asking you something, and the background shells
-        # the session left running.
+        # The pane is still read for the one thing no file carries: the
+        # background shells the session left running.
         pane = plain(capture_pane(window_target(name)))
         record = by_tmux.get(name)
         # The pane is read every poll rather than only as a fallback: it costs no
@@ -3245,7 +3226,10 @@ def dispatch_key(key, pane, client):
         claimed = state == "text"
     else:
         text = capture_pane(pane)
-        state = session_state(plain(text))
+        _, name = tmux("display-message", "-p", "-t", pane, "#{session_name}")
+        by_job, by_tmux = session_records()
+        state = session_state(plain(text),
+                              claude_status(name.strip(), by_tmux, by_job))
         claimed = claims_key(state, key) or not prompt_is_empty(text)
     if claimed:
         tmux("send-keys", "-t", pane, key)
