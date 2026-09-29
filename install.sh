@@ -100,21 +100,29 @@ else
     cp "$TOOLS/plaude.tmux.conf" "$HOME/.tmux-plaude.conf" && say "copied" "$HOME/.tmux-plaude.conf"
 fi
 
-# One key, and only if it is not already what it should be. Everything else in
-# this file is the user's -- model, permissions, autoMode, hooks -- and a
-# rewrite that "helpfully" normalised any of it would be a bug that ate settings.
+# Two entries, each only if it is not already what it should be: `statusLine`,
+# and one PreToolUse hook -- the guard that keeps plan-tree edits with the planner
+# agent. Everything else in this file is the user's -- model, permissions,
+# autoMode, their own hooks -- and a rewrite that "helpfully" normalised any of it
+# would be a bug that ate settings. The hook is recognised by its script's name,
+# so an entry the user has since edited (another interpreter, a timeout) is left
+# as they wrote it rather than duplicated.
 STATUSLINE_PATH="$CONFIG/statusline-command.sh"
 case "$STATUSLINE_PATH" in
     "$HOME"/*) STATUSLINE_PATH="~${STATUSLINE_PATH#$HOME}" ;;
 esac
-"$PY" - "$SETTINGS" "bash $STATUSLINE_PATH" "$BACKUP_SUFFIX" <<'PYEOF'
+HOOK_PATH="$TOOLS/hooks/planner-owns-plans.py"
+case "$HOOK_PATH" in
+    "$HOME"/*) HOOK_PATH="~${HOOK_PATH#$HOME}" ;;
+esac
+"$PY" - "$SETTINGS" "bash $STATUSLINE_PATH" "python3 $HOOK_PATH" "$BACKUP_SUFFIX" <<'PYEOF'
 import collections
 import json
 import os
 import shutil
 import sys
 
-path, command, suffix = sys.argv[1], sys.argv[2], sys.argv[3]
+path, statusline, hook, suffix = sys.argv[1:5]
 try:
     with open(path, encoding="utf-8") as handle:
         settings = json.load(handle, object_pairs_hook=collections.OrderedDict)
@@ -124,22 +132,43 @@ except ValueError as exc:
     sys.stderr.write("  settings.json is not valid JSON, left alone: {}\n".format(exc))
     raise SystemExit(0)
 
-want = collections.OrderedDict((("type", "command"), ("command", command)))
-if settings.get("statusLine") == want:
-    print("  {:<14} {}".format("already", "statusLine in " + path))
-    raise SystemExit(0)
 
+def say(verb, what):
+    print("  {:<14} {}".format(verb, what + " in " + path))
+
+
+changed = False
+want = collections.OrderedDict((("type", "command"), ("command", statusline)))
+if settings.get("statusLine") == want:
+    say("already", "statusLine")
+else:
+    settings["statusLine"] = want
+    say("set", "statusLine")
+    changed = True
+
+script = os.path.basename(hook.split()[-1])
+pre = settings.setdefault("hooks", collections.OrderedDict()).setdefault("PreToolUse", [])
+if any(script in (entry.get("command") or "")
+       for group in pre for entry in group.get("hooks", [])):
+    say("already", "the planner hook")
+else:
+    pre.append(collections.OrderedDict((
+        ("matcher", "Edit|Write|NotebookEdit|MultiEdit|Bash"),
+        ("hooks", [collections.OrderedDict((("type", "command"), ("command", hook),
+                                            ("timeout", 10)))]))))
+    say("added", "the planner hook")
+    changed = True
+
+if not changed:
+    raise SystemExit(0)
 if os.path.exists(path) and not os.path.exists(path + suffix):
     shutil.copy2(path, path + suffix)
     print("  {:<14} {}".format("kept a copy", path + suffix))
-
-settings["statusLine"] = want
 temp = path + ".plaude-install.tmp"
 with open(temp, "w", encoding="utf-8") as handle:
     json.dump(settings, handle, indent=2)
     handle.write("\n")
 os.replace(temp, path)
-print("  {:<14} {}".format("set", "statusLine in " + path))
 PYEOF
 
 printf '\nNot touched, and never copied between machines -- each of these describes\n'
