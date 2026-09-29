@@ -44,8 +44,13 @@ import unicodedata
 
 # ncurses otherwise waits a full second on a bare Escape before reporting it.
 os.environ.setdefault("ESCDELAY", "25")
-# The same wait, asked of tmux: see `install_escape_time`.
-ESCAPE_TIME_MS = "25"
+# The tmux configuration plaude's servers start with and re-read on every plaude
+# start: the key bindings and tmux's own `escape-time`. install.sh copies the repo's
+# template here once and it is the user's from then on; the template stands in
+# for it where it has not been installed.
+TMUX_CONF = os.path.expanduser("~/.tmux-plaude.conf")
+TMUX_CONF_TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "plaude.tmux.conf")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import plantree
@@ -87,7 +92,7 @@ BUSY_TAIL_LINES = 15
 # Not a bare `esc to \w+`: Claude Code also prints that exact shape as a standing
 # hint -- `esc to clear` on a filter line, among others -- and a phrase test that
 # matches a hint parked in the prompt box permanently would turn the step-out off
-# for good, which `install_key_bindings`'s docstring says a wrong reading must
+# for good, which a wrong reading of `<Esc>`'s binding must
 # never do. So the verb is named rather than wildcarded.
 ESC_CLAIM_RE = re.compile(r"\besc(?:ape)? to (?:cancel|interrupt)\b")
 
@@ -770,7 +775,16 @@ def tmux_argv(*args):
     """`tmux` plus this tree's socket, for the two callers that need the argv
     rather than the call -- both replace or detach this process, so neither can
     go through `tmux()`."""
-    return ["tmux"] + (["-L", _SOCKET] if _SOCKET else []) + list(args)
+    return (["tmux"] + (["-L", _SOCKET] if _SOCKET else [])
+            + ["-f", tmux_conf()] + list(args))
+
+
+def tmux_conf():
+    """The installed configuration, or the repo's template where there is none.
+    Passed as `-f` on every call: tmux reads it only when that call is the one
+    that starts the server, so a plaude server never loads `~/.tmux.conf` behind
+    the file's back -- the file sources that itself."""
+    return TMUX_CONF if os.path.exists(TMUX_CONF) else TMUX_CONF_TEMPLATE
 
 
 def tmux(*args, ambient=False):
@@ -1276,13 +1290,13 @@ LEGACY_STATE = {
 }
 
 
-# The tmux server this tree's sessions live on -- `None` is tmux's own default
-# socket. See `instance_socket` for why a server rather than a naming scheme.
+# The tmux server this tree's sessions live on -- `None` only until `use_plans_dir`
+# runs. See `instance_socket` for why a server rather than a naming scheme.
 _SOCKET = None
 
 
 def instance_socket(plans_dir):
-    """The tmux socket this tree's sessions live on, or None for tmux's default.
+    """The tmux socket this tree's sessions live on.
 
     A server per tree rather than tree-qualified session names, because a tmux
     key table is server-wide: `bind-key -n Left` is one binding for the whole
@@ -1296,14 +1310,14 @@ def instance_socket(plans_dir):
     Measured on tmux 2.7 here, and the reason nothing else has to be told which
     server it is on: a `run-shell` or `if-shell` child inherits `$TMUX` pointing
     at its own server's socket, so every callback this file installs -- and the
-    pure-tmux `tmux has-session` inside `install_step_out_binding` -- reaches the
+    pure-tmux `tmux has-session` inside `<prefix> d`'s binding -- reaches the
     right server unaided.
 
-    The default tree keeps tmux's default socket, and has to: that is where the
-    `plaude` session and every `plan-*` session already live, so naming a socket
-    for it would hide all of them at once."""
+    The default tree is on a server of its own too, `plaude`, and never on tmux's
+    default one: that is the server a plain `tmux` in any terminal lands on, and
+    plaude's bindings and sessions have no business there."""
     if os.path.abspath(plans_dir) == os.path.abspath(plantree.PLANS_DIR):
-        return None
+        return PLAUDE_SESSION
     path = os.path.abspath(plans_dir)
     socket = "plaude-" + re.sub(r"[^A-Za-z0-9_-]", "-", os.path.basename(path))
     if os.path.dirname(path) != os.path.abspath(plantree.PLANS_DIR):
@@ -3283,9 +3297,9 @@ def key_path_python():
     under: an Anaconda python spends a third of a second starting before a line of
     plantui runs, a system one a twentieth of that. Each candidate is tried rather
     than assumed -- a binding naming an interpreter that cannot run this file is a key
-    that does nothing. Cached: `install_key_bindings` and `install_kill_plaude_confirm`
-    both ask this at startup and would otherwise fork the same probe subprocesses twice
-    for the identical answer."""
+    that does nothing. Cached: `key_runner` asks it for `@plaude_run` and again for
+    every session-end hook, and would otherwise fork the same probe subprocesses for
+    the identical answer."""
     here = os.path.abspath(__file__)
     for candidate in ("/usr/bin/python3", "/bin/python3"):
         if candidate == sys.executable:
@@ -3318,103 +3332,16 @@ def key_runner(plans_dir=None):
     return runner
 
 
-def install_key_bindings(plans_dir):
-    """Server-wide: the `-F` test is a plan session, and every other one passes through.
+def install_tmux_conf(plans_dir):
+    """Point this server's bindings at this tree and (re)read the configuration.
 
-    Inside a plan session `Left` is tested once more, because reaching the decider costs
-    a fork and an interpreter start and every press through typed text would pay it. A
-    cursor at a two-digit column has text to its left, so that key is sent on without
-    leaving tmux; only the first ten columns, where an empty prompt's cursor sits, are
-    worth asking Python about. The test is a digit class rather than an equality against
-    a measured home column because its cheap branch can only ever send the key on, which
-    is what the decider does for a non-empty prompt anyway -- a wrong reading costs a
-    keystroke, where a home-column test that stopped matching would turn the key off."""
-    runner = key_runner(plans_dir)
-    for key in DETACH_KEYS:
-        decide = ("run-shell '" + runner + " --key " + key
-                  + " --pane #{pane_id} --client #{client_tty}'")
-        in_plan_session = decide
-        if key == "Left":
-            in_plan_session = ("if-shell -F '#{m:[0-9],#{cursor_x}}'"
-                               + ' "' + decide + '" "send-keys ' + key + '"')
-        tmux("bind-key", "-n", key,
-             "if-shell", "-F", "#{m:" + SESSION_PREFIX + "*,#{session_name}}",
-             in_plan_session,
-             "send-keys " + key)
-
-
-def install_escape_time():
-    """tmux's `escape-time`, the wait after an `<Esc>` for the rest of a sequence,
-    down from the server's 500ms to the 25 `ESCDELAY` already gives curses here --
-    at 500 every `<Esc>` that closes a box arrives half a second after the key.
-    Server-wide, like the bindings: a plan session's `<Esc>` to claude is the same
-    key and was paying the same wait."""
-    tmux("set-option", "-s", "escape-time", ESCAPE_TIME_MS)
-
-
-def install_kill_plaude_confirm(plans_dir):
-    """`<prefix> x` kills plaude, from plaude itself or from any plan session --
-    a plan session is stopped with the tree's own `x`, never by tmux's bare
-    `kill-pane`, which left no queue warning and no worker cleanup behind it.
-    Every other session's `x` is untouched.
-
-    Both prompts name what killing plaude does to the prompt queue when it holds
-    anything. One global binding tested at press-time, the same shape
-    `install_key_bindings` uses for the root table: tmux key tables are
-    server-wide, not session-scoped, so there is no other way to make one
-    session's `x` read differently from every other one's. The queue test runs
-    this file rather than a shell one-liner for the same reason
-    `install_key_bindings` does: fork the same fast interpreter `key_path_python`
-    already found, ask it, done.
-
-    tmux 2.7 has no `{}` blocks, so the plan-session branch is one string holding
-    exactly one more level of quotes; `kill-session` fails with tmux's own
-    `can't find session` when plaude is not up, which is the message wanted."""
-    runner = key_runner(plans_dir)
-    test = runner + " --kill-plaude-queue-check --session #{session_name}"
-    normal = "confirm-before -p 'kill-pane #P? (y/n)' kill-pane"
-    warned = ("confirm-before -p 'killing plaude will drain the prompt queue"
-              " -- kill-pane #P? (y/n)' kill-pane")
-    here = 'if-shell "{}" "{}" "{}"'.format(test, warned, normal)
-    kill = '"kill-session -t {}{}"'.format(EXACT, PLAUDE_SESSION)
-    from_plan = ('if-shell "{} --kill-plaude-queue-check --session {}"'
-                 " 'confirm-before -p \"killing plaude will drain the prompt queue"
-                 " -- kill plaude? (y/n)\" {kill}'"
-                 " 'confirm-before -p \"kill plaude? (y/n)\" {kill}'").format(
-        runner, PLAUDE_SESSION, kill=kill)
-    tmux("bind-key", "x",
-         "if-shell", "-F", "#{m:" + SESSION_PREFIX + "*,#{session_name}}",
-         from_plan, here)
-
-
-def install_step_out_binding():
-    """`<prefix> d` on a plan session steps out to the tree instead of detaching
-    the whole client -- tmux's own `detach-client`, left bound everywhere else.
-
-    Pure tmux, no run-shell into this file. Unlike DETACH_KEYS, `<prefix> d` is
-    never a key a session wants: tmux consumes the prefix and the `d` before
-    Claude ever sees either, in any state, so there is no pane to read and no
-    `claims_key` question to fork Python for. That also means this binding
-    cannot rot -- after plaude's own process exits it still switches to
-    `PLAUDE_SESSION` if that session is up and detaches if it is not, with no
-    interpreter to find and no path into this file to still be valid.
-
-    `EXACT` on both session tests, the same convention `session_exists` and
-    `install_key_bindings` already use: without it `plan-x` would answer for
-    `plan-x-y`, and a real `PLAUDE_SESSION` for one that merely starts with
-    that name.
-
-    On `PLAUDE_SESSION` itself the outer test fails and this falls through to
-    tmux's own `detach-client`, so `d` pressed twice from a plan session is
-    the same "leave this level" gesture repeated -- the escape hatch out of
-    the whole tool never moves."""
-    step_out = ("if-shell '" + "tmux has-session -t " + EXACT + PLAUDE_SESSION + "'"
-                + " '" + "switch-client -t " + EXACT + PLAUDE_SESSION + "'"
-                + " 'detach-client'")
-    tmux("bind-key", "d",
-         "if-shell", "-F", "#{m:" + SESSION_PREFIX + "*,#{session_name}}",
-         step_out,
-         "detach-client")
+    The bindings live in `TMUX_CONF`, not here, so they can be changed without
+    touching this file; what they cannot know is which interpreter, which file
+    and which tree to call back into, so that one fact is a server option they
+    expand at press time. Re-read on every start because the server may predate
+    the last edit -- `-f` only reaches a server as it starts."""
+    tmux("set-option", "-g", "@plaude_run", key_runner(plans_dir))
+    tmux("source-file", tmux_conf())
 
 
 # What `ask` puts after the question -- `kill_question` measures against it to know
@@ -5328,10 +5255,7 @@ def run(plans_dir, project=None):
     term = os.environ.get("TERM")
     if term in TERM_256_SIBLING:
         os.environ["TERM"] = TERM_256_SIBLING[term]
-    install_key_bindings(plans_dir)
-    install_escape_time()
-    install_kill_plaude_confirm(plans_dir)
-    install_step_out_binding()
+    install_tmux_conf(plans_dir)
     install_session_end_hooks()
     curses.wrapper(loop, argparse.Namespace(plans_dir=plans_dir, project=project))
 

@@ -92,6 +92,13 @@ link "$TOOLS/agents/planner.md"    "$CONFIG/agents/planner.md" || exit 1
 # The contract `STATUS_LINE_RE` and friends parse, and the writer of the
 # per-session JSON that plaude prefers over scraping a pane.
 link "$TOOLS/statusline-command.sh" "$CONFIG/statusline-command.sh" || exit 1
+# A copy, not a link: it is the user's to edit, and a `git pull` must not undo
+# their bindings. So an existing one is never replaced.
+if [ -e "$HOME/.tmux-plaude.conf" ]; then
+    say "already" "$HOME/.tmux-plaude.conf"
+else
+    cp "$TOOLS/plaude.tmux.conf" "$HOME/.tmux-plaude.conf" && say "copied" "$HOME/.tmux-plaude.conf"
+fi
 
 # One key, and only if it is not already what it should be. Everything else in
 # this file is the user's -- model, permissions, autoMode, hooks -- and a

@@ -30,6 +30,18 @@ of anything it changes or moves aside, and it does not write a project's
 and lives in the project it fences. It ends by running `plans doctor`, and exits
 with its status.
 
+## Key bindings
+
+plaude runs its sessions on tmux servers of its own (`tmux -L plaude`, and
+`tmux -L plaude-<tree>` per tree), never on tmux's default server, so a plain
+`tmux` in another terminal sees none of its bindings. Those servers read
+`~/.tmux-plaude.conf`: `install.sh` copies `plaude.tmux.conf` there once, and
+never over an existing one, so it is yours to edit -- `<Left>`, `<Esc>`,
+`<prefix> d`, `<prefix> x` and `escape-time` are all in it, and the next
+`plaude` start re-reads it. It sources `~/.tmux.conf` first, since `-f` replaces
+it. The bindings call back through `#{@plaude_run}`, which plaude sets on each
+server as it starts.
+
 ## Live paths
 
 The installed entry points are `~/.local/bin/plaude` and `~/.local/bin/plans`,
