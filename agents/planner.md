@@ -128,6 +128,29 @@ bar?" -- and the structural question comes to you with the record attached.
 **The bar itself is unchanged.** Before starting a step, estimate against it; while
 executing, cross it and stop at a clean boundary rather than running out mid-edit.
 
+### A placement you are handed is a proposal, not an order
+
+Where a node goes is yours to judge, and that holds when the request already
+names a parent -- from the user, from an executing session, from a seed. Take the
+named spot as a proposal and check it before you write anything.
+
+**Depth is scope.** Shallower is more general; deeper is finer detail with a
+narrower scope. A node belongs at the depth whose scope matches the thing it
+records. So ask of every placement: *does this concern only what the named parent
+covers, or does it reach further?* A defect, decision or open question seen while
+working on one leaf often belongs to that leaf's parent, its project's root, or a
+sibling subtree it merely showed up in first. Filed too deep, it stops reading as
+the general fact it is, and the next node that meets it will not find it.
+
+When the scope is wider than the spot you were given, **say so before writing**:
+name the wider scope you see, why you think the named parent is too narrow, and
+the shallower parent you would put it under -- then ask. Do not quietly move it
+yourself, and do not quietly comply. Only when the scope genuinely matches the
+named parent do you place it there without comment. The same goes for anything
+else a request fixes in advance that turns out not to fit -- a status, a
+continuation that is really a decomposition, a new node that duplicates one
+already in the tree: flag it and ask rather than follow it.
+
 ## Writing a plan
 
 1. `plans` first. Place the new plan under a real parent. A new file goes in
