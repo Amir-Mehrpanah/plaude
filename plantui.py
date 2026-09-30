@@ -115,9 +115,13 @@ LIMIT_RESETS_RE = re.compile(r"\bresets\b.*\d")
 # `N shells still running` belongs to a turn's last line and scrolls away. Reading the
 # whole pane instead would count `Ran 2 shell commands` in the transcript above.
 # Other kinds of background work share the shell's item, comma-separated:
-# `· 1 shell, 2 monitors ·` (seen 2026-09-30), so a comma bounds it as `·` does.
+# `· 1 shell, 2 monitors ·` (seen 2026-09-30), so a comma bounds it as `·` does,
+# and each kind is read by name. The kinds are the ones seen; another would read
+# as none until it is added here.
 MODE_LINE_MARK = "\u23f5\u23f5"
-SHELL_RE = re.compile(r"(?:^|[\u00b7,])\s*(\d+)\s+shells?\s*(?:[\u00b7,]|$)")
+BACKGROUND_KINDS = ("shell", "monitor")
+BACKGROUND_RE = re.compile(r"(?:^|[\u00b7,])\s*(\d+)\s+(" + "|".join(BACKGROUND_KINDS)
+                           + r")s?\s*(?=[\u00b7,]|$)")
 # The fallback, for the modes whose bottom line carries no `MODE_LINE_MARK`.
 SHELL_RUNNING_RE = re.compile(r"\b(\d+)\s+shells?\s+still running\b")
 
@@ -889,22 +893,27 @@ def reconcile_facts(filed, seen, now):
     return facts, (now if mtime is None else mtime)
 
 
-def shell_count(pane):
-    """Background shells this session still has running -- 0 if it says none.
+def background_counts(pane):
+    """What this session still has running in the background, by kind --
+    `{"shell": 1, "monitor": 2}`, every kind in BACKGROUND_KINDS present, 0 if
+    it says none.
 
     The mode line answers first because it is always the last word; only when the
     session is in a mode that prints no mode line does the turn summary above it
-    get a hearing."""
+    get a hearing, and that one only ever names shells."""
+    counts = dict.fromkeys(BACKGROUND_KINDS, 0)
     lines = pane.splitlines()[-BUSY_TAIL_LINES:]
     for line in reversed(lines):
         if MODE_LINE_MARK in line:
-            match = SHELL_RE.search(line)
-            return int(match.group(1)) if match else 0
+            for number, kind in BACKGROUND_RE.findall(line):
+                counts[kind] = int(number)
+            return counts
     for line in reversed(lines):
         match = SHELL_RUNNING_RE.search(line)
         if match:
-            return int(match.group(1))
-    return 0
+            counts["shell"] = int(match.group(1))
+            break
+    return counts
 
 
 def capture_pane(target):
@@ -1027,7 +1036,8 @@ def poll_sessions(plans, progress):
         info, mtime = reconcile_facts(statusline_facts(record),
                                       read_status_line(pane), time.time())
         info["state"] = session_state(pane, claude_status(name, by_tmux, by_job))
-        info["shells"] = shell_count(pane)
+        info["background"] = background_counts(pane)
+        info["shells"] = info["background"]["shell"]
         info["writing"] = alive[name]
         info["kind"] = "edit" if info["writing"] else "execution"
         states[node_id] = info
@@ -3493,7 +3503,8 @@ SHELL_STATES = ("busy", "idle")
 
 
 def shell_suffix(state, shells):
-    """` + ❮2❯` where the session left some running, else nothing.
+    """` + ❮2❯` where the session left some running, else nothing -- `shells`
+    being every kind of background work together, monitors as well.
 
     The count used to spell the word (`+ 2xshells`), five columns more than the
     brackets for something read at a glance. The brackets say `this many` on
@@ -3656,7 +3667,7 @@ def session_cells(info):
         model = model + " " + handoff_suffix(info.get("handoff_deadline"))
     else:
         icon = KIND_ICONS.get(info.get("kind"), "")
-        model = model + shell_suffix(state, info.get("shells") or 0)
+        model = model + shell_suffix(state, sum((info.get("background") or {}).values()))
     if context is None:
         context_attr = state_attr
     else:
