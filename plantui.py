@@ -114,8 +114,10 @@ LIMIT_RESETS_RE = re.compile(r"\bresets\b.*\d")
 # The mode line is the source: it is part of the fixed bottom UI and stays put, while
 # `N shells still running` belongs to a turn's last line and scrolls away. Reading the
 # whole pane instead would count `Ran 2 shell commands` in the transcript above.
+# Other kinds of background work share the shell's item, comma-separated:
+# `· 1 shell, 2 monitors ·` (seen 2026-09-30), so a comma bounds it as `·` does.
 MODE_LINE_MARK = "\u23f5\u23f5"
-SHELL_RE = re.compile(r"(?:^|\u00b7)\s*(\d+)\s+shells?\s*(?:\u00b7|$)")
+SHELL_RE = re.compile(r"(?:^|[\u00b7,])\s*(\d+)\s+shells?\s*(?:[\u00b7,]|$)")
 # The fallback, for the modes whose bottom line carries no `MODE_LINE_MARK`.
 SHELL_RUNNING_RE = re.compile(r"\b(\d+)\s+shells?\s+still running\b")
 
