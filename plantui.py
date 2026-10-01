@@ -33,6 +33,7 @@ import curses
 import functools
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -590,15 +591,24 @@ def statusline_facts(record):
     limits = blob.get("rate_limits") or {}
     have_quota = False
     for key in ("five_hour", "seven_day"):
-        used = (limits.get(key) or {}).get("used_percentage")
+        window = limits.get(key) or {}
+        used = window.get("used_percentage")
         if isinstance(used, (int, float)):
             facts[key] = int(round(used))
             have_quota = True
+            # The account-wide twin of `resets_at` below, kept only beside a
+            # used % read from this same file: `poll_sessions` folds it with
+            # that used % and never on its own, so a pace (see `pace_level`) is
+            # never worked from one source's used % and another's window.
+            window_end = window.get("resets_at")
+            if isinstance(window_end, (int, float)):
+                facts[key + "_resets_at"] = window_end
     if have_quota:
         facts["_quota_mtime"] = mtime
-    # Per-session, not folded into `quota` (:743-746) the way `used_percentage`
-    # is -- a reset time only means anything beside the session that is
-    # actually waiting on it.
+    # Per-session, for the limit clock -- a reset time shown as a clock only
+    # means anything beside the session that is actually waiting on it. The
+    # `<key>_resets_at` copies above are a second, account-wide reading, folded
+    # into `quota` for the footer's pace colour; this one stays put.
     resets_at = (limits.get("five_hour") or {}).get("resets_at")
     if isinstance(resets_at, (int, float)):
         facts["resets_at"] = resets_at
@@ -1054,10 +1064,17 @@ def poll_sessions(plans, progress):
         # pane scrape). It used to be plain last-write-wins, keyed off
         # `node_ids`'s order, which is alphabetical by plan filename and has
         # no relationship to which session's number is current.
+        # A window's reset time travels with the used % it was read beside:
+        # the winning source's, or none at all (a pane scrape has none), never
+        # an older file's paired with a fresher number.
         for key in ("five_hour", "seven_day"):
             if key in info and (key not in quota or mtime > quota_mtime.get(key, -1)):
                 quota[key] = info[key]
                 quota_mtime[key] = mtime
+                if key + "_resets_at" in info:
+                    quota[key + "_resets_at"] = info[key + "_resets_at"]
+                else:
+                    quota.pop(key + "_resets_at", None)
     return states, quota, drafting_owners(unclaimed, by_tmux, by_job)
 
 
@@ -3773,6 +3790,39 @@ def context_level(context):
     return min(10, max(0, (100 - context) // 10))
 
 
+QUOTA_WINDOWS = (("5h", "five_hour", 5 * 3600), ("7d", "seven_day", 7 * 24 * 3600))
+PACE_STEP = 4                   # percentage points of deviation per ramp level
+
+
+def pace_level(used, resets_at, window, now):
+    """Where a quota window's used % sits against a linear pace, as a
+    `context_level`-style index into `CONTEXT_PAIRS`, or `None` when there is
+    no pace to measure against.
+
+    The window is taken to run `window` seconds up to `resets_at`, spent
+    evenly: `expected` is the share of it already elapsed, and the deviation
+    `used - expected` is in percentage points, not a ratio -- "how far above
+    or below". On pace is level 4, the ramp's green; each `PACE_STEP` points
+    under steps one level toward blue (0), each over one toward red (9).
+    Level 10, ctx's "gone", is kept for `used >= 100` -- the window is spent,
+    whatever the pace -- rather than meaning "very far over".
+
+    `None` for a missing `resets_at` (a pane-scraped used % has none) and for
+    one already past: the window rolled over and the used % belongs to a dead
+    one. Pure, so it is checkable without curses."""
+    if not isinstance(used, (int, float)) or not isinstance(resets_at, (int, float)):
+        return None
+    if resets_at <= now:
+        return None
+    if used >= 100:
+        return 10
+    elapsed = now - (resets_at - window)
+    expected = max(0.0, min(100.0, elapsed * 100.0 / window))
+    # Half-up rather than `round`'s half-to-even, so every level is one even
+    # `PACE_STEP`-wide band instead of alternating wider and narrower ones.
+    return max(0, min(9, 4 + int(math.floor((used - expected) / PACE_STEP + 0.5))))
+
+
 def session_cells(info):
     """A session's facts as three fixed columns: its kind icon, the model (plus
     a running shell count, or the wait itself under a usage limit), and context
@@ -4355,11 +4405,25 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
                               progress, queue)
     stdscr.addnstr(height - 2, 0, (footer or "")[: width - 1], width - 1, attr)
     if quota:
-        usage = "  ".join("{} {}%".format(name, quota[key])
-                          for name, key in (("5h", "five_hour"), ("7d", "seven_day"))
-                          if key in quota)
+        # Each figure is its own `addnstr` so each can wear its own pace
+        # colour (see `pace_level`); one without a pace stays dim, as before.
+        now = time.time()
+        figures = []
+        for name, key, window in QUOTA_WINDOWS:
+            if key in quota:
+                level = pace_level(quota[key], quota.get(key + "_resets_at"), window, now)
+                attr = (curses.A_DIM if level is None
+                        else curses.color_pair(CONTEXT_PAIRS[level]))
+                figures.append(("{} {}%".format(name, quota[key]), attr))
+        usage = "  ".join(text for text, _ in figures)
         if usage and len(usage) + 2 < width:
-            stdscr.addnstr(height - 2, width - len(usage) - 1, usage, len(usage), curses.A_DIM)
+            x = width - len(usage) - 1
+            # The whole run first, so the gap between figures still covers
+            # whatever footer text ran underneath it.
+            stdscr.addnstr(height - 2, x, usage, len(usage), curses.A_DIM)
+            for text, attr in figures:
+                stdscr.addnstr(height - 2, x, text, len(text), attr)
+                x += len(text) + 2
     stdscr.addnstr(height - 1, 0,
                    hint_line(rows, selected, states, drafting, plans, progress, queue)[: width - 1],
                    width - 1, curses.A_DIM)
