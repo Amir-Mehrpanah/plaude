@@ -400,6 +400,13 @@ HELP = """plans tui -- keys
                      session is still live on one of those reports, since it
                      would trash the file out from under it
   z                  put back the last delete -- this session's deletes only
+  b                  on a project row: step that project's tmux status band to
+                     the next colour no other project wears, at once on the
+                     tree and on every session of the project, and kept in
+                     <project>/.plaude/band.json so its own instance wears the
+                     same one. Each project starts on a colour no other holds;
+                     the tree's band follows the project the cursor is in. It
+                     overrides a status-style set in ~/.tmux-plaude.conf
 
   <M-Up> <M-Down>    move this plan among its siblings -- on a root, among its
                      project's other roots. A project moves as a block, from the
@@ -1607,6 +1614,148 @@ def save_collapsed(collapsed):
             json.dump(sorted(collapsed), handle)
     except OSError:
         pass
+
+
+# The colours a project's tmux status band steps through on `b`, each with the fg
+# that reads on it. Named colours only, so the guard `CONTEXT_RAMP` needs is not
+# needed here: they are the eight every terminal has, less black and white, which
+# a band would vanish into. tmux's own green is first, so a lone project keeps
+# the band every plaude wore before.
+BAND_COLOURS = (("green", "black"), ("blue", "white"), ("magenta", "white"),
+                ("cyan", "black"), ("yellow", "black"), ("red", "white"))
+BAND_FILE = "band.json"
+
+
+def band_root():
+    """The tree whose projects share one palette: the plans directory holding
+    every project, even when this process serves only one of them. The base
+    tree and a project's own instance then read and write the same file, and
+    pick defaults out of the same set of names."""
+    return (os.path.dirname(os.path.abspath(_PLANS_DIR)) if is_instance_tree(_PLANS_DIR)
+            else _PLANS_DIR)
+
+
+def band_path(project):
+    """`<plans>/<project>/.plaude/band.json` -- which is the instance's own
+    `state_path`, and reachable by path from the base tree. A project with no
+    directory of its own falls back to the tree's `.plaude`, which is why the
+    file is keyed by project rather than holding one bare colour."""
+    return os.path.join(plantree.project_dir(band_root(), project), STATE_DIR, BAND_FILE)
+
+
+def load_band_file(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            stored = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def save_band(project, colour):
+    path = band_path(project)
+    stored = load_band_file(path)
+    stored[project] = colour
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(stored, handle, sort_keys=True)
+    except OSError:
+        pass
+
+
+def project_bands(projects):
+    """Every project's band colour: the stored one, else the palette entry at the
+    project's place in sorted-name order -- so two trees asking about the same
+    names agree without talking -- or, if another project already wears that,
+    the first one nobody does.
+
+    By place rather than first-free-in-turn so that `b` moving one project off
+    its colour does not hand that colour to the next project along, shifting
+    every default sorted after it: `next_band` skips worn colours, so a stored
+    choice never lands on a default's place. A new project can still move the
+    defaults sorted after it. Past six projects the palette repeats."""
+    names = sorted(project for project in projects if project)
+    order = [colour for colour, _fg in BAND_COLOURS]
+    bands = {}
+    for project in names:
+        colour = load_band_file(band_path(project)).get(project)
+        if colour in order:
+            bands[project] = colour
+    for place, project in enumerate(names):
+        if project in bands:
+            continue
+        held = set(bands.values())
+        own = order[place % len(order)]
+        bands[project] = own if own not in held else next(
+            (colour for colour in order if colour not in held), own)
+    return bands
+
+
+def next_band(colour, held=()):
+    """The palette entry after `colour`, passing over those another project wears
+    -- distinct bands are the point -- unless every one is worn already."""
+    order = [name for name, _fg in BAND_COLOURS]
+    start = order.index(colour) + 1 if colour in order else 0
+    ahead = [order[(start + step) % len(order)] for step in range(len(order))]
+    return next((name for name in ahead if name not in held), ahead[0])
+
+
+def band_style(colour):
+    """Both halves, always: measured on tmux 2.7, a `status-style` of a bare
+    `bg=` resets fg to the default rather than keeping the one beside it."""
+    return "fg={},bg={}".format(dict(BAND_COLOURS)[colour], colour)
+
+
+def row_project(row, plans):
+    """The project the cursor is in -- what the tree session's band follows."""
+    if row is None:
+        return None
+    if row["kind"] == "plan":
+        return row["plan"].get("project")
+    if row["kind"] == "report":
+        under = owning_plan(plans, None, row["report"])
+        return under.get("project") if under else None
+    return row.get("project")
+
+
+def paint_bands(bands, plans, progress):
+    """Set each `plan-*` session's band to its project's colour, where it is not
+    already -- read back off the listing, so a session restarted under an old
+    name is repainted rather than remembered as done. The tree's own session is
+    left to `paint_tree_band`, since its colour follows the cursor.
+
+    A session's project comes from the node it is named for, or for one writing
+    a plan, from where that plan will go. Anything else on the server -- a
+    session no node names, `new-project` -- keeps whatever it has."""
+    owners = {}
+    for plan_id, plan in plans.items():
+        owners[session_name(plan_id)] = plan.get("project")
+        owners[session_name("new-under-" + plan_id)] = plan.get("project")
+        for report in progress.get(plan_id, []):
+            owners[session_name(report["plan"])] = plan.get("project")
+    for project in bands:
+        owners[session_name("new-in-" + project)] = project
+    _, listing = tmux("list-sessions", "-F", "#{session_name} #{status-style}")
+    for line in listing.splitlines():
+        parts = line.split()
+        if not parts or parts[0] == PLAUDE_SESSION:
+            continue
+        colour = bands.get(owners.get(parts[0]))
+        if colour and parts[1:] != [band_style(colour)]:
+            tmux("set-option", "-t", window_target(parts[0]), "status-style",
+                 band_style(colour))
+
+
+def paint_tree_band(colour, painted):
+    """The tree session's band, set only when it changes -- this runs on every
+    pass of the loop, and the tree session is this process's own, so what it
+    was last set to is known without asking tmux."""
+    if colour and colour != painted:
+        tmux("set-option", "-t", window_target(PLAUDE_SESSION), "status-style",
+             band_style(colour))
+        return colour
+    return painted
 
 
 def load_queue():
@@ -3935,7 +4084,7 @@ def hint_line(rows, selected, states, drafting, plans, progress, queue):
         # is left is moving the project, and reaching the session writing a root
         # under it -- which this row can attach to and stop, but no longer start.
         drafts = row_sessions(row, states, drafting, plans)
-        return ("↑↓ move  alt↑↓ move project  {}  z undo  ? keys".format(
+        return ("↑↓ move  alt↑↓ move project  b band  {}  z undo  ? keys".format(
             "⏎ t attach the session writing a root  x stop it" if drafts
             else "the + row below writes a root here"))
     if row and row["kind"] == "new":
@@ -4799,12 +4948,22 @@ def loop(stdscr, args):
     drafting = {}
     rows = []
     reload_now = True
+    # The other projects a band default has to steer clear of, from the plans
+    # directory an instance sits in -- read once, since loading every tree is
+    # most of a poll's cost; the base tree's own names come with each poll.
+    elsewhere = (tree_projects(band_root())
+                 if os.path.abspath(band_root()) != os.path.abspath(args.plans_dir) else set())
+    bands, painted = {}, None
 
     while True:
         now = time.time()
         if reload_now or now - polled > POLL_SECONDS:
             keep = rows[selected]["key"] if rows and 0 <= selected < len(rows) else None
             plans, progress, _ = plantree.load(args.plans_dir)
+            # Read every poll, so a colour `b` set in another tree's plaude
+            # reaches this server's sessions without a restart here.
+            bands = project_bands(elsewhere | {p.get("project") for p in plans.values()}
+                                  | {tree_project(args.plans_dir, args.project)})
             if args.project:
                 plans = {n: p for n, p in plans.items() if p.get("project") == args.project}
             states, quota, drafting = poll_sessions(plans, progress)
@@ -4833,6 +4992,13 @@ def loop(stdscr, args):
                              if row["key"] == keep), None)
             if selected is None:
                 selected = move_selection(rows, -1, 1)
+            paint_bands(bands, plans, progress)
+
+        # A row with no project -- `+ new project` -- leaves the band where it was.
+        here = rows[selected] if 0 <= selected < len(rows) else None
+        painted = paint_tree_band(
+            bands.get(row_project(here, plans) or tree_project(args.plans_dir, args.project)),
+            painted)
 
         height = stdscr.getmaxyx()[0] - 2
         top = min(top, selected)
@@ -5247,6 +5413,17 @@ def loop(stdscr, args):
                 if result:
                     message = result
                     reload_now = True
+        elif key == ord("b") and row and row["kind"] == "header" and row.get("project"):
+            # Applied here rather than left to the next poll, so the band changes
+            # under the finger; the tree's own follows on the next pass.
+            project = row["project"]
+            bands[project] = next_band(bands.get(project),
+                                       {bands[other] for other in bands if other != project})
+            save_band(project, bands[project])
+            paint_bands(bands, plans, progress)
+            message = "{} band: {}".format(project, bands[project])
+        elif key == ord("b"):
+            message = "b recolours a project's band -- on its project row"
         elif key in (ord("z"), 26):
             if not undo:
                 message = "nothing to put back"
