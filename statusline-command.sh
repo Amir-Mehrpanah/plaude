@@ -44,20 +44,47 @@ week=$(echo "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty')
 DIM='\033[2m'
 RESET='\033[0m'
 
+# The colours plaude draws these three figures in, so a session reads the same
+# inside Claude as on plaude's tree. A copy of `CONTEXT_RAMP`, `context_level`
+# and `pace_level` in plantui.py -- change one, change the other. Each is an SGR
+# prefix, or DIM when there is nothing to colour by (no reset time, or one
+# already past); plaude strips SGR before reading this line back off the pane.
+read -r ctx_sgr five_sgr week_sgr < <(echo "$input" | jq -r '
+  [33, 45, 50, 48, 46, 118, 190, 220, 208, 196, 52] as $ramp
+  | def sgr: if . == null then "dim" else "\u001b[38;5;\($ramp[.])m" end;
+    def pace($window):
+      if (.used_percentage | type) != "number" or (.resets_at | type) != "number"
+         or .resets_at <= now then null
+      elif (.used_percentage | round) >= 100 then 10
+      else ((now - (.resets_at - $window)) * 100 / $window
+            | if . < 0 then 0 elif . > 100 then 100 else . end) as $expected
+           | (4 + (((.used_percentage | round) - $expected) / 4 + 0.5 | floor))
+           | if . < 0 then 0 elif . > 9 then 9 else . end
+      end;
+  [ (.context_window.remaining_percentage
+     | if type == "number" then (if . < 0 then 0 elif . > 100 then 100 else . end
+                                 | (100 - round) / 10 | floor) else null end),
+    (.rate_limits.five_hour // {} | pace(5 * 3600)),
+    (.rate_limits.seven_day // {} | pace(7 * 24 * 3600)) ]
+  | map(sgr) | join(" ")')
+[ "$ctx_sgr" = dim ] && ctx_sgr=$DIM
+[ "$five_sgr" = dim ] && five_sgr=$DIM
+[ "$week_sgr" = dim ] && week_sgr=$DIM
+
 out="${DIM}${model}${RESET}"
 out="${out} ${DIM}${display_dir}${RESET}"
 if [ -n "$branch" ]; then
   out="${out} ${DIM}(${branch})${RESET}"
 fi
 if [ -n "$remaining" ]; then
-  out="${out} ${DIM}| Context left: $(printf '%.0f' "$remaining")%${RESET}"
+  out="${out} ${DIM}|${RESET} ${ctx_sgr}Context left: $(printf '%.0f' "$remaining")%${RESET}"
 fi
 
 usage=""
-[ -n "$five" ] && usage="5h $(printf '%.0f' "$five")%"
-[ -n "$week" ] && usage="${usage:+$usage }7d $(printf '%.0f' "$week")%"
+[ -n "$five" ] && usage="${five_sgr}5h $(printf '%.0f' "$five")%${RESET}"
+[ -n "$week" ] && usage="${usage:+$usage }${week_sgr}7d $(printf '%.0f' "$week")%${RESET}"
 if [ -n "$usage" ]; then
-  out="${out} ${DIM}| ${usage}${RESET}"
+  out="${out} ${DIM}|${RESET} ${usage}"
 fi
 
 printf "%b" "$out"
