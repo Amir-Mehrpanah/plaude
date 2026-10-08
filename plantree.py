@@ -393,17 +393,26 @@ def check(plans, progress, unmarked, out):
     return out
 
 
+def refuse(message):
+    """`message` on stderr and exit 2, the code a hook reads as "block"."""
+    sys.stderr.write(message + "\n")
+    sys.exit(2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
-                        choices=("tree", "path", "check", "tui", "doctor"))
-    parser.add_argument("target", nargs="?", help="plan id, for `path`")
+                        choices=("tree", "path", "check", "tui", "doctor", "gate"))
+    parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
                         help="only unfinished nodes (live, redo) and their ancestors")
     parser.add_argument("--stale", action="store_true", help="only stale nodes and their ancestors")
     parser.add_argument("--plans-dir", default=default_plans_dir())
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto")
+    parser.add_argument("--cwd", help="`gate`: only plans whose cwd: is this directory")
+    parser.add_argument("--timeout", type=float, default=20,
+                        help="`gate`: seconds each check may take (default 20)")
     args = parser.parse_args()
 
     color = args.color == "always" or (args.color == "auto" and sys.stdout.isatty())
@@ -414,6 +423,23 @@ def main():
     if args.command == "doctor":
         import plandoctor
         return plandoctor.report(args.plans_dir, color)
+
+    # Also before the guard, and every refusal here exits 2: `gate` runs as a
+    # hook, where 2 is the code that blocks, and a gate that cannot tell whether
+    # the rules hold -- a misspelt event, a missing tree -- must not wave the
+    # action through. Fail closed.
+    if args.command == "gate":
+        import planrules
+        if not args.target:
+            refuse("usage: plans gate <event>")
+        if not planrules.known_event(args.target):
+            refuse("unknown event: {}".format(args.target))
+        if not os.path.isdir(args.plans_dir):
+            refuse("no plans directory: {}".format(args.plans_dir))
+        stdin = sys.stdin
+        data = b"" if stdin is None or stdin.isatty() else stdin.buffer.read()
+        plans = load(args.plans_dir)[0]
+        sys.exit(planrules.gate(plans, args.target, args.cwd, args.timeout, data))
 
     if not os.path.isdir(args.plans_dir):
         sys.exit("no plans directory: {}".format(args.plans_dir))

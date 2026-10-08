@@ -1,5 +1,5 @@
-"""Tests for the typed rule keys: `check:` / `prose_only:` parsing in `plantree`
-and their validation in `planrules`.
+"""Tests for the typed rule keys: `check:` / `prose_only:` parsing in `plantree`,
+their validation in `planrules`, and `plans gate <event>` running them.
 
 Run from anywhere:
 
@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -79,13 +80,19 @@ class Tree(unittest.TestCase):
         os.chmod(path, mode)
         return path
 
-    def run_plans(self, *args):
+    def run_plans(self, *args, **kwargs):
+        """`plantree.py --plans-dir <tree> <args>` as a subprocess. `stdin` (bytes)
+        is fed to it; without it stdin is /dev/null, as a hook test would have."""
         env = dict(os.environ)
         env.pop("PLANS_DIR", None)
+        stdin = kwargs.get("stdin")
+        feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
         result = subprocess.run(
             [sys.executable, os.path.join(TOOLS, "plantree.py"), "--plans-dir", self.plans]
             + list(args),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, **feed)
+        result.stdout = result.stdout.decode("utf-8")
+        result.stderr = result.stderr.decode("utf-8")
         return result
 
     def drift(self):
@@ -242,6 +249,168 @@ class Drift(Tree):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         self.assertEqual(result.stdout, "t\n" + "● Has a rule".ljust(58) + "  live · n\n")
+
+
+class Gate(Tree):
+    """`plans gate <event>`, run the way a hook runs it."""
+
+    def check_script(self, relpath, body):
+        """An executable `/bin/sh` script `body` at `relpath` in the project dir."""
+        path = os.path.join(self.project, relpath)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            handle.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def set_status(self, name, status):
+        plantree.set_field(os.path.join(self.plans, name + ".md"), "status", status)
+
+    def gate(self, event, *args, **kwargs):
+        return self.run_plans("gate", event, *args, **kwargs)
+
+    def assertSilentPass(self, result):
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_pass_and_fail(self):
+        self.check_script("ok.sh", "exit 0")
+        self.check_script("bad.sh", "echo first reason\necho second reason >&2\nexit 3")
+        self.write("a", "check:\n  - PreToolUse:Bash ./ok.sh\n  - PreToolUse:Bash ./bad.sh")
+        result = self.gate("PreToolUse:Bash")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "GO a ./ok.sh\n")
+        self.assertEqual(result.stderr,
+                         "NO-GO a ./bad.sh\n  first reason\n  second reason\n")
+
+    def test_failure_output_capped_at_five_lines(self):
+        self.check_script("loud.sh", "for i in 1 2 3 4 5 6 7; do echo line $i; done; exit 1")
+        self.write("a", "check:\n  - Stop ./loud.sh")
+        result = self.gate("Stop")
+        self.assertEqual(result.stderr.splitlines(),
+                         ["NO-GO a ./loud.sh"] + ["  line {}".format(i) for i in range(1, 6)])
+
+    def test_every_check_runs_after_a_failure(self):
+        self.write("a", "check:\n  - Stop false\n  - Stop true\n  - Stop false")
+        result = self.gate("Stop")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "GO a true\n")
+        self.assertEqual(result.stderr, "NO-GO a false\nNO-GO a false\n")
+
+    def test_stdin_reaches_every_check_unchanged(self):
+        payload = b'{"tool_name": "Bash", "tool_input": {"command": "ls \\u00e9"}}\n\xff'
+        self.write("a", "check:\n  - PreToolUse:Bash cat > one.json\n"
+                        "  - PreToolUse:Bash cat > two.json")
+        result = self.gate("PreToolUse:Bash", stdin=payload)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("one.json", "two.json"):
+            with open(os.path.join(self.project, name), "rb") as handle:
+                self.assertEqual(handle.read(), payload)
+
+    def test_only_active_plans_run(self):
+        for status in ("done", "backlog", "stale", "draft"):
+            self.write(status, "check:\n  - Stop touch ran-" + status)
+            self.set_status(status, status)
+        self.assertSilentPass(self.gate("Stop"))
+        self.assertEqual([n for n in os.listdir(self.project) if n.startswith("ran")], [])
+        for status in ("live", "trial", "redo"):
+            self.write(status, "check:\n  - Stop true")
+            self.set_status(status, status)
+        self.assertEqual(sorted(self.gate("Stop").stdout.splitlines()),
+                         ["GO live true", "GO redo true", "GO trial true"])
+
+    def test_event_matches_exactly(self):
+        self.write("a", "check:\n  - PreToolUse:Agent false\n  - PostToolUse:Bash false")
+        self.assertSilentPass(self.gate("PreToolUse:Bash"))
+
+    def test_timeout_is_no_go(self):
+        self.write("a", "check:\n  - Stop echo started; sleep 30")
+        start = time.time()
+        result = self.gate("Stop", "--timeout", "1")
+        self.assertLess(time.time() - start, 15)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr,
+                         "NO-GO a echo started; sleep 30\n  timed out after 1s\n  started\n")
+
+    def test_missing_executable_is_no_go(self):
+        self.write("a", "check:\n  - Stop no-such-command-plaude --x\n  - Stop ./missing.sh")
+        result = self.gate("Stop")
+        self.assertEqual(result.returncode, 2)
+        lines = result.stderr.splitlines()
+        self.assertIn("NO-GO a no-such-command-plaude --x", lines)
+        self.assertIn("NO-GO a ./missing.sh", lines)
+
+    def test_missing_cwd_is_no_go(self):
+        self.write("a", "check:\n  - Stop true", cwd=os.path.join(self.root, "gone"))
+        self.write("b", "check:\n  - Stop true", cwd=False)
+        result = self.gate("Stop")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("NO-GO a true", result.stderr)
+        self.assertIn("NO-GO b true\n  no cwd: to run in\n", result.stderr)
+
+    def test_no_matching_checks(self):
+        self.write("a", "check:\n  - manual false")
+        self.assertSilentPass(self.gate("Stop"))
+
+    def test_rule_free_tree_passes_every_event(self):
+        self.write("a", "note: no rules here")
+        self.write("b", "parent: a", cwd=False)
+        for event in ("PreToolUse:Bash", "PostToolUse:Edit", "PreToolUse:Agent", "Stop",
+                      "SubagentStop", "git:pre-push", "manual"):
+            with self.subTest(event=event):
+                self.assertSilentPass(self.gate(event))
+                self.assertSilentPass(self.gate(event, "--cwd", self.project))
+
+    def test_cwd_narrows_to_one_directory(self):
+        other = os.path.join(self.root, "other")
+        os.makedirs(other)
+        self.write("here", "check:\n  - Stop true")
+        self.write("there", "check:\n  - Stop false", cwd=other)
+        self.write("nowhere", "check:\n  - Stop false", cwd=False)
+        link = os.path.join(self.root, "link")
+        os.symlink(self.project, link)
+        for cwd in (self.project, link, self.project + "/"):
+            with self.subTest(cwd=cwd):
+                result = self.gate("Stop", "--cwd", cwd)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, "GO here true\n", ""))
+
+    def test_order_is_tree_then_declaration(self):
+        self.write("root", "order: 0\ncheck:\n  - Stop echo root")
+        self.write("late", "parent: root\norder: 2\ncheck:\n  - Stop echo late")
+        self.write("early", "parent: root\norder: 1\ncheck:\n"
+                            "  - Stop echo early-1\n  - Stop echo early-2")
+        self.write("deep", "parent: early\ncheck:\n  - Stop echo deep")
+        self.assertEqual(self.gate("Stop").stdout.splitlines(), [
+            "GO root echo root", "GO early echo early-1", "GO early echo early-2",
+            "GO deep echo deep", "GO late echo late"])
+
+    def test_active_child_of_a_done_parent_runs(self):
+        self.write("root", "check:\n  - Stop echo root")
+        self.set_status("root", "done")
+        self.write("kid", "parent: root\ncheck:\n  - Stop echo kid")
+        self.assertEqual(self.gate("Stop").stdout, "GO kid echo kid\n")
+
+    def test_manual_runs_manual_checks(self):
+        self.write("a", "check:\n  - manual echo by hand\n  - Stop echo not now")
+        result = self.gate("manual")
+        self.assertEqual((result.returncode, result.stdout), (0, "GO a echo by hand\n"))
+
+    def test_unknown_event_fails_closed(self):
+        self.write("a", "note: n")
+        for event in ("Bogus", "PreToolUse", "PreToolUse:", "stop"):
+            with self.subTest(event=event):
+                result = self.gate(event)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (2, "", "unknown event: {}\n".format(event)))
+
+    def test_missing_event_or_tree_fails_closed(self):
+        result = self.run_plans("gate")
+        self.assertEqual((result.returncode, result.stderr), (2, "usage: plans gate <event>\n"))
+        shutil.rmtree(self.plans)
+        result = self.gate("Stop")
+        self.assertEqual((result.returncode, result.stderr),
+                         (2, "no plans directory: {}\n".format(self.plans)))
 
 
 if __name__ == "__main__":
