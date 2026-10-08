@@ -21,10 +21,29 @@ Frontmatter (between `---` fences, at the top of the file):
     continues:    this plan carries on a sibling that ran out of session, rather
                   than decomposing it -- so depth only ever means real structure
     cwd:          directory `plans tui` starts a session for this plan in
+
+Two keys hold a list rather than one value, written as a YAML block list -- a
+bare `key:` line, then one indented `- item` line per entry:
+
+    check:
+      - PreToolUse:Bash scripts/no_track.sh
+      - 'Stop scripts/finish.sh --why "a: b"'
+    prose_only:
+      - 'needs a human eye -- the plot reads as intended'
+
+    check:        a rule enforced by code: `<event> <command...>`, the event one
+                  of Claude Code's hook names (`PreToolUse:<Tool>`,
+                  `PostToolUse:<Tool>`, `Stop`, `SubagentStop`) or `git:pre-push`
+                  or `manual`; the command runs in the plan's `cwd:`
+    prose_only:   a rule that cannot be coded: `<why not> -- <the rule>`
+
+Single-quote an item that contains `: ` or ` #`, as YAML would need; `''` inside
+the quotes is one `'`. `plans check` validates both keys (see `planrules.py`).
 """
 
 import argparse
 import os
+import re
 import sys
 
 
@@ -82,11 +101,46 @@ STATUS_STYLE = {
 UNKNOWN_STYLE = ("?", "35")
 KEYS = ("plan", "project", "parent", "progress_for", "status", "order", "title", "note",
         "continues", "cwd")
+# The keys whose value is a list of strings rather than one string. Disjoint from
+# `KEYS` on purpose: everything that reads a plan by a `KEYS` name keeps getting a
+# string, and only `planrules` -- which asks for these by name -- ever meets a list.
+LIST_KEYS = ("check", "prose_only")
+LIST_ITEM = re.compile(r"^[ \t]+-[ \t]+(.*)$")
+
+
+def list_item(text):
+    """One block-list item's value: single quotes stripped with `''` read as `'`,
+    YAML's own escape, and anything else verbatim. No double-quote form -- the
+    single-quoted one already covers the two things a bare item cannot hold, `: `
+    and ` #`, and a second quoting syntax would be a second thing to get wrong."""
+    text = text.rstrip()
+    if len(text) >= 2 and text[0] == "'" and text[-1] == "'":
+        return text[1:-1].replace("''", "'")
+    return text
 
 
 def parse_frontmatter(path):
-    """The subset of YAML we need: `key: value` lines between two `---` fences."""
+    """The subset of YAML we need: `key: value` lines between two `---` fences,
+    plus block lists under the `LIST_KEYS`.
+
+    Every `KEYS` key is one string, and a repeated one is last-wins. A list key
+    is a bare `check:` / `prose_only:` line followed by indented `- item` lines,
+    collected in order into `fields[key]`; a second block for the same key adds
+    to the same list. An item line is recognised *before* the `key: value`
+    partition, because an item such as `PreToolUse:Bash x` holds a colon and
+    would otherwise read as a key named `- PreToolUse`. The first line that is
+    not an item ends the list and is read as usual.
+
+    A block list under any other key is ignored, which is what it always was:
+    the bare `key:` line is read as before and its `- item` lines name no key in
+    `KEYS`. That keeps a tree with no rule keys parsing byte-for-byte the same.
+
+    `check: Stop foo.sh` -- a list key given an inline value -- is not a form.
+    Rather than guess, the key is recorded in `fields["inline_rule_keys"]`, no
+    rule is added, and `plans check` says so. The parser itself never raises on
+    any of this: a malformed rule is drift to report, not a file to refuse."""
     fields = {}
+    listing = None
     with open(path, encoding="utf-8", errors="replace") as handle:
         first = handle.readline()
         if first.strip() != "---":
@@ -94,9 +148,22 @@ def parse_frontmatter(path):
         for line in handle:
             if line.strip() == "---":
                 return fields
+            if listing is not None:
+                item = LIST_ITEM.match(line.rstrip("\r\n"))
+                if item:
+                    fields[listing].append(list_item(item.group(1)))
+                    continue
+                listing = None
             key, separator, value = line.partition(":")
-            if separator and key.strip() in KEYS:
-                fields[key.strip()] = value.strip()
+            key, value = key.strip(), value.strip()
+            if separator and key in LIST_KEYS:
+                if value:
+                    fields.setdefault("inline_rule_keys", []).append(key)
+                else:
+                    fields.setdefault(key, [])
+                    listing = key
+            elif separator and key in KEYS:
+                fields[key] = value
     return None
 
 
@@ -316,6 +383,13 @@ def check(plans, progress, unmarked, out):
         stack.extend(children.get(plan["plan"], []))
     for name in sorted(ids - seen):
         out.append("  unreachable (parent cycle?): {}".format(plans[name]["file"]))
+    # Rules are validated in their own module, loaded only when some plan carries
+    # one, so a tree without rules -- every tree until it opts in -- reads exactly
+    # as it did and pays nothing for the feature.
+    if any(key in plan for plan in plans.values()
+           for key in LIST_KEYS + ("inline_rule_keys",)):
+        import planrules
+        out.extend(planrules.validate(plans))
     return out
 
 
