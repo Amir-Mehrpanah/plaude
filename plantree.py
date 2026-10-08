@@ -472,7 +472,9 @@ def main():
     if args.command == "check":
         problems = check(plans, progress, unmarked, [])
         print("\n".join(problems) if problems else "plan tree is consistent")
-        return
+        # Exit 1 on drift so a script or gate can ask "is the tree consistent". The
+        # default tree command prints the same drift and still exits 0.
+        return 1 if problems else 0
 
     # Drift is always evaluated against the unfiltered set: a progress report whose
     # plan was merely filtered out is not an orphan.
@@ -510,6 +512,6 @@ def main():
 
 
 if __name__ == "__main__":
-    # `doctor` answers with an exit status, which is how a script asks "is this
-    # machine ready" without reading the report; every other command returns None.
+    # `doctor` and `check` answer with an exit status, which is how a script asks
+    # "is this machine ready" / "is this tree consistent" without reading the report.
     sys.exit(main())

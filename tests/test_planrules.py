@@ -102,7 +102,8 @@ class Tree(unittest.TestCase):
 
     def drift(self):
         result = self.run_plans("check")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        consistent = result.stdout == "plan tree is consistent\n"
+        self.assertEqual(result.returncode, 0 if consistent else 1, result.stderr)
         self.assertEqual(result.stderr, "")
         return result.stdout.rstrip("\n").split("\n")
 
@@ -776,6 +777,17 @@ class Route(Tree):
         self.assertEqual(self.route().returncode, 0)
         result = self.run_plans("check", env=self.env)
         self.assertEqual(result.stdout, "plan tree is consistent\n")
+
+    def test_check_exit_code(self):
+        self.write("a", "")
+        result = self.run_plans("check")
+        self.assertEqual((result.returncode, result.stdout),
+                         (0, "plan tree is consistent\n"))
+        self.write("b", "parent: nosuch")
+        result = self.run_plans("check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("nosuch", result.stdout)
+        self.assertEqual(self.run_plans("--color", "never").returncode, 0)
 
     def test_unrouted_reads_only(self):
         self.git_init()
