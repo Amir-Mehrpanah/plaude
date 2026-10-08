@@ -11,7 +11,9 @@ rule". What is not declared is not a rule.
 
 `plantree.parse_frontmatter` collects both as lists of strings; this module gives
 them meaning: the event vocabulary, the validation `plans check` reports as
-drift, and `gate`, which `plans gate <event>` runs to answer GO or NO-GO.
+drift, `gate`, which `plans gate <event>` runs to answer GO or NO-GO, and
+`route`, which `plans route` runs to wire each declared event into the Claude Code
+settings file or git hook that fires the gate.
 
 A separate module, not more of `plantree`, for the reason `plandoctor` is one:
 `plantree.check` imports it only when some loaded plan carries a rule key, so a
@@ -19,6 +21,8 @@ tree that declares none pays nothing and reads exactly as it did before rules
 existed.
 """
 
+import collections
+import json
 import os
 import shlex
 import shutil
@@ -239,3 +243,373 @@ def gate(plans, event, cwd, timeout, stdin_bytes):
                     sys.stderr.write("  " + line + "\n")
                 sys.stderr.flush()
     return 2 if failed else 0
+
+
+# `plans route`: where each event is wired, so that the hook which fires it runs
+# `plans gate`. A table rather than a branch per event: a git event names the
+# hook file it lives in, `manual` lives nowhere -- it runs when someone asks --
+# and every other event is a Claude Code hook named by the part before the colon,
+# with the tool after it as the hook's matcher.
+GIT_HOOKS = {"git:pre-push": "pre-push"}
+NOT_ROUTED = ("manual",)
+
+# What a route writes calls `plans` through `$HOME`, not through this machine's
+# home directory spelt out, so the same settings file reads right on any host the
+# project is checked out on.
+PLANS_COMMAND = '"$HOME"/.local/bin/plans'
+# How route recognises its own entries, as install.sh recognises its hook by the
+# script's name: a settings entry whose command holds this, and a git hook file
+# carrying the marker line.
+OWN_COMMAND = "plans gate"
+OWN_MARKER = "# written by plans route -- do not edit, rerun plans route"
+BACKUP_SUFFIX = ".before-plans-route"
+# Above the gate's own per-check timeout, so Claude Code does not kill the gate
+# before it can name the check that hung.
+HOOK_TIMEOUT = 60
+
+
+def destination(event):
+    """Where `event` is wired: `("git", <hook file>, None)`, `("settings",
+    <hook name>, <matcher or None>)`, or None for an event with nowhere to go --
+    `manual`, or one outside the vocabulary, which `validate` reports instead."""
+    if not known_event(event) or event in NOT_ROUTED:
+        return None
+    if event in GIT_HOOKS:
+        return "git", GIT_HOOKS[event], None
+    name, _, tool = event.partition(":")
+    return "settings", name, tool or None
+
+
+def shell_path(path):
+    """`path` as a shell word, spelt `"$HOME"/...` when it lies under the home
+    directory -- by either the name `HOME` gives or the one it resolves to."""
+    home = os.path.expanduser("~")
+    for base in (home, os.path.realpath(home)):
+        base = base.rstrip("/")
+        if base and path.startswith(base + "/"):
+            return '"$HOME"/' + shlex.quote(path[len(base) + 1:])
+        if base and path == base:
+            return '"$HOME"'
+    return shlex.quote(path)
+
+
+def gate_command(event, tree, cwd):
+    """The command a hook runs: the gate for `event`, naming its tree and its
+    directory explicitly, so neither the hook's environment (`PLANS_DIR`) nor the
+    directory Claude Code happens to run it from can change what it checks."""
+    return "{} gate {} --plans-dir {} --cwd {}".format(
+        PLANS_COMMAND, shlex.quote(event), shell_path(tree), shell_path(cwd))
+
+
+def gate_event(command):
+    """The event a route-written command gates -- the word after `gate` -- or
+    None when the command does not read that way."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    if "gate" not in words:
+        return None
+    rest = words[words.index("gate") + 1:]
+    return rest[0] if rest else None
+
+
+def own_group(group):
+    """Whether a settings hook group is route's: every command in it is a
+    `plans gate`. A group that mixes in anything else is someone else's, and
+    route neither counts it nor touches it."""
+    hooks = group.get("hooks") if isinstance(group, dict) else None
+    if not isinstance(hooks, list) or not hooks:
+        return False
+    return all(isinstance(entry, dict) and OWN_COMMAND in str(entry.get("command") or "")
+               for entry in hooks)
+
+
+def wanted_group(event, tree, cwd):
+    """The one group route writes for a Claude Code event."""
+    _, _, matcher = destination(event)
+    group = collections.OrderedDict()
+    if matcher:
+        group["matcher"] = matcher
+    group["hooks"] = [collections.OrderedDict((
+        ("type", "command"), ("command", gate_command(event, tree, cwd)),
+        ("timeout", HOOK_TIMEOUT)))]
+    return group
+
+
+def git_script(event, tree, cwd):
+    """The git hook route writes: the marker, then the gate with git's stdin and
+    arguments."""
+    return "#!/bin/sh\n{}\nexec {} \"$@\"\n".format(OWN_MARKER, gate_command(event, tree, cwd))
+
+
+def settings_path(cwd):
+    return os.path.join(cwd, ".claude", "settings.json")
+
+
+def load_settings(path):
+    """`(settings, error)`: the file as an `OrderedDict`, or None and why not. A
+    file that parses to something Claude Code would not read as settings -- not an
+    object, `hooks` not an object, a hook list not a list -- is as unsafe to edit
+    as one that does not parse, so it is refused the same way."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            settings = json.load(handle, object_pairs_hook=collections.OrderedDict)
+    except (IOError, OSError) as exc:
+        return None, str(exc)
+    except ValueError as exc:
+        return None, "not valid JSON: {}".format(exc)
+    hooks = settings.get("hooks", {}) if isinstance(settings, dict) else None
+    if not isinstance(hooks, dict) or not all(isinstance(v, list) for v in hooks.values()):
+        return None, "not the shape of a settings file"
+    return settings, None
+
+
+def git_hooks_dir(cwd):
+    """The directory git runs `cwd`'s hooks from, as git itself answers it -- which
+    is what follows a worktree to its common directory -- or None outside a
+    repository."""
+    try:
+        result = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-path", "hooks"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return os.path.join(cwd, result.stdout.decode("utf-8", errors="replace").strip())
+
+
+def own_hook_file(path):
+    """`(exists, ours, text)` for a git hook file."""
+    if not os.path.lexists(path):
+        return False, False, ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except (IOError, OSError):
+        return True, False, ""
+    return True, OWN_MARKER in text.splitlines(), text
+
+
+def is_routed(cwd, event):
+    """Whether `event` already fires a `plans gate` for `cwd`: an own settings
+    group under its hook name with its matcher and its event, or an own git hook
+    file. Which tree the entry names does not matter here -- only whether the
+    event reaches a gate at all; making it name this tree is `route`'s job."""
+    kind, name, matcher = destination(event)
+    if kind == "git":
+        hooks = git_hooks_dir(cwd)
+        return hooks is not None and own_hook_file(os.path.join(hooks, name))[1]
+    settings, error = load_settings(settings_path(cwd))
+    if error:
+        return False
+    return any(own_group(group) and group.get("matcher") == matcher
+               and gate_event(group["hooks"][0]["command"]) == event
+               for group in settings.get("hooks", {}).get(name, []))
+
+
+def unrouted(plans):
+    """Drift lines for each active plan's checks whose event no hook fires yet.
+    Read-only. `manual` needs no route, and a check with an unknown event or no
+    `cwd:` is `validate`'s to report, not this."""
+    out = []
+    for plan in sorted(plans.values(), key=lambda p: p["plan"]):
+        here = plan_dir(plan)
+        if plan.get("status") not in ACTIVE or not here:
+            continue
+        seen = []
+        for value in plan.get("check", []):
+            event = parse_check(value)[0]
+            if destination(event) is None or event in seen:
+                continue
+            seen.append(event)
+            if not is_routed(os.path.realpath(here), event):
+                out.append("  unrouted check: {} -> {} (run plans route)".format(
+                    plan["file"], event))
+    return out
+
+
+def say(verb, what):
+    print("  {:<14} {}".format(verb, what))
+
+
+def keep_copy(path):
+    """The one-time `.before-plans-route` copy of a file about to change: the
+    state before route first touched it, so never overwritten afterwards."""
+    if os.path.exists(path) and not os.path.exists(path + BACKUP_SUFFIX):
+        shutil.copy2(path, path + BACKUP_SUFFIX)
+        say("kept a copy", path + BACKUP_SUFFIX)
+
+
+def write_file(path, text, mode=None):
+    """`text` into `path` through a temp file and a rename, so a reader never
+    sees half a file. The file keeps its mode unless `mode` is given."""
+    temp = path + ".plans-route.tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    if mode is not None:
+        os.chmod(temp, mode)
+    elif os.path.exists(path):
+        shutil.copymode(path, temp)
+    os.replace(temp, path)
+
+
+def route_settings(cwd, events, tree):
+    """Reconcile route's own groups in `cwd`'s settings file to `events`; True
+    unless the file had to be refused. Every other key, group and their order
+    are left exactly as they were."""
+    path = settings_path(cwd)
+    if os.path.exists(path):
+        settings, error = load_settings(path)
+        if error:
+            if events:
+                sys.stderr.write("{}: {}, left alone\n".format(path, error))
+                return False
+            # Nothing is declared here, so the most route could do is remove a
+            # stale entry -- which runs no checks and blocks nothing -- and it
+            # cannot see one in a file it cannot read.
+            return True
+    elif events:
+        settings = collections.OrderedDict()
+    else:
+        return True
+
+    # What route created, it may take away again: a hook list that removing its
+    # groups leaves empty goes too, unless it was there before route first
+    # changed this file -- which is what the one-time copy holds. No copy means
+    # route has never changed a file that existed, so whatever it finds was its.
+    before_hooks = None
+    if os.path.exists(path + BACKUP_SUFFIX):
+        before, _ = load_settings(path + BACKUP_SUFFIX)
+        # A copy that no longer reads is no evidence either way; assume it all
+        # was there and take nothing away but route's own groups.
+        before_hooks = (before if before is not None else settings).get("hooks")
+
+    hooks = settings.get("hooks")
+    names = list(hooks) if hooks else []
+    for event in events:
+        name = destination(event)[1]
+        if name not in names:
+            names.append(name)
+
+    changed = False
+    for name in names:
+        groups = hooks.get(name, []) if hooks else []
+        wanted = [event for event in events if destination(event)[1] == name]
+        placed, kept = [], []
+        for group in groups:
+            if not own_group(group):
+                kept.append(group)
+                continue
+            event = gate_event(group["hooks"][0]["command"])
+            what = "{} in {}".format(event or name, path)
+            if event in wanted and event not in placed:
+                placed.append(event)
+                want = wanted_group(event, tree, cwd)
+                if group == want:
+                    say("already", what)
+                else:
+                    say("removed", what)
+                    say("added", what)
+                    changed = True
+                kept.append(want)
+            else:
+                say("removed", what)
+                changed = True
+        for event in wanted:
+            if event not in placed:
+                say("added", "{} in {}".format(event, path))
+                kept.append(wanted_group(event, tree, cwd))
+                changed = True
+        if kept == groups:
+            continue
+        if hooks is None:
+            hooks = settings["hooks"] = collections.OrderedDict()
+        if kept or (before_hooks is not None and name in before_hooks):
+            hooks[name] = kept
+        else:
+            hooks.pop(name, None)
+    if hooks is not None and not hooks and before_hooks is None:
+        del settings["hooks"]
+
+    if not changed:
+        return True
+    keep_copy(path)
+    if not os.path.isdir(os.path.dirname(path)):
+        os.makedirs(os.path.dirname(path))
+    write_file(path, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+    return True
+
+
+def route_git(cwd, event, declared, tree):
+    """Reconcile route's git hook for `event` in `cwd`'s repository; True unless
+    something had to be refused. A hook file route did not write is never
+    changed."""
+    name = destination(event)[1]
+    hooks = git_hooks_dir(cwd)
+    if hooks is None:
+        if declared:
+            sys.stderr.write("not a git repository, {} not routed: {}\n".format(event, cwd))
+        return not declared
+    path = os.path.join(hooks, name)
+    exists, ours, text = own_hook_file(path)
+    if exists and not ours:
+        if declared:
+            sys.stderr.write("{} exists and is not ours: {}\n".format(name, path))
+        return not declared
+    what = "{} in {}".format(event, path)
+    if not declared:
+        if exists:
+            say("removed", what)
+            keep_copy(path)
+            os.remove(path)
+        return True
+    want = git_script(event, tree, cwd)
+    if exists and text == want and os.access(path, os.X_OK):
+        say("already", what)
+        return True
+    if exists:
+        say("removed", what)
+    say("added", what)
+    keep_copy(path)
+    if not os.path.isdir(hooks):
+        os.makedirs(hooks)
+    write_file(path, want, mode=0o755)
+    return True
+
+
+def route(plans, plans_dir):
+    """Wire every declared event into the hook that fires it, and return the
+    exit code: 0, or 1 when something was refused.
+
+    Plans of every status count -- a `done` plan's routed event runs nothing
+    through the gate, and routing it keeps routes from coming and going as
+    statuses change. Every plan's `cwd:` is visited, not only those declaring a
+    check, because a directory whose last check was taken away is exactly where
+    route's own entries must be removed. A tree that declares nothing therefore
+    writes nothing: there is nothing to add, and nothing of route's to take away."""
+    tree = os.path.realpath(os.path.expanduser(plans_dir))
+    dirs = {}
+    for plan in tree_order(plans):
+        here = plan_dir(plan)
+        if not here:
+            continue
+        events = dirs.setdefault(os.path.realpath(here), [])
+        for value in plan.get("check", []):
+            event = parse_check(value)[0]
+            if destination(event) is not None and event not in events:
+                events.append(event)
+    ok = True
+    for cwd in sorted(dirs):
+        events = dirs[cwd]
+        if not os.path.isdir(cwd):
+            if events:
+                sys.stderr.write("no such directory, not routed: {}\n".format(cwd))
+                ok = False
+            continue
+        ok = route_settings(
+            cwd, [e for e in events if destination(e)[0] == "settings"], tree) and ok
+        for event in sorted(GIT_HOOKS):
+            ok = route_git(cwd, event, event in events, tree) and ok
+    sys.stdout.flush()
+    return 0 if ok else 1

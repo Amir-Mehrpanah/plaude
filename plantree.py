@@ -390,6 +390,7 @@ def check(plans, progress, unmarked, out):
            for key in LIST_KEYS + ("inline_rule_keys",)):
         import planrules
         out.extend(planrules.validate(plans))
+        out.extend(planrules.unrouted(plans))
     return out
 
 
@@ -402,7 +403,7 @@ def refuse(message):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
-                        choices=("tree", "path", "check", "tui", "doctor", "gate"))
+                        choices=("tree", "path", "check", "tui", "doctor", "gate", "route"))
     parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
@@ -413,7 +414,12 @@ def main():
     parser.add_argument("--cwd", help="`gate`: only plans whose cwd: is this directory")
     parser.add_argument("--timeout", type=float, default=20,
                         help="`gate`: seconds each check may take (default 20)")
-    args = parser.parse_args()
+    # `gate` alone takes trailing arguments, and ignores them: git hands a
+    # `pre-push` hook the remote's name and URL, and the hook passes them on as
+    # git hooks do. Anything else is refused exactly as `parse_args` would.
+    args, extra = parser.parse_known_args()
+    if extra and args.command != "gate":
+        parser.error("unrecognized arguments: " + " ".join(extra))
 
     color = args.color == "always" or (args.color == "auto" and sys.stdout.isatty())
 
@@ -458,6 +464,10 @@ def main():
             sys.exit("no such plan: {}".format(args.target))
         print(plan["path"])
         return
+
+    if args.command == "route":
+        import planrules
+        return planrules.route(plans, args.plans_dir)
 
     if args.command == "check":
         problems = check(plans, progress, unmarked, [])

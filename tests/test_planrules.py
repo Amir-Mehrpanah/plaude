@@ -1,5 +1,6 @@
 """Tests for the typed rule keys: `check:` / `prose_only:` parsing in `plantree`,
-their validation in `planrules`, and `plans gate <event>` running them.
+their validation in `planrules`, `plans gate <event>` running them, and `plans
+route` wiring them into the hooks that fire the gate.
 
 Run from anywhere:
 
@@ -12,6 +13,8 @@ interpreter running the tests -- so `/usr/bin/python3 -m unittest ...` exercises
 the 3.6 floor.
 """
 
+import collections
+import json
 import os
 import shutil
 import stat
@@ -82,9 +85,11 @@ class Tree(unittest.TestCase):
 
     def run_plans(self, *args, **kwargs):
         """`plantree.py --plans-dir <tree> <args>` as a subprocess. `stdin` (bytes)
-        is fed to it; without it stdin is /dev/null, as a hook test would have."""
+        is fed to it; without it stdin is /dev/null, as a hook test would have.
+        `env` (a dict) is laid over the environment."""
         env = dict(os.environ)
         env.pop("PLANS_DIR", None)
+        env.update(kwargs.get("env") or {})
         stdin = kwargs.get("stdin")
         feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
         result = subprocess.run(
@@ -174,7 +179,10 @@ class Drift(Tree):
 
     def assertDrift(self, frontmatter, expected, cwd=True):
         self.write("a", frontmatter, cwd=cwd)
-        lines = self.drift()
+        # What these cases assert is validation; whether a rule is routed yet is
+        # `Route`'s to test, and none of these trees has been routed.
+        lines = [line for line in self.drift() if not line.startswith("  unrouted check:")]
+        lines = lines or ["plan tree is consistent"]
         if expected is None:
             self.assertEqual(lines, ["plan tree is consistent"])
         else:
@@ -245,6 +253,7 @@ class Drift(Tree):
 
     def test_tree_view_renders_a_node_with_check(self):
         self.write("a", "title: Has a rule\ncheck:\n  - Stop true\nnote: n")
+        self.assertEqual(self.run_plans("route").returncode, 0)
         result = self.run_plans("--color", "never")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
@@ -411,6 +420,401 @@ class Gate(Tree):
         result = self.gate("Stop")
         self.assertEqual((result.returncode, result.stderr),
                          (2, "no plans directory: {}\n".format(self.plans)))
+
+
+FOREIGN = collections.OrderedDict((
+    ("env", collections.OrderedDict((("PLANS_DIR", "$HOME/plans"), ("Z", "é")))),
+    ("hooks", collections.OrderedDict((
+        ("SessionStart", [{"hooks": [{"type": "command", "command": "echo hi", "timeout": 5}]}]),
+        ("PreToolUse", [collections.OrderedDict((
+            ("matcher", "Bash"),
+            ("hooks", [{"type": "command", "command": "python3 guard.py"}])))]),
+    ))),
+    ("model", "opus"),
+))
+
+
+class Route(Tree):
+    """`plans route`, and the `unrouted check` drift, under a throwaway `HOME` --
+    the tree and the project both live in it, so what route writes is spelt
+    `"$HOME"/...`, and `$HOME/.local/bin/plans` runs this checkout."""
+
+    def setUp(self):
+        super(Route, self).setUp()
+        self.home = os.path.realpath(self.root)
+        self.project = os.path.join(self.home, "project")
+        self.plans = os.path.join(self.home, "plans")
+        shim = os.path.join(self.home, ".local", "bin", "plans")
+        os.makedirs(os.path.dirname(shim))
+        with open(shim, "w") as handle:
+            handle.write('#!/bin/sh\nexec {} {} "$@"\n'.format(
+                sys.executable, os.path.join(TOOLS, "plantree.py")))
+        os.chmod(shim, 0o755)
+        self.settings = os.path.join(self.project, ".claude", "settings.json")
+        self.env = {"HOME": self.home, "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def route(self):
+        return self.run_plans("route", env=self.env)
+
+    def git(self, *args):
+        env = dict(os.environ)
+        env.update(self.env)
+        return subprocess.run(["git"] + list(args), cwd=self.project,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+
+    def git_init(self):
+        self.assertEqual(self.git("init", "-q").returncode, 0)
+        return os.path.join(self.project, ".git", "hooks")
+
+    def put_settings(self, settings=FOREIGN, text=None):
+        os.makedirs(os.path.dirname(self.settings), exist_ok=True)
+        if text is None:
+            text = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
+        with open(self.settings, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return text.encode("utf-8")
+
+    def read_bytes(self, path):
+        with open(path, "rb") as handle:
+            return handle.read()
+
+    def read_settings(self):
+        with open(self.settings, encoding="utf-8") as handle:
+            return json.load(handle, object_pairs_hook=collections.OrderedDict)
+
+    def foreign(self):
+        """A fresh, mutable copy of `FOREIGN`."""
+        return json.loads(json.dumps(FOREIGN), object_pairs_hook=collections.OrderedDict)
+
+    def command(self, event):
+        return ('"$HOME"/.local/bin/plans gate {} --plans-dir "$HOME"/plans '
+                '--cwd "$HOME"/project'.format(event))
+
+    def group(self, event, matcher=None):
+        group = collections.OrderedDict()
+        if matcher:
+            group["matcher"] = matcher
+        group["hooks"] = [collections.OrderedDict((
+            ("type", "command"), ("command", self.command(event)), ("timeout", 60)))]
+        return group
+
+    def snapshot(self, top):
+        """Every path under `top`, with its mode and, for a file, its bytes."""
+        out = {}
+        for here, dirs, files in os.walk(top):
+            for name in dirs + files:
+                path = os.path.join(here, name)
+                info = os.lstat(path)
+                data = self.read_bytes(path) if stat.S_ISREG(info.st_mode) else None
+                out[os.path.relpath(path, top)] = (info.st_mode, data)
+        return out
+
+    def test_foreign_content_kept_own_group_added(self):
+        original = self.put_settings()
+        self.write("a", "check:\n  - PreToolUse:Bash true\n  - PreToolUse:Agent true")
+        result = self.route()
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout.splitlines(), [
+            "  added          PreToolUse:Bash in " + self.settings,
+            "  added          PreToolUse:Agent in " + self.settings,
+            "  kept a copy    " + self.settings + ".before-plans-route"])
+        expected = self.foreign()
+        expected["hooks"]["PreToolUse"] += [self.group("PreToolUse:Bash", "Bash"),
+                                            self.group("PreToolUse:Agent", "Agent")]
+        self.assertEqual(json.dumps(self.read_settings()), json.dumps(expected))
+        self.assertEqual(self.read_bytes(self.settings + ".before-plans-route"), original)
+
+    def test_second_run_is_already_and_changes_nothing(self):
+        self.put_settings()
+        self.write("a", "check:\n  - Stop true")
+        self.assertEqual(self.route().returncode, 0)
+        after = self.read_bytes(self.settings)
+        backup = self.read_bytes(self.settings + ".before-plans-route")
+        listing = sorted(os.listdir(os.path.dirname(self.settings)))
+        result = self.route()
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "  already        Stop in " + self.settings + "\n", ""))
+        self.assertEqual(self.read_bytes(self.settings), after)
+        self.assertEqual(self.read_bytes(self.settings + ".before-plans-route"), backup)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.settings))), listing)
+
+    def test_removing_the_check_removes_only_the_own_group(self):
+        original = self.put_settings()
+        self.write("a", "check:\n  - PreToolUse:Bash true\n  - Stop true")
+        self.assertEqual(self.route().returncode, 0)
+        self.write("a", "note: no rules any more")
+        result = self.route()
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout.splitlines(), [
+            "  removed        PreToolUse:Bash in " + self.settings,
+            "  removed        Stop in " + self.settings])
+        # The Stop list was route's and goes with its group; the PreToolUse list
+        # was there before and keeps its foreign group.
+        self.assertEqual(self.read_bytes(self.settings), original)
+
+    def test_one_event_removed_others_kept(self):
+        self.put_settings()
+        self.write("a", "check:\n  - Stop true\n  - SubagentStop true")
+        self.route()
+        self.write("a", "check:\n  - SubagentStop true")
+        result = self.route()
+        self.assertEqual(result.stdout.splitlines(), [
+            "  removed        Stop in " + self.settings,
+            "  already        SubagentStop in " + self.settings])
+        hooks = self.read_settings()["hooks"]
+        self.assertNotIn("Stop", hooks)
+        self.assertEqual(hooks["SubagentStop"], [self.group("SubagentStop")])
+
+    def test_matchers(self):
+        self.put_settings()
+        self.write("a", "check:\n  - Stop true\n  - SubagentStop true\n"
+                        "  - PostToolUse:Edit true\n  - manual true")
+        self.assertEqual(self.route().returncode, 0)
+        hooks = self.read_settings()["hooks"]
+        self.assertEqual(hooks["Stop"], [self.group("Stop")])
+        self.assertNotIn("matcher", hooks["Stop"][0])
+        self.assertEqual(hooks["SubagentStop"], [self.group("SubagentStop")])
+        self.assertEqual(hooks["PostToolUse"], [self.group("PostToolUse:Edit", "Edit")])
+        self.assertNotIn("manual", json.dumps(hooks))
+
+    def test_any_status_routed_and_each_event_once(self):
+        self.write("a", "check:\n  - Stop true\n  - Stop false")
+        self.write("b", "status: done\ncheck:\n  - Stop true\n  - PostToolUse:Bash true")
+        self.write("c", "check:\n  - Bogus true\n  - PreToolUse: true")
+        self.assertEqual(self.route().returncode, 0)
+        self.assertEqual(json.dumps(self.read_settings()), json.dumps({"hooks": {
+            "Stop": [self.group("Stop")],
+            "PostToolUse": [self.group("PostToolUse:Bash", "Bash")]}}))
+
+    def test_absent_settings_created_without_a_copy(self):
+        self.write("a", "check:\n  - Stop true")
+        result = self.route()
+        self.assertEqual(result.stdout, "  added          Stop in " + self.settings + "\n")
+        self.assertEqual(json.dumps(self.read_settings()),
+                         json.dumps({"hooks": {"Stop": [self.group("Stop")]}}))
+        self.assertEqual(os.listdir(os.path.dirname(self.settings)), ["settings.json"])
+        self.write("a", "note: none")
+        self.route()
+        self.assertEqual(self.read_settings(), {})
+
+    def test_own_group_naming_another_tree_is_replaced_in_place(self):
+        stale = self.group("Stop")
+        stale["hooks"][0]["command"] = stale["hooks"][0]["command"].replace(
+            '"$HOME"/plans', '"$HOME"/elsewhere')
+        theirs = {"hooks": [{"type": "command", "command": "x"}]}
+        settings = self.foreign()
+        settings["hooks"]["Stop"] = [stale, theirs]
+        self.put_settings(settings)
+        self.write("a", "check:\n  - Stop true")
+        result = self.route()
+        self.assertEqual(result.stdout.splitlines()[:2], [
+            "  removed        Stop in " + self.settings,
+            "  added          Stop in " + self.settings])
+        self.assertEqual(self.read_settings()["hooks"]["Stop"], [self.group("Stop"), theirs])
+
+    def test_mixed_group_is_not_ours(self):
+        settings = self.foreign()
+        settings["hooks"]["Stop"] = [{"hooks": [
+            {"type": "command", "command": "plans gate Stop"},
+            {"type": "command", "command": "echo mine"}]}]
+        original = self.put_settings(settings)
+        self.write("a", "note: none")
+        result = self.route()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(self.read_bytes(self.settings), original)
+
+    def test_invalid_json_left_alone(self):
+        original = self.put_settings(text='{"env": {,}\n')
+        self.write("a", "check:\n  - Stop true")
+        result = self.route()
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertTrue(result.stderr.startswith(self.settings + ": not valid JSON"))
+        self.assertTrue(result.stderr.endswith(", left alone\n"))
+        self.assertEqual(self.read_bytes(self.settings), original)
+        self.assertEqual(os.listdir(os.path.dirname(self.settings)), ["settings.json"])
+
+    def test_wrong_shape_left_alone(self):
+        self.write("a", "check:\n  - Stop true")
+        for text in ('[]\n', '{"hooks": []}\n', '{"hooks": {"Stop": {}}}\n'):
+            with self.subTest(text=text):
+                original = self.put_settings(text=text)
+                result = self.route()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("not the shape of a settings file", result.stderr)
+                self.assertEqual(self.read_bytes(self.settings), original)
+
+    def test_rule_free_tree_writes_nothing(self):
+        hooks = self.git_init()
+        self.put_settings()
+        with open(os.path.join(self.project, "file.txt"), "w") as handle:
+            handle.write("x\n")
+        bare = os.path.join(self.home, "bare")
+        os.makedirs(bare)
+        self.write("a", "note: no rules")
+        self.write("b", "parent: a")
+        self.write("c", "parent: a", cwd=bare)
+        self.write("d", "parent: a", cwd=os.path.join(self.home, "gone"))
+        self.write("e", "parent: a", cwd=False)
+        before = self.snapshot(self.home)
+        result = self.route()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(self.snapshot(self.home), before)
+        self.assertFalse(os.path.exists(os.path.join(bare, ".claude")))
+        self.assertFalse(os.path.exists(os.path.join(hooks, "pre-push")))
+
+    def test_pre_push_written_kept_and_removed(self):
+        hooks = self.git_init()
+        self.write("a", "check:\n  - git:pre-push true")
+        result = self.route()
+        path = os.path.join(hooks, "pre-push")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "  added          git:pre-push in " + path + "\n", ""))
+        self.assertEqual(self.read_bytes(path).decode(), (
+            "#!/bin/sh\n"
+            "# written by plans route -- do not edit, rerun plans route\n"
+            "exec " + self.command("git:pre-push") + ' "$@"\n'))
+        self.assertTrue(os.access(path, os.X_OK))
+        self.assertFalse(os.path.exists(os.path.dirname(self.settings)))
+        before = self.snapshot(hooks)
+        result = self.route()
+        self.assertEqual(result.stdout, "  already        git:pre-push in " + path + "\n")
+        self.assertEqual(self.snapshot(hooks), before)
+        self.write("a", "note: none")
+        result = self.route()
+        self.assertEqual(result.stdout.splitlines(), [
+            "  removed        git:pre-push in " + path,
+            "  kept a copy    " + path + ".before-plans-route"])
+        self.assertFalse(os.path.exists(path))
+
+    def test_foreign_pre_push_refused(self):
+        hooks = self.git_init()
+        path = os.path.join(hooks, "pre-push")
+        with open(path, "w") as handle:
+            handle.write("#!/bin/sh\nexit 0\n")
+        os.chmod(path, 0o755)
+        before = self.snapshot(hooks)
+        self.write("a", "check:\n  - git:pre-push true\n  - Stop true")
+        result = self.route()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "pre-push exists and is not ours: " + path + "\n")
+        self.assertEqual(self.snapshot(hooks), before)
+        # The rest is still routed; only the refused file is left as it was.
+        self.assertEqual(result.stdout, "  added          Stop in " + self.settings + "\n")
+        self.write("a", "note: none")
+        result = self.route()
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(self.snapshot(hooks), before)
+
+    def test_pre_push_outside_a_repository_refused(self):
+        self.write("a", "check:\n  - git:pre-push true")
+        result = self.route()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "not a git repository, git:pre-push not routed: {}\n"
+                         .format(self.project))
+
+    def test_push_blocked_then_allowed_end_to_end(self):
+        self.git_init()
+        remote = os.path.join(self.home, "remote.git")
+        self.assertEqual(self.git("init", "-q", "--bare", remote).returncode, 0)
+        with open(os.path.join(self.project, "f"), "w") as handle:
+            handle.write("1\n")
+        self.git("add", "f")
+        self.assertEqual(self.git("commit", "-qm", "one").returncode, 0)
+        self.git("remote", "add", "origin", remote)
+        check = os.path.join(self.project, "check.sh")
+        with open(check, "w") as handle:
+            handle.write("#!/bin/sh\ncat > pushed.txt\ntest -e allow || "
+                         "{ echo not allowed; exit 1; }\n")
+        os.chmod(check, 0o755)
+        self.write("a", "check:\n  - git:pre-push ./check.sh")
+        self.assertEqual(self.route().returncode, 0)
+
+        def pushed():
+            return self.git("--git-dir", remote, "rev-parse", "-q", "--verify",
+                            "refs/heads/main").returncode == 0
+
+        blocked = self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn(b"NO-GO a ./check.sh\n  not allowed\n", blocked.stderr)
+        self.assertFalse(pushed())
+        open(os.path.join(self.project, "allow"), "w").close()
+        allowed = self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertTrue(pushed())
+        # git's own line on the hook's stdin reached the check unchanged.
+        self.assertIn(b" refs/heads/main ", self.read_bytes(
+            os.path.join(self.project, "pushed.txt")))
+
+    def test_settings_command_runs_the_gate(self):
+        self.write("a", "check:\n  - PreToolUse:Bash cat > seen.json\n  - Stop false")
+        self.route()
+        command = self.read_settings()["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        env = dict(os.environ)
+        env.update(self.env)
+        # The hook names its tree, so a session's own PLANS_DIR cannot redirect it.
+        env["PLANS_DIR"] = os.path.join(self.home, "nowhere")
+        result = subprocess.run(["/bin/sh", "-c", command], input=b'{"tool_name": "Bash"}',
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                cwd="/")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, b"GO a cat > seen.json\n", b""))
+        self.assertEqual(self.read_bytes(os.path.join(self.project, "seen.json")),
+                         b'{"tool_name": "Bash"}')
+
+    def test_unrouted_drift(self):
+        self.git_init()
+        self.write("a", "check:\n  - Stop true\n  - Stop true\n  - git:pre-push true\n"
+                        "  - manual true")
+        self.write("b", "status: done\ncheck:\n  - PostToolUse:Bash true")
+        self.write("c", "status: backlog\ncheck:\n  - PostToolUse:Edit true")
+        result = self.run_plans("check", env=self.env)
+        self.assertEqual(result.stdout.splitlines(), [
+            "  unrouted check: a.md -> Stop (run plans route)",
+            "  unrouted check: a.md -> git:pre-push (run plans route)"])
+        self.assertEqual(self.route().returncode, 0)
+        result = self.run_plans("check", env=self.env)
+        self.assertEqual(result.stdout, "plan tree is consistent\n")
+
+    def test_unrouted_reads_only(self):
+        self.git_init()
+        self.write("a", "check:\n  - Stop true\n  - git:pre-push true")
+        before = self.snapshot(self.home)
+        self.run_plans("check", env=self.env)
+        self.run_plans("--color", "never", env=self.env)
+        self.assertEqual(self.snapshot(self.home), before)
+
+    def test_unrouted_ignores_which_tree(self):
+        stale = self.group("Stop")
+        stale["hooks"][0]["command"] = stale["hooks"][0]["command"].replace(
+            '"$HOME"/plans', '"$HOME"/elsewhere')
+        self.put_settings({"hooks": {"Stop": [stale]}})
+        self.write("a", "check:\n  - Stop true")
+        self.assertEqual(self.run_plans("check", env=self.env).stdout,
+                         "plan tree is consistent\n")
+
+    def test_trailing_arguments_only_for_gate(self):
+        self.write("a", "check:\n  - git:pre-push true")
+        result = self.run_plans("gate", "git:pre-push", "origin", "/some/url")
+        self.assertEqual((result.returncode, result.stdout), (0, "GO a true\n"))
+        result = self.run_plans("check", "x", "extra")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unrecognized arguments: extra", result.stderr)
+
+    def test_shell_path(self):
+        import planrules
+        old = os.environ.get("HOME")
+        os.environ["HOME"] = "/h/me"
+        try:
+            self.assertEqual(planrules.shell_path("/h/me/a b/c"), "\"$HOME\"/'a b/c'")
+            self.assertEqual(planrules.shell_path("/h/me/.claude/plans"),
+                             '"$HOME"/.claude/plans')
+            self.assertEqual(planrules.shell_path("/h/me"), '"$HOME"')
+            self.assertEqual(planrules.shell_path("/h/mine/x"), "/h/mine/x")
+            self.assertEqual(planrules.shell_path("/srv/a b"), "'/srv/a b'")
+        finally:
+            os.environ["HOME"] = old
 
 
 if __name__ == "__main__":
