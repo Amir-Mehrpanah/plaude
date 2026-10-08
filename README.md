@@ -99,6 +99,29 @@ the config directory moved, the old literal wrote its JSON where plaude was not
 reading, and every session's model, context and quota silently fell back to the
 pane. `plans doctor` is what found that, and reports it if it ever returns.
 
+## Rules as checks
+
+A plan states its rules in two frontmatter block lists, and nothing reads plan
+prose for rules:
+
+    cwd: ~/proj
+    check:
+      - PreToolUse:Bash scripts/no_track.sh
+    prose_only:
+      - 'needs a human eye -- the plot reads as intended'
+
+A `check:` item is `<event> <command>`; the events are `PreToolUse:<Tool>`,
+`PostToolUse:<Tool>`, `Stop`, `SubagentStop`, `git:pre-push` and `manual`. A
+`prose_only:` item is `<why it cannot be coded> -- <the rule>`. `plans gate
+<event>` runs the matching checks of every `live`, `trial` or `redo` plan in its
+`cwd:`, prints `GO`/`NO-GO`, and exits 2 on any NO-GO -- the code that blocks a
+Claude Code hook and aborts a push. A check that is missing, fails or times out
+(`--timeout`, default 20 s) is NO-GO. `plans route` wires each declared event
+into `<cwd>/.claude/settings.json` or the repo's `pre-push` hook, touching only
+its own entries; `plans check` reports malformed rules and active checks that
+are not routed yet. The planner declares rules this way and leaves the check
+scripts to an implementer (`agents/planner.md`).
+
 ## The planner agent
 
 `agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`.

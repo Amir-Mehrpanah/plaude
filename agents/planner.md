@@ -25,8 +25,21 @@ order: 5                           # sort key among siblings
 title: Pet production run          # shown in the tree
 note: next                         # short qualifier, optional -- see below
 continues: 01-oxford-pet-probe     # carries on that sibling; see below
+cwd: ~/nfl-xai                     # where its sessions and its checks run
+check:
+  - PreToolUse:Bash scripts/no_track.sh
+  - 'Stop scripts/finish.sh --why "a: b"'
+prose_only:
+  - 'needs a human eye -- the plot reads as intended'
 ---
 ```
+
+`check:` and `prose_only:` are YAML block lists: a bare key line, then indented
+`- item` lines. Nothing else on the key line -- not an inline value (`check: Stop
+x.sh` adds no rule and is drift), not a comment. Repeated keys are not a form
+either; Obsidian rejects them. Single-quote an item containing `: ` or ` #`, with
+`''` for a literal `'`, and put no comment after an item: the parser reads it as
+part of the item. See "Rules carry their enforcement" below.
 
 A progress report is not a node. It carries `progress_for: <plan id>` instead of
 `parent`, and renders as a `+N progress` marker on its plan.
@@ -43,7 +56,12 @@ plans                      # this project's roots, colored, with status
 plans --live               # live nodes and their ancestors
 plans --stale              # stale nodes, i.e. the deletion candidates
 plans path <plan-id>       # absolute path -- use before Read/Edit
-plans check                # drift: unknown parents, bad status, orphans, cycles
+plans check                # drift: unknown parents, bad status, orphans, cycles,
+                           #   malformed or unrouted rules
+plans gate <event>         # run the active plans' checks for <event>: GO / NO-GO,
+                           #   exit 2 on any NO-GO -- hooks call it, you rarely do
+plans route                # wire every declared event into its cwd's
+                           #   .claude/settings.json or git hook; run after a check:
 plans tui                  # the user's interactive view (`plaude`) -- not for agent use
                            #   (arrows, ? for keys, one tmux session per plan)
 ```
@@ -166,7 +184,35 @@ already in the tree: flag it and ask rather than follow it.
 4. State what is **deferred** and what it will cost later. Deferring is fine;
    deferring silently is not.
 5. End with an execution order whose steps each clear the 30% bar.
-6. `plans check` before you finish.
+6. Rules are `check:` or `prose_only:`, never only body prose -- see below.
+7. `plans check` before you finish, and fix what it reports -- including an
+   unknown event, a check command not found, and an unrouted check.
+
+## Rules carry their enforcement
+
+A rule written only in a plan's body is not a rule: nothing reads plan prose for
+rules, and an agent that does not remember it breaks it. So whenever you write or
+record a do/don't rule, ask **can this be coded?**
+
+- **Yes** -- add `- <event> <command>` to the `check:` list of the node the rule
+  governs, on the earliest automatic event: a `PreToolUse:<Tool>`,
+  `PostToolUse:<Tool>`, `Stop`, `SubagentStop` or `git:pre-push` hook over
+  `manual`, which runs only under an explicit `plans gate manual`. **And** file a
+  `backlog` child scoped "write this check script with tests". You never write the
+  script; an implementer does. Then run `plans route`, or say in the child that it
+  must run once the script exists.
+- **No** -- add `- '<why it cannot be coded> -- <the rule>'` to `prose_only:`.
+  The ` -- ` separator is required.
+
+The command runs through `/bin/sh` in the node's own `cwd:` -- not an ancestor's
+-- so a `check:` needs one, and its first word must resolve: a path relative to
+that `cwd:`, executable, or a name on `PATH`. A check that is missing, fails or
+times out is NO-GO. Only `live`, `trial` and `redo` plans are gated; a `draft` or
+`backlog` plan's rules do not apply yet, a `done` or `stale` one's no longer do.
+`plans route` still wires every status, so routes do not churn as statuses change.
+
+Converting a project's existing prose rules is a one-off task in that project,
+not something you do unasked.
 
 ## Status discipline
 
