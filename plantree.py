@@ -21,6 +21,8 @@ Frontmatter (between `---` fences, at the top of the file):
     continues:    this plan carries on a sibling that ran out of session, rather
                   than decomposing it -- so depth only ever means real structure
     cwd:          directory `plans tui` starts a session for this plan in
+    last_attempt: `fail` holds the node out of a step loop until a planner or the
+                  user deletes the key; `plans record` sets and removes it
 
 Two keys hold a list rather than one value, written as a YAML block list -- a
 bare `key:` line, then one indented `- item` line per entry:
@@ -415,6 +417,14 @@ def check(plans, progress, unmarked, out):
                 plan["path"], plan["shadows"]))
         if plan.get("status") not in STATUS_STYLE:
             out.append("  unknown status: {} -> {!r}".format(plan["file"], plan.get("status")))
+        # `last_attempt:` is a hold on a node still open to work; `plans record`
+        # writes `fail` and nothing else, and a closed node cannot be held.
+        if "last_attempt" in plan:
+            if plan["last_attempt"] != "fail":
+                out.append("  unknown last_attempt: {} -> {!r}".format(
+                    plan["file"], plan["last_attempt"]))
+            elif plan.get("status") in ("done", "stale"):
+                out.append("  last_attempt on a {} node: {}".format(plan["status"], plan["file"]))
         # A continuation carries on the same goal, so it must sit beside what it
         # continues; a deeper one would be depth standing in for elapsed sessions.
         carries = plan.get("continues")
@@ -478,12 +488,19 @@ def main():
         return planround.main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
-                        choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch", "roles"))
+                        choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch", "roles",
+                                 "record"))
     parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`; KIND, for `event`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
                         help="only unfinished nodes (live, redo) and their ancestors")
     parser.add_argument("--stale", action="store_true", help="only stale nodes and their ancestors")
+    parser.add_argument("--done", action="store_true",
+                        help="`record`: a finished, passed step is done")
+    parser.add_argument("--trial", action="store_true",
+                        help="`record`: a finished, passed step is a trial")
+    parser.add_argument("--no-hold", action="store_true",
+                        help="`record`: on a failed verdict, set no `last_attempt:` hold")
     parser.add_argument("--plans-dir", default=default_plans_dir())
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto")
     parser.add_argument("--cwd", help="`gate`: only plans whose cwd: is this directory")
@@ -563,6 +580,20 @@ def main():
                                   planrules.default_timeout(args.target)
                                   if args.timeout is None else args.timeout, data,
                                   args.plans_dir))
+
+    # Like `gate`, every refusal is exit 2 with nothing written: the caller is a
+    # script piping JSON, and 1 is left to mean the tool itself broke.
+    if args.command == "record":
+        import planrecord
+        if not os.path.isdir(args.plans_dir):
+            refuse("no plans directory: {}".format(args.plans_dir))
+        data = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
+        try:
+            print(planrecord.record(load(args.plans_dir)[0], data, args.done, args.trial,
+                                    args.no_hold))
+        except planrecord.Refused as error:
+            refuse(str(error))
+        return 0
 
     if not os.path.isdir(args.plans_dir):
         sys.exit("no plans directory: {}".format(args.plans_dir))
