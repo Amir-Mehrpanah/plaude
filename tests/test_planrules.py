@@ -14,6 +14,7 @@ the 3.6 floor.
 """
 
 import collections
+import io
 import json
 import os
 import shutil
@@ -456,7 +457,9 @@ class Gate(Tree):
         seen = []
         real = planrules.gate
         planrules.gate = lambda plans, event, cwd, timeout, *rest: seen.append(timeout) or 0
-        old_argv = sys.argv
+        old_argv, old_stdin = sys.argv, sys.stdin
+        # gate reads the hook JSON from stdin; the suite's own may never close
+        sys.stdin = io.TextIOWrapper(io.BytesIO(b""))
         try:
             for event, extra, want in (("git:pre-push", [], 300), ("Stop", [], 20),
                                        ("git:pre-push", ["--timeout", "7"], 7)):
@@ -466,7 +469,7 @@ class Gate(Tree):
                 self.assertEqual(seen.pop(), want, (event, extra))
         finally:
             planrules.gate = real
-            sys.argv = old_argv
+            sys.argv, sys.stdin = old_argv, old_stdin
 
     def test_missing_event_or_tree_fails_closed(self):
         result = self.run_plans("gate")
@@ -517,7 +520,7 @@ class Route(Tree):
         env = clean_environ()
         env.update(self.env)
         return subprocess.run(["git"] + list(args), cwd=self.project,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
 
     def git_init(self):
         self.assertEqual(self.git("init", "-q").returncode, 0)
@@ -908,7 +911,7 @@ class HookEnvironment(unittest.TestCase):
         def run(*args, **extra):
             full = dict(env, **extra)
             return subprocess.run(["git"] + list(args), cwd=root, env=full,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
         self.assertEqual(run("init", "-q", other).returncode, 0)
         self.assertEqual(run("-C", other, "commit", "-q", "--allow-empty", "-m", "base")
@@ -932,7 +935,7 @@ class HookEnvironment(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, "-m", "unittest", "-q", "test_planrules.Route"],
             cwd=os.path.dirname(os.path.abspath(__file__)), env=leaky,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8"))
         self.assertEqual(state(), before)
 

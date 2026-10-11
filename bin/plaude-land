@@ -56,6 +56,6 @@ if ! git rebase -q "$remote/$target" >/dev/null 2>&1; then
     git rebase --abort >/dev/null 2>&1
     park "rebase on $remote/$target conflicts"
 fi
-sh -c "$test_cmd" >&2 || park "tests failed ($test_cmd)"
+sh -c "$test_cmd" </dev/null >&2 || park "tests failed ($test_cmd)"
 git push -q "$remote" "HEAD:$target" >&2 || park "push to $remote/$target refused"
 printf 'LANDED %s -> %s/%s\n' "$(git rev-parse --short HEAD)" "$remote" "$target"

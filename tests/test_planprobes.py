@@ -440,7 +440,7 @@ class ScopeTest(base.Tree):
         if env:
             e["PLANS_DIR"] = self.plans
         p = subprocess.run([sys.executable, PLANTREE, "probe", "scope"] +
-                           (["--strict"] if strict else []), input=raw,
+                           (["--strict"] if strict else []), input=b"" if raw is None else raw,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e,
                            cwd=self.project)
         return p.returncode, p.stdout.decode().strip()
@@ -607,7 +607,7 @@ class SpawnTest(base.Tree):
         e.pop("PLANS_DIR", None)
         if env:
             e["PLANS_DIR"] = self.plans
-        p = subprocess.run([sys.executable, PLANTREE, "probe"] + argv, input=raw,
+        p = subprocess.run([sys.executable, PLANTREE, "probe"] + argv, input=b"" if raw is None else raw,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e,
                            cwd=self.project)
         return p.returncode, p.stdout.decode().strip()
@@ -668,7 +668,8 @@ class IgnoredTest(unittest.TestCase):
         shutil.rmtree(self.dir)
 
     def repo(self, ignore=None):
-        subprocess.check_call(["git", "init", "-q", self.dir], env=base.clean_environ())
+        subprocess.check_call(["git", "init", "-q", self.dir], env=base.clean_environ(),
+                              stdin=subprocess.DEVNULL)
         if ignore is not None:
             with open(os.path.join(self.dir, ".gitignore"), "w") as fh:
                 fh.write(ignore)
@@ -678,7 +679,7 @@ class IgnoredTest(unittest.TestCase):
         env = base.clean_environ()
         env.update(kw.get("env", {}))
         p = subprocess.run([sys.executable, PLANTREE, "probe", "ignored"] + list(paths),
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                            cwd=kw.get("cwd", self.dir))
         return p.returncode, p.stdout.decode().strip()
 
@@ -727,7 +728,8 @@ class IgnoredTest(unittest.TestCase):
         self.repo(".claude/\n")
         other = tempfile.mkdtemp()
         try:
-            subprocess.check_call(["git", "init", "-q", other], env=base.clean_environ())
+            subprocess.check_call(["git", "init", "-q", other], env=base.clean_environ(),
+                                  stdin=subprocess.DEVNULL)
             env = {"GIT_DIR": os.path.join(other, ".git"), "GIT_WORK_TREE": other}
             self.assertEqual(self.probe(".claude/worktrees", env=env)[0], 0)
         finally:

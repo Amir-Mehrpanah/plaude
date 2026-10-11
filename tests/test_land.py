@@ -20,7 +20,7 @@ FF = os.path.join(TOOLS, "bin", "plaude-ff")
 def run(cmd, cwd, env=None):
     e = clean_environ()
     e.update(env or {})
-    r = subprocess.run(cmd, cwd=cwd, env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    r = subprocess.run(cmd, cwd=cwd, env=e, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     r.out = r.stdout.decode("utf-8")
     r.err = r.stderr.decode("utf-8")
     return r
@@ -93,6 +93,21 @@ class LandTests(LandCase):
         self.assertEqual(self.origin_sha("main"), self.git(self.wt1, "rev-parse", "HEAD"))
         self.assertIsNone(self.origin_sha("backup/one"))
 
+    def test_test_command_gets_devnull_stdin(self):
+        # A test command that reads stdin must see EOF, not the caller's open pipe.
+        self.git(self.wt1, "config", "plaude.land.test", "cat >/dev/null")
+        self.commit(self.wt1, "one", "a.txt", "a\n")
+        proc = subprocess.Popen(["sh", LAND], cwd=self.wt1, env=clean_environ(),
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.kill)
+        self.addCleanup(proc.stdin.close)
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            self.fail("land blocked reading the caller's stdin")
+        self.assertEqual(proc.returncode, 0)
+
     def test_second_land_rebases_on_the_first(self):
         self.commit(self.wt1, "one", "a.txt", "a\n")
         self.commit(self.wt2, "two", "b.txt", "b\n")
@@ -135,7 +150,7 @@ class LandTests(LandCase):
         fcntl.flock(handle, fcntl.LOCK_EX)
         env = clean_environ()
         proc = subprocess.Popen(["sh", LAND], cwd=self.wt1, env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(proc.kill)
         time.sleep(1.0)
         self.assertIsNone(proc.poll(), "land did not wait for the lock")
@@ -178,7 +193,7 @@ class LandTests(LandCase):
         # clean_environ strips GIT_*, so inject them past it via sh
         r = subprocess.run(["sh", "-c", 'GIT_DIR=/nonexistent GIT_WORK_TREE=/nonexistent sh "$0"', LAND],
                            cwd=self.wt1, env=clean_environ(),
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertIn(b"LANDED", r.stdout, r.stdout + r.stderr)
 
 
