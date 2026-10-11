@@ -105,5 +105,105 @@ class QuotaTest(unittest.TestCase):
         self.assertEqual(self.run_probe("--if-unknown", "go")[0], 2)
 
 
+class HoldTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.verdict = os.path.join(self.dir, "verdict")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def inner(self, name="v"):
+        return "echo %s reading; test \"$(cat %s)\" = go" % (name, self.verdict)
+
+    def run_hold(self, now, *args, **kw):
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.dir,
+                   PLANS_PROBE_NOW=str(now))
+        cmd = kw.get("cmd", self.inner())
+        p = subprocess.Popen([sys.executable, os.path.join(TOOLS, "plantree.py"),
+                              "probe", "hold"] + list(args) + ["--", cmd],
+                             env=env, cwd=kw.get("cwd", self.dir),
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, universal_newlines=True)
+        out, _ = p.communicate(kw.get("stdin", ""))
+        return p.returncode, out
+
+    def set(self, v):
+        with open(self.verdict, "w") as fh:
+            fh.write(v)
+
+    def test_first_reading_takes_effect_at_once(self):
+        self.set("stop")
+        self.assertEqual(self.run_hold(1000, "--for", "600"),
+                         (1, "v reading\n"))
+
+    def test_flap_suppressed_then_sustained_flip(self):
+        self.set("go")
+        self.assertEqual(self.run_hold(1000, "--for", "600"), (0, "v reading\n"))
+        self.set("stop")
+        # NO-GO first seen at 1100: window is 600 for both directions by default
+        self.assertEqual(self.run_hold(1100, "--for", "600"),
+                         (0, "v reading (held GO, NO-GO for 0s of 600s)\n"))
+        self.assertEqual(self.run_hold(1140, "--for", "600"),
+                         (0, "v reading (held GO, NO-GO for 40s of 600s)\n"))
+        # an agreeing reading clears the pending flip
+        self.set("go")
+        self.assertEqual(self.run_hold(1200, "--for", "600"), (0, "v reading\n"))
+        self.set("stop")
+        self.assertEqual(self.run_hold(1300, "--for", "600")[0], 0)
+        self.assertEqual(self.run_hold(1899, "--for", "600")[0], 0)
+        self.assertEqual(self.run_hold(1900, "--for", "600"),
+                         (1, "v reading\n"))
+        # and back: GO must now stay opposite for the window too
+        self.set("go")
+        rc, out = self.run_hold(2000, "--for", "600")
+        self.assertEqual(rc, 1)
+        self.assertIn("(held NO-GO, GO for 0s of 600s)", out)
+        self.assertEqual(self.run_hold(2600, "--for", "600"), (0, "v reading\n"))
+
+    def test_no_go_after_zero_flips_at_once(self):
+        self.set("go")
+        self.run_hold(1000, "--for", "600", "--no-go-after", "0")
+        self.set("stop")
+        self.assertEqual(self.run_hold(1001, "--for", "600", "--no-go-after", "0"),
+                         (1, "v reading\n"))
+        self.set("go")
+        self.assertEqual(self.run_hold(1002, "--for", "600", "--no-go-after", "0")[0], 1)
+
+    def test_state_per_command(self):
+        self.set("go")
+        self.run_hold(1000, "--for", "600")
+        self.set("stop")
+        # a different command has no state: its first reading is immediate
+        self.assertEqual(self.run_hold(1001, "--for", "600",
+                                       cmd=self.inner("w")), (1, "w reading\n"))
+        self.assertEqual(self.run_hold(1001, "--for", "600")[0], 0)
+
+    def test_corrupt_state_is_no_state(self):
+        self.set("go")
+        self.run_hold(1000, "--for", "600")
+        gates = os.path.join(self.dir, "gates")
+        self.assertEqual(len(os.listdir(gates)), 1)
+        with open(os.path.join(gates, os.listdir(gates)[0]), "w") as fh:
+            fh.write("{broken")
+        self.set("stop")
+        self.assertEqual(self.run_hold(1001, "--for", "600"), (1, "v reading\n"))
+
+    def test_stdin_passes_through(self):
+        rc, out = self.run_hold(1000, "--for", "1", stdin="hello",
+                                cmd="cat; echo; exit 0")
+        self.assertEqual((rc, out), (0, "hello\n"))
+
+    def test_usage_errors(self):
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.dir)
+        for argv in (["--for", "5"], ["--for", "5", "--"], ["--", "true"]):
+            p = subprocess.Popen([sys.executable, os.path.join(TOOLS, "plantree.py"),
+                                  "probe", "hold"] + argv, env=env,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE)
+            p.communicate()
+            self.assertEqual(p.returncode, 2, argv)
+
+
 if __name__ == "__main__":
     unittest.main()

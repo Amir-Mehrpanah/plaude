@@ -134,6 +134,16 @@ than `--max-age` (default 300). With no fresh reading it prints `7d quota
 unknown (...)` and answers as `--if-unknown` says. `--max` and `--if-unknown`
 are required; plaude picks no default.
 
+`plans probe hold --for SECS [--no-go-after SECS] -- <command...>` runs the
+command (via `/bin/sh`, stdin passed through) and holds its verdict steady.
+State is `<claude dir>/gates/<sha1 of realpath(cwd) + command>.json`. The first
+reading takes effect at once; an opposite reading flips the held verdict only
+once the unbroken opposite run is a window old (`--for` for NO-GO -> GO,
+`--no-go-after` for GO -> NO-GO, default the same, `0` flips at once). It exits
+with the held verdict and prints the command's line 1, suffixed `(held GO,
+NO-GO for 40s of 600s)` when the held verdict differs from the reading.
+`PLANS_PROBE_NOW` (epoch seconds) overrides the clock, for tests.
+
 ## The planner agent
 
 `agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`.
