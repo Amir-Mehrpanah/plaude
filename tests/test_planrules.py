@@ -32,6 +32,14 @@ import plantree  # noqa: E402
 KEYS = plantree.KEYS
 
 
+def clean_environ():
+    """The environment for a test's subprocess, without the GIT_* variables
+    (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ...). A suite run from a hook
+    inherits them, and every scratch repo a test makes would then act on the
+    hook's real repository instead of its own temp dir."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def old_parse_frontmatter(path):
     """`plantree.parse_frontmatter` as it was before rule keys, verbatim: the
     reference the "ignored exactly as before" cases compare against."""
@@ -87,7 +95,7 @@ class Tree(unittest.TestCase):
         """`plantree.py --plans-dir <tree> <args>` as a subprocess. `stdin` (bytes)
         is fed to it; without it stdin is /dev/null, as a hook test would have.
         `env` (a dict) is laid over the environment."""
-        env = dict(os.environ)
+        env = clean_environ()
         env.pop("PLANS_DIR", None)
         env.update(kwargs.get("env") or {})
         stdin = kwargs.get("stdin")
@@ -482,7 +490,7 @@ class Route(Tree):
         return self.run_plans("route", env=self.env)
 
     def git(self, *args):
-        env = dict(os.environ)
+        env = clean_environ()
         env.update(self.env)
         return subprocess.run(["git"] + list(args), cwd=self.project,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
@@ -774,7 +782,7 @@ class Route(Tree):
         self.write("a", "check:\n  - PreToolUse:Bash cat > seen.json\n  - Stop false")
         self.route()
         command = self.read_settings()["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-        env = dict(os.environ)
+        env = clean_environ()
         env.update(self.env)
         # The hook names its tree, so a session's own PLANS_DIR cannot redirect it.
         env["PLANS_DIR"] = os.path.join(self.home, "nowhere")
@@ -849,6 +857,50 @@ class Route(Tree):
             self.assertEqual(planrules.shell_path("/srv/a b"), "'/srv/a b'")
         finally:
             os.environ["HOME"] = old
+
+
+class HookEnvironment(unittest.TestCase):
+    def test_inherited_git_variables_do_not_reach_another_repo(self):
+        """The suite run the way a pre-push hook runs it, with GIT_DIR (and
+        friends) naming some other repository: that repository is left as it was."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        other = os.path.join(root, "other")
+        env = clean_environ()
+        env.update({"HOME": root, "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_AUTHOR_NAME": "x", "GIT_AUTHOR_EMAIL": "x@x",
+                    "GIT_COMMITTER_NAME": "x", "GIT_COMMITTER_EMAIL": "x@x"})
+
+        def run(*args, **extra):
+            full = dict(env, **extra)
+            return subprocess.run(["git"] + list(args), cwd=root, env=full,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        self.assertEqual(run("init", "-q", other).returncode, 0)
+        self.assertEqual(run("-C", other, "commit", "-q", "--allow-empty", "-m", "base")
+                         .returncode, 0)
+        hooks = os.path.join(other, ".git", "hooks")
+        os.makedirs(hooks, exist_ok=True)
+        hook = os.path.join(hooks, "pre-push")
+        with open(hook, "w") as handle:
+            handle.write("#!/bin/sh\nexit 0\n")
+        os.chmod(hook, 0o755)
+
+        def state():
+            with open(os.path.join(other, ".git", "config")) as handle:
+                config = handle.read()
+            log = run("-C", other, "log", "--all", "--format=%H").stdout
+            return config, log, sorted(os.listdir(hooks))
+
+        before = state()
+        leaky = dict(env, GIT_DIR=os.path.join(other, ".git"), GIT_WORK_TREE=other,
+                     GIT_INDEX_FILE=os.path.join(other, ".git", "index"))
+        result = subprocess.run(
+            [sys.executable, "-m", "unittest", "-q", "test_planrules.Route"],
+            cwd=os.path.dirname(os.path.abspath(__file__)), env=leaky,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8"))
+        self.assertEqual(state(), before)
 
 
 if __name__ == "__main__":
