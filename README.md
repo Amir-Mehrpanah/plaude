@@ -191,6 +191,27 @@ type, `no (no agent type)`, `no (no edit scope)`); `--json` prints
 `{"project": ..., "roles": {...}}` for a Workflow's `args`. It exits 2 when no
 single project can be chosen. Nothing ships a default map.
 
+## Rounds
+
+A round schedules many nodes at once. What it needs from the tree is one block list,
+`round:`, validated by `plans check`. Each item is a verb and an argument:
+
+| item | on | meaning |
+| --- | --- | --- |
+| `after <id>` | a task node | start after `<id>`'s outcome is recorded, whatever it was |
+| `landed <id>` | a task node | start only if `<id>` landed |
+| `lock <name>` | a task node | named mutex, `[a-z][a-z0-9-]*` |
+| `stage <stage> <role>` | any node of the project, any status | binds `open`, `implement`, `verify`, `record` or `wait` to a role from `roles:` |
+| `land <command>` | same | the landing command; default `plaude-land` |
+| `after_land <command>` | same | run after a `LANDED`; default `plaude-ff` |
+
+`plans check` reports an unknown verb, an item without argument, a dependency on an
+unknown plan or on itself, a dependency cycle (`a -> b -> a`), a bad lock name, an
+unknown stage, a stage on a role the project's `roles:` does not declare, a stage or
+a `land` / `after_land` declared on two nodes of one project, and a `land` /
+`after_land` command whose first word does not resolve in the declaring plan's `cwd:`
+or on `PATH`. The defaults are not written anywhere in the tree.
+
 ## Gate probes
 
 `plans gate` exports `PLANS_DIR=<the tree it read>` into every check's environment,

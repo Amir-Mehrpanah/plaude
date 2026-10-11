@@ -104,7 +104,7 @@ KEYS = ("plan", "project", "parent", "progress_for", "status", "order", "title",
 # The keys whose value is a list of strings rather than one string. Disjoint from
 # `KEYS` on purpose: everything that reads a plan by a `KEYS` name keeps getting a
 # string, and only `planrules` -- which asks for these by name -- ever meets a list.
-LIST_KEYS = ("check", "prose_only", "watch", "roles")
+LIST_KEYS = ("check", "prose_only", "watch", "roles", "round")
 LIST_ITEM = re.compile(r"^[ \t]+-[ \t]+(.*)$")
 
 
@@ -397,6 +397,9 @@ def check(plans, progress, unmarked, out):
     if any("roles" in plan for plan in plans.values()):
         import planroles
         out.extend(planroles.validate(plans))
+    if any("round" in plan for plan in plans.values()):
+        import planround
+        out.extend(planround.validate(plans))
     return out
 
 
