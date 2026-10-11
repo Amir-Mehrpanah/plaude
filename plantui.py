@@ -55,6 +55,8 @@ TMUX_CONF_TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import plantree
+import planpane
+import planwatch
 
 SESSION_PREFIX = "plan-"
 # A plan-writing session is named for where the plan will go, not for a plan id.
@@ -305,6 +307,19 @@ HELP = """plans tui -- keys
                      s on one that does not -- attach, or start and attach
   wheel              one row a notch, wrapping like the arrows
   <Up>/<Down> wrap   past either end, the same way every picker here does
+
+  w                  the events pane: a full-screen view of this project's watch
+                     events, `plans event` lines and gate changes, newest at the
+                     bottom, with the watch's state on the top line. Opening it
+                     starts the project's watch if none runs, once per opening --
+                     the poll never does. <Up>/<Down> move a line, wrapping;
+                     <Home>/<End> jump. While the cursor is on the last line the
+                     view follows new events, anywhere else it holds still.
+                     wheel is a line a notch, click selects a line, a drag copies
+                     it as on the tree. A wake kind is bold, a quiet one dim, a
+                     malformed one red -- by the KIND field alone. r reloads,
+                     ? is this help; w, <Left> or a bare <Esc> go back to the
+                     tree, on the row you left
 
   <CR>  m            open this plan with Claude: attach to its session, or start
                      one on `plan-<id>` and attach -- a session started this way
@@ -4102,8 +4117,11 @@ def kill_live_sessions(stdscr, live, queue, group_ids):
         " and background job(s)" if any(workers) else "")
 
 
-def hint_line(rows, selected, states, drafting, plans, progress, queue):
-    """The key hints -- `s` and `x` name what they would actually do here."""
+def hint_line(rows, selected, states, drafting, plans, progress, queue, pane=False):
+    """The key hints -- `s` and `x` name what they would actually do here. In the
+    events pane (`pane`) they are the pane's own."""
+    if pane:
+        return planpane.pane_hint()
     if not rows:
         return "a new root  ? keys"
     row = rows[selected] if 0 <= selected < len(rows) else None
@@ -4352,12 +4370,44 @@ def footer_for(message, rows, selected, states, drafting, plans, progress, queue
     return footer, attr
 
 
+STYLE_ATTRS = {"wake": curses.A_BOLD, "quiet": curses.A_DIM, "dim": curses.A_DIM,
+               "bad": None, "failed": None, "running": None, "done": None,
+               "inferred": curses.A_DIM}
+
+
+def draw_pane(stdscr, pane, height, width):
+    """The events pane: `watch_header` on line 0, then the rows, newest at the
+    bottom. `pane` is `(header, rows, top, cursor)`; `rows` are `(text, style)`.
+    `bad` is red (pair 3), the rest bold or dim, so no new pairs."""
+    header, rows, top, cursor = pane
+    stdscr.addnstr(0, 0, header, width - 1, curses.color_pair(6) | curses.A_BOLD)
+    if not rows:
+        stdscr.addnstr(1, 0, "no events yet", width - 1, curses.A_DIM)
+    for i in range(height - 1):
+        index = top + i
+        if index >= len(rows):
+            break
+        text, style = rows[index]
+        attr = STYLE_ATTRS.get(style)
+        if attr is None:
+            attr = curses.color_pair(3)
+        if index == cursor:
+            attr |= curses.A_REVERSE
+        stdscr.addnstr(i + 1, 0, text.ljust(width - 1), width - 1, attr)
+
+
 def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
-         drafting=None, plans=None, progress=None, queue=(), marked=()):
+         drafting=None, plans=None, progress=None, queue=(), marked=(), pane=None):
     drafting, plans, progress = drafting or {}, plans or {}, progress or {}
     stdscr.erase()
     height, width = stdscr.getmaxyx()
-    if not rows:
+    if pane is not None:
+        # The events pane replaces the tree for this pass; the footer, the quota
+        # and the hint below are shared, and with no tree rows the footer is just
+        # `message`.
+        draw_pane(stdscr, pane, height - 2, width)
+        rows = []
+    elif not rows:
         for i, line in enumerate(("no plans in " + plans_dir,
                                   "",
                                   "a writes one -- a root plan starts a project.",
@@ -4425,7 +4475,8 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
                 stdscr.addnstr(height - 2, x, text, len(text), attr)
                 x += len(text) + 2
     stdscr.addnstr(height - 1, 0,
-                   hint_line(rows, selected, states, drafting, plans, progress, queue)[: width - 1],
+                   hint_line(rows, selected, states, drafting, plans, progress, queue,
+                             pane=pane is not None)[: width - 1],
                    width - 1, curses.A_DIM)
     for y, start, end in marked:
         try:
@@ -5018,6 +5069,10 @@ def loop(stdscr, args):
     elsewhere = (tree_projects(band_root())
                  if os.path.abspath(band_root()) != os.path.abspath(args.plans_dir) else set())
     bands, painted = {}, None
+    # The events pane: `view` is "tree" or "events"; `streams` holds each
+    # project's events as read so far (polled every pass whatever the view, so a
+    # stream is current when the pane opens); `pane` is the open PaneView.
+    view, pane, streams, kinds = "tree", None, {}, {}
 
     while True:
         now = time.time()
@@ -5057,6 +5112,20 @@ def loop(stdscr, args):
             if selected is None:
                 selected = move_selection(rows, -1, 1)
             paint_bands(bands, plans, progress)
+            kinds = planwatch.kinds(plans)
+            watched = (pane.stream.project if pane else
+                       row_project(rows[selected] if 0 <= selected < len(rows) else None,
+                                   plans) or tree_project(args.plans_dir, args.project))
+            if watched:
+                if watched not in streams:
+                    streams[watched] = planpane.Stream(args.plans_dir, watched)
+                stream = streams[watched]
+                if pane is not None and pane.stream is stream:
+                    was_last = pane.on_last(stream.count())
+                    stream.poll()
+                    pane.settle(stream.count(), was_last)
+                else:
+                    stream.poll()
 
         # A row with no project -- `+ new project` -- leaves the band where it was.
         here = rows[selected] if 0 <= selected < len(rows) else None
@@ -5067,8 +5136,15 @@ def loop(stdscr, args):
         height = stdscr.getmaxyx()[0] - 2
         top = min(top, selected)
         top = max(top, selected - height + 1, 0)
+        pane_args = None
+        if view == "events":
+            pane_rows = pane.rows(kinds, stdscr.getmaxyx()[1] - 1)
+            pane.window(len(pane_rows), height - 1)
+            pane_args = (planpane.watch_header(
+                args.plans_dir, pane.stream.project, pane.stream.reader.count,
+                pane.stream.lines()), pane_rows, pane.top, pane.cursor)
         draw(stdscr, rows, selected, states, quota, top, message, args.plans_dir,
-             scroll, drafting, plans, progress, queue, marked)
+             scroll, drafting, plans, progress, queue, marked, pane_args)
 
         key = stdscr.getch()
         if key == -1:
@@ -5098,7 +5174,10 @@ def loop(stdscr, args):
                 if kind == "wheel":
                     # 64 is up, 65 is down; a notch is a row, and wraps like
                     # every other way of moving.
-                    selected = move_selection(rows, selected, 1 if code & 1 else -1)
+                    if view == "events":
+                        pane.step(len(pane_rows), 1 if code & 1 else -1)
+                    else:
+                        selected = move_selection(rows, selected, 1 if code & 1 else -1)
                     continue
                 if code & 3:
                     # Buttons 2 and 3 are nobody's here.
@@ -5106,11 +5185,14 @@ def loop(stdscr, args):
                 if kind == "press":
                     # Remembered, not acted on: a press is the first half of a
                     # click *and* of a drag, and only the release can tell which.
-                    pressed, anchor = mouse_row(rows, top, height, y), (x, y)
+                    pressed = (pane.row_at(len(pane_rows), height - 1, y)
+                               if view == "events" else mouse_row(rows, top, height, y))
+                    anchor = (x, y)
                     continue
                 if kind != "release":
                     continue
-                landed = mouse_row(rows, top, height, y)
+                landed = (pane.row_at(len(pane_rows), height - 1, y)
+                          if view == "events" else mouse_row(rows, top, height, y))
                 clicked, pressed = pressed, None
                 began, anchor = anchor, None
                 if began is not None and began != (x, y):
@@ -5128,12 +5210,21 @@ def loop(stdscr, args):
                     continue
                 if clicked is None or landed != clicked:
                     continue
+                if view == "events":
+                    # A click selects a line; a double-click has nothing to open
+                    # on an event line, so it is a second selection.
+                    pane.cursor = clicked
+                    continue
                 key, last_click = click_key(clicked, rows, last_click,
                                             states, drafting, plans)
                 log("click row={} -> key={!r}".format(clicked, key))
                 selected, message = clicked, ""
                 if key == -1:
                     continue
+            elif not sequence and view == "events":
+                # In the pane a bare <Esc> leaves it; it is not the kill hint.
+                view, pane, message = "tree", None, ""
+                continue
             elif not sequence:
                 # This is PLAUDE_SESSION's only pane (`run` guarantees it), so
                 # quitting here would kill the persistent session outright rather
@@ -5155,6 +5246,25 @@ def loop(stdscr, args):
             key = CTRL_DOWN
         # A key is the end of looking at what was copied.
         marked = []
+        if view == "events":
+            count = len(pane_rows)
+            if key in (ord("w"), curses.KEY_LEFT):
+                view, pane = "tree", None
+            elif key == curses.KEY_DOWN:
+                pane.step(count, 1)
+            elif key == curses.KEY_UP:
+                pane.step(count, -1)
+            elif key == curses.KEY_HOME:
+                pane.step(count, "home")
+            elif key == curses.KEY_END:
+                pane.step(count, "end")
+            elif key == ord("r"):
+                reload_now = True
+            elif key == ord("?"):
+                show_help(stdscr)
+            elif key != curses.KEY_RESIZE:
+                message = "events pane: w, <Left> or <Esc> go back"
+            continue
         row = rows[selected] if 0 <= selected < len(rows) else None
         plan = row["plan"] if row else None
         report = row["report"] if row else None
@@ -5163,6 +5273,20 @@ def loop(stdscr, args):
 
         if key == ord("?"):
             show_help(stdscr)
+        elif key == ord("w"):
+            watched = (row_project(row, plans)
+                       or tree_project(args.plans_dir, args.project))
+            if not watched:
+                message = "w opens a project's events -- select a row in a project"
+            else:
+                if watched not in streams:
+                    streams[watched] = planpane.Stream(args.plans_dir, watched)
+                stream = streams[watched]
+                stream.poll()
+                # Once per opening, here and never from the poll (decision T3).
+                pane = planpane.PaneView(stream)
+                pane.settle(stream.count(), True)
+                view, message = "events", pane.message
         elif key == ord("r"):
             reload_now = True
         elif key == curses.KEY_RESIZE:

@@ -180,3 +180,126 @@ def watch_header(plans_dir, project, count=None, lines=()):
             part += " {} (event)".format(reasons)
         parts.append(part)
     return "  |  ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# The pane as a view: what `plantui` keeps between passes of its loop.
+
+# The newest lines kept in memory; older ones are dropped from the front, and the
+# line numbers of the rest are unchanged.
+MAX_LINES = 5000
+
+
+class Stream(object):
+    """One project's events as read so far: the reader plus the items it produced.
+
+    An item is `(lineno, line)` for an event, or `(None, text)` for a notice about
+    the file itself (shown `bad`). `poll()` is what the loop calls every pass,
+    whatever the view, so the stream is current the moment the pane opens."""
+
+    def __init__(self, plans_dir, project):
+        self.project = project
+        self.plans_dir = plans_dir
+        self.reader = EventReader(planwatch.events_path(plans_dir, project))
+        self.items = []
+        self.version = 0
+        self._cache = None
+
+    def poll(self):
+        """Read what was appended; returns the number of new items."""
+        new = self.reader.read_new()
+        notices = self.reader.take_notices()
+        added = [(None, text) for text, _style in notices] + new
+        if added:
+            self.items.extend(added)
+            del self.items[:-MAX_LINES]
+            self.version += 1
+        return len(added)
+
+    def count(self):
+        """How many display rows there are: one per item."""
+        return len(self.items)
+
+    def lines(self):
+        return [item for item in self.items if item[0] is not None]
+
+    def rows(self, kinds, width):
+        """The display rows, one per item, cached until the items, `width` or
+        `kinds` change."""
+        key = (self.version, width, tuple(sorted(kinds.items())))
+        if self._cache is not None and self._cache[0] == key:
+            return self._cache[1]
+        rows, run = [], []
+        for item in self.items + [(None, None)]:
+            if item[0] is not None:
+                run.append(item)
+                continue
+            rows.extend(event_rows(run, kinds, width))
+            run = []
+            if item[1] is not None:
+                rows.append((fit_width(item[1], width), "bad"))
+        self._cache = (key, rows)
+        return rows
+
+
+class PaneView(object):
+    """The events pane's cursor and window over a `Stream`. No curses.
+
+    Opening it calls `ensure(plans_dir, project)` -- `planwatch.ensure` -- exactly
+    once, here and nowhere else; `message` is its status line (or why it failed).
+    The cursor follows new lines only while it sits on the last row."""
+
+    def __init__(self, stream, ensure=planwatch.ensure):
+        self.stream = stream
+        self.top = 0
+        self.cursor = None
+        try:
+            self.message = ensure(stream.plans_dir, stream.project)
+        except (OSError, IOError, ValueError) as problem:
+            self.message = "watch not started -- {}".format(problem)
+
+    def rows(self, kinds, width):
+        return self.stream.rows(kinds, width)
+
+    def settle(self, count, was_last):
+        """Keep the cursor valid; a cursor that was on the last row (or none yet)
+        stays on the last row as it grows."""
+        if count == 0:
+            self.cursor = None
+        elif self.cursor is None or was_last:
+            self.cursor = count - 1
+        else:
+            self.cursor = min(self.cursor, count - 1)
+
+    def on_last(self, count):
+        return self.cursor is None or self.cursor >= count - 1
+
+    def step(self, count, delta):
+        """One row along, wrapping like the tree's `move_selection`; `delta` of
+        `"home"` / `"end"` jump."""
+        if not count:
+            return
+        if delta == "home":
+            self.cursor = 0
+        elif delta == "end":
+            self.cursor = count - 1
+        else:
+            self.cursor = ((self.cursor if self.cursor is not None else count - 1)
+                           + delta) % count
+
+    def window(self, count, room):
+        """`top` for `room` visible event rows, keeping the cursor in view."""
+        cursor = self.cursor if self.cursor is not None else 0
+        self.top = max(0, min(self.top, cursor), cursor - room + 1)
+        self.top = min(self.top, max(count - room, 0))
+        return self.top
+
+    def row_at(self, count, room, y):
+        """The row a click on screen line `y` landed on, or None: line 0 is the
+        header, the event rows start at line 1, `room` of them."""
+        index = self.top + y - 1
+        return index if 1 <= y <= room and 0 <= index < count else None
+
+
+def pane_hint():
+    return "↑↓ move  home/end jump  wheel  click select  drag copy  r reload  w ← esc back  ? keys"

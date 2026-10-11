@@ -123,5 +123,108 @@ class Header(Scratch):
         self.assertIn("gate PreToolUse:Workflow GO (watch.json)", head)
 
 
+class StreamAndView(Scratch):
+
+    def stream(self):
+        return planpane.Stream(self.root, "proj")
+
+    def test_stream_polls_incrementally_and_rows_follow(self):
+        self.put(STAMP + " LANDED a\n" + STAMP + " HOT b\n")
+        stream = self.stream()
+        self.assertEqual(stream.poll(), 2)
+        self.assertEqual(stream.poll(), 0)
+        self.put(STAMP + " LANDED c\n")
+        self.assertEqual(stream.poll(), 1)
+        rows = stream.rows(KINDS, 80)
+        self.assertEqual([style for _t, style in rows], ["wake", "quiet", "wake"])
+        self.assertEqual(stream.count(), 3)
+        self.assertIs(stream.rows(KINDS, 80), rows)
+
+    def test_shrink_notice_is_a_bad_row_before_new_lines(self):
+        self.put(STAMP + " LANDED a\n" + STAMP + " LANDED b\n")
+        stream = self.stream()
+        stream.poll()
+        self.put(STAMP + " HOT x\n", mode="wb")
+        stream.poll()
+        styles = [style for _t, style in stream.rows(KINDS, 80)]
+        self.assertEqual(styles, ["wake", "wake", "bad", "quiet"])
+
+    def test_items_are_capped_keeping_line_numbers(self):
+        self.put("".join(STAMP + " HOT n{}\n".format(i)
+                         for i in range(planpane.MAX_LINES + 3)))
+        stream = self.stream()
+        stream.poll()
+        self.assertEqual(stream.count(), planpane.MAX_LINES)
+        self.assertEqual(stream.lines()[-1][0], planpane.MAX_LINES + 3)
+
+    def test_opening_calls_ensure_once_and_poll_never(self):
+        calls = []
+        stream = self.stream()
+        view = planpane.PaneView(
+            stream, ensure=lambda plans, project: calls.append((plans, project))
+            or "watch 1 x line 0")
+        self.assertEqual(calls, [(self.root, "proj")])
+        self.assertEqual(view.message, "watch 1 x line 0")
+        self.put(STAMP + " LANDED a\n")
+        stream.poll()
+        view.settle(stream.count(), True)
+        self.assertEqual(len(calls), 1)
+
+    def test_ensure_failure_is_a_message(self):
+        def boom(plans, project):
+            raise OSError("no disk")
+        view = planpane.PaneView(self.stream(), ensure=boom)
+        self.assertIn("no disk", view.message)
+
+    def view(self):
+        return planpane.PaneView(self.stream(), ensure=lambda *a: "")
+
+    def test_follow_only_on_the_last_row(self):
+        view = self.view()
+        view.settle(3, True)
+        self.assertEqual(view.cursor, 2)
+        self.assertTrue(view.on_last(3))
+        view.settle(5, view.on_last(3))
+        self.assertEqual(view.cursor, 4)
+        view.step(5, -1)
+        was = view.on_last(5)
+        self.assertFalse(was)
+        view.settle(8, was)
+        self.assertEqual(view.cursor, 3)
+
+    def test_step_wraps_and_jumps(self):
+        view = self.view()
+        view.settle(4, True)
+        view.step(4, 1)
+        self.assertEqual(view.cursor, 0)
+        view.step(4, -1)
+        self.assertEqual(view.cursor, 3)
+        view.step(4, "home")
+        self.assertEqual(view.cursor, 0)
+        view.step(4, "end")
+        self.assertEqual(view.cursor, 3)
+        view.settle(0, False)
+        view.step(0, 1)
+        self.assertIsNone(view.cursor)
+
+    def test_window_keeps_cursor_in_view(self):
+        view = self.view()
+        view.settle(50, True)
+        self.assertEqual(view.window(50, 10), 40)
+        view.cursor = 5
+        self.assertEqual(view.window(50, 10), 5)
+        view.cursor = 12
+        self.assertEqual(view.window(50, 10), 5)
+
+    def test_row_at_skips_the_header_and_the_unfilled(self):
+        view = self.view()
+        view.top = 7
+        self.assertIsNone(view.row_at(20, 10, 0))
+        self.assertEqual(view.row_at(20, 10, 1), 7)
+        self.assertEqual(view.row_at(20, 10, 10), 16)
+        self.assertIsNone(view.row_at(20, 10, 11))
+        self.assertIsNone(view.row_at(9, 10, 5))
+
+
 if __name__ == "__main__":
     unittest.main()
