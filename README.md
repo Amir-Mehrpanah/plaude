@@ -316,6 +316,17 @@ construction and have no line: a single watch (the `watch.lock` flock), gating
 starts only (checks hang on spawn events), and plan files only through the planner
 (`hooks/planner-owns-plans.py`).
 
+## Round script lint
+
+`plans round lint <js>` checks a Workflow round script for six known mistakes and
+prints `heuristic <name>: <file>:<line> <why>` per finding (exit 0 clean, 1 findings,
+2 unreadable). Every finding is a heuristic over a light lexical pass, never proof:
+`bash-c-single-quote`, `nondeterminism`, `meta-not-literal`, `literal-model`,
+`agent-without-type`, `gate-agent-per-task`. `plans round lint --hook` is the
+`PreToolUse:Workflow` form: it lints `<cwd>/.claude/workflows/<name>.js`, then
+`~/.claude/workflows/<name>.js`, exits 2 on findings, and is GO with a stated reason for
+a resume or a name it cannot resolve. The default rules template runs it.
+
 ## Landing
 
 Worktree agents are sandboxed out of the shared checkout, so they cannot
