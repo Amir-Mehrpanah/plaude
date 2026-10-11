@@ -279,6 +279,22 @@ walker that ignores `.gitignore` is not detected. On `PreToolUse:Agent` or
 `PreToolUse:Workflow` with `.claude/worktrees`, spawns are NO-GO until the
 project's `.gitignore` carries `.claude/worktrees/`; plaude never writes that line.
 
+## Default orchestration rules
+
+`templates/orchestrate-rules.md` is a plan file holding the default rules for an
+orchestrated project, as ordinary `check:`, `watch:` and `prose_only:` lines with
+`{quota_max}` and `{hold_secs}` left for init to fill. It is not a live plan and
+adds no mechanism: init copies its lines into the project's tree and invents none
+of its own. It gates `Agent` and `Workflow` spawns on quota, hold and exempt
+(resumes and ungated roles pass), checks a spawn's model against its role, requires
+`.claude/worktrees` to be git-ignored on a spawn, applies `plans probe scope
+--strict` to the file tools, and samples both spawn gates in `watch:`. The
+`prose_only` lines say why the rest (round-internal spawns, urgency, build walkers,
+loop bounds, gate-agent shape, delegation) cannot be coded. These hold by
+construction and have no line: a single watch (the `watch.lock` flock), gating
+starts only (checks hang on spawn events), and plan files only through the planner
+(`hooks/planner-owns-plans.py`).
+
 ## The planner agent
 
 `agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`.

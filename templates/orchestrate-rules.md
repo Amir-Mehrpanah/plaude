@@ -1,0 +1,37 @@
+---
+plan: orchestrate-rules
+project: orchestrate
+status: draft
+order: 1
+title: Default orchestration rules
+cwd: .
+check:
+  - 'PreToolUse:Agent plans probe exempt --roles -- plans probe hold --for {hold_secs} -- plans probe quota --max {quota_max}'
+  - 'PreToolUse:Workflow plans probe exempt --resume -- plans probe hold --for {hold_secs} -- plans probe quota --max {quota_max}'
+  - 'PreToolUse:Agent plans probe spawn'
+  - 'PreToolUse:Edit plans probe scope --strict'
+  - 'PreToolUse:Write plans probe scope --strict'
+  - 'PreToolUse:MultiEdit plans probe scope --strict'
+  - 'PreToolUse:NotebookEdit plans probe scope --strict'
+  - 'PreToolUse:Agent plans probe ignored .claude/worktrees'
+  - 'PreToolUse:Workflow plans probe ignored .claude/worktrees'
+watch:
+  - gate PreToolUse:Agent
+  - gate PreToolUse:Workflow
+prose_only:
+  - 'no hook fires for a workflow''s own agent() spawns (A2) and SubagentStart cannot block (probe S) -- a round checks the shared gate before it starts each task, and starts none on NO-GO'
+  - 'whether an edit is urgent is a judgement -- never stop a running workflow for a non-urgent edit; a gate decides whether to start, never whether to stop'
+  - 'a walker that ignores .gitignore cannot be detected from outside it -- a tool that walks this repo excludes .claude/worktrees, where Claude Code puts agent worktrees'
+  - 'whether a loop terminates cannot be read off a command -- every wait is plans wait or a bounded run_in_background call, never a foreground loop past the 600 s Bash cap'
+  - 'a gate agent per task is a round-script shape, caught by plans round lint once it exists -- implementers never run the gate; the round runs one shared gate, and only on NO-GO'
+  - 'delegation is a judgement about the work -- the orchestrator delegates, and debugs nothing hands-on'
+---
+
+# Default orchestration rules
+
+A template, not a live plan. Init (plaude-orchestrate-init) copies the
+`check:`, `watch:` and `prose_only:` lines into a project's tree after filling
+`{quota_max}` (the 7-day quota percent above which no agent starts) and
+`{hold_secs}` (how long a NO-GO must hold before it blocks). Nothing else here
+is a rule: single watch, starts-only gating and plan edits through the planner
+hold by construction.
