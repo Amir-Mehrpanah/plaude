@@ -169,7 +169,7 @@ def plan_dir(plan):
     return os.path.expanduser(plan["cwd"]) if plan.get("cwd") else ""
 
 
-def run_check(command, cwd, timeout, stdin_bytes):
+def run_check(command, cwd, timeout, stdin_bytes, env=None):
     """`(ok, lines, own)`: whether `command` passed, what to say when it did not,
     and whether `lines[0]` is a line the gate wrote itself (timeout, no cwd,
     OSError) rather than the check's own first output line.
@@ -185,7 +185,7 @@ def run_check(command, cwd, timeout, stdin_bytes):
     try:
         proc = subprocess.Popen(command, shell=True, cwd=cwd, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                start_new_session=True)
+                                start_new_session=True, env=env)
     except OSError as exc:
         return False, [str(exc)], True
     try:
@@ -208,7 +208,7 @@ def first_lines(output):
     return [line.rstrip() for line in text.splitlines() if line.strip()][:OUTPUT_LINES]
 
 
-def gate(plans, event, cwd, timeout, stdin_bytes):
+def gate(plans, event, cwd, timeout, stdin_bytes, plans_dir=None):
     """Run every active plan's `check:` for `event` and return the exit code.
 
     `event` matches a check's event exactly -- `PreToolUse:Bash` is not
@@ -226,7 +226,13 @@ def gate(plans, event, cwd, timeout, stdin_bytes):
     `<command>: <line>` when the gate wrote that line itself, bare `<command>`
     when the check was silent). 2 when anything was NO-GO, else 0 -- including
     when nothing matched, which prints no verdict, so a tree without rules stays
-    exactly as it was."""
+    exactly as it was.
+
+    With `plans_dir`, each check's environment is the gate's own plus
+    `PLANS_DIR=<that tree>`, so a probe reads the tree the gate read."""
+    env = None
+    if plans_dir:
+        env = dict(os.environ, PLANS_DIR=os.path.abspath(plans_dir))
     want = os.path.realpath(os.path.expanduser(cwd)) if cwd else None
     matched = False
     reasons = []
@@ -241,7 +247,7 @@ def gate(plans, event, cwd, timeout, stdin_bytes):
             if check_event != event:
                 continue
             matched = True
-            ok, lines, own = run_check(command, here, timeout, stdin_bytes)
+            ok, lines, own = run_check(command, here, timeout, stdin_bytes, env)
             if ok:
                 sys.stdout.write("GO {} {}\n".format(plan["plan"], command))
                 sys.stdout.flush()

@@ -410,5 +410,133 @@ class ExemptTest(unittest.TestCase):
             self.assertEqual(p.returncode, 2, argv)
 
 
+sys.path.insert(0, TOOLS)
+import test_planrules as base  # noqa: E402
+
+PLANTREE = os.path.join(TOOLS, "plantree.py")
+
+
+class ScopeTest(base.Tree):
+    """`plans probe scope`, with stdin fixtures built from the measured fields:
+    a subagent's call carries top-level agent_id and agent_type, the main
+    session's neither (A6); a workflow agent without agentType is
+    `workflow-subagent`."""
+
+    ROLES = ("roles:\n"
+             "  - impl agent=general-purpose edit=cwd,src/*.py,plans\n"
+             "  - twin agent=general-purpose edit=docs/*.md\n"
+             "  - reader agent=Explore edit=none\n"
+             "  - loose agent=Plan model=haiku\n")
+
+    def setUp(self):
+        base.Tree.setUp(self)
+        self.write("a", self.ROLES)
+        self.wt = os.path.join(self.root, "wt")
+        os.makedirs(self.wt)
+
+    def probe(self, raw, env=True):
+        e = base.clean_environ()
+        e.pop("PLANS_DIR", None)
+        if env:
+            e["PLANS_DIR"] = self.plans
+        p = subprocess.run([sys.executable, PLANTREE, "probe", "scope"], input=raw,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e,
+                           cwd=self.project)
+        return p.returncode, p.stdout.decode().strip()
+
+    def call(self, tool="Write", agent="general-purpose", path=None, key="file_path",
+             env=True):
+        data = {"session_id": "s", "cwd": self.wt, "hook_event_name": "PreToolUse",
+                "tool_name": tool, "tool_input": {} if path is None else {key: path}}
+        if agent:
+            data.update(agent_id="ae836cc918007c839", agent_type=agent)
+        return self.probe(json.dumps(data).encode(), env)
+
+    def test_not_scoped_calls(self):
+        out = (0, "scope: not a scoped call")
+        self.assertEqual(self.call(agent=None, path="/etc/x"), out)
+        self.assertEqual(self.call(tool="Bash", path="/etc/x"), out)
+        self.assertEqual(self.call(path=None), out)
+        self.assertEqual(self.probe(b"not json"), out)
+        self.assertEqual(self.probe(b""), out)
+
+    def test_unknown_type_and_workflow_agent(self):
+        self.assertEqual(self.call(agent="planner", path="/x"),
+                         (0, "scope: planner has no role"))
+        self.assertEqual(self.call(agent="workflow-subagent", path="/x"),
+                         (0, "scope: workflow agent, role not identifiable"))
+
+    def test_shared_type_takes_the_union(self):
+        rc, out = self.call(path=os.path.join(self.project, "src", "a.py"))
+        self.assertEqual((rc, out.split(" may")[0]), (0, "scope: impl,twin"))
+        rc, out = self.call(path=os.path.join(self.project, "docs", "n.md"))
+        self.assertEqual(rc, 0, out)
+        other = os.path.join(self.project, "other.txt")
+        self.assertEqual(self.call(path=other), (1, "role impl,twin may not edit %s (edit=cwd,%s,plans,%s)" % (
+            other, os.path.join(self.project, "src/*.py"),
+            os.path.join(self.project, "docs/*.md"))))
+
+    def test_plans_and_cwd_tokens(self):
+        self.assertEqual(self.call(path=os.path.join(self.plans, "a.md"))[0], 0)
+        self.assertEqual(self.call(path=os.path.join(self.wt, "deep", "f"))[0], 0)
+        self.assertEqual(self.call(path="rel.txt")[0], 0)  # against the stdin cwd
+        self.assertEqual(self.call(path=self.wt + "-sibling/f")[0], 1)
+        self.assertEqual(self.call(path=os.path.join(self.wt, "..", "x"))[0], 1)
+
+    def test_none_and_no_edit_scope(self):
+        rc, out = self.call(agent="Explore", path=os.path.join(self.wt, "f"))
+        self.assertEqual(rc, 1)
+        self.assertTrue(out.endswith("(edit=none)"), out)
+        self.assertEqual(self.call(agent="Plan", path="/x"),
+                         (0, "scope: loose has no edit scope"))
+
+    def test_every_tool_and_the_notebook_path(self):
+        out = os.path.join(self.root, "nope")
+        for tool in ("Edit", "Write", "MultiEdit"):
+            self.assertEqual(self.call(tool=tool, path=out)[0], 1, tool)
+        self.assertEqual(self.call(tool="NotebookEdit", path=out, key="notebook_path")[0], 1)
+        self.assertEqual(self.call(tool="NotebookEdit", path=out)[1],
+                         "scope: not a scoped call")
+
+    def test_fails_closed(self):
+        self.assertEqual(self.call(path="/x", env=False), (1, "scope: PLANS_DIR is not set"))
+        # a second project, and this check's cwd matches only a's: still resolved
+        with open(os.path.join(self.plans, "d.md"), "w") as fh:
+            fh.write("---\nplan: d\nproject: other\nstatus: live\n---\n")
+        self.assertEqual(self.call(path=os.path.join(self.wt, "f"))[0], 0)
+        # a check run elsewhere matches no project: unresolved
+        e = dict(base.clean_environ(), PLANS_DIR=self.plans)
+        p = subprocess.run([sys.executable, PLANTREE, "probe", "scope"], cwd=self.root,
+                           input=json.dumps({"tool_name": "Write", "agent_type": "general-purpose",
+                                             "tool_input": {"file_path": "/x"}}).encode(),
+                           stdout=subprocess.PIPE, env=e)
+        self.assertEqual((p.returncode, p.stdout.decode().strip()),
+                         (1, "scope: no single project here"))
+
+    def test_end_to_end_through_the_gate(self):
+        self.write("g", "check:\n  - PreToolUse:Edit plans probe scope")
+        bin_dir = os.path.join(self.root, "bin")
+        os.makedirs(bin_dir)
+        with open(os.path.join(bin_dir, "plans"), "w") as fh:
+            fh.write('#!/bin/sh\nexec %s %s "$@"\n' % (sys.executable, PLANTREE))
+        os.chmod(os.path.join(bin_dir, "plans"), 0o755)
+        env = base.clean_environ()
+        env["PATH"] = bin_dir + os.pathsep + env["PATH"]
+        env.pop("PLANS_DIR", None)
+
+        def gate(path):
+            data = {"tool_name": "Edit", "tool_input": {"file_path": path}, "cwd": self.wt,
+                    "agent_id": "x", "agent_type": "general-purpose"}
+            return subprocess.run(
+                [sys.executable, PLANTREE, "--plans-dir", self.plans, "gate", "PreToolUse:Edit"],
+                input=json.dumps(data).encode(), stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=env)
+        ok = gate(os.path.join(self.wt, "f"))
+        self.assertEqual((ok.returncode, ok.stdout.decode().splitlines()[-1]), (0, "GATES GO"))
+        no = gate("/nowhere/f")
+        self.assertEqual(no.returncode, 2)
+        self.assertIn("GATES NO-GO: role impl,twin may not edit /nowhere/f", no.stderr.decode())
+
+
 if __name__ == "__main__":
     unittest.main()

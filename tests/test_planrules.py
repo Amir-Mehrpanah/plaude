@@ -794,6 +794,16 @@ class Route(Tree):
         self.assertEqual(self.read_bytes(os.path.join(self.project, "seen.json")),
                          b'{"tool_name": "Bash"}')
 
+    def test_check_sees_plans_dir(self):
+        self.write("a", "check:\n  - PreToolUse:Bash printenv PLANS_DIR")
+        env = {"PLANS_DIR": os.path.join(self.root, "elsewhere")}
+        result = self.run_plans("gate", "PreToolUse:Bash", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "GO a printenv PLANS_DIR\nGATES GO\n")
+        self.write("b", "check:\n  - PreToolUse:Edit test \"$PLANS_DIR\" = %s" % self.plans)
+        result = self.run_plans("gate", "PreToolUse:Edit")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
     def test_unrouted_drift(self):
         self.git_init()
         self.write("a", "check:\n  - Stop true\n  - Stop true\n  - git:pre-push true\n"

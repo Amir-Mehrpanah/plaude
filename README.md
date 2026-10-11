@@ -173,14 +173,16 @@ counts at every status). Each item is a role name, `[a-z][a-z0-9-]*`, then
 all optional:
 
     roles:
-      - 'implementer model=sonnet effort=medium agent=general-purpose edit=worktree,plans gate=yes prompt=docs/implementer.md'
+      - 'implementer model=sonnet effort=medium agent=general-purpose edit=cwd,plans gate=yes prompt=docs/implementer.md'
 
 `model` and `effort` are syntax-checked only, not looked up. `agent` must be a
 built-in (`general-purpose`, `Explore`, `Plan`) or name
 `<config dir>/agents/<n>.md` or `<cwd>/.claude/agents/<n>.md`. `gate` is `yes`
 (default) or `no`. `prompt` is a path, relative to the plan's `cwd:`, that must
-exist. `edit` is a comma list of `none` (alone), `plans`, `worktree`, `cwd`, or
-globs (relative to the plan's `cwd:`); it covers the file tools only, not Bash.
+exist. `edit` is a comma list of `none` (alone), `plans` (the project's plan directory), `cwd` (the calling agent's own working
+directory, which is its worktree), or globs (relative to the plan's `cwd:`); it
+covers the file tools only, not Bash. `worktree` is not a token (a workflow agent's
+worktree name cannot be derived), `cwd` covers it.
 A role named twice in one project is drift, and `plans check` reports the rest.
 
 `plans roles [--json] [--project P]` prints the resolved map, one line per role
@@ -190,6 +192,9 @@ type, `no (no agent type)`, `no (no edit scope)`); `--json` prints
 single project can be chosen. Nothing ships a default map.
 
 ## Gate probes
+
+`plans gate` exports `PLANS_DIR=<the tree it read>` into every check's environment,
+so a probe reads the tree without a `--plans-dir`.
 
 `plans probe <name> [args]` runs a probe, meant as the command of a `check:`.
 Output contract: line 1 on stdout is a reason that reads on its own
@@ -215,6 +220,19 @@ once the unbroken opposite run is a window old (`--for` for NO-GO -> GO,
 with the held verdict and prints the command's line 1, suffixed `(held GO,
 NO-GO for 40s of 600s)` when the held verdict differs from the reading.
 `PLANS_PROBE_NOW` (epoch seconds) overrides the clock, for tests.
+
+`plans probe scope` (no arguments; hook JSON on stdin, tree from `PLANS_DIR`) tests
+the realpath of an Edit, Write, MultiEdit or NotebookEdit path against the
+union of the edit scopes of the roles whose `agent=` is the call's `agent_type`.
+Declare one line per tool: `- PreToolUse:Edit plans probe scope`, and the same for
+`Write`, `MultiEdit`, `NotebookEdit`. Outside is NO-GO (`role <roles> may not edit
+<path> (edit=...)`); the main session (no `agent_type`), other tools, a type no
+role names, and a role without `edit=` are GO. It reaches Agent-tool subagents and
+workflow agents spawned with `agentType`; a workflow agent spawned without one
+reports `workflow-subagent`, is GO ("role not identifiable"), and its scope stays a
+prompt instruction. A missing `PLANS_DIR` or an unresolved project is NO-GO. The
+project is the tree's only one, else the one whose plans have the check's own
+`cwd:`.
 
 `plans probe exempt [--agent-type NAME ...] [--resume] -- <command...>` reads
 the hook JSON on stdin and prints `exempt: <why>` and exits 0 when the spawned

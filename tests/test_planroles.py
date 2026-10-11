@@ -47,12 +47,12 @@ class Parsing(Roles):
     def test_parse_item(self):
         name, fields, problems = planroles.parse_item(
             "implementer model=sonnet effort=medium agent=general-purpose "
-            "edit=worktree,plans gate=yes prompt=docs/i.md")
+            "edit=cwd,plans gate=yes prompt=docs/i.md")
         self.assertEqual(name, "implementer")
         self.assertEqual(problems, [])
         self.assertEqual(fields, {
             "model": "sonnet", "effort": "medium", "agent": "general-purpose",
-            "edit": "worktree,plans", "gate": "yes", "prompt": "docs/i.md"})
+            "edit": "cwd,plans", "gate": "yes", "prompt": "docs/i.md"})
         self.assertEqual(planroles.parse_item("solo"), ("solo", {}, []))
 
     def test_parse_item_problems(self):
@@ -84,7 +84,7 @@ class Drift(Roles):
         os.makedirs(os.path.join(self.project, "docs"))
         open(os.path.join(self.project, "docs", "i.md"), "w").close()
         self.write("a", "roles:\n  - implementer model=sonnet effort=low "
-                        "agent=general-purpose edit=worktree,plans,src/*.py gate=no "
+                        "agent=general-purpose edit=cwd,plans,src/*.py gate=no "
                         "prompt=docs/i.md\n  - helper model=haiku")
         self.assertEqual(self.drift(), ["plan tree is consistent"])
 
@@ -98,7 +98,8 @@ class Drift(Roles):
                         "  - r5 edit=none,cwd\n"
                         "  - r6 edit=cwd,,plans\n"
                         "  - r7 prompt=missing.md\n"
-                        "  - r8 agent=nobody")
+                        "  - r8 agent=nobody\n"
+                        "  - r9 edit=worktree,plans")
         self.assertEqual(self.drift(), [
             "  bad role name: a.md -> Bad",
             "  unknown role field: a.md -> r1 color",
@@ -109,6 +110,7 @@ class Drift(Roles):
             "  bad role edit scope: a.md -> r6 cwd,,plans",
             "  role prompt not found: a.md -> r7 missing.md",
             "  unknown role agent type: a.md -> r8 nobody",
+            "  bad role edit scope: a.md -> r9 worktree,plans",
         ])
 
     def test_relative_paths_need_a_cwd(self):
@@ -151,14 +153,14 @@ class Drift(Roles):
 class Resolved(Roles):
 
     def test_roles_resolves_paths_and_defaults(self):
-        self.write("a", "roles:\n  - impl model=sonnet edit=worktree,src/*.py prompt=p.md\n"
+        self.write("a", "roles:\n  - impl model=sonnet edit=cwd,src/*.py prompt=p.md\n"
                         "  - bare")
         map_ = planroles.roles(self.tree(), "t")
         self.assertEqual(sorted(map_), ["bare", "impl"])
         impl = map_["impl"]
         self.assertEqual(impl["model"], "sonnet")
         self.assertIsNone(impl["agent"])
-        self.assertEqual(impl["edit"], ["worktree", os.path.join(self.project, "src/*.py")])
+        self.assertEqual(impl["edit"], ["cwd", os.path.join(self.project, "src/*.py")])
         self.assertTrue(impl["gate"])
         self.assertEqual(impl["prompt"], os.path.join(self.project, "p.md"))
         self.assertEqual((impl["plan"], impl["cwd"]), ("a", self.project))
@@ -177,14 +179,14 @@ class Resolved(Roles):
 
     def test_scope_for_union_over_shared_type(self):
         self.write("a", "roles:\n"
-                        "  - one agent=gp edit=plans,worktree\n"
-                        "  - two agent=gp edit=worktree,/x/*.py\n"
+                        "  - one agent=gp edit=plans,cwd\n"
+                        "  - two agent=gp edit=cwd,/x/*.py\n"
                         "  - three agent=other edit=none\n"
                         "  - four agent=free\n"
                         "  - five")
         map_ = planroles.roles(self.tree(), "t")
         self.assertEqual(planroles.scope_for(map_, "gp"),
-                         (["plans", "worktree", "/x/*.py"], ["one", "two"]))
+                         (["plans", "cwd", "/x/*.py"], ["one", "two"]))
         self.assertEqual(planroles.scope_for(map_, "other"), ([], ["three"]))
         self.assertEqual(planroles.scope_for(map_, "free"), (None, ["four"]))
         self.assertEqual(planroles.scope_for(map_, "nobody"), (None, []))
@@ -198,7 +200,7 @@ class Command(Roles):
                         "  - zed model=haiku\n"
                         "  - impl model=sonnet effort=low agent=general-purpose edit=plans\n"
                         "  - helper agent=Explore\n"
-                        "  - twin agent=general-purpose edit=worktree gate=no")
+                        "  - twin agent=general-purpose edit=cwd gate=no")
         result = self.run_plans("roles")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.split("\n"), [
@@ -206,7 +208,7 @@ class Command(Roles):
             "enforced: no (no edit scope)",
             "impl  model=sonnet  effort=low  agent=general-purpose  edit=plans  gate=yes  "
             "prompt=-  enforced: union with twin",
-            "twin  model=-  effort=-  agent=general-purpose  edit=worktree  gate=no  "
+            "twin  model=-  effort=-  agent=general-purpose  edit=cwd  gate=no  "
             "prompt=-  enforced: union with impl",
             "zed  model=haiku  effort=-  agent=-  edit=-  gate=yes  prompt=-  "
             "enforced: no (no agent type)",

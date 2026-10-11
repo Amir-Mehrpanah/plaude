@@ -19,7 +19,10 @@ NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 FIELDS = ("model", "effort", "agent", "edit", "gate", "prompt")
 # Read from Claude Code's docs, not measured: a new built-in type is a one-line edit.
 BUILTIN_AGENTS = ("general-purpose", "Explore", "Plan")
-SYMBOLIC = ("none", "plans", "worktree", "cwd")
+# `worktree` is not a token: a workflow agent's worktree name cannot be derived
+# from its agent_id (measured), so `cwd` -- the stdin cwd, its own worktree -- is
+# what it would have meant.
+SYMBOLIC = ("none", "plans", "cwd")
 
 
 def parse_item(value):
@@ -50,7 +53,7 @@ def parse_item(value):
 
 def edit_ok(value):
     parts = value.split(",")
-    if any(not part for part in parts):
+    if any(not part or part == "worktree" for part in parts):
         return False
     return "none" not in parts or len(parts) == 1
 
@@ -171,9 +174,11 @@ def scope_for(map_, agent_type):
 
 
 def enforced(map_, name):
-    """What an edit-scope check can do for this role. Until the workflow-agent
-    question is answered every role is shown as Agent-tool enforceable only, so
-    `no (workflow agents)` is not produced yet."""
+    """What an edit-scope check can do for this role. A workflow agent spawned
+    with `agentType` reports it (measured), so a role with an agent type is
+    enforceable there too; only an agent spawned without one reports
+    `workflow-subagent`, which `plans probe scope` answers itself. So
+    `no (workflow agents)` is no longer a word of this column."""
     role = map_[name]
     if not role["agent"]:
         return "no (no agent type)"

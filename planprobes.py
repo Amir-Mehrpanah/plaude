@@ -6,10 +6,12 @@ GO and any other code is NO-GO. The reason is printed on GO too.
     plans probe quota --max PCT [--max-age SECS] [--if-unknown go|no-go]
     plans probe hold --for SECS [--no-go-after SECS] -- <command...>
     plans probe exempt [--agent-type NAME ...] [--resume] -- <command...>
+    plans probe scope        (hook JSON on stdin, the tree in PLANS_DIR)
 
 stdlib-only, and it must not import `plantui` (curses)."""
 
 import argparse
+import fnmatch
 import glob
 import json
 import hashlib
@@ -358,7 +360,105 @@ def exempt(argv):
     return proc.returncode
 
 
-PROBES = {"quota": quota, "hold": hold, "exempt": exempt}
+SCOPED_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+WORKFLOW_TYPE = "workflow-subagent"
+
+
+def scope_project(plans):
+    """The project a scope check acts on: the one the tree holds, else the one
+    whose plans declare the check's own cwd (the gate runs a check in its plan's
+    `cwd:`), else None."""
+    import planwatch
+    project = planwatch.project_of(plans, None)
+    if project:
+        return project
+    here = os.path.realpath(os.getcwd())
+    found = {plan.get("project") or "" for plan in plans.values()
+             if plan.get("cwd")
+             and os.path.realpath(os.path.expanduser(plan["cwd"])) == here}
+    return found.pop() if len(found) == 1 and "" not in found else None
+
+
+def inside(path, directory):
+    return path == directory or path.startswith(directory.rstrip(os.sep) + os.sep)
+
+
+def in_scope(path, scope, cwd, plans_dir):
+    """Whether the realpath `path` lies in any element of `scope`: `plans` is the
+    project's plan directory, `cwd` the call's own stdin cwd, anything else a glob
+    (`fnmatch` on the realpath)."""
+    for part in scope:
+        if part == "plans":
+            if inside(path, os.path.realpath(plans_dir)):
+                return True
+        elif part == "cwd":
+            if cwd and inside(path, cwd):
+                return True
+        elif fnmatch.fnmatchcase(path, part):
+            return True
+    return False
+
+
+def scope(argv):
+    """`plans probe scope`: may the role of the agent making this Edit / Write /
+    MultiEdit / NotebookEdit call write to its path? Not scoped (the main session,
+    another tool, no path), an unknown type and a workflow agent without an
+    `agentType` are GO. Declared, so it fails closed: an unreadable tree, a missing
+    `PLANS_DIR` or an unresolved project is NO-GO."""
+    argparse.ArgumentParser(prog="plans probe scope").parse_args(argv)
+    try:
+        raw = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
+        data = json.loads(raw.decode("utf-8", "replace") or "null")
+    except (ValueError, OSError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    tool_input = data.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    path = tool_input.get("notebook_path" if data.get("tool_name") == "NotebookEdit"
+                          else "file_path")
+    kind = data.get("agent_type")
+    if (data.get("tool_name") not in SCOPED_TOOLS or not isinstance(path, str)
+            or not path or not isinstance(kind, str) or not kind):
+        print("scope: not a scoped call")
+        return 0
+    if kind == WORKFLOW_TYPE:
+        print("scope: workflow agent, role not identifiable")
+        return 0
+    named = os.environ.get("PLANS_DIR")
+    if not named:
+        print("scope: PLANS_DIR is not set")
+        return 1
+    plans_dir = os.path.expanduser(os.path.expandvars(named))
+    if not os.path.isdir(plans_dir):
+        print("scope: no plans directory: %s" % plans_dir)
+        return 1
+    import planroles
+    plans = plantree.load(plans_dir)[0]
+    project = scope_project(plans)
+    if not project:
+        print("scope: no single project here")
+        return 1
+    allowed, names = planroles.scope_for(planroles.roles(plans, project), kind)
+    if not names:
+        print("scope: %s has no role" % kind)
+        return 0
+    who = ",".join(names)
+    if allowed is None:
+        print("scope: %s has no edit scope" % who)
+        return 0
+    cwd = data.get("cwd")
+    cwd = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else None
+    if not os.path.isabs(path):
+        path = os.path.join(cwd or os.getcwd(), path)
+    path = os.path.realpath(path)
+    if in_scope(path, allowed, cwd, plantree.project_dir(plans_dir, project)):
+        print("scope: %s may edit %s" % (who, path))
+        return 0
+    print("role %s may not edit %s (edit=%s)" % (who, path, ",".join(allowed) or "none"))
+    return 1
+
+
+PROBES = {"quota": quota, "hold": hold, "exempt": exempt, "scope": scope}
 
 
 def main(argv):
