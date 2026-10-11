@@ -325,5 +325,90 @@ class HoldTest(unittest.TestCase):
             self.assertEqual(p.returncode, 2, argv)
 
 
+class ExemptTest(unittest.TestCase):
+    AGENT = {"session_id": "s", "hook_event_name": "PreToolUse",
+             "tool_name": "Agent",
+             "tool_input": {"description": "Run echo probe",
+                            "prompt": "Run `echo probe`",
+                            "subagent_type": "planner",
+                            "run_in_background": False}}
+    WF_FRESH = {"tool_name": "Workflow", "tool_input": {"name": "plaude-probe"}}
+    WF_RESUME = {"tool_name": "Workflow",
+                 "tool_input": {"name": "plaude-probe",
+                                "resumeFromRunId": "wf_e74c3078-83b"}}
+
+    def run_exempt(self, stdin, *args, **kw):
+        cmd = kw.get("cmd", "echo inner reading; exit 1")
+        p = subprocess.Popen([sys.executable, os.path.join(TOOLS, "plantree.py"),
+                              "probe", "exempt"] + list(args) + ["--", cmd],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, universal_newlines=True)
+        out, _ = p.communicate(stdin if isinstance(stdin, str)
+                               else json.dumps(stdin))
+        return p.returncode, out
+
+    def test_named_agent_type_is_exempt(self):
+        self.assertEqual(self.run_exempt(self.AGENT, "--agent-type", "planner"),
+                         (0, "exempt: agent type planner\n"))
+
+    def test_second_agent_type_flag(self):
+        self.assertEqual(self.run_exempt(self.AGENT, "--agent-type", "x",
+                                         "--agent-type", "planner")[0], 0)
+
+    def test_other_agent_type_runs_command(self):
+        self.assertEqual(self.run_exempt(self.AGENT, "--agent-type", "Explore"),
+                         (1, "inner reading\n"))
+
+    def test_caller_agent_type_is_not_matched(self):
+        data = dict(self.AGENT, agent_type="planner")
+        data["tool_input"] = dict(self.AGENT["tool_input"],
+                                  subagent_type="general-purpose")
+        self.assertEqual(self.run_exempt(data, "--agent-type", "planner"),
+                         (1, "inner reading\n"))
+
+    def test_workflow_start_is_never_exempt_by_type(self):
+        data = dict(self.WF_FRESH, agent_type="workflow-subagent")
+        self.assertEqual(self.run_exempt(data, "--agent-type",
+                                         "workflow-subagent", "--resume"),
+                         (1, "inner reading\n"))
+
+    def test_resume(self):
+        self.assertEqual(self.run_exempt(self.WF_RESUME, "--resume"),
+                         (0, "exempt: workflow resume of wf_e74c3078-83b\n"))
+
+    def test_resume_needs_the_flag(self):
+        self.assertEqual(self.run_exempt(self.WF_RESUME)[0], 1)
+
+    def test_empty_or_bad_resume_id_is_not_a_resume(self):
+        for rid in ("", None, 5):
+            data = {"tool_input": {"name": "n", "resumeFromRunId": rid}}
+            self.assertEqual(self.run_exempt(data, "--resume")[0], 1, rid)
+
+    def test_fresh_workflow_runs_command(self):
+        self.assertEqual(self.run_exempt(self.WF_FRESH, "--resume"),
+                         (1, "inner reading\n"))
+
+    def test_empty_and_non_json_stdin_is_an_ordinary_spawn(self):
+        for raw in ("", "not json", "{broken", "null", "[1]", "\"planner\""):
+            self.assertEqual(self.run_exempt(raw, "--agent-type", "planner",
+                                             "--resume"),
+                             (1, "inner reading\n"), raw)
+        self.assertEqual(self.run_exempt("", "--resume", cmd="echo ok"),
+                         (0, "ok\n"))
+
+    def test_stdin_passes_through_and_go_is_kept(self):
+        rc, out = self.run_exempt("hello", cmd="cat; echo; exit 0")
+        self.assertEqual((rc, out), (0, "hello\n"))
+
+    def test_usage_errors(self):
+        for argv in (["--resume"], ["--resume", "--"], ["--"]):
+            p = subprocess.Popen([sys.executable, os.path.join(TOOLS, "plantree.py"),
+                                  "probe", "exempt"] + argv,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE)
+            p.communicate()
+            self.assertEqual(p.returncode, 2, argv)
+
+
 if __name__ == "__main__":
     unittest.main()

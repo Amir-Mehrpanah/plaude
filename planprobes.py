@@ -5,6 +5,7 @@ GO and any other code is NO-GO. The reason is printed on GO too.
 
     plans probe quota --max PCT [--max-age SECS] [--if-unknown go|no-go]
     plans probe hold --for SECS [--no-go-after SECS] -- <command...>
+    plans probe exempt [--agent-type NAME ...] [--resume] -- <command...>
 
 stdlib-only, and it must not import `plantui` (curses)."""
 
@@ -299,7 +300,65 @@ def hold(argv):
     return 0 if held == "GO" else 1
 
 
-PROBES = {"quota": quota, "hold": hold}
+def exempt_reason(raw, agent_types, resume):
+    """Why the hook JSON in `raw` is exempt, or None. Only a JSON object with a
+    dict `tool_input` can be: empty or non-JSON stdin is an ordinary spawn. The
+    spawned type is `tool_input.subagent_type` (never the top-level `agent_type`,
+    which names the caller); a resume is a non-empty string `resumeFromRunId`."""
+    try:
+        data = json.loads(raw.decode("utf-8", "replace") or "null")
+    except ValueError:
+        return None
+    tool_input = data.get("tool_input") if isinstance(data, dict) else None
+    if not isinstance(tool_input, dict):
+        return None
+    kind = tool_input.get("subagent_type")
+    if isinstance(kind, str) and kind in agent_types:
+        return "agent type %s" % kind
+    run = tool_input.get("resumeFromRunId")
+    if resume and isinstance(run, str) and run:
+        return "workflow resume of %s" % run
+    return None
+
+
+def exempt(argv):
+    if "--" not in argv:
+        sys.stderr.write("usage: plans probe exempt [--agent-type NAME ...]"
+                         " [--resume] -- <command...>\n")
+        return 2
+    cut = argv.index("--")
+    parser = argparse.ArgumentParser(prog="plans probe exempt")
+    parser.add_argument("--agent-type", action="append", default=[],
+                        dest="agent_types", metavar="NAME",
+                        help="spawned agent type that is exempt (repeatable)")
+    parser.add_argument("--resume", action="store_true",
+                        help="a Workflow resume is exempt")
+    args = parser.parse_args(argv[:cut])
+    words = argv[cut + 1:]
+    if not words:
+        sys.stderr.write("plans probe exempt: no command after --\n")
+        return 2
+    command = words[0] if len(words) == 1 else " ".join(shlex.quote(w) for w in words)
+    stdin = b""
+    try:
+        if sys.stdin is not None and not sys.stdin.isatty():
+            stdin = sys.stdin.buffer.read()
+    except (OSError, ValueError):
+        pass
+    why = exempt_reason(stdin, args.agent_types, args.resume)
+    if why:
+        print("exempt: %s" % why)
+        return 0
+    proc = subprocess.Popen(["/bin/sh", "-c", command], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE)
+    out, _ = proc.communicate(stdin)
+    lines = out.decode("utf-8", "replace").splitlines()
+    if lines:
+        print(lines[0])
+    return proc.returncode
+
+
+PROBES = {"quota": quota, "hold": hold, "exempt": exempt}
 
 
 def main(argv):

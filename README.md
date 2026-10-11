@@ -149,6 +149,20 @@ with the held verdict and prints the command's line 1, suffixed `(held GO,
 NO-GO for 40s of 600s)` when the held verdict differs from the reading.
 `PLANS_PROBE_NOW` (epoch seconds) overrides the clock, for tests.
 
+`plans probe exempt [--agent-type NAME ...] [--resume] -- <command...>` reads
+the hook JSON on stdin and prints `exempt: <why>` and exits 0 when the spawned
+agent's type (`tool_input.subagent_type` on `PreToolUse:Agent`, never the
+top-level `agent_type`, which names the caller) is one named, or, with
+`--resume`, a Workflow start carries a non-empty `tool_input.resumeFromRunId`.
+Otherwise it runs the command (via `/bin/sh`, stdin passed through) and takes
+its verdict and line 1. Empty or non-JSON stdin is never exempt, so
+`plans gate` sampled with no stdin answers as for an ordinary spawn. A
+Workflow start has no type field, so `--agent-type` never exempts one. It
+composes outermost (`plans probe exempt ... -- plans probe hold ...`) so
+exempt calls feed no hold window. These gates cover session Agent calls and
+Workflow starts only; a workflow's own `agent()` spawns fire no
+`PreToolUse:Agent`.
+
 ## The planner agent
 
 `agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`.
