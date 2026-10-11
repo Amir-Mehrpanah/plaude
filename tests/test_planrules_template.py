@@ -59,9 +59,14 @@ class Template(unittest.TestCase):
         for event in ("PreToolUse:Agent", "PreToolUse:Workflow"):
             self.assertIn(event + " plans probe ignored .claude/worktrees", checks)
 
-    def test_watch_samples_both_spawn_gates(self):
+    def test_watch_samples_both_spawn_gates_and_wakes_on_land_fail(self):
         self.assertEqual(self.fields()["watch"],
-                         ["gate PreToolUse:Agent", "gate PreToolUse:Workflow"])
+                         ["gate PreToolUse:Agent", "gate PreToolUse:Workflow",
+                          "wake LAND_FAIL", "quiet LANDED"])
+
+    def test_workflow_start_runs_the_round_lint_hook(self):
+        self.assertIn("PreToolUse:Workflow plans round lint --hook",
+                      self.fields()["check"])
 
     def test_every_prose_only_item_gives_its_reason(self):
         items = self.fields()["prose_only"]
