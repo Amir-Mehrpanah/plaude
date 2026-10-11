@@ -122,6 +122,18 @@ its own entries; `plans check` reports malformed rules and active checks that
 are not routed yet. The planner declares rules this way and leaves the check
 scripts to an implementer (`agents/planner.md`).
 
+## Gate probes
+
+`plans probe <name> [args]` runs a probe, meant as the command of a `check:`.
+Output contract: line 1 on stdout is a reason that reads on its own
+(`7d quota 62% (need <=80)`), printed on GO too; exit 0 is GO, any other code
+is NO-GO. `plans probe quota --max PCT [--max-age SECS] --if-unknown go|no-go`
+reads `rate_limits.seven_day.used_percentage` from the hook's own session file
+in `<claude dir>/statusline/`, else the freshest file, either only if younger
+than `--max-age` (default 300). With no fresh reading it prints `7d quota
+unknown (...)` and answers as `--if-unknown` says. `--max` and `--if-unknown`
+are required; plaude picks no default.
+
 ## The planner agent
 
 `agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`.

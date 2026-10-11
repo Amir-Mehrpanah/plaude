@@ -401,6 +401,11 @@ def refuse(message):
 
 
 def main():
+    # Before argparse: probe wrappers take a trailing `-- <command>` that
+    # `parse_known_args` would mangle.
+    if len(sys.argv) > 1 and sys.argv[1] == "probe":
+        import planprobes
+        return planprobes.main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
                         choices=("tree", "path", "check", "tui", "doctor", "gate", "route"))
