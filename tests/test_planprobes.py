@@ -538,5 +538,78 @@ class ScopeTest(base.Tree):
         self.assertIn("GATES NO-GO: role impl,twin may not edit /nowhere/f", no.stderr.decode())
 
 
+class SpawnTest(base.Tree):
+    """`plans probe spawn` and `exempt --roles`; stdin built from the measured
+    PreToolUse:Agent tool_input (A5, O-c): `model` is present only when asked."""
+
+    ROLES = ("roles:\n"
+             "  - impl agent=general-purpose model=sonnet\n"
+             "  - helper agent=Explore model=haiku gate=no\n"
+             "  - mixed1 agent=Plan gate=no\n"
+             "  - mixed2 agent=Plan\n"
+             "  - a1 agent=planner model=sonnet\n"
+             "  - a2 agent=planner model=haiku\n"
+             "  - nomodel agent=claude\n")
+
+    def setUp(self):
+        base.Tree.setUp(self)
+        self.write("a", self.ROLES)
+
+    def run_probe(self, argv, raw, env=True):
+        e = base.clean_environ()
+        e.pop("PLANS_DIR", None)
+        if env:
+            e["PLANS_DIR"] = self.plans
+        p = subprocess.run([sys.executable, PLANTREE, "probe"] + argv, input=raw,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e,
+                           cwd=self.project)
+        return p.returncode, p.stdout.decode().strip()
+
+    def spawn(self, kind="general-purpose", model=None, env=True):
+        ti = {"description": "d", "prompt": "p", "subagent_type": kind,
+              "run_in_background": False}
+        if model:
+            ti["model"] = model
+        raw = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                          "tool_input": ti}).encode()
+        return self.run_probe(["spawn"], raw, env)
+
+    def test_matching_model_and_inherited_model_are_go(self):
+        self.assertEqual(self.spawn(model="sonnet"), (0, "spawn: impl on sonnet"))
+        self.assertEqual(self.spawn(), (0, "spawn: impl inherits the session model"))
+
+    def test_other_model_is_no_go(self):
+        self.assertEqual(self.spawn(model="haiku"),
+                         (1, "role impl runs on sonnet, spawn asks haiku"))
+
+    def test_no_role_no_model_and_disagreeing_roles_are_go(self):
+        self.assertEqual(self.spawn("Other", "haiku"), (0, "spawn: Other has no role"))
+        self.assertEqual(self.spawn("claude", "haiku"), (0, "spawn: nomodel names no model"))
+        self.assertEqual(self.spawn("planner", "opus"),
+                         (0, "spawn: roles a1,a2 disagree on a model"))
+
+    def test_not_a_spawn_and_fails_closed(self):
+        for raw in (b"", b"nope", b"[]", b'{"tool_input": {}}'):
+            self.assertEqual(self.run_probe(["spawn"], raw), (0, "spawn: not a typed spawn"))
+        self.assertEqual(self.spawn(env=False), (1, "spawn: PLANS_DIR is not set"))
+
+    def run_exempt(self, kind, *args, **kw):
+        raw = json.dumps({"tool_input": {"subagent_type": kind}}).encode()
+        return self.run_probe(["exempt"] + list(args) + ["--", "echo gated; exit 1"],
+                              raw, kw.get("env", True))
+
+    def test_exempt_roles_takes_only_wholly_ungated_types(self):
+        self.assertEqual(self.run_exempt("Explore", "--roles"),
+                         (0, "exempt: agent type Explore"))
+        self.assertEqual(self.run_exempt("Plan", "--roles"), (1, "gated"))
+        self.assertEqual(self.run_exempt("general-purpose", "--roles"), (1, "gated"))
+        self.assertEqual(self.run_exempt("Explore"), (1, "gated"))  # without --roles
+
+    def test_exempt_roles_adds_to_the_agent_type_list_and_tolerates_no_tree(self):
+        self.assertEqual(self.run_exempt("planner", "--roles", "--agent-type", "planner"),
+                         (0, "exempt: agent type planner"))
+        self.assertEqual(self.run_exempt("Explore", "--roles", env=False), (1, "gated"))
+
+
 if __name__ == "__main__":
     unittest.main()

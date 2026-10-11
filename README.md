@@ -248,6 +248,20 @@ exempt calls feed no hold window. These gates cover session Agent calls and
 Workflow starts only; a workflow's own `agent()` spawns fire no
 `PreToolUse:Agent`.
 
+`plans probe exempt --roles` (tree from `PLANS_DIR`) adds to the `--agent-type`
+list every agent type for which every role naming it says `gate=no`; a type shared
+with a gated role stays gated, and an unreadable tree adds nothing.
+
+`plans probe spawn` (a `PreToolUse:Agent` check; hook JSON on stdin, tree from
+`PLANS_DIR`) maps `tool_input.subagent_type` to its roles. A spawn that names no
+model (`tool_input.model` absent: it inherits the session's) is GO, as is one naming
+the role's model; one naming another model is NO-GO (`role <role> runs on <model>,
+spawn asks <asked>`). A type no role names, roles naming no model or disagreeing on
+one are GO. The agent file's own `model:` is not consulted. A missing `PLANS_DIR` or
+an unresolved project is NO-GO. Neither reaches a workflow's `agent()`, which fires no
+`PreToolUse:Agent`; model choice inside a round is the round's job, from
+`plans roles --json`.
+
 ## The planner agent
 
 `agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`.

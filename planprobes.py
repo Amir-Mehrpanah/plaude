@@ -7,6 +7,8 @@ GO and any other code is NO-GO. The reason is printed on GO too.
     plans probe hold --for SECS [--no-go-after SECS] -- <command...>
     plans probe exempt [--agent-type NAME ...] [--resume] -- <command...>
     plans probe scope        (hook JSON on stdin, the tree in PLANS_DIR)
+    plans probe spawn        (PreToolUse:Agent JSON on stdin, the tree in PLANS_DIR)
+    plans probe exempt --roles   also exempts types whose every role says gate=no
 
 stdlib-only, and it must not import `plantui` (curses)."""
 
@@ -302,6 +304,34 @@ def hold(argv):
     return 0 if held == "GO" else 1
 
 
+def role_map():
+    """(roles map, None), or (None, why) when PLANS_DIR is unset or not a
+    directory or no single project can be told."""
+    named = os.environ.get("PLANS_DIR")
+    if not named:
+        return None, "PLANS_DIR is not set"
+    plans_dir = os.path.expanduser(os.path.expandvars(named))
+    if not os.path.isdir(plans_dir):
+        return None, "no plans directory: %s" % plans_dir
+    import planroles
+    plans = plantree.load(plans_dir)[0]
+    project = scope_project(plans)
+    if not project:
+        return None, "no single project here"
+    return planroles.roles(plans, project), None
+
+
+def ungated_types():
+    """Agent types for which every role naming the type says gate=no. An
+    unreadable tree adds none: a spawn stays gated, the safe direction."""
+    map_, _ = role_map()
+    by_type = {}
+    for role in (map_ or {}).values():
+        if role["agent"]:
+            by_type.setdefault(role["agent"], []).append(role["gate"])
+    return sorted(t for t, gates in by_type.items() if not any(gates))
+
+
 def exempt_reason(raw, agent_types, resume):
     """Why the hook JSON in `raw` is exempt, or None. Only a JSON object with a
     dict `tool_input` can be: empty or non-JSON stdin is an ordinary spawn. The
@@ -335,7 +365,12 @@ def exempt(argv):
                         help="spawned agent type that is exempt (repeatable)")
     parser.add_argument("--resume", action="store_true",
                         help="a Workflow resume is exempt")
+    parser.add_argument("--roles", action="store_true",
+                        help="also exempt every agent type whose every role"
+                        " says gate=no (tree from PLANS_DIR)")
     args = parser.parse_args(argv[:cut])
+    if args.roles:
+        args.agent_types = args.agent_types + ungated_types()
     words = argv[cut + 1:]
     if not words:
         sys.stderr.write("plans probe exempt: no command after --\n")
@@ -458,7 +493,53 @@ def scope(argv):
     return 1
 
 
-PROBES = {"quota": quota, "hold": hold, "exempt": exempt, "scope": scope}
+def spawn(argv):
+    """`plans probe spawn`: does this PreToolUse:Agent spawn ask for its role's
+    model? Not a spawn, a type no role names, roles naming no model or disagreeing
+    on one, and a spawn naming no model (it inherits the session's) are GO; a
+    named model other than the role's is NO-GO. The agent file's own `model:` is
+    not consulted. Declared, so an unreadable tree is NO-GO."""
+    argparse.ArgumentParser(prog="plans probe spawn").parse_args(argv)
+    try:
+        raw = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
+        data = json.loads(raw.decode("utf-8", "replace") or "null")
+    except (ValueError, OSError):
+        data = None
+    tool_input = data.get("tool_input") if isinstance(data, dict) else None
+    kind = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
+    if not isinstance(kind, str) or not kind:
+        print("spawn: not a typed spawn")
+        return 0
+    map_, why = role_map()
+    if map_ is None:
+        print("spawn: %s" % why)
+        return 1
+    named = sorted(n for n, r in map_.items() if r["agent"] == kind)
+    if not named:
+        print("spawn: %s has no role" % kind)
+        return 0
+    models = {map_[n]["model"] for n in named if map_[n]["model"]}
+    if not models:
+        print("spawn: %s names no model" % ",".join(named))
+        return 0
+    who = ",".join(n for n in named if map_[n]["model"])
+    if len(models) > 1:
+        print("spawn: roles %s disagree on a model" % who)
+        return 0
+    want = models.pop()
+    asked = tool_input.get("model")
+    if asked is None:
+        print("spawn: %s inherits the session model" % who)
+        return 0
+    if asked == want:
+        print("spawn: %s on %s" % (who, want))
+        return 0
+    print("role %s runs on %s, spawn asks %s" % (who, want, asked))
+    return 1
+
+
+PROBES = {"quota": quota, "hold": hold, "exempt": exempt, "scope": scope,
+          "spawn": spawn}
 
 
 def main(argv):
