@@ -1,0 +1,36 @@
+#!/bin/sh
+# Fast-forward the main checkout to <remote>/<target>, under the landing lock.
+#
+# Run from any worktree or from the main checkout itself: the main checkout is
+# the first entry of `git worktree list`. It only moves if that checkout is on
+# <target> with no tracked changes (untracked files are fine), and only by
+# `merge --ff-only`. Settings are the same git config as `plaude-land`
+# (plaude.land.target, default main; plaude.land.remote, default origin).
+#
+# Last line: `FF <old>..<new>`, or `FF-SKIP <why>` with a non-zero exit.
+
+set -u
+
+for v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+
+skip() { printf 'FF-SKIP %s\n' "$*"; exit 1; }
+
+main=$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
+[ -n "$main" ] || skip "not inside a git repository"
+cd "$main" || skip "cannot enter the main checkout $main"
+target=$(git config --get plaude.land.target || echo main)
+remote=$(git config --get plaude.land.remote || echo origin)
+
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd) || skip "no git common dir"
+exec 9>>"$common/plaude-land.lock" || skip "cannot open the landing lock"
+flock -w "${PLAUDE_LAND_LOCK_WAIT:-600}" 9 || skip "landing lock not acquired in time"
+
+on=$(git symbolic-ref --short -q HEAD) || on="(detached)"
+[ "$on" = "$target" ] || skip "main checkout is on $on, not $target"
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    skip "main checkout has uncommitted tracked changes"
+fi
+git fetch -q "$remote" "$target" >/dev/null 2>&1 || skip "fetch of $remote/$target failed"
+old=$(git rev-parse --short HEAD)
+git merge -q --ff-only "$remote/$target" >/dev/null 2>&1 || skip "$target cannot fast-forward to $remote/$target (diverged?)"
+printf 'FF %s..%s\n' "$old" "$(git rev-parse --short HEAD)"

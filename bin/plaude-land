@@ -1,0 +1,61 @@
+#!/bin/sh
+# Land this worktree's commits on the shared target branch, or park them.
+#
+# Worktree agents are sandboxed out of the main checkout, so they cannot
+# fast-forward it themselves. Instead each one runs this: under a lock shared by
+# every worktree of the repo it rebases on <remote>/<target>, runs the repo's
+# test command, and pushes HEAD to <target> if green, to backup/<branch> if not.
+# `plaude-ff` then brings the main checkout up to <remote>/<target>.
+#
+# Per-repo settings (git config), nothing is hard-coded to one repo:
+#   plaude.land.test    the test command, run from the worktree top. No default:
+#                       unset is refused.
+#   plaude.land.target  branch to land on. Default: main.
+#   plaude.land.remote  default: origin.
+# Lock wait: $PLAUDE_LAND_LOCK_WAIT seconds, default 600.
+#
+# Last line: `LANDED <sha> -> <remote>/<target>` or `LAND-FAIL <why>; ...`.
+
+set -u
+
+# Every git call here is about the repo we are in, never one a hook or caller named.
+for v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+
+fail() { printf 'LAND-FAIL %s\n' "$*"; exit 1; }
+
+top=$(git rev-parse --show-toplevel 2>/dev/null) || fail "not inside a git worktree; no backup pushed"
+cd "$top" || fail "cannot enter $top; no backup pushed"
+branch=$(git symbolic-ref --short -q HEAD) || fail "detached HEAD, no branch to land; no backup pushed"
+target=$(git config --get plaude.land.target || echo main)
+remote=$(git config --get plaude.land.remote || echo origin)
+test_cmd=$(git config --get plaude.land.test) || test_cmd=""
+if [ -z "$test_cmd" ]; then
+    printf 'plaude.land.test is not set; run: git config plaude.land.test tests/run.sh\n' >&2
+    fail "plaude.land.test is unset, refusing to land untested; no backup pushed"
+fi
+backup="backup/$branch"
+
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd) || fail "no git common dir; no backup pushed"
+exec 9>>"$common/plaude-land.lock" || fail "cannot open the landing lock; no backup pushed"
+flock -w "${PLAUDE_LAND_LOCK_WAIT:-600}" 9 || fail "landing lock not acquired in time; no backup pushed"
+
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    fail "uncommitted tracked changes; commit them first; no backup pushed"
+fi
+
+park() {
+    why="$1"
+    if git push -q --force "$remote" "HEAD:refs/heads/$backup" >/dev/null 2>&1; then
+        fail "$why; backup at $backup"
+    fi
+    fail "$why; backup push to $backup also failed"
+}
+
+git fetch -q "$remote" "$target" >/dev/null 2>&1 || park "fetch of $remote/$target failed"
+if ! git rebase -q "$remote/$target" >/dev/null 2>&1; then
+    git rebase --abort >/dev/null 2>&1
+    park "rebase on $remote/$target conflicts"
+fi
+sh -c "$test_cmd" >&2 || park "tests failed ($test_cmd)"
+git push -q "$remote" "HEAD:$target" >&2 || park "push to $remote/$target refused"
+printf 'LANDED %s -> %s/%s\n' "$(git rev-parse --short HEAD)" "$remote" "$target"

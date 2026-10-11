@@ -295,6 +295,45 @@ construction and have no line: a single watch (the `watch.lock` flock), gating
 starts only (checks hang on spawn events), and plan files only through the planner
 (`hooks/planner-owns-plans.py`).
 
+## Landing
+
+Worktree agents are sandboxed out of the shared checkout, so they cannot
+fast-forward it themselves. `install.sh` links two plain-sh scripts into
+`~/.local/bin` for this (they need `flock`):
+
+- `plaude-land`, run inside a worktree: takes an exclusive lock (a file in the
+  repo's git common dir, shared by every worktree, wait bounded by
+  `$PLAUDE_LAND_LOCK_WAIT`, default 600 s), refuses tracked uncommitted changes,
+  fetches and rebases on `<remote>/<target>`, runs the test command from the
+  worktree top, then `git push <remote> HEAD:<target>` if green. Red tests, a
+  rebase conflict (aborted) or a refused push instead push
+  `HEAD:refs/heads/backup/<branch>` and exit non-zero. Last line:
+  `LANDED <sha> -> <remote>/<target>` or `LAND-FAIL <why>; backup at backup/<branch>`.
+  Refusals before anything is tested (unset test command, dirty tree, detached
+  HEAD, lock timeout) say `no backup pushed`.
+- `plaude-ff`, run from any worktree or the main checkout: under the same lock,
+  `git fetch` then `git merge --ff-only <remote>/<target>` in the main checkout
+  (the first entry of `git worktree list`), only if it is on `<target>` with no
+  tracked changes. Prints `FF <old>..<new>`, or `FF-SKIP <why>` and exits non-zero.
+
+Both are per-repo through git config, so a project that lands on `dev` says so:
+
+    git config plaude.land.test tests/run.sh   # required; unset is refused
+    git config plaude.land.target dev          # default: main
+    git config plaude.land.remote origin       # default: origin
+
+To let a sandboxed agent run these and nothing else of git in the main checkout,
+add to `permissions.allow` in `~/.claude/settings.json`:
+
+    "Bash(plaude-land:*)",
+    "Bash(plaude-ff:*)"
+
+Uncertainty: `Bash(cmd:*)` is the prefix-match form Claude Code's permission rules
+use (the same shape as the `autoMode` entries in the user's settings), but no
+permission-rule documentation was available locally to confirm it, and the
+sandbox's own filesystem allowance for the main checkout is a separate setting
+that was not checked. Verify with `/permissions`.
+
 ## The planner agent
 
 `agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`.

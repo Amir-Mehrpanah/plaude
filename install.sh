@@ -86,6 +86,9 @@ mkdir -p "$BIN" "$CONFIG/agents" "$CONFIG/plans" || exit 1
 
 link "$TOOLS/bin/plaude-shim"      "$BIN/plaude"           || exit 1
 link "$TOOLS/bin/plaude-shim"      "$BIN/plans"            || exit 1
+# The landing scripts worktree agents use; plain sh, so linked directly.
+link "$TOOLS/bin/plaude-land"      "$BIN/plaude-land"      || exit 1
+link "$TOOLS/bin/plaude-ff"        "$BIN/plaude-ff"        || exit 1
 # Not optional and it fails silently: every seed string tells the session to use
 # the planner agent, and without this file they name one that is not there.
 link "$TOOLS/agents/planner.md"    "$CONFIG/agents/planner.md" || exit 1
