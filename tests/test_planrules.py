@@ -444,6 +444,30 @@ class Gate(Tree):
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
                                  (2, "", "unknown event: {}\n".format(event)))
 
+    def test_default_timeout_is_longer_for_git_events(self):
+        import planrules
+        self.assertEqual(planrules.default_timeout("Stop"), 20)
+        self.assertEqual(planrules.default_timeout("PreToolUse:Bash"), 20)
+        self.assertEqual(planrules.default_timeout("git:pre-push"), 300)
+        self.assertLess(planrules.default_timeout("Stop"), planrules.HOOK_TIMEOUT)
+
+    def test_gate_command_passes_the_event_default_unless_timeout_given(self):
+        import planrules
+        seen = []
+        real = planrules.gate
+        planrules.gate = lambda plans, event, cwd, timeout, *rest: seen.append(timeout) or 0
+        old_argv = sys.argv
+        try:
+            for event, extra, want in (("git:pre-push", [], 300), ("Stop", [], 20),
+                                       ("git:pre-push", ["--timeout", "7"], 7)):
+                sys.argv = ["plans", "gate", event, "--plans-dir", self.plans] + extra
+                with self.assertRaises(SystemExit):
+                    plantree.main()
+                self.assertEqual(seen.pop(), want, (event, extra))
+        finally:
+            planrules.gate = real
+            sys.argv = old_argv
+
     def test_missing_event_or_tree_fails_closed(self):
         result = self.run_plans("gate")
         self.assertEqual((result.returncode, result.stderr), (2, "usage: plans gate <event>\n"))

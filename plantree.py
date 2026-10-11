@@ -496,7 +496,8 @@ def main():
         data = b"" if stdin is None or stdin.isatty() else stdin.buffer.read()
         plans = load(args.plans_dir)[0]
         sys.exit(planrules.gate(plans, args.target, args.cwd,
-                                  20 if args.timeout is None else args.timeout, data,
+                                  planrules.default_timeout(args.target)
+                                  if args.timeout is None else args.timeout, data,
                                   args.plans_dir))
 
     if not os.path.isdir(args.plans_dir):

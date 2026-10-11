@@ -293,6 +293,16 @@ BACKUP_SUFFIX = ".before-plans-route"
 # Above the gate's own per-check timeout, so Claude Code does not kill the gate
 # before it can name the check that hung.
 HOOK_TIMEOUT = 60
+# The gate's per-check timeout when `--timeout` is not given. A Claude Code hook
+# has its own outer limit (HOOK_TIMEOUT), so the gate answers inside it; a hook
+# of the VCS has none, and its checks -- a test suite -- may run much longer.
+CHECK_TIMEOUT = 20
+GIT_CHECK_TIMEOUT = 300
+
+
+def default_timeout(event):
+    """The per-check timeout `plans gate <event>` applies without `--timeout`."""
+    return GIT_CHECK_TIMEOUT if event in GIT_HOOKS else CHECK_TIMEOUT
 
 
 def destination(event):
