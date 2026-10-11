@@ -3,7 +3,7 @@
 Output contract: line 1 on stdout is a reason that reads on its own; exit 0 is
 GO and any other code is NO-GO. The reason is printed on GO too.
 
-    plans probe quota --max PCT [--max-age SECS] --if-unknown go|no-go
+    plans probe quota --max PCT [--max-age SECS] [--if-unknown go|no-go]
     plans probe hold --for SECS [--no-go-after SECS] -- <command...>
 
 stdlib-only, and it must not import `plantui` (curses)."""
@@ -14,8 +14,11 @@ import json
 import hashlib
 import os
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 import plantree
@@ -46,9 +49,96 @@ def seven_day_used(path):
     return used
 
 
+REFRESH_TIMEOUT = 10
+REFRESH_CMD = ["claude", "-p", ".", "--model", "haiku", "--tools", "",
+               "--system-prompt", "x", "--setting-sources", "",
+               "--disable-slash-commands", "--output-format", "stream-json",
+               "--verbose", "--max-turns", "1"]
+
+
+def cache_path():
+    return os.path.join(plantree.claude_dir(), "gates", "quota-refresh.json")
+
+
+def read_cache(max_age, now):
+    """The cached refresh's used %, or None when absent, corrupt or too old."""
+    try:
+        with open(cache_path()) as fh:
+            data = json.load(fh)
+        used, at = data["used_percentage"], data["at"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    for v in (used, at):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+    return used if 0 <= now - at < max_age else None
+
+
+def write_cache(used, now):
+    """Atomic; an unwritable cache means carry on unsaved."""
+    path = cache_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w") as fh:
+            json.dump({"used_percentage": used, "at": now}, fh)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def refresh():
+    """(used %, None) from one trimmed `claude -p` call, else (None, why).
+    Runs in a fresh temp cwd outside any project, killed after REFRESH_TIMEOUT."""
+    cwd = tempfile.mkdtemp()
+    try:
+        with open(os.devnull) as devnull:
+            try:
+                proc = subprocess.Popen(REFRESH_CMD, stdin=devnull, cwd=cwd,
+                                        stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL,
+                                        start_new_session=True)
+            except OSError as exc:
+                return None, "refresh could not run: %s" % exc.strerror
+            try:
+                out, _ = proc.communicate(timeout=REFRESH_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                proc.communicate()
+                return None, "refresh timed out after %gs" % REFRESH_TIMEOUT
+    finally:
+        shutil.rmtree(cwd, ignore_errors=True)
+    if proc.returncode != 0:
+        return None, "refresh exited %d" % proc.returncode
+    util = None
+    for raw in out.decode("utf-8", "replace").splitlines():
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "result" and event.get("is_error"):
+            return None, "refresh returned an error (logged out?)"
+        if event.get("type") == "rate_limit_event" and util is None:
+            try:
+                util = event["rate_limit_info"]["unifiedWindows"]["seven_day"]["utilization"]
+            except (KeyError, TypeError):
+                util = None
+    if util is None:
+        return None, "refresh carried no 7d reading"
+    if isinstance(util, bool) or not isinstance(util, (int, float)):
+        return None, "refresh 7d value unparsable"
+    return util * 100, None
+
+
 def read_quota(sid, max_age, now=None):
-    """(used %, None) from the session's own fresh file, else the freshest fresh
-    file with a reading; (None, age of the freshest file or None) when unknown."""
+    """(used %, source, None) or (None, None, why). Source is None for a
+    statusline file, "cache" or "refreshed". Order: own fresh statusline file,
+    freshest fresh statusline file, fresh cache, then a refresh."""
     now = time.time() if now is None else now
     directory = os.path.join(plantree.claude_dir(), "statusline")
     files = []
@@ -65,27 +155,33 @@ def read_quota(sid, max_age, now=None):
             continue
         used = seven_day_used(path)
         if used is not None:
-            return used, None
-    return None, (files[0][0] if files else None)
+            return used, None, None
+    used = read_cache(max_age, now)
+    if used is not None:
+        return used, "cache", None
+    used, why = refresh()
+    if used is None:
+        return None, None, why
+    write_cache(used, now)
+    return used, "refreshed", None
 
 
 def quota(argv):
     parser = argparse.ArgumentParser(prog="plans probe quota")
     parser.add_argument("--max", type=float, required=True, dest="max_pct",
                         help="highest 7d used %% that is still GO")
-    parser.add_argument("--max-age", type=float, default=300,
-                        help="seconds a reading may be old (default 300)")
-    parser.add_argument("--if-unknown", required=True, choices=("go", "no-go"),
-                        help="verdict when no reading is fresh")
+    parser.add_argument("--max-age", type=float, default=3600,
+                        help="seconds a reading may be old (default 3600)")
+    parser.add_argument("--if-unknown", default="no-go", choices=("go", "no-go"),
+                        help="verdict when no reading is fresh and the refresh"
+                        " failed (default no-go)")
     args = parser.parse_args(argv)
-    used, age = read_quota(read_stdin_session(), args.max_age)
+    used, source, why = read_quota(read_stdin_session(), args.max_age)
     if used is None:
-        if age is None:
-            print("7d quota unknown (no readings)")
-        else:
-            print("7d quota unknown (freshest reading %ds old)" % age)
+        print("7d quota unknown (%s)" % why)
         return 0 if args.if_unknown == "go" else 1
-    print("7d quota %g%% (need <=%g)" % (used, args.max_pct))
+    print("7d quota %g%% (need <=%g%s)" % (used, args.max_pct,
+                                           ", " + source if source else ""))
     return 0 if used <= args.max_pct else 1
 
 

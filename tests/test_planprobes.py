@@ -18,9 +18,44 @@ class QuotaTest(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.sl = os.path.join(self.dir, "statusline")
         os.makedirs(self.sl)
+        self.bin = tempfile.mkdtemp()
+        self.calls = os.path.join(self.bin, "calls")
+        self.fake("fail")
 
     def tearDown(self):
         shutil.rmtree(self.dir)
+        shutil.rmtree(self.bin)
+
+    def fake(self, mode, util=0.63):
+        """A fake `claude`, first on PATH: logs each call (cwd and argv), then
+        acts per mode. The real one is never run."""
+        def event(obj):
+            return "echo '%s'" % json.dumps(obj, separators=(",", ":"))
+
+        def limit(value):
+            return event({"type": "rate_limit_event", "rate_limit_info": {
+                "unifiedWindows": {"seven_day": {"utilization": value}}}})
+
+        done = event({"type": "result", "is_error": False})
+        body = {
+            "ok": "\n".join([event({"type": "system"}), limit(util), done]),
+            "fail": "exit 3",
+            "slow": "sleep 30",
+            "logged_out": event({"type": "result", "is_error": True}),
+            "noevent": done,
+            "badvalue": limit("x"),
+        }[mode]
+        path = os.path.join(self.bin, "claude")
+        with open(path, "w") as fh:
+            fh.write('#!/bin/sh\necho "$PWD $*" >> %s\n%s\n' % (self.calls, body))
+        os.chmod(path, 0o755)
+
+    def refreshes(self):
+        try:
+            with open(self.calls) as fh:
+                return fh.read().splitlines()
+        except OSError:
+            return []
 
     def put(self, sid, used, age, raw=None):
         path = os.path.join(self.sl, sid + ".json")
@@ -31,7 +66,8 @@ class QuotaTest(unittest.TestCase):
         os.utime(path, (t, t))
 
     def run_probe(self, *args, **kw):
-        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.dir)
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.dir,
+                   PATH=self.bin + os.pathsep + os.environ["PATH"])
         p = subprocess.Popen([sys.executable, os.path.join(TOOLS, "plantree.py"),
                               "probe", "quota"] + list(args), env=env,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -58,7 +94,7 @@ class QuotaTest(unittest.TestCase):
     def test_own_stale_other_fresh(self):
         self.put("me", 10, 1000)
         self.put("other", 70, 20)
-        self.assertEqual(self.run_probe("--max", "80", "--if-unknown", "no-go",
+        self.assertEqual(self.run_probe("--max", "80", "--max-age", "300", "--if-unknown", "no-go",
                                         stdin=self.hook("me")),
                          (0, "7d quota 70% (need <=80)\n"))
 
@@ -69,39 +105,123 @@ class QuotaTest(unittest.TestCase):
                          (0, "7d quota 50% (need <=80)\n"))
 
     def test_all_stale_both_flags(self):
-        self.put("a", 10, 400)
-        self.put("b", 10, 900)
+        self.put("a", 10, 4000)
+        self.put("b", 10, 9000)
         for flag, code in (("go", 0), ("no-go", 1)):
             rc, out = self.run_probe("--max", "80", "--if-unknown", flag,
                                      stdin="not json")
-            self.assertEqual(rc, code)
-            self.assertRegex(out, r"^7d quota unknown \(freshest reading 4\d\ds old\)\n$")
+            self.assertEqual((rc, out),
+                             (code, "7d quota unknown (refresh exited 3)\n"))
+
+    def test_if_unknown_defaults_to_no_go(self):
+        self.assertEqual(self.run_probe("--max", "80")[0], 1)
 
     def test_max_age_flag(self):
         self.put("a", 10, 400)
-        self.assertEqual(self.run_probe("--max", "80", "--max-age", "500",
-                                        "--if-unknown", "no-go")[0], 0)
+        self.assertEqual(self.run_probe("--max", "80", "--max-age", "500")[0], 0)
+        self.assertEqual(self.refreshes(), [])
+        self.assertEqual(self.run_probe("--max", "80", "--max-age", "300")[0], 1)
+        self.assertEqual(len(self.refreshes()), 1)
 
-    def test_no_files(self):
-        self.assertEqual(self.run_probe("--max", "80", "--if-unknown", "no-go"),
-                         (1, "7d quota unknown (no readings)\n"))
+    def test_default_max_age_is_an_hour(self):
+        self.put("a", 10, 3000)
+        self.assertEqual(self.run_probe("--max", "80"),
+                         (0, "7d quota 10% (need <=80)\n"))
+        self.assertEqual(self.refreshes(), [])
+
+    def test_no_files_refreshes(self):
+        self.fake("ok")
+        self.assertEqual(self.run_probe("--max", "80"),
+                         (0, "7d quota 63% (need <=80, refreshed)\n"))
 
     def test_malformed_and_missing_rate_limits_skipped(self):
         self.put("bad", 0, 1, raw="{not json")
         self.put("norl", 0, 2, raw="{}")
         self.put("good", 33, 50)
-        self.assertEqual(self.run_probe("--max", "80", "--if-unknown", "no-go"),
+        self.assertEqual(self.run_probe("--max", "80"),
                          (0, "7d quota 33% (need <=80)\n"))
+        self.assertEqual(self.refreshes(), [])
 
-    def test_only_unreadable_is_unknown(self):
+    def test_only_unreadable_falls_to_refresh(self):
         self.put("bad", 0, 1, raw="{not json")
         self.put("norl", 0, 2, raw='{"rate_limits": {}}')
         rc, out = self.run_probe("--max", "80", "--if-unknown", "go")
-        self.assertEqual(rc, 0)
-        self.assertTrue(out.startswith("7d quota unknown"))
+        self.assertEqual((rc, out), (0, "7d quota unknown (refresh exited 3)\n"))
+        self.assertEqual(len(self.refreshes()), 1)
 
-    def test_flags_required(self):
-        self.assertEqual(self.run_probe("--max", "80")[0], 2)
+    def test_fresh_statusline_skips_refresh(self):
+        self.fake("ok")
+        self.put("me", 62, 10)
+        self.run_probe("--max", "80", stdin=self.hook("me"))
+        self.assertEqual(self.refreshes(), [])
+
+    def test_refresh_writes_cache_and_second_call_reads_it(self):
+        self.fake("ok", util=0.5)
+        self.assertEqual(self.run_probe("--max", "80"),
+                         (0, "7d quota 50% (need <=80, refreshed)\n"))
+        with open(os.path.join(self.dir, "gates", "quota-refresh.json")) as fh:
+            cache = json.load(fh)
+        self.assertEqual(cache["used_percentage"], 50)
+        self.assertLess(abs(cache["at"] - time.time()), 30)
+        self.fake("fail")
+        self.assertEqual(self.run_probe("--max", "80"),
+                         (0, "7d quota 50% (need <=80, cache)\n"))
+        self.assertEqual(len(self.refreshes()), 1)
+
+    def test_stale_cache_refreshes_again(self):
+        os.makedirs(os.path.join(self.dir, "gates"))
+        with open(os.path.join(self.dir, "gates", "quota-refresh.json"), "w") as fh:
+            json.dump({"used_percentage": 1, "at": time.time() - 4000}, fh)
+        self.fake("ok", util=0.9)
+        self.assertEqual(self.run_probe("--max", "80"),
+                         (1, "7d quota 90% (need <=80, refreshed)\n"))
+
+    def test_fraction_scaling(self):
+        self.fake("ok", util=0.805)
+        self.assertEqual(self.run_probe("--max", "80"),
+                         (1, "7d quota 80.5% (need <=80, refreshed)\n"))
+
+    def test_refresh_command_and_cwd(self):
+        self.fake("ok")
+        self.run_probe("--max", "80")
+        (call,) = self.refreshes()
+        cwd, args = call.split(" ", 1)
+        self.assertNotEqual(os.path.realpath(cwd), os.path.realpath(os.getcwd()))
+        self.assertEqual(args, '-p . --model haiku --tools  --system-prompt x '
+                               '--setting-sources  --disable-slash-commands '
+                               '--output-format stream-json --verbose --max-turns 1')
+
+    def test_timeout_is_no_go(self):
+        self.fake("slow")
+        start = time.time()
+        rc, out = self.run_probe("--max", "80")
+        self.assertEqual((rc, out),
+                         (1, "7d quota unknown (refresh timed out after 10s)\n"))
+        self.assertLess(time.time() - start, 20)
+
+    def test_logged_out(self):
+        self.fake("logged_out")
+        self.assertEqual(self.run_probe("--max", "80"),
+                         (1, "7d quota unknown (refresh returned an error (logged out?))\n"))
+
+    def test_missing_event(self):
+        self.fake("noevent")
+        self.assertEqual(self.run_probe("--max", "80"),
+                         (1, "7d quota unknown (refresh carried no 7d reading)\n"))
+
+    def test_unparsable_value(self):
+        self.fake("badvalue")
+        self.assertEqual(self.run_probe("--max", "80"),
+                         (1, "7d quota unknown (refresh 7d value unparsable)\n"))
+
+    def test_unwritable_cache_carries_on(self):
+        self.fake("ok")
+        with open(os.path.join(self.dir, "gates"), "w") as fh:
+            fh.write("a file, not a directory")
+        self.assertEqual(self.run_probe("--max", "80"),
+                         (0, "7d quota 63% (need <=80, refreshed)\n"))
+
+    def test_max_required(self):
         self.assertEqual(self.run_probe("--if-unknown", "go")[0], 2)
 
 

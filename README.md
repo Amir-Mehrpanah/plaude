@@ -127,12 +127,17 @@ scripts to an implementer (`agents/planner.md`).
 `plans probe <name> [args]` runs a probe, meant as the command of a `check:`.
 Output contract: line 1 on stdout is a reason that reads on its own
 (`7d quota 62% (need <=80)`), printed on GO too; exit 0 is GO, any other code
-is NO-GO. `plans probe quota --max PCT [--max-age SECS] --if-unknown go|no-go`
+is NO-GO. `plans probe quota --max PCT [--max-age SECS] [--if-unknown go|no-go]`
 reads `rate_limits.seven_day.used_percentage` from the hook's own session file
-in `<claude dir>/statusline/`, else the freshest file, either only if younger
-than `--max-age` (default 300). With no fresh reading it prints `7d quota
-unknown (...)` and answers as `--if-unknown` says. `--max` and `--if-unknown`
-are required; plaude picks no default.
+in `<claude dir>/statusline/`, else the freshest file, else the cache
+`<claude dir>/gates/quota-refresh.json`, each only if younger than `--max-age`
+(default 3600). Otherwise it refreshes: one trimmed `claude -p` call (haiku, no
+tools, no settings, run from a temp dir, killed after 10 s) whose
+`rate_limit_event` carries the 7d utilization, which is cached and shown as
+`7d quota 63% (need <=80, refreshed)` (`cache` when read back). A failed
+refresh (timeout, nonzero exit, logged out, no reading) prints `7d quota
+unknown (<why>)` and answers as `--if-unknown` says, default `no-go`. `--max`
+is required; plaude picks no default threshold.
 
 `plans probe hold --for SECS [--no-go-after SECS] -- <command...>` runs the
 command (via `/bin/sh`, stdin passed through) and holds its verdict steady.
