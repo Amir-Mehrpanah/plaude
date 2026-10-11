@@ -14,8 +14,10 @@ A `watch:` item's first word is its verb:
 The key may sit on any node of the project and counts at every status.
 """
 
+import fcntl
 import os
 import re
+import time
 
 import plantree
 
@@ -138,3 +140,114 @@ def state_dir(plans_dir, project):
 
 def events_path(plans_dir, project):
     return os.path.join(state_dir(plans_dir, project), EVENTS_FILE)
+
+
+# ---------------------------------------------------------------------------
+# The events file: `plans event` writes it, `plans wait` reads it.
+
+POLL = 0.5
+WAIT_TIMEOUT = 540.0
+
+
+def format_line(when, kind, detail):
+    """One event line, without its newline: `<UTC ISO time> KIND detail`. The
+    only place the format is written; `line_kind` is its only reader."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", when)
+    return "{} {} {}".format(stamp, kind, detail).rstrip(" ")
+
+
+def line_kind(line):
+    """The KIND of an event line: its second space-separated field."""
+    fields = line.split(" ", 2)
+    return fields[1] if len(fields) > 1 else ""
+
+
+def count_lines(data):
+    """Newline-terminated lines in `data`; a half-written tail is not one."""
+    return data.count(b"\n")
+
+
+def refusal(plans, project, kind):
+    """Why `plans event` must refuse this KIND in this project, or None."""
+    if project is None:
+        return "cannot tell which project: pass --project"
+    if not KIND.match(kind or ""):
+        return "bad event kind: {!r}".format(kind)
+    if kind in dict(BUILTIN):
+        return "{} is a built-in kind that only the watch may write".format(kind)
+    if kind not in kinds(plans):
+        return "undeclared event kind: {} (declare `wake {}` or `quiet {}` in a watch: key)".format(
+            kind, kind, kind)
+    return None
+
+
+def append(path, line):
+    """Append `line` and a newline to the events file, returning its line
+    number. One `os.write` on an O_APPEND fd under an exclusive flock, so
+    concurrent writers give whole lines and each learns its own number."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with open(path, "rb") as handle:
+            before = count_lines(handle.read())
+        os.write(fd, (line + "\n").encode("utf-8"))
+        return before + 1
+    finally:
+        os.close(fd)
+
+
+def event(plans, plans_dir, project, kind, detail):
+    """`plans event`: write one line, print its number; exit code."""
+    project = project_of(plans, project)
+    why = refusal(plans, project, kind)
+    if why is None and "\n" in detail:
+        why = "event detail must be one line"
+    if why:
+        plantree.refuse(why)
+    number = append(events_path(plans_dir, project),
+                    format_line(time.gmtime(), kind, detail))
+    print(number)
+    return 0
+
+
+def read_lines(path):
+    """The file's complete lines, as text; a missing file is none."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except FileNotFoundError:
+        return []
+    return data[:data.rfind(b"\n") + 1].decode("utf-8", "replace").splitlines()
+
+
+def wait(plans, plans_dir, project, after, timeout):
+    """`plans wait --after N`: the first line past N whose KIND wakes. Prints
+    `<lineno> <line>` and returns 0; on timeout prints `TIMEOUT <last line
+    scanned>` and returns 1. Refuses (2) an N past the end of the file."""
+    project = project_of(plans, project)
+    if project is None:
+        plantree.refuse("cannot tell which project: pass --project")
+    if after < 0:
+        plantree.refuse("--after must be an integer >= 0")
+    path = events_path(plans_dir, project)
+    table = kinds(plans)
+    lines = read_lines(path)
+    if after > len(lines):
+        plantree.refuse("--after {} is past the end of the events file ({} lines)".format(
+            after, len(lines)))
+    deadline = time.monotonic() + timeout
+    scanned = after
+    while True:
+        for number in range(scanned + 1, len(lines) + 1):
+            line = lines[number - 1]
+            if table.get(line_kind(line), False):
+                print("{} {}".format(number, line))
+                return 0
+        scanned = max(scanned, len(lines))
+        left = deadline - time.monotonic()
+        if left <= 0:
+            print("TIMEOUT {}".format(scanned))
+            return 1
+        time.sleep(min(POLL, left))
+        lines = read_lines(path)

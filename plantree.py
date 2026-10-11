@@ -411,8 +411,8 @@ def main():
         return planprobes.main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
-                        choices=("tree", "path", "check", "tui", "doctor", "gate", "route"))
-    parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`")
+                        choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait"))
+    parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`; KIND, for `event`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
                         help="only unfinished nodes (live, redo) and their ancestors")
@@ -420,16 +420,38 @@ def main():
     parser.add_argument("--plans-dir", default=default_plans_dir())
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto")
     parser.add_argument("--cwd", help="`gate`: only plans whose cwd: is this directory")
-    parser.add_argument("--timeout", type=float, default=20,
-                        help="`gate`: seconds each check may take (default 20)")
+    parser.add_argument("--timeout", type=float, default=None,
+                        help="`gate`: seconds each check may take (default 20); "
+                             "`wait`: seconds to wait for an event (default 540)")
+    parser.add_argument("--after", type=int, help="`wait`: the last event line already seen")
     # `gate` alone takes trailing arguments, and ignores them: git hands a
     # `pre-push` hook the remote's name and URL, and the hook passes them on as
     # git hooks do. Anything else is refused exactly as `parse_args` would.
     args, extra = parser.parse_known_args()
-    if extra and args.command != "gate":
+    if extra and args.command not in ("gate", "event"):
         parser.error("unrecognized arguments: " + " ".join(extra))
 
     color = args.color == "always" or (args.color == "auto" and sys.stdout.isatty())
+
+    # `event` takes the rest of its words as the detail; `gate` ignores them.
+    # argparse hands the positionals out before an option it meets first, so
+    # `event --project X KIND` leaves KIND in `extra`.
+    if args.command == "event" and not args.target and extra:
+        args.target, extra = extra[0], extra[1:]
+    if args.command == "event" and not args.target:
+        refuse("usage: plans event KIND [detail...]")
+    if args.command == "wait" and args.after is None:
+        refuse("usage: plans wait --after N [--timeout S]")
+    if args.command in ("event", "wait"):
+        if not os.path.isdir(args.plans_dir):
+            refuse("no plans directory: {}".format(args.plans_dir))
+        import planwatch
+        plans = load(args.plans_dir)[0]
+        if args.command == "event":
+            return planwatch.event(plans, args.plans_dir, args.project, args.target,
+                                   " ".join(extra))
+        timeout = planwatch.WAIT_TIMEOUT if args.timeout is None else args.timeout
+        return planwatch.wait(plans, args.plans_dir, args.project, args.after, timeout)
 
     # Before the directory guard on purpose: a missing plans directory is one of
     # the things `doctor` is asked to report, and a command that diagnoses an
@@ -453,7 +475,8 @@ def main():
         stdin = sys.stdin
         data = b"" if stdin is None or stdin.isatty() else stdin.buffer.read()
         plans = load(args.plans_dir)[0]
-        sys.exit(planrules.gate(plans, args.target, args.cwd, args.timeout, data))
+        sys.exit(planrules.gate(plans, args.target, args.cwd,
+                                  20 if args.timeout is None else args.timeout, data))
 
     if not os.path.isdir(args.plans_dir):
         sys.exit("no plans directory: {}".format(args.plans_dir))

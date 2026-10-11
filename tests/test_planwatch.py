@@ -7,7 +7,9 @@ interpreter running the tests.
 """
 
 import os
+import subprocess
 import sys
+import time
 import unittest
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -163,3 +165,146 @@ class Project(Watch):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Events(Watch):
+    """`plans event` and `plans wait --after`."""
+
+    def declare(self):
+        self.write("a", "watch:\n  - wake LANDED\n  - quiet HOT")
+
+    def events(self):
+        return os.path.join(self.plans, ".plaude", "events")
+
+    def lines(self):
+        with open(self.events(), "rb") as handle:
+            return handle.read().decode("utf-8").splitlines()
+
+    def event(self, *args):
+        return self.run_plans("event", *args)
+
+    def wait(self, after, *extra):
+        return self.run_plans("wait", "--after", str(after), *extra)
+
+    def clean_env(self):
+        env = base.clean_environ()
+        env.pop("PLANS_DIR", None)
+        return env
+
+    def test_writes_one_formatted_line_and_prints_its_number(self):
+        self.declare()
+        first = self.event("LANDED", "a", "b", "c")
+        second = self.event("HOT")
+        self.assertEqual((first.returncode, first.stdout), (0, "1\n"))
+        self.assertEqual((second.returncode, second.stdout), (0, "2\n"))
+        lines = self.lines()
+        self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ LANDED a b c$")
+        self.assertRegex(lines[1], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ HOT$")
+        self.assertEqual(planwatch.line_kind(lines[0]), "LANDED")
+        self.assertEqual(planwatch.line_kind(lines[1]), "HOT")
+
+    def refused(self, result, text):
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(text, result.stderr)
+        self.assertFalse(os.path.exists(self.events()))
+
+    def test_refusals(self):
+        self.declare()
+        self.refused(self.event("lower", "x"), "bad event kind")
+        self.refused(self.event("MAIN_MOVED", "x"), "built-in")
+        self.refused(self.event("LANDDED", "x"), "undeclared event kind")
+        self.refused(self.event("LANDED", "a\nb"), "one line")
+        self.refused(self.run_plans("event"), "usage")
+
+    def test_unresolvable_project_refused(self):
+        self.declare()
+        path = self.write("b", "")
+        with open(path) as handle:
+            text = handle.read().replace("project: t", "project: u")
+        with open(path, "w") as handle:
+            handle.write(text)
+        self.refused(self.event("LANDED"), "pass --project")
+        result = self.event("--project", "t", "LANDED")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_concurrent_appends_are_whole_and_distinct(self):
+        self.declare()
+        cmd = [sys.executable, os.path.join(TOOLS, "plantree.py"),
+               "--plans-dir", self.plans, "event", "LANDED"]
+        procs = [subprocess.Popen(cmd + ["w%d" % i], stdout=subprocess.PIPE,
+                                  env=self.clean_env(), stdin=subprocess.DEVNULL)
+                 for i in range(8)]
+        numbers = sorted(int(p.communicate()[0]) for p in procs)
+        self.assertEqual(numbers, list(range(1, 9)))
+        lines = self.lines()
+        self.assertEqual(len(lines), 8)
+        self.assertEqual(sorted(l.split(" ", 2)[2] for l in lines),
+                         sorted("w%d" % i for i in range(8)))
+
+    def test_wait_skips_quiet_and_returns_first_waking_line(self):
+        self.declare()
+        for args in (("HOT", "1"), ("HOT", "2"), ("LANDED", "x"), ("LANDED", "y")):
+            self.event(*args)
+        result = self.wait(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"^3 \S+ LANDED x\n$")
+        self.assertRegex(self.wait(3).stdout, r"^4 \S+ LANDED y\n$")
+
+    def test_wait_reads_the_kind_field_only(self):
+        self.declare()
+        self.event("HOT", "LANDED")
+        result = self.wait(0, "--timeout", "0")
+        self.assertEqual((result.returncode, result.stdout), (1, "TIMEOUT 1\n"))
+
+    def test_wait_timeout_reports_last_line_scanned(self):
+        self.declare()
+        self.event("HOT")
+        self.event("HOT")
+        result = self.wait(1, "--timeout", "0.6")
+        self.assertEqual((result.returncode, result.stdout), (1, "TIMEOUT 2\n"))
+
+    def test_missing_file_is_zero_lines(self):
+        self.declare()
+        result = self.wait(0, "--timeout", "0")
+        self.assertEqual((result.returncode, result.stdout), (1, "TIMEOUT 0\n"))
+
+    def test_after_past_the_end_refused(self):
+        self.declare()
+        self.event("LANDED")
+        result = self.wait(2, "--timeout", "0")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("past the end", result.stderr)
+
+    def test_wait_refusals(self):
+        self.declare()
+        self.assertEqual(self.run_plans("wait").returncode, 2)
+        self.assertEqual(self.wait(-1, "--timeout", "0").returncode, 2)
+
+    def test_partial_trailing_line_ignored_until_completed(self):
+        self.declare()
+        self.event("HOT")
+        with open(self.events(), "ab") as handle:
+            handle.write(b"2026-10-11T20:00:00Z LANDED half")
+        result = self.wait(1, "--timeout", "0")
+        self.assertEqual((result.returncode, result.stdout), (1, "TIMEOUT 1\n"))
+        with open(self.events(), "ab") as handle:
+            handle.write(b"\n")
+        self.assertRegex(self.wait(1, "--timeout", "0").stdout, r"^2 \S+ LANDED half\n$")
+
+    def test_wait_wakes_on_an_event_written_while_waiting(self):
+        self.declare()
+        self.event("HOT")
+        proc = subprocess.Popen(
+            [sys.executable, os.path.join(TOOLS, "plantree.py"), "--plans-dir", self.plans,
+             "wait", "--after", "1", "--timeout", "10"],
+            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, env=self.clean_env())
+        time.sleep(0.7)
+        self.event("LANDED", "late")
+        out = proc.communicate(timeout=10)[0].decode()
+        self.assertEqual(proc.returncode, 0)
+        self.assertRegex(out, r"^2 \S+ LANDED late\n$")
+
+    def test_gate_timeout_default_unchanged(self):
+        self.script("g.sh")
+        self.write("a", "check:\n  - manual ./g.sh")
+        self.assertEqual(self.run_plans("gate", "manual").returncode, 0)
