@@ -221,7 +221,7 @@ def read_lines(path):
     return data[:data.rfind(b"\n") + 1].decode("utf-8", "replace").splitlines()
 
 
-def wait(plans, plans_dir, project, after, timeout):
+def wait(plans, plans_dir, project, after, timeout, start_watch=True):
     """`plans wait --after N`: the first line past N whose KIND wakes. Prints
     `<lineno> <line>` and returns 0; on timeout prints `TIMEOUT <last line
     scanned>` and returns 1. Refuses (2) an N past the end of the file."""
@@ -232,6 +232,8 @@ def wait(plans, plans_dir, project, after, timeout):
         plantree.refuse("--after must be an integer >= 0")
     path = events_path(plans_dir, project)
     table = kinds(plans)
+    if start_watch:
+        ensure(plans_dir, project)
     lines = read_lines(path)
     if after > len(lines):
         plantree.refuse("--after {} is past the end of the events file ({} lines)".format(
@@ -251,3 +253,270 @@ def wait(plans, plans_dir, project, after, timeout):
             return 1
         time.sleep(min(POLL, left))
         lines = read_lines(path)
+
+
+# ---------------------------------------------------------------------------
+# The watch: one per project, held by a lock, stopped by an idle lifetime.
+
+LOCK_FILE = "watch.lock"
+KEEPALIVE_FILE = "watch.keepalive"
+STATE_FILE = "watch.json"
+LOG_FILE = "watch.log"
+INTERVAL = 15.0
+LIFETIME = 3600.0
+SLICE = 0.1
+
+
+def state_path(plans_dir, project, name):
+    return os.path.join(state_dir(plans_dir, project), name)
+
+
+def touch(path):
+    """Create `path` if missing and set its mtime to now."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "ab"):
+        pass
+    os.utime(path, None)
+
+
+def try_lock(path):
+    """The lock file's fd with LOCK_EX held, or None when another process holds
+    it. The caller owns (and closes) the fd; closing it releases the lock."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (IOError, OSError):
+        os.close(fd)
+        return None
+    return fd
+
+
+def lock_held(path):
+    """Whether some process holds the watch lock right now."""
+    fd = try_lock(path)
+    if fd is None:
+        return True
+    os.close(fd)
+    return False
+
+
+def lock_pid(path, patience=5.0):
+    """The pid written inside the lock file, waiting briefly for a watch that
+    has taken the lock but not yet written it; None if none appears."""
+    deadline = time.monotonic() + patience
+    while True:
+        try:
+            with open(path) as handle:
+                text = handle.read().strip()
+        except IOError:
+            text = ""
+        if text.isdigit():
+            return int(text)
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.02)
+
+
+def status_line(plans_dir, project):
+    pid = lock_pid(state_path(plans_dir, project, LOCK_FILE))
+    path = events_path(plans_dir, project)
+    try:
+        with open(path, "rb") as handle:
+            count = count_lines(handle.read())
+    except IOError:
+        count = 0
+    return "watch {} {} line {}".format(pid if pid is not None else "?", path, count)
+
+
+def ensure(plans_dir, project, interval=None, lifetime=None):
+    """`plans watch --ensure`: touch the keepalive, start a watch unless the lock
+    is held, and return the status line. Two concurrent calls may both spawn; the
+    loser of the `--run` lock exits at once."""
+    import subprocess
+    import sys
+    touch(state_path(plans_dir, project, KEEPALIVE_FILE))
+    lock = state_path(plans_dir, project, LOCK_FILE)
+    if not lock_held(lock):
+        command = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                "plantree.py"),
+                   "--plans-dir", plans_dir, "--project", project, "watch", "--run"]
+        if interval is not None:
+            command += ["--interval", str(interval)]
+        if lifetime is not None:
+            command += ["--lifetime", str(lifetime)]
+        with open(state_path(plans_dir, project, LOG_FILE), "ab") as log:
+            subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                             start_new_session=True, close_fds=True)
+    return status_line(plans_dir, project)
+
+
+def stop(plans_dir, project):
+    """`plans watch --stop`: SIGTERM the pid the lock names and wait up to 5 s
+    for the lock to free."""
+    import signal
+    lock = state_path(plans_dir, project, LOCK_FILE)
+    if not lock_held(lock):
+        return "no watch is running"
+    pid = lock_pid(lock)
+    if pid is None:
+        return "watch holds the lock but wrote no pid"
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    deadline = time.monotonic() + 5.0
+    while lock_held(lock):
+        if time.monotonic() >= deadline:
+            return "watch {} did not stop within 5 s".format(pid)
+        time.sleep(0.02)
+    return "stopped watch {}".format(pid)
+
+
+def read_state(path):
+    import json
+    try:
+        with open(path) as handle:
+            data = json.load(handle)
+    except (IOError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_state(path, data):
+    """Temp file then rename, so a reader never sees half a file."""
+    import json
+    tmp = path + ".tmp"
+    with open(tmp, "w") as handle:
+        json.dump(data, handle, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def git(cwd, *args):
+    """Stripped stdout of `git -C cwd args`, or None after logging a failure."""
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    try:
+        result = subprocess.run(["git", "-C", cwd] + list(args), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                universal_newlines=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.stderr.write("git {} in {}: {}\n".format(" ".join(args), cwd, error))
+        return None
+    if result.returncode != 0:
+        sys.stderr.write("git {} in {}: {}\n".format(
+            " ".join(args), cwd, result.stderr.strip()))
+        return None
+    return result.stdout.strip()
+
+
+def active_cwds(plans):
+    """The distinct `cwd:` directories of the project's active plans."""
+    import planrules
+    out = []
+    for plan in planrules.tree_order(plans):
+        if plan.get("status") in planrules.ACTIVE and plan.get("cwd"):
+            cwd = os.path.expanduser(plan["cwd"])
+            if cwd not in out:
+                out.append(cwd)
+    return out
+
+
+def sample_main(plans, events, state):
+    """Append one MAIN_MOVED per git toplevel whose checked-out HEAD differs from
+    the baseline in `state`, and update it. A first sighting only baselines.
+    Returns whether `state` changed."""
+    seen = state.setdefault("main", {})
+    changed = False
+    tops = []
+    for cwd in active_cwds(plans):
+        top = git(cwd, "rev-parse", "--show-toplevel")
+        if top and top not in tops:
+            tops.append(top)
+    for top in tops:
+        head = git(top, "rev-parse", "HEAD")
+        if head is None:
+            continue
+        old = seen.get(top)
+        if old == head:
+            continue
+        if old is not None:
+            subject = git(top, "log", "-1", "--format=%s", head) or ""
+            detail = "{} {} -> {} {}".format(top, old[:7], head[:7], subject).rstrip(" ")
+            append(events, format_line(time.gmtime(), "MAIN_MOVED", detail.replace("\n", " ")))
+        seen[top] = head
+        changed = True
+    return changed
+
+
+def run(plans_dir, project, interval, lifetime):
+    """`plans watch --run`: take the lock or exit 0; sample every `interval`
+    seconds; stop when the keepalive is `lifetime` old or on SIGTERM."""
+    import signal
+    import sys
+    lock = try_lock(state_path(plans_dir, project, LOCK_FILE))
+    if lock is None:
+        return 0
+    pid = os.getpid()
+    os.ftruncate(lock, 0)
+    os.write(lock, "{}\n".format(pid).encode())
+    events = events_path(plans_dir, project)
+    keepalive = state_path(plans_dir, project, KEEPALIVE_FILE)
+    state_file = state_path(plans_dir, project, STATE_FILE)
+    if not os.path.exists(keepalive):
+        touch(keepalive)
+    stopping = []
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: stopping.append("SIGTERM"))
+
+    def idle():
+        try:
+            return os.path.getmtime(keepalive) + lifetime <= time.time()
+        except OSError:
+            return True
+
+    why = None
+    append(events, format_line(time.gmtime(), "WATCH_START", str(pid)))
+    try:
+        while why is None:
+            try:
+                plans = plantree.load(plans_dir)[0]
+                state = read_state(state_file)
+                if sample_main(plans, events, state):
+                    write_state(state_file, state)
+            except Exception as error:  # a bad sample is logged, never fatal
+                sys.stderr.write("watch sample failed: {!r}\n".format(error))
+                sys.stderr.flush()
+            deadline = time.monotonic() + interval
+            while why is None:
+                if stopping:
+                    why = stopping[0]
+                elif idle():
+                    why = "idle"
+                elif time.monotonic() >= deadline:
+                    break
+                else:
+                    time.sleep(min(SLICE, max(deadline - time.monotonic(), 0)))
+    finally:
+        append(events, format_line(time.gmtime(), "WATCH_STOP",
+                                   "{} {}".format(pid, why or "error")))
+        os.close(lock)
+    return 0
+
+
+def watch(plans, plans_dir, project, mode, interval, lifetime):
+    """`plans watch --ensure | --run | --stop`; exit code."""
+    project = project_of(plans, project)
+    if project is None:
+        plantree.refuse("cannot tell which project: pass --project")
+    if mode == "ensure":
+        print(ensure(plans_dir, project, interval, lifetime))
+        return 0
+    if mode == "stop":
+        print(stop(plans_dir, project))
+        return 0
+    return run(plans_dir, project,
+               INTERVAL if interval is None else interval,
+               LIFETIME if lifetime is None else lifetime)

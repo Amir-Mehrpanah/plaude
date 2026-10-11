@@ -184,7 +184,7 @@ class Events(Watch):
         return self.run_plans("event", *args)
 
     def wait(self, after, *extra):
-        return self.run_plans("wait", "--after", str(after), *extra)
+        return self.run_plans("wait", "--no-watch", "--after", str(after), *extra)
 
     def clean_env(self):
         env = base.clean_environ()
@@ -296,7 +296,7 @@ class Events(Watch):
         self.event("HOT")
         proc = subprocess.Popen(
             [sys.executable, os.path.join(TOOLS, "plantree.py"), "--plans-dir", self.plans,
-             "wait", "--after", "1", "--timeout", "10"],
+             "wait", "--no-watch", "--after", "1", "--timeout", "10"],
             stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, env=self.clean_env())
         time.sleep(0.7)
         self.event("LANDED", "late")
@@ -308,3 +308,177 @@ class Events(Watch):
         self.script("g.sh")
         self.write("a", "check:\n  - manual ./g.sh")
         self.assertEqual(self.run_plans("gate", "manual").returncode, 0)
+
+
+class Running(Watch):
+    """`plans watch --ensure | --run | --stop`, with short intervals. Every
+    test stops its watch in cleanup, through the lock, and checks it is gone."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.reap)
+        self.git("init", "-q")
+        self.git("config", "user.email", "t@example.com")
+        self.git("config", "user.name", "t")
+        self.commit("first")
+        self.write("a", "watch:\n  - wake LANDED")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.project] + list(args), check=True,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, env=base.clean_environ())
+
+    def commit(self, subject):
+        self.git("commit", "-q", "--allow-empty", "-m", subject)
+
+    def head(self):
+        out = subprocess.run(["git", "-C", self.project, "rev-parse", "HEAD"], check=True,
+                             stdout=subprocess.PIPE, env=base.clean_environ())
+        return out.stdout.decode().strip()
+
+    def lock(self):
+        return os.path.join(self.plans, ".plaude", "watch.lock")
+
+    def events(self):
+        try:
+            with open(os.path.join(self.plans, ".plaude", "events"), "rb") as handle:
+                return handle.read().decode().splitlines()
+        except IOError:
+            return []
+
+    def kinds(self):
+        return [line.split(" ")[1] for line in self.events()]
+
+    def ensure(self, interval="0.1", lifetime=None):
+        args = ["watch", "--ensure", "--interval", interval]
+        if lifetime:
+            args += ["--lifetime", lifetime]
+        result = self.run_plans(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def pid(self):
+        return planwatch.lock_pid(self.lock(), patience=5)
+
+    def alive(self, pid):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+
+    def until(self, test, patience=8.0):
+        end = time.monotonic() + patience
+        while time.monotonic() < end:
+            if test():
+                return True
+            time.sleep(0.05)
+        return test()
+
+    def reap(self):
+        if os.path.exists(self.lock()):
+            self.run_plans("watch", "--stop")
+            self.assertFalse(planwatch.lock_held(self.lock()), "a watch outlived its test")
+
+    def test_ensure_prints_status_and_is_idempotent(self):
+        first = self.ensure().stdout
+        pid = self.pid()
+        self.assertRegex(first, r"^watch {} \S+/events line \d+\n$".format(pid))
+        second = self.ensure().stdout
+        self.assertIn("watch {} ".format(pid), second)
+        self.assertEqual(self.pid(), pid)
+        self.assertTrue(self.until(lambda: self.kinds().count("WATCH_START") == 1))
+
+    def test_parallel_ensures_leave_one_watch(self):
+        procs = [subprocess.Popen(
+            [sys.executable, os.path.join(TOOLS, "plantree.py"), "--plans-dir", self.plans,
+             "watch", "--ensure", "--interval", "0.1"],
+            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, env=base.clean_environ())
+            for _ in range(4)]
+        for proc in procs:
+            proc.communicate(timeout=20)
+            self.assertEqual(proc.returncode, 0)
+        pid = self.pid()
+        time.sleep(0.8)  # let any losing --run exit
+        self.assertEqual(self.kinds().count("WATCH_START"), 1)
+        self.assertEqual(self.pid(), pid)
+        self.assertTrue(planwatch.lock_held(self.lock()))
+
+    def test_idle_expiry_writes_watch_stop(self):
+        self.ensure(lifetime="0.5")
+        pid = self.pid()
+        self.assertTrue(self.until(lambda: "WATCH_STOP" in self.kinds()))
+        self.assertRegex(self.events()[-1], r"WATCH_STOP {} idle$".format(pid))
+        self.assertTrue(self.until(lambda: not planwatch.lock_held(self.lock())))
+        self.assertTrue(self.until(lambda: not self.alive(pid)))
+
+    def test_ensure_extends_the_life(self):
+        self.ensure(lifetime="1.5")
+        for _ in range(4):
+            time.sleep(0.6)
+            self.ensure(lifetime="1.5")
+        self.assertNotIn("WATCH_STOP", self.kinds())
+        self.assertTrue(planwatch.lock_held(self.lock()))
+
+    def test_commit_yields_one_main_moved_and_wakes_wait(self):
+        self.ensure()
+        self.assertTrue(self.until(lambda: "WATCH_START" in self.kinds()))
+        time.sleep(0.5)  # the baseline is taken on the first sample
+        before = len(self.events())
+        proc = subprocess.Popen(
+            [sys.executable, os.path.join(TOOLS, "plantree.py"), "--plans-dir", self.plans,
+             "wait", "--after", str(before), "--timeout", "10"],
+            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, env=base.clean_environ())
+        self.addCleanup(proc.kill)
+        old = self.head()
+        self.commit("second thing")
+        out = proc.communicate(timeout=15)[0].decode()
+        self.assertEqual(proc.returncode, 0)
+        new = self.head()
+        top = os.path.realpath(self.project)
+        self.assertRegex(out, r"^{} \S+ MAIN_MOVED {} {} -> {} second thing\n$".format(
+            before + 1, top, old[:7], new[:7]))
+        time.sleep(0.5)
+        self.assertEqual(self.kinds().count("MAIN_MOVED"), 1)
+
+    def test_move_while_stopped_is_reported_on_restart(self):
+        self.ensure()
+        self.assertTrue(self.until(lambda: os.path.exists(
+            os.path.join(self.plans, ".plaude", "watch.json"))))
+        old = self.head()
+        self.assertIn("stopped", self.run_plans("watch", "--stop").stdout)
+        self.commit("while away")
+        new = self.head()
+        self.ensure()
+        self.assertTrue(self.until(lambda: "MAIN_MOVED" in self.kinds()))
+        moved = [line for line in self.events() if " MAIN_MOVED " in line]
+        self.assertEqual(len(moved), 1)
+        self.assertTrue(moved[0].endswith("{} -> {} while away".format(old[:7], new[:7])))
+
+    def test_stop_cleans_up_and_none_running_is_fine(self):
+        none = self.run_plans("watch", "--stop")
+        self.assertEqual((none.returncode, none.stdout), (0, "no watch is running\n"))
+        self.ensure()
+        pid = self.pid()
+        stopped = self.run_plans("watch", "--stop")
+        self.assertEqual(stopped.returncode, 0)
+        self.assertFalse(planwatch.lock_held(self.lock()))
+        self.assertTrue(self.until(lambda: not self.alive(pid)))
+        self.assertRegex(self.events()[-1], r"WATCH_STOP {} SIGTERM$".format(pid))
+
+    def test_run_exits_at_once_when_the_lock_is_held(self):
+        self.ensure()
+        pid = self.pid()
+        result = self.run_plans("watch", "--run")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.pid(), pid)
+
+    def test_watch_needs_exactly_one_mode(self):
+        self.assertEqual(self.run_plans("watch").returncode, 2)
+        self.assertEqual(self.run_plans("watch", "--ensure", "--stop").returncode, 2)
+
+    def test_wait_starts_the_watch_and_prints_only_its_contract(self):
+        result = self.run_plans("wait", "--after", "0", "--timeout", "0")
+        self.assertTrue(planwatch.lock_held(self.lock()))
+        self.assertRegex(result.stdout, r"^TIMEOUT \d+\n$")
+        self.assertEqual(result.returncode, 1)

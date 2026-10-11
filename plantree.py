@@ -411,7 +411,7 @@ def main():
         return planprobes.main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
-                        choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait"))
+                        choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch"))
     parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`; KIND, for `event`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
@@ -424,6 +424,14 @@ def main():
                         help="`gate`: seconds each check may take (default 20); "
                              "`wait`: seconds to wait for an event (default 540)")
     parser.add_argument("--after", type=int, help="`wait`: the last event line already seen")
+    parser.add_argument("--no-watch", action="store_true",
+                        help="`wait`: scan only, without first ensuring the watch is running")
+    parser.add_argument("--ensure", action="store_true", help="`watch`: start the watch unless one runs")
+    parser.add_argument("--run", action="store_true", help="`watch`: be the watch (holds the lock)")
+    parser.add_argument("--stop", action="store_true", help="`watch`: stop the running watch")
+    parser.add_argument("--interval", type=float, help="`watch`: seconds between samples (default 15)")
+    parser.add_argument("--lifetime", type=float,
+                        help="`watch`: stop this many seconds after the last --ensure (default 3600)")
     # `gate` alone takes trailing arguments, and ignores them: git hands a
     # `pre-push` hook the remote's name and URL, and the hook passes them on as
     # git hooks do. Anything else is refused exactly as `parse_args` would.
@@ -442,7 +450,10 @@ def main():
         refuse("usage: plans event KIND [detail...]")
     if args.command == "wait" and args.after is None:
         refuse("usage: plans wait --after N [--timeout S]")
-    if args.command in ("event", "wait"):
+    modes = [m for m in ("ensure", "run", "stop") if getattr(args, m)]
+    if args.command == "watch" and len(modes) != 1:
+        refuse("usage: plans watch --ensure | --run | --stop")
+    if args.command in ("event", "wait", "watch"):
         if not os.path.isdir(args.plans_dir):
             refuse("no plans directory: {}".format(args.plans_dir))
         import planwatch
@@ -450,8 +461,12 @@ def main():
         if args.command == "event":
             return planwatch.event(plans, args.plans_dir, args.project, args.target,
                                    " ".join(extra))
+        if args.command == "watch":
+            return planwatch.watch(plans, args.plans_dir, args.project, modes[0],
+                                   args.interval, args.lifetime)
         timeout = planwatch.WAIT_TIMEOUT if args.timeout is None else args.timeout
-        return planwatch.wait(plans, args.plans_dir, args.project, args.after, timeout)
+        return planwatch.wait(plans, args.plans_dir, args.project, args.after, timeout,
+                              not args.no_watch)
 
     # Before the directory guard on purpose: a missing plans directory is one of
     # the things `doctor` is asked to report, and a command that diagnoses an
