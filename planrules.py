@@ -170,7 +170,9 @@ def plan_dir(plan):
 
 
 def run_check(command, cwd, timeout, stdin_bytes):
-    """`(ok, lines)`: whether `command` passed, and what to say when it did not.
+    """`(ok, lines, own)`: whether `command` passed, what to say when it did not,
+    and whether `lines[0]` is a line the gate wrote itself (timeout, no cwd,
+    OSError) rather than the check's own first output line.
 
     `/bin/sh -c` in `cwd`, with `stdin_bytes` as its stdin and stdout and stderr
     merged. Its own session, so a timeout kills the whole process group: killing
@@ -179,13 +181,13 @@ def run_check(command, cwd, timeout, stdin_bytes):
     all. Anything that keeps the check from answering -- a missing directory, a
     missing executable (the shell's 127), a timeout -- is a failure."""
     if not cwd:
-        return False, ["no cwd: to run in"]
+        return False, ["no cwd: to run in"], True
     try:
         proc = subprocess.Popen(command, shell=True, cwd=cwd, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 start_new_session=True)
     except OSError as exc:
-        return False, [str(exc)]
+        return False, [str(exc)], True
     try:
         output, _ = proc.communicate(stdin_bytes, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -194,10 +196,10 @@ def run_check(command, cwd, timeout, stdin_bytes):
         except OSError:
             pass
         output, _ = proc.communicate()
-        return False, ["timed out after {:g}s".format(timeout)] + first_lines(output)
+        return False, ["timed out after {:g}s".format(timeout)] + first_lines(output), True
     if proc.returncode != 0:
-        return False, first_lines(output)
-    return True, []
+        return False, first_lines(output), False
+    return True, [], False
 
 
 def first_lines(output):
@@ -218,10 +220,16 @@ def gate(plans, event, cwd, timeout, stdin_bytes):
 
     `GO <plan> <command>` goes to stdout; `NO-GO <plan> <command>`, followed by
     up to `OUTPUT_LINES` lines of why, goes to stderr, which is what Claude Code
-    shows on a blocking exit. 2 when anything was NO-GO, else 0 -- including when
-    nothing matched, which is what keeps a tree without rules exactly as it was."""
+    shows on a blocking exit. The last line is the verdict in one: `GATES GO` on
+    stdout when something matched and nothing failed, `GATES NO-GO: <r1>; <r2>` on
+    stderr otherwise, each reason a failing check's first output line (or
+    `<command>: <line>` when the gate wrote that line itself, bare `<command>`
+    when the check was silent). 2 when anything was NO-GO, else 0 -- including
+    when nothing matched, which prints no verdict, so a tree without rules stays
+    exactly as it was."""
     want = os.path.realpath(os.path.expanduser(cwd)) if cwd else None
-    failed = False
+    matched = False
+    reasons = []
     for plan in tree_order(plans):
         if plan.get("status") not in ACTIVE:
             continue
@@ -232,17 +240,30 @@ def gate(plans, event, cwd, timeout, stdin_bytes):
             check_event, command = parse_check(value)
             if check_event != event:
                 continue
-            ok, lines = run_check(command, here, timeout, stdin_bytes)
+            matched = True
+            ok, lines, own = run_check(command, here, timeout, stdin_bytes)
             if ok:
                 sys.stdout.write("GO {} {}\n".format(plan["plan"], command))
                 sys.stdout.flush()
             else:
-                failed = True
+                if lines and not own:
+                    reasons.append(lines[0])
+                elif lines:
+                    reasons.append("{}: {}".format(command, lines[0]))
+                else:
+                    reasons.append(command)
                 sys.stderr.write("NO-GO {} {}\n".format(plan["plan"], command))
                 for line in lines:
                     sys.stderr.write("  " + line + "\n")
                 sys.stderr.flush()
-    return 2 if failed else 0
+    if reasons:
+        sys.stderr.write("GATES NO-GO: {}\n".format("; ".join(reasons)))
+        sys.stderr.flush()
+        return 2
+    if matched:
+        sys.stdout.write("GATES GO\n")
+        sys.stdout.flush()
+    return 0
 
 
 # `plans route`: where each event is wired, so that the hook which fires it runs

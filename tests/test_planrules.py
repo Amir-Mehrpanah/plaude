@@ -290,21 +290,24 @@ class Gate(Tree):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "GO a ./ok.sh\n")
         self.assertEqual(result.stderr,
-                         "NO-GO a ./bad.sh\n  first reason\n  second reason\n")
+                         "NO-GO a ./bad.sh\n  first reason\n  second reason\n"
+                         "GATES NO-GO: first reason\n")
 
     def test_failure_output_capped_at_five_lines(self):
         self.check_script("loud.sh", "for i in 1 2 3 4 5 6 7; do echo line $i; done; exit 1")
         self.write("a", "check:\n  - Stop ./loud.sh")
         result = self.gate("Stop")
         self.assertEqual(result.stderr.splitlines(),
-                         ["NO-GO a ./loud.sh"] + ["  line {}".format(i) for i in range(1, 6)])
+                         ["NO-GO a ./loud.sh"] + ["  line {}".format(i) for i in range(1, 6)]
+                         + ["GATES NO-GO: line 1"])
 
     def test_every_check_runs_after_a_failure(self):
         self.write("a", "check:\n  - Stop false\n  - Stop true\n  - Stop false")
         result = self.gate("Stop")
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "GO a true\n")
-        self.assertEqual(result.stderr, "NO-GO a false\nNO-GO a false\n")
+        self.assertEqual(result.stderr,
+                         "NO-GO a false\nNO-GO a false\nGATES NO-GO: false; false\n")
 
     def test_stdin_reaches_every_check_unchanged(self):
         payload = b'{"tool_name": "Bash", "tool_input": {"command": "ls \\u00e9"}}\n\xff'
@@ -326,7 +329,7 @@ class Gate(Tree):
             self.write(status, "check:\n  - Stop true")
             self.set_status(status, status)
         self.assertEqual(sorted(self.gate("Stop").stdout.splitlines()),
-                         ["GO live true", "GO redo true", "GO trial true"])
+                         ["GATES GO", "GO live true", "GO redo true", "GO trial true"])
 
     def test_event_matches_exactly(self):
         self.write("a", "check:\n  - PreToolUse:Agent false\n  - PostToolUse:Bash false")
@@ -339,7 +342,8 @@ class Gate(Tree):
         self.assertLess(time.time() - start, 15)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stderr,
-                         "NO-GO a echo started; sleep 30\n  timed out after 1s\n  started\n")
+                         "NO-GO a echo started; sleep 30\n  timed out after 1s\n  started\n"
+                         "GATES NO-GO: echo started; sleep 30: timed out after 1s\n")
 
     def test_missing_executable_is_no_go(self):
         self.write("a", "check:\n  - Stop no-such-command-plaude --x\n  - Stop ./missing.sh")
@@ -357,6 +361,24 @@ class Gate(Tree):
         self.assertEqual(result.stdout, "")
         self.assertIn("NO-GO a true", result.stderr)
         self.assertIn("NO-GO b true\n  no cwd: to run in\n", result.stderr)
+        last = result.stderr.splitlines()[-1]
+        self.assertTrue(last.startswith("GATES NO-GO: true: "), last)
+        self.assertTrue(last.endswith("; true: no cwd: to run in"), last)
+
+    def test_several_failures_in_order_in_one_line(self):
+        self.check_script("one.sh", "echo one broke\necho more\nexit 1")
+        self.check_script("two.sh", "echo two broke; exit 1")
+        self.write("a", "check:\n  - Stop ./one.sh\n  - Stop true\n  - Stop ./two.sh")
+        result = self.gate("Stop")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "GO a true\n")
+        self.assertEqual(result.stderr.splitlines()[-1], "GATES NO-GO: one broke; two broke")
+        self.assertNotIn("GATES GO", result.stdout)
+
+    def test_silent_failure_reason_is_the_command(self):
+        self.write("a", "check:\n  - Stop exit 1")
+        result = self.gate("Stop")
+        self.assertEqual(result.stderr, "NO-GO a exit 1\nGATES NO-GO: exit 1\n")
 
     def test_no_matching_checks(self):
         self.write("a", "check:\n  - manual false")
@@ -383,7 +405,7 @@ class Gate(Tree):
             with self.subTest(cwd=cwd):
                 result = self.gate("Stop", "--cwd", cwd)
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
-                                 (0, "GO here true\n", ""))
+                                 (0, "GO here true\nGATES GO\n", ""))
 
     def test_order_is_tree_then_declaration(self):
         self.write("root", "order: 0\ncheck:\n  - Stop echo root")
@@ -393,18 +415,18 @@ class Gate(Tree):
         self.write("deep", "parent: early\ncheck:\n  - Stop echo deep")
         self.assertEqual(self.gate("Stop").stdout.splitlines(), [
             "GO root echo root", "GO early echo early-1", "GO early echo early-2",
-            "GO deep echo deep", "GO late echo late"])
+            "GO deep echo deep", "GO late echo late", "GATES GO"])
 
     def test_active_child_of_a_done_parent_runs(self):
         self.write("root", "check:\n  - Stop echo root")
         self.set_status("root", "done")
         self.write("kid", "parent: root\ncheck:\n  - Stop echo kid")
-        self.assertEqual(self.gate("Stop").stdout, "GO kid echo kid\n")
+        self.assertEqual(self.gate("Stop").stdout, "GO kid echo kid\nGATES GO\n")
 
     def test_manual_runs_manual_checks(self):
         self.write("a", "check:\n  - manual echo by hand\n  - Stop echo not now")
         result = self.gate("manual")
-        self.assertEqual((result.returncode, result.stdout), (0, "GO a echo by hand\n"))
+        self.assertEqual((result.returncode, result.stdout), (0, "GO a echo by hand\nGATES GO\n"))
 
     def test_unknown_event_fails_closed(self):
         self.write("a", "note: n")
@@ -760,7 +782,7 @@ class Route(Tree):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                                 cwd="/")
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (0, b"GO a cat > seen.json\n", b""))
+                         (0, b"GO a cat > seen.json\nGATES GO\n", b""))
         self.assertEqual(self.read_bytes(os.path.join(self.project, "seen.json")),
                          b'{"tool_name": "Bash"}')
 
@@ -809,7 +831,7 @@ class Route(Tree):
     def test_trailing_arguments_only_for_gate(self):
         self.write("a", "check:\n  - git:pre-push true")
         result = self.run_plans("gate", "git:pre-push", "origin", "/some/url")
-        self.assertEqual((result.returncode, result.stdout), (0, "GO a true\n"))
+        self.assertEqual((result.returncode, result.stdout), (0, "GO a true\nGATES GO\n"))
         result = self.run_plans("check", "x", "extra")
         self.assertEqual(result.returncode, 2)
         self.assertIn("unrecognized arguments: extra", result.stderr)
