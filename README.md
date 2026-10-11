@@ -165,6 +165,30 @@ Gate sampling only sees what a hook can gate. A workflow's own `agent()` spawns 
 no `PreToolUse:Agent`, and `SubagentStart` cannot block, so hooked gates cover
 session `Agent` calls and `Workflow` starts only.
 
+## Roles
+
+A project's kinds of agent are one block list, `roles:`, on any of its plans (it
+counts at every status). Each item is a role name, `[a-z][a-z0-9-]*`, then
+`key=value` words from `model effort agent edit gate prompt`, each at most once and
+all optional:
+
+    roles:
+      - 'implementer model=sonnet effort=medium agent=general-purpose edit=worktree,plans gate=yes prompt=docs/implementer.md'
+
+`model` and `effort` are syntax-checked only, not looked up. `agent` must be a
+built-in (`general-purpose`, `Explore`, `Plan`) or name
+`<config dir>/agents/<n>.md` or `<cwd>/.claude/agents/<n>.md`. `gate` is `yes`
+(default) or `no`. `prompt` is a path, relative to the plan's `cwd:`, that must
+exist. `edit` is a comma list of `none` (alone), `plans`, `worktree`, `cwd`, or
+globs (relative to the plan's `cwd:`); it covers the file tools only, not Bash.
+A role named twice in one project is drift, and `plans check` reports the rest.
+
+`plans roles [--json] [--project P]` prints the resolved map, one line per role
+with an `enforced:` word (`yes`, `union with <roles>` for roles sharing an agent
+type, `no (no agent type)`, `no (no edit scope)`); `--json` prints
+`{"project": ..., "roles": {...}}` for a Workflow's `args`. It exits 2 when no
+single project can be chosen. Nothing ships a default map.
+
 ## Gate probes
 
 `plans probe <name> [args]` runs a probe, meant as the command of a `check:`.

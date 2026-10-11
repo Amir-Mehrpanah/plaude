@@ -104,7 +104,7 @@ KEYS = ("plan", "project", "parent", "progress_for", "status", "order", "title",
 # The keys whose value is a list of strings rather than one string. Disjoint from
 # `KEYS` on purpose: everything that reads a plan by a `KEYS` name keeps getting a
 # string, and only `planrules` -- which asks for these by name -- ever meets a list.
-LIST_KEYS = ("check", "prose_only", "watch")
+LIST_KEYS = ("check", "prose_only", "watch", "roles")
 LIST_ITEM = re.compile(r"^[ \t]+-[ \t]+(.*)$")
 
 
@@ -394,6 +394,9 @@ def check(plans, progress, unmarked, out):
     if any("watch" in plan for plan in plans.values()):
         import planwatch
         out.extend(planwatch.validate(plans))
+    if any("roles" in plan for plan in plans.values()):
+        import planroles
+        out.extend(planroles.validate(plans))
     return out
 
 
@@ -411,7 +414,7 @@ def main():
         return planprobes.main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
-                        choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch"))
+                        choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch", "roles"))
     parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`; KIND, for `event`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
@@ -427,6 +430,7 @@ def main():
     parser.add_argument("--after", type=int, help="`wait`: the last event line already seen")
     parser.add_argument("--no-watch", action="store_true",
                         help="`wait`: scan only, without first ensuring the watch is running")
+    parser.add_argument("--json", action="store_true", help="`roles`: print JSON")
     parser.add_argument("--ensure", action="store_true", help="`watch`: start the watch unless one runs")
     parser.add_argument("--run", action="store_true", help="`watch`: be the watch (holds the lock)")
     parser.add_argument("--stop", action="store_true", help="`watch`: stop the running watch")
@@ -511,6 +515,10 @@ def main():
             sys.exit("no such plan: {}".format(args.target))
         print(plan["path"])
         return
+
+    if args.command == "roles":
+        import planroles
+        return planroles.show(plans, args.project, args.json)
 
     if args.command == "route":
         import planrules
