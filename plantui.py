@@ -4117,11 +4117,23 @@ def kill_live_sessions(stdscr, live, queue, group_ids):
         " and background job(s)" if any(workers) else "")
 
 
-def hint_line(rows, selected, states, drafting, plans, progress, queue, pane=False):
+def hint_line(rows, selected, states, drafting, plans, progress, queue, pane=False,
+              unseen=0):
     """The key hints -- `s` and `x` name what they would actually do here. In the
-    events pane (`pane`) they are the pane's own."""
+    events pane (`pane`) they are the pane's own. On the tree `w events` closes the
+    line, with `(+N)` when `unseen` wake lines arrived since the pane was last
+    looked at."""
     if pane:
         return planpane.pane_hint()
+    text = tree_hint_line(rows, selected, states, drafting, plans, progress, queue)
+    tail = "? keys"
+    if text.endswith(tail):
+        text = text[:-len(tail)] + "w events{}  ".format(
+            " (+{})".format(unseen) if unseen else "") + tail
+    return text
+
+
+def tree_hint_line(rows, selected, states, drafting, plans, progress, queue):
     if not rows:
         return "a new root  ? keys"
     row = rows[selected] if 0 <= selected < len(rows) else None
@@ -4397,7 +4409,7 @@ def draw_pane(stdscr, pane, height, width):
 
 
 def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
-         drafting=None, plans=None, progress=None, queue=(), marked=(), pane=None):
+         drafting=None, plans=None, progress=None, queue=(), marked=(), pane=None, unseen=0):
     drafting, plans, progress = drafting or {}, plans or {}, progress or {}
     stdscr.erase()
     height, width = stdscr.getmaxyx()
@@ -4476,7 +4488,7 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
                 x += len(text) + 2
     stdscr.addnstr(height - 1, 0,
                    hint_line(rows, selected, states, drafting, plans, progress, queue,
-                             pane=pane is not None)[: width - 1],
+                             pane=pane is not None, unseen=unseen)[: width - 1],
                    width - 1, curses.A_DIM)
     for y, start, end in marked:
         try:
@@ -5073,6 +5085,10 @@ def loop(stdscr, args):
     # project's events as read so far (polled every pass whatever the view, so a
     # stream is current when the pane opens); `pane` is the open PaneView.
     view, pane, streams, kinds = "tree", None, {}, {}
+    # The newest line number each project's pane has shown, in memory only: a
+    # restart counts from the file's end. Set when a stream is first read, on
+    # opening the pane, and every pass the pane is up.
+    marks, unseen = {}, 0
 
     while True:
         now = time.time()
@@ -5126,6 +5142,13 @@ def loop(stdscr, args):
                     pane.settle(stream.count(), was_last)
                 else:
                     stream.poll()
+                marks.setdefault(watched, planpane.last_lineno(stream.lines()))
+                if view == "events" and pane.stream is stream:
+                    marks[watched] = planpane.last_lineno(stream.lines())
+                unseen = planpane.unseen_wakes(stream.lines(), kinds,
+                                               marks[watched])
+            else:
+                unseen = 0
 
         # A row with no project -- `+ new project` -- leaves the band where it was.
         here = rows[selected] if 0 <= selected < len(rows) else None
@@ -5144,7 +5167,7 @@ def loop(stdscr, args):
                 args.plans_dir, pane.stream.project, pane.stream.reader.count,
                 pane.stream.lines()), pane_rows, pane.top, pane.cursor)
         draw(stdscr, rows, selected, states, quota, top, message, args.plans_dir,
-             scroll, drafting, plans, progress, queue, marked, pane_args)
+             scroll, drafting, plans, progress, queue, marked, pane_args, unseen)
 
         key = stdscr.getch()
         if key == -1:
@@ -5286,6 +5309,8 @@ def loop(stdscr, args):
                 # Once per opening, here and never from the poll (decision T3).
                 pane = planpane.PaneView(stream)
                 pane.settle(stream.count(), True)
+                marks[watched] = planpane.last_lineno(stream.lines())
+                unseen = 0
                 view, message = "events", pane.message
         elif key == ord("r"):
             reload_now = True

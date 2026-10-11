@@ -123,6 +123,25 @@ class Header(Scratch):
         self.assertIn("gate PreToolUse:Workflow GO (watch.json)", head)
 
 
+class Unseen(unittest.TestCase):
+    LINES = [(1, STAMP + " LANDED a"), (2, STAMP + " HOT b"),
+             (3, STAMP + " LANDED c"), (4, STAMP + " NOVEL d"),
+             (5, "garbage"), (6, STAMP + " LANDED e")]
+
+    def test_counts_only_wakes_after_the_mark(self):
+        self.assertEqual(planpane.unseen_wakes(self.LINES, KINDS, 0), 3)
+        self.assertEqual(planpane.unseen_wakes(self.LINES, KINDS, 3), 1)
+
+    def test_quiet_undeclared_and_malformed_are_not_counted(self):
+        self.assertEqual(planpane.unseen_wakes(self.LINES[1:2] + self.LINES[3:5],
+                                               KINDS, 0), 0)
+
+    def test_mark_past_the_end_counts_nothing(self):
+        self.assertEqual(planpane.unseen_wakes(self.LINES, KINDS, 99), 0)
+        self.assertEqual(planpane.last_lineno(self.LINES), 6)
+        self.assertEqual(planpane.last_lineno([]), 0)
+
+
 class StreamAndView(Scratch):
 
     def stream(self):

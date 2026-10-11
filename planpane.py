@@ -301,5 +301,18 @@ class PaneView(object):
         return index if 1 <= y <= room and 0 <= index < count else None
 
 
+def unseen_wakes(lines, kinds, mark):
+    """How many `(lineno, line)` after line number `mark` are wake lines, by the
+    KIND field through `kinds` alone; quiet, undeclared and malformed ones are not
+    counted."""
+    return sum(1 for lineno, line in lines if lineno > mark
+               and event_style(parse_line(line)[1], kinds)[0] == "wake")
+
+
+def last_lineno(lines):
+    """The newest line number in `lines`, 0 when there are none."""
+    return lines[-1][0] if lines else 0
+
+
 def pane_hint():
     return "↑↓ move  home/end jump  wheel  click select  drag copy  r reload  w ← esc back  ? keys"
