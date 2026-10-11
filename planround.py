@@ -10,6 +10,8 @@ drift `plans check` prints; see the README's Rounds.
     plans round lint <js>      lint a Workflow round script; exit 0 clean, 1 findings,
                                2 unreadable
     plans round lint --hook    PreToolUse:Workflow: lint the script the call names
+    plans round table <parent>... [--json] [--batch N]
+                               the task table of the parents' runnable children
 
 Every lint finding is a HEURISTIC over code, never an authority: it prints
 `heuristic <name>: <file>:<line> <why>`. The pass is not a JavaScript parser. It
@@ -493,8 +495,233 @@ def hook(raw):
                    + "\n".join(findings) + "\n")
 
 
+# ---------------------------------------------------------------------------
+# The task table: `plans round table`.
+
+RUNNABLE = ("backlog", "live", "redo")
+DEFAULT_LAND = "plaude-land"
+DEFAULT_AFTER_LAND = "plaude-ff"
+DEFAULT_BATCH = 3
+TESTS_EVENT = "git:pre-push"
+
+
+def runnable(plans, parent):
+    """`(tasks, held, drafts)`: the direct children of `parent` (an id), as plan
+    dicts. A task has status `backlog`, `live` or `redo`, `live` first (an
+    interrupted earlier run), then by `order:` and id. A child of those statuses
+    carrying `last_attempt: fail` is `held`, not a task; a `draft` child is in
+    `drafts` and is not a task. `done`, `trial` and `stale` children are in none
+    of the three. This is the step loop's runnable rule in code."""
+    tasks, held, drafts = [], [], []
+    for plan in plantree.children_of(plans).get(parent, []):
+        status = plan.get("status")
+        if status == "draft":
+            drafts.append(plan)
+        elif status in RUNNABLE:
+            (held if plan.get("last_attempt") == "fail" else tasks).append(plan)
+    tasks.sort(key=lambda p: p.get("status") != "live")
+    return tasks, held, drafts
+
+
+def has_tests(plans, cwd):
+    """D4's signal: whether an active plan with the same `cwd:` declares a
+    `check:` on `git:pre-push`, chosen by `plans gate`'s own selection. A task
+    with no `cwd:` has none."""
+    if not cwd:
+        return False
+    for plan, _here in planrules.selected(plans, cwd):
+        for value in plan.get("check", []):
+            if planrules.parse_check(value)[0] == TESTS_EVENT:
+                return True
+    return False
+
+
+def first_args(plans, project, verb):
+    """The argument of the first `verb` item (plan-id order) on any node of
+    `project`, or None."""
+    for plan in sorted(plans.values(), key=lambda p: p["plan"]):
+        if (plan.get("project") or "") != project:
+            continue
+        for value in plan.get("round", []):
+            found, args = parse_item(value)
+            if found == verb and args:
+                return args
+    return None
+
+
+def stage_roles(plans, project):
+    """`{stage: role name}` from the first `stage` item for each stage (plan-id
+    order) on any node of the project, whatever its status."""
+    out = {}
+    for plan in sorted(plans.values(), key=lambda p: p["plan"]):
+        if (plan.get("project") or "") != project:
+            continue
+        for value in plan.get("round", []):
+            verb, args = parse_item(value)
+            if verb != "stage":
+                continue
+            stage, _space, role = args.partition(" ")
+            if stage in STAGES and role.strip() and stage not in out:
+                out[stage] = role.strip()
+    return out
+
+
+def own_items(plan, verb):
+    """The distinct arguments of `plan`'s `verb` items, in declaration order."""
+    out = []
+    for value in plan.get("round", []):
+        found, args = parse_item(value)
+        if found == verb and args and args not in out:
+            out.append(args)
+    return out
+
+
+def table(plans, parents, batch):
+    """`(table, refusals)` for the named parents. `table` is None when anything
+    is refused; every refusal is one line."""
+    refusals = []
+    projects = []
+    for parent in parents:
+        if parent not in plans:
+            refusals.append("round table: unknown parent: {}".format(parent))
+        else:
+            project = plans[parent].get("project") or ""
+            if project not in projects:
+                projects.append(project)
+    if refusals:
+        return None, refusals
+    if len(projects) > 1:
+        return None, ["round table: parents span projects: {}".format(
+            ", ".join(repr(p) for p in projects))]
+    project = projects[0]
+
+    tasks, held, drafts, seen = [], [], [], set()
+    for parent in parents:
+        if parent in seen:
+            continue
+        seen.add(parent)
+        got = runnable(plans, parent)
+        for mine, theirs in zip((tasks, held, drafts), got):
+            mine.extend(theirs)
+    ids = [plan["plan"] for plan in tasks]
+
+    roles = planroles.roles(plans, project)
+    bound = stage_roles(plans, project)
+    stages = {}
+    for stage in STAGES:
+        role = bound.get(stage)
+        if role is None:
+            refusals.append("round table: stage unbound: {}".format(stage))
+        elif role not in roles:
+            refusals.append("round table: stage {} on unknown role: {}".format(stage, role))
+        elif not roles[role]["agent"]:
+            refusals.append("round table: stage {} role {} has no agent=".format(stage, role))
+        else:
+            stages[stage] = {"role": role, "agentType": roles[role]["agent"],
+                             "model": roles[role]["model"],
+                             "effort": roles[role]["effort"]}
+
+    land = first_args(plans, project, "land") or DEFAULT_LAND
+    after_land = first_args(plans, project, "after_land") or DEFAULT_AFTER_LAND
+    rows, edges = [], {}
+    for plan in tasks:
+        name = plan["plan"]
+        cwd = planroles.cwd_of(plan)
+        after, landed = own_items(plan, "after"), own_items(plan, "landed")
+        for target in after + landed:
+            if target in ids or (target in plans and plans[target].get("status") == "done"):
+                continue
+            refusals.append("round table: {} depends on {}, which is neither in the "
+                            "table nor done".format(name, target))
+        edges[name] = [t for t in after + landed if t in ids and t != name]
+        tests = has_tests(plans, cwd)
+        if not tests and land == DEFAULT_LAND:
+            refusals.append("round table: {} has no {} check and the landing command is "
+                            "the default {}, which refuses without plaude.land.test; "
+                            "declare the check or name a land command".format(
+                                name, TESTS_EVENT, DEFAULT_LAND))
+        rows.append({"id": name, "cwd": cwd, "after": after, "landed": landed,
+                     "locks": own_items(plan, "lock"), "tests": tests})
+    for loop in cycles(edges):
+        refusals.append("round table: dependency cycle: " + " -> ".join(loop))
+    if refusals:
+        return None, refusals
+    return {"project": project, "parents": list(parents), "tasks": rows,
+            "held": [p["plan"] for p in held], "drafts": [p["plan"] for p in drafts],
+            "stages": stages, "land": land, "afterLand": after_land, "batch": batch,
+            "baseAgents": 3 * len(rows) + 1}, []
+
+
+def render(body):
+    """The text form: a header stating the base agent count, one line per task."""
+    lines = ["round table: {} task(s), base {} agents (3N+1), record batch {}".format(
+        len(body["tasks"]), body["baseAgents"], body["batch"])]
+    for row in body["tasks"]:
+        lines.append("  {}  tests={}  after={}  landed={}  locks={}".format(
+            row["id"], "yes" if row["tests"] else "no", ",".join(row["after"]) or "-",
+            ",".join(row["landed"]) or "-", ",".join(row["locks"]) or "-"))
+    for stage in STAGES:
+        info = body["stages"][stage]
+        lines.append("  stage {}: role {} agent={} model={} effort={}".format(
+            stage, info["role"], info["agentType"], info["model"] or "-",
+            info["effort"] or "-"))
+    lines.append("  land: {}  after_land: {}".format(body["land"], body["afterLand"]))
+    if body["held"]:
+        lines.append("  held (last_attempt: fail): " + ", ".join(body["held"]))
+    if body["drafts"]:
+        lines.append("  drafts (not written yet): " + ", ".join(body["drafts"]))
+    return "\n".join(lines)
+
+
+def table_main(argv):
+    usage = ("usage: plans round table <parent>... [--json] [--batch N] "
+             "[--plans-dir DIR]\n")
+    parents, as_json, batch, plans_dir = [], False, DEFAULT_BATCH, None
+    i = 0
+    while i < len(argv):
+        word = argv[i]
+        if word == "--json":
+            as_json = True
+        elif word in ("--batch", "--plans-dir"):
+            if i + 1 >= len(argv):
+                sys.stderr.write(usage)
+                return 2
+            i += 1
+            if word == "--plans-dir":
+                plans_dir = argv[i]
+            elif re.match(r"^[0-9]+$", argv[i]) and int(argv[i]) > 0:
+                batch = int(argv[i])
+            else:
+                sys.stderr.write("round table: --batch must be a positive integer, "
+                                 "got {!r}\n".format(argv[i]))
+                return 2
+        elif word.startswith("-"):
+            sys.stderr.write(usage)
+            return 2
+        else:
+            parents.append(word)
+        i += 1
+    if not parents:
+        sys.stderr.write(usage)
+        return 2
+    plans_dir = plans_dir or plantree.default_plans_dir()
+    if not os.path.isdir(plans_dir):
+        sys.stderr.write("no plans directory: {}\n".format(plans_dir))
+        return 2
+    body, refusals = table(plantree.load(plans_dir)[0], parents, batch)
+    if body is None:
+        for line in refusals:
+            sys.stderr.write(line + "\n")
+        return 2
+    print(json.dumps(body, sort_keys=True) if as_json else render(body))
+    return 0
+
+
 def main(argv):
-    usage = "usage: plans round lint <js> | plans round lint --hook\n"
+    usage = ("usage: plans round lint <js> | plans round lint --hook | "
+             "plans round table <parent>... [--json] [--batch N]\n")
+    if argv and argv[0] == "table":
+        return table_main(argv[1:])
     if len(argv) < 2 or argv[0] != "lint":
         sys.stderr.write(usage)
         return 2

@@ -208,6 +208,20 @@ def first_lines(output):
     return [line.rstrip() for line in text.splitlines() if line.strip()][:OUTPUT_LINES]
 
 
+def selected(plans, cwd):
+    """`(plan, its cwd)` for every plan whose checks take part in a gate, in tree
+    order: active ones and, with `cwd`, only those whose own `cwd:` is that
+    directory (compared by realpath). `gate` and `plans round table` share it."""
+    want = os.path.realpath(os.path.expanduser(cwd)) if cwd else None
+    for plan in tree_order(plans):
+        if plan.get("status") not in ACTIVE:
+            continue
+        here = plan_dir(plan)
+        if want is not None and (not here or os.path.realpath(here) != want):
+            continue
+        yield plan, here
+
+
 def gate(plans, event, cwd, timeout, stdin_bytes, plans_dir=None):
     """Run every active plan's `check:` for `event` and return the exit code.
 
@@ -233,15 +247,9 @@ def gate(plans, event, cwd, timeout, stdin_bytes, plans_dir=None):
     env = None
     if plans_dir:
         env = dict(os.environ, PLANS_DIR=os.path.abspath(plans_dir))
-    want = os.path.realpath(os.path.expanduser(cwd)) if cwd else None
     matched = False
     reasons = []
-    for plan in tree_order(plans):
-        if plan.get("status") not in ACTIVE:
-            continue
-        here = plan_dir(plan)
-        if want is not None and (not here or os.path.realpath(here) != want):
-            continue
+    for plan, here in selected(plans, cwd):
         for value in plan.get("check", []):
             check_event, command = parse_check(value)
             if check_event != event:

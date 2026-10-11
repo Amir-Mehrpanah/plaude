@@ -316,6 +316,23 @@ construction and have no line: a single watch (the `watch.lock` flock), gating
 starts only (checks hang on spawn events), and plan files only through the planner
 (`hooks/planner-owns-plans.py`).
 
+## Round task table
+
+`plans round table <parent>... [--json] [--batch N] [--plans-dir DIR]` computes what a
+round starts from. Tasks are the runnable direct children of each parent: status
+`backlog`, `live` or `redo`, `live` first, then `order:`. A child with
+`last_attempt: fail` is listed under `held`, a `draft` under `drafts`; neither is a
+task. Per task: `{id, cwd, after, landed, locks, tests}`, where `tests` is true when an
+active plan with the same `cwd:` declares a `git:pre-push` check (`plans gate`'s own
+selection). JSON (sorted keys): `{project, parents, tasks, held, drafts, stages: {stage:
+{role, agentType, model, effort}}, land, afterLand, batch, baseAgents}`, with
+`baseAgents = 3N + 1`; the text form states that count in its header. `--batch` is the
+record batch size: any positive integer, default 3, anything else refused. Exit 2, one
+line each, for: a parent unknown or in another project; a stage unbound, bound to an
+unknown role, or to a role with no `agent=`; an `after` / `landed` target neither in the
+table nor `done`; a dependency cycle within the table; a task with no `tests` while the
+landing command is the default `plaude-land`, which refuses without `plaude.land.test`.
+
 ## Round script lint
 
 `plans round lint <js>` checks a Workflow round script for six known mistakes and

@@ -100,7 +100,7 @@ STATUS_STYLE = {
 }
 UNKNOWN_STYLE = ("?", "35")
 KEYS = ("plan", "project", "parent", "progress_for", "status", "order", "title", "note",
-        "continues", "cwd")
+        "continues", "cwd", "last_attempt")
 # The keys whose value is a list of strings rather than one string. Disjoint from
 # `KEYS` on purpose: everything that reads a plan by a `KEYS` name keeps getting a
 # string, and only `planrules` -- which asks for these by name -- ever meets a list.
