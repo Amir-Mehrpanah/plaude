@@ -422,7 +422,8 @@ def main():
     parser.add_argument("--cwd", help="`gate`: only plans whose cwd: is this directory")
     parser.add_argument("--timeout", type=float, default=None,
                         help="`gate`: seconds each check may take (default 20); "
-                             "`wait`: seconds to wait for an event (default 540)")
+                             "`wait`: seconds to wait for an event (default 540); "
+                             "`watch`: seconds each sampled gate check may take (default 20)")
     parser.add_argument("--after", type=int, help="`wait`: the last event line already seen")
     parser.add_argument("--no-watch", action="store_true",
                         help="`wait`: scan only, without first ensuring the watch is running")
@@ -463,7 +464,7 @@ def main():
                                    " ".join(extra))
         if args.command == "watch":
             return planwatch.watch(plans, args.plans_dir, args.project, modes[0],
-                                   args.interval, args.lifetime)
+                                   args.interval, args.lifetime, args.timeout)
         timeout = planwatch.WAIT_TIMEOUT if args.timeout is None else args.timeout
         return planwatch.wait(plans, args.plans_dir, args.project, args.after, timeout,
                               not args.no_watch)

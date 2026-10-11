@@ -482,3 +482,79 @@ class Running(Watch):
         self.assertTrue(planwatch.lock_held(self.lock()))
         self.assertRegex(result.stdout, r"^TIMEOUT \d+\n$")
         self.assertEqual(result.returncode, 1)
+
+    # -- GATE_CHANGE ------------------------------------------------------
+
+    def gated(self, script_body, status="live"):
+        """A plan `g` declaring `gate Stop` and a Stop check that exits by the
+        flag file `flag` (0 when it is absent)."""
+        self.flag = os.path.join(self.root, "flag")
+        script = os.path.join(self.root, "check.sh")
+        with open(script, "w") as handle:
+            handle.write(script_body.replace("FLAG", self.flag))
+        os.chmod(script, 0o755)
+        path = self.write("g", "watch:\n  - gate Stop\ncheck:\n  - Stop " + script)
+        if status != "live":
+            with open(path) as handle:
+                text = handle.read().replace("status: live", "status: " + status)
+            with open(path, "w") as handle:
+                handle.write(text)
+
+    def changes(self):
+        return [line.split(" ", 1)[1] for line in self.events() if " GATE_CHANGE " in line]
+
+    def test_gate_change_once_per_flip(self):
+        self.gated('#!/bin/sh\nif [ -e FLAG ]; then echo blocked by flag; exit 1; fi\n')
+        self.ensure()
+        self.assertTrue(self.until(lambda: len(self.changes()) == 1))
+        self.assertEqual(self.changes(), ["GATE_CHANGE Stop GO"])
+        time.sleep(0.5)  # several more samples, no more lines
+        self.assertEqual(len(self.changes()), 1)
+        open(self.flag, "w").close()
+        self.assertTrue(self.until(lambda: len(self.changes()) == 2))
+        self.assertEqual(self.changes()[1], "GATE_CHANGE Stop NO-GO blocked by flag")
+        os.remove(self.flag)
+        self.assertTrue(self.until(lambda: len(self.changes()) == 3))
+        time.sleep(0.5)
+        self.assertEqual(self.changes()[2], "GATE_CHANGE Stop GO")
+        self.assertEqual(len(self.changes()), 3)
+
+    def test_gate_change_wakes_wait(self):
+        self.gated('#!/bin/sh\n[ -e FLAG ] && exit 1\nexit 0\n')
+        self.ensure()
+        self.assertTrue(self.until(lambda: len(self.changes()) == 1))
+        result = self.run_plans("wait", "--after", "0", "--timeout", "0")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(" GATE_CHANGE Stop GO", result.stdout)
+
+    def test_inactive_plans_check_is_not_run(self):
+        # a finished plan's check does not run, so the sample is GO even though
+        # its check would fail
+        open(os.path.join(self.root, "flag"), "w").close()
+        self.gated('#!/bin/sh\n[ -e FLAG ] && exit 1\nexit 0\n', status="done")
+        self.ensure()
+        time.sleep(0.8)
+        self.assertTrue(self.until(lambda: len(self.changes()) == 1))
+        self.assertEqual(self.changes(), ["GATE_CHANGE Stop GO"])
+
+    def test_restart_announces_the_current_state_once(self):
+        self.gated('#!/bin/sh\nexit 0\n')
+        self.ensure()
+        self.assertTrue(self.until(lambda: len(self.changes()) == 1))
+        self.run_plans("watch", "--stop")
+        self.ensure()
+        self.assertTrue(self.until(lambda: len(self.changes()) == 2))
+        time.sleep(0.5)
+        self.assertEqual(self.changes(), ["GATE_CHANGE Stop GO"] * 2)
+
+    def test_hanging_check_is_no_go_with_the_timeout_reason(self):
+        self.gated('#!/bin/sh\nsleep 30\n')
+        result = self.run_plans("watch", "--ensure", "--interval", "0.1", "--timeout", "0.5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.until(lambda: len(self.changes()) == 1, patience=10))
+        self.assertRegex(self.changes()[0], r"^GATE_CHANGE Stop NO-GO .*timed out after 0\.5s")
+
+    def test_gate_verdict_without_a_verdict_line(self):
+        plans = self.plans
+        self.write("h", "check:\n  - Stop true")
+        self.assertEqual(planwatch.gate_verdict(plans, "Stop", 5), ("GO", ""))

@@ -122,6 +122,49 @@ its own entries; `plans check` reports malformed rules and active checks that
 are not routed yet. The planner declares rules this way and leaves the check
 scripts to an implementer (`agents/planner.md`).
 
+## Project event watch
+
+A project can have one long-lived watch that records what changes and wakes an
+orchestrator only for what matters. Events are lines `<UTC time> KIND detail` in
+`<plans>/<project>/.plaude/events`, append-only, so a line number is an address.
+Declare kinds, and the gates to sample, in a `watch:` block list on any node:
+
+    watch:
+      - wake LANDED
+      - quiet HOT
+      - gate PreToolUse:Agent
+
+`wake` kinds end a `plans wait`; `quiet` kinds are only recorded. `GATE_CHANGE`
+and `MAIN_MOVED` wake by default, `WATCH_START` and `WATCH_STOP` do not. The
+watch samples every 15 s: `MAIN_MOVED` when a checked-out HEAD in an active
+plan's `cwd:` moves, and, for each `gate <event>` item, `GATE_CHANGE <event>
+GO|NO-GO <reasons>` when `plans gate <event>` (run with empty stdin, so a probe
+sees an ordinary spawn, not an exempt one) changes its verdict. A watch's first
+sample emits, so a waiter learns the current state. It stops an hour after the
+last `--ensure` or `wait`.
+
+The orchestrator loop:
+
+    plans watch --ensure          # prints: watch <pid> <events path> line <n>
+    plans wait --after <n>        # run_in_background; exit 0 prints "<line> <event>"
+
+Re-arm with the line number it printed: `plans wait --after <that line>`. Exit 1
+prints `TIMEOUT <line>` after 540 s; re-arm from that line too. A stale or foreign
+`--after` past the end of the file is refused (exit 2). `plans wait` starts the
+watch itself, so `--ensure` is only needed for the status line.
+
+A project script reports its own events with
+
+    plans event LANDED <id> <sha>
+
+(`--plans-dir <tree> --project <name>` outside a session, where `PLANS_DIR` is not
+set). The kind must be declared by `wake` or `quiet` and is not a built-in; the
+line number is printed.
+
+Gate sampling only sees what a hook can gate. A workflow's own `agent()` spawns fire
+no `PreToolUse:Agent`, and `SubagentStart` cannot block, so hooked gates cover
+session `Agent` calls and `Workflow` starts only.
+
 ## Gate probes
 
 `plans probe <name> [args]` runs a probe, meant as the command of a `check:`.

@@ -264,6 +264,7 @@ STATE_FILE = "watch.json"
 LOG_FILE = "watch.log"
 INTERVAL = 15.0
 LIFETIME = 3600.0
+GATE_TIMEOUT = 20.0  # per check, as `plans gate` defaults
 SLICE = 0.1
 
 
@@ -329,7 +330,7 @@ def status_line(plans_dir, project):
     return "watch {} {} line {}".format(pid if pid is not None else "?", path, count)
 
 
-def ensure(plans_dir, project, interval=None, lifetime=None):
+def ensure(plans_dir, project, interval=None, lifetime=None, timeout=None):
     """`plans watch --ensure`: touch the keepalive, start a watch unless the lock
     is held, and return the status line. Two concurrent calls may both spawn; the
     loser of the `--run` lock exits at once."""
@@ -345,6 +346,8 @@ def ensure(plans_dir, project, interval=None, lifetime=None):
             command += ["--interval", str(interval)]
         if lifetime is not None:
             command += ["--lifetime", str(lifetime)]
+        if timeout is not None:
+            command += ["--timeout", str(timeout)]
         with open(state_path(plans_dir, project, LOG_FILE), "ab") as log:
             subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                              start_new_session=True, close_fds=True)
@@ -451,7 +454,60 @@ def sample_main(plans, events, state):
     return changed
 
 
-def run(plans_dir, project, interval, lifetime):
+def gate_verdict(plans_dir, event, timeout):
+    """`(verdict, reasons)` for one `plans gate <event>` run as a subprocess with
+    empty stdin: exit 0 is GO, anything else NO-GO. The reasons are the
+    `GATES NO-GO: ...` line's text, else the first `NO-GO` stderr line, else
+    `gate exited <code>`."""
+    import subprocess
+    import sys
+    command = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                            "plantree.py"),
+               "gate", event, "--plans-dir", plans_dir, "--timeout", str(timeout)]
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, universal_newlines=True,
+                                errors="replace", timeout=max(60.0, 10 * timeout))
+    except subprocess.TimeoutExpired:
+        return "NO-GO", "plans gate {} did not answer".format(event)
+    except OSError as error:
+        return "NO-GO", "plans gate {} did not run: {}".format(event, error)
+    if result.returncode == 0:
+        return "GO", ""
+    lines = [line.strip() for line in result.stderr.splitlines()]
+    for line in lines:
+        if line.startswith("GATES NO-GO:"):
+            return "NO-GO", line[len("GATES NO-GO:"):].strip()
+    for line in lines:
+        if line.startswith("NO-GO"):
+            return "NO-GO", line
+    return "NO-GO", "gate exited {}".format(result.returncode)
+
+
+def sample_gates(plans, plans_dir, events, state, timeout, announced):
+    """Append `GATE_CHANGE <event> GO|NO-GO <reasons>` for each declared gate event
+    whose verdict differs from the one in `state`, and update it. An event not yet
+    in `announced` (this watch's first sample of it) is emitted regardless, so a
+    waiter learns the current state. Returns whether `state` changed."""
+    seen = state.setdefault("gates", {})
+    changed = False
+    for event in gate_events(plans):
+        verdict, reasons = gate_verdict(plans_dir, event, timeout)
+        first = event not in announced
+        announced.add(event)
+        if seen.get(event) == verdict and not first:
+            continue
+        detail = "{} {}".format(event, verdict)
+        if reasons:
+            detail += " " + " ".join(reasons.split())
+        append(events, format_line(time.gmtime(), "GATE_CHANGE", detail))
+        if seen.get(event) != verdict:
+            seen[event] = verdict
+            changed = True
+    return changed
+
+
+def run(plans_dir, project, interval, lifetime, timeout=GATE_TIMEOUT):
     """`plans watch --run`: take the lock or exit 0; sample every `interval`
     seconds; stop when the keepalive is `lifetime` old or on SIGTERM."""
     import signal
@@ -468,6 +524,7 @@ def run(plans_dir, project, interval, lifetime):
     if not os.path.exists(keepalive):
         touch(keepalive)
     stopping = []
+    announced = set()
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: stopping.append("SIGTERM"))
 
@@ -484,7 +541,10 @@ def run(plans_dir, project, interval, lifetime):
             try:
                 plans = plantree.load(plans_dir)[0]
                 state = read_state(state_file)
-                if sample_main(plans, events, state):
+                moved = sample_main(plans, events, state)
+                moved = sample_gates(plans, plans_dir, events, state, timeout,
+                                     announced) or moved
+                if moved:
                     write_state(state_file, state)
             except Exception as error:  # a bad sample is logged, never fatal
                 sys.stderr.write("watch sample failed: {!r}\n".format(error))
@@ -506,17 +566,18 @@ def run(plans_dir, project, interval, lifetime):
     return 0
 
 
-def watch(plans, plans_dir, project, mode, interval, lifetime):
+def watch(plans, plans_dir, project, mode, interval, lifetime, timeout=None):
     """`plans watch --ensure | --run | --stop`; exit code."""
     project = project_of(plans, project)
     if project is None:
         plantree.refuse("cannot tell which project: pass --project")
     if mode == "ensure":
-        print(ensure(plans_dir, project, interval, lifetime))
+        print(ensure(plans_dir, project, interval, lifetime, timeout))
         return 0
     if mode == "stop":
         print(stop(plans_dir, project))
         return 0
     return run(plans_dir, project,
                INTERVAL if interval is None else interval,
-               LIFETIME if lifetime is None else lifetime)
+               LIFETIME if lifetime is None else lifetime,
+               GATE_TIMEOUT if timeout is None else timeout)
