@@ -439,8 +439,12 @@ def scope(argv):
     MultiEdit / NotebookEdit call write to its path? Not scoped (the main session,
     another tool, no path), an unknown type and a workflow agent without an
     `agentType` are GO. Declared, so it fails closed: an unreadable tree, a missing
-    `PLANS_DIR` or an unresolved project is NO-GO."""
-    argparse.ArgumentParser(prog="plans probe scope").parse_args(argv)
+    `PLANS_DIR` or an unresolved project is NO-GO. With `--strict`, the last two
+    are NO-GO as well (a file-tool call whose role cannot be identified)."""
+    ap = argparse.ArgumentParser(prog="plans probe scope")
+    ap.add_argument("--strict", action="store_true",
+                    help="refuse a workflow agent without agentType and a type no role names")
+    strict = ap.parse_args(argv).strict
     try:
         raw = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
         data = json.loads(raw.decode("utf-8", "replace") or "null")
@@ -457,6 +461,10 @@ def scope(argv):
         print("scope: not a scoped call")
         return 0
     if kind == WORKFLOW_TYPE:
+        if strict:
+            print("scope: workflow agent spawned without agentType -- its role cannot "
+                  "be identified, so set agentType on every agent()")
+            return 1
         print("scope: workflow agent, role not identifiable")
         return 0
     named = os.environ.get("PLANS_DIR")
@@ -475,6 +483,10 @@ def scope(argv):
         return 1
     allowed, names = planroles.scope_for(planroles.roles(plans, project), kind)
     if not names:
+        if strict:
+            print("scope: %s has no role in this project -- add one to roles: or "
+                  "spawn a role's agent type" % kind)
+            return 1
         print("scope: %s has no role" % kind)
         return 0
     who = ",".join(names)

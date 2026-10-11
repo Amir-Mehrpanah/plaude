@@ -434,23 +434,70 @@ class ScopeTest(base.Tree):
         self.wt = os.path.join(self.root, "wt")
         os.makedirs(self.wt)
 
-    def probe(self, raw, env=True):
+    def probe(self, raw, env=True, strict=False):
         e = base.clean_environ()
         e.pop("PLANS_DIR", None)
         if env:
             e["PLANS_DIR"] = self.plans
-        p = subprocess.run([sys.executable, PLANTREE, "probe", "scope"], input=raw,
+        p = subprocess.run([sys.executable, PLANTREE, "probe", "scope"] +
+                           (["--strict"] if strict else []), input=raw,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e,
                            cwd=self.project)
         return p.returncode, p.stdout.decode().strip()
 
     def call(self, tool="Write", agent="general-purpose", path=None, key="file_path",
-             env=True):
+             env=True, strict=False):
         data = {"session_id": "s", "cwd": self.wt, "hook_event_name": "PreToolUse",
                 "tool_name": tool, "tool_input": {} if path is None else {key: path}}
         if agent:
             data.update(agent_id="ae836cc918007c839", agent_type=agent)
-        return self.probe(json.dumps(data).encode(), env)
+        return self.probe(json.dumps(data).encode(), env, strict)
+
+    def test_strict_refuses_unidentified_agents(self):
+        self.assertEqual(self.call(agent="workflow-subagent", path="/x", strict=True),
+                         (1, "scope: workflow agent spawned without agentType -- its role "
+                             "cannot be identified, so set agentType on every agent()"))
+        self.assertEqual(self.call(agent="planner", path="/x", strict=True),
+                         (1, "scope: planner has no role in this project -- add one to "
+                             "roles: or spawn a role's agent type"))
+        # without --strict both stay GO, byte for byte
+        self.assertEqual(self.call(agent="workflow-subagent", path="/x")[0], 0)
+        self.assertEqual(self.call(agent="planner", path="/x")[0], 0)
+
+    def test_strict_keeps_the_other_gos(self):
+        out = (0, "scope: not a scoped call")
+        self.assertEqual(self.call(agent=None, path="/etc/x", strict=True), out)
+        self.assertEqual(self.call(tool="Bash", path="/etc/x", strict=True), out)
+        self.assertEqual(self.call(agent="workflow-subagent", path=None, strict=True), out)
+        self.assertEqual(self.probe(b"not json", strict=True), out)
+        self.assertEqual(self.probe(b"", strict=True), out)
+        self.assertEqual(self.call(agent="Plan", path="/x", strict=True),
+                         (0, "scope: loose has no edit scope"))
+        self.assertEqual(self.call(path=os.path.join(self.wt, "f"), strict=True)[0], 0)
+
+    def test_strict_through_the_gate(self):
+        self.write("g", "check:\n  - PreToolUse:Write plans probe scope --strict")
+        bin_dir = os.path.join(self.root, "bin")
+        os.makedirs(bin_dir)
+        with open(os.path.join(bin_dir, "plans"), "w") as fh:
+            fh.write('#!/bin/sh\nexec %s %s "$@"\n' % (sys.executable, PLANTREE))
+        os.chmod(os.path.join(bin_dir, "plans"), 0o755)
+        env = base.clean_environ()
+        env["PATH"] = bin_dir + os.pathsep + env["PATH"]
+        env.pop("PLANS_DIR", None)
+
+        def gate(agent):
+            data = {"tool_name": "Write", "tool_input": {"file_path": "/x/f"}, "cwd": self.wt,
+                    "agent_id": "x", "agent_type": agent}
+            return subprocess.run(
+                [sys.executable, PLANTREE, "--plans-dir", self.plans, "gate", "PreToolUse:Write"],
+                input=json.dumps(data).encode(), stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=env)
+        no = gate("workflow-subagent")
+        self.assertEqual(no.returncode, 2)
+        self.assertIn("GATES NO-GO: scope: workflow agent spawned without agentType",
+                      no.stderr.decode())
+        self.assertEqual(gate("planner").returncode, 2)
 
     def test_not_scoped_calls(self):
         out = (0, "scope: not a scoped call")

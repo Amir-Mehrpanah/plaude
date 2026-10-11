@@ -232,7 +232,10 @@ workflow agents spawned with `agentType`; a workflow agent spawned without one
 reports `workflow-subagent`, is GO ("role not identifiable"), and its scope stays a
 prompt instruction. A missing `PLANS_DIR` or an unresolved project is NO-GO. The
 project is the tree's only one, else the one whose plans have the check's own
-`cwd:`.
+`cwd:`. With `--strict` (the default template's lines use it), a file-tool call
+by a `workflow-subagent` or by a type no role names is NO-GO instead of GO, so a
+round that forgets `agentType` fails at its first edit; the main session, other
+tools and a missing path stay GO.
 
 `plans probe exempt [--agent-type NAME ...] [--resume] -- <command...>` reads
 the hook JSON on stdin and prints `exempt: <why>` and exits 0 when the spawned
