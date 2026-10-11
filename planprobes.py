@@ -538,8 +538,59 @@ def spawn(argv):
     return 1
 
 
+def clean_git_run(args, cwd):
+    """Run git with the GIT_* variables stripped, so a hook's own GIT_DIR never
+    redirects the probe to another repository. Returns (code, stdout, stderr)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        proc = subprocess.Popen(["git"] + args, cwd=cwd, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                universal_newlines=True)
+        out, err = proc.communicate()
+    except OSError as exc:
+        return 127, "", str(exc)
+    return proc.returncode, out, err
+
+
+def ignored(argv):
+    """`plans probe ignored PATH...`: is every PATH git-ignored? A heuristic: it
+    asks `git check-ignore`, so it covers git and tools that read .gitignore and
+    nothing else. Reads no stdin. Not a git repo is GO. A relative PATH is taken
+    from the toplevel. A path that does not exist yet is also tried as a directory
+    (PATH/x), so `.claude/worktrees/` patterns answer before the directory exists."""
+    parser = argparse.ArgumentParser(prog="plans probe ignored")
+    parser.add_argument("paths", nargs="+", metavar="PATH")
+    args = parser.parse_args(argv)
+    code, out, err = clean_git_run(["rev-parse", "--show-toplevel"], os.getcwd())
+    top = out.strip()
+    if code != 0 or not top:
+        print("ignored: not a git repo")
+        return 0
+    for path in args.paths:
+        tries = [path]
+        if not os.path.exists(os.path.join(top, path)):
+            tries.append(path.rstrip("/") + "/x")
+        verdict = 1
+        for name in tries:
+            code, out, err = clean_git_run(["check-ignore", "-q", "--", name], top)
+            if code == 0:
+                verdict = 0
+                break
+            if code != 1:
+                print("ignored: git check-ignore failed for %s (exit %d: %s)"
+                      % (path, code, err.strip() or "no message"))
+                return 1
+        if verdict:
+            print("%s is not git-ignored in %s -- add it to .gitignore "
+                  "(heuristic: covers git and tools that read .gitignore)"
+                  % (path, top))
+            return 1
+    print("ignored: %s git-ignored" % " ".join(args.paths))
+    return 0
+
+
 PROBES = {"quota": quota, "hold": hold, "exempt": exempt, "scope": scope,
-          "spawn": spawn}
+          "spawn": spawn, "ignored": ignored}
 
 
 def main(argv):

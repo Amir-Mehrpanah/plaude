@@ -262,6 +262,20 @@ an unresolved project is NO-GO. Neither reaches a workflow's `agent()`, which fi
 `PreToolUse:Agent`; model choice inside a round is the round's job, from
 `plans roles --json`.
 
+`plans probe ignored PATH...` (reads no stdin; runs in the check's cwd) is GO when
+every PATH is git-ignored, by `git check-ignore -q` with `GIT_*` stripped from the
+environment, a relative PATH taken from the repository toplevel. Outside a git repo
+it is GO (`ignored: not a git repo`). A path that does not exist yet is also tried
+as a directory (`PATH/x`), so `.claude/`, `.claude/worktrees/` and
+`/.claude/worktrees` all answer. For the first PATH not ignored it is NO-GO and the
+reason names the line to add, e.g. `.claude/worktrees is not git-ignored in <top> --
+add it to .gitignore (heuristic: covers git and tools that read .gitignore)`; a git
+failure other than "not ignored" is NO-GO and names it. It is a heuristic and
+covers only git (`git add -A`, status) and tools that honour `.gitignore`: a
+walker that ignores `.gitignore` is not detected. On `PreToolUse:Agent` or
+`PreToolUse:Workflow` with `.claude/worktrees`, spawns are NO-GO until the
+project's `.gitignore` carries `.claude/worktrees/`; plaude never writes that line.
+
 ## The planner agent
 
 `agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`.

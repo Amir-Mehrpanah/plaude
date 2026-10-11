@@ -611,5 +611,85 @@ class SpawnTest(base.Tree):
         self.assertEqual(self.run_exempt("Explore", "--roles", env=False), (1, "gated"))
 
 
+class IgnoredTest(unittest.TestCase):
+    """`plans probe ignored`, against temp git repos, GIT_* scrubbed."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def repo(self, ignore=None):
+        subprocess.check_call(["git", "init", "-q", self.dir], env=base.clean_environ())
+        if ignore is not None:
+            with open(os.path.join(self.dir, ".gitignore"), "w") as fh:
+                fh.write(ignore)
+        return self.dir
+
+    def probe(self, *paths, **kw):
+        env = base.clean_environ()
+        env.update(kw.get("env", {}))
+        p = subprocess.run([sys.executable, PLANTREE, "probe", "ignored"] + list(paths),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                           cwd=kw.get("cwd", self.dir))
+        return p.returncode, p.stdout.decode().strip()
+
+    def test_not_a_repo(self):
+        self.assertEqual(self.probe(".claude/worktrees"), (0, "ignored: not a git repo"))
+
+    def test_each_pattern_ignores(self):
+        for pattern in (".claude/worktrees/", ".claude/", "/.claude/worktrees"):
+            shutil.rmtree(self.dir)
+            self.dir = tempfile.mkdtemp()
+            self.repo(pattern + "\n")
+            self.assertEqual(self.probe(".claude/worktrees"),
+                             (0, "ignored: .claude/worktrees git-ignored"), pattern)
+
+    def test_existing_directory_ignored(self):
+        self.repo(".claude/worktrees/\n")
+        os.makedirs(os.path.join(self.dir, ".claude", "worktrees"))
+        self.assertEqual(self.probe(".claude/worktrees")[0], 0)
+
+    def test_not_ignored_names_the_line(self):
+        self.repo("other\n")
+        code, line = self.probe(".claude/worktrees")
+        self.assertEqual(code, 1)
+        self.assertIn(".claude/worktrees is not git-ignored in ", line)
+        self.assertIn("add it to .gitignore", line)
+        self.assertIn("heuristic", line)
+
+    def test_no_gitignore_at_all(self):
+        self.repo()
+        self.assertEqual(self.probe(".claude/worktrees")[0], 1)
+
+    def test_several_paths_first_unignored_named(self):
+        self.repo("a/\nc/\n")
+        code, line = self.probe("a", "b", "c")
+        self.assertEqual(code, 1)
+        self.assertTrue(line.startswith("b is not git-ignored"), line)
+        self.assertEqual(self.probe("a", "c"), (0, "ignored: a c git-ignored"))
+
+    def test_relative_to_toplevel_from_subdir(self):
+        self.repo("/.claude/worktrees\n")
+        sub = os.path.join(self.dir, "sub")
+        os.makedirs(sub)
+        self.assertEqual(self.probe(".claude/worktrees", cwd=sub)[0], 0)
+
+    def test_git_dir_in_environment_not_obeyed(self):
+        self.repo(".claude/\n")
+        other = tempfile.mkdtemp()
+        try:
+            subprocess.check_call(["git", "init", "-q", other], env=base.clean_environ())
+            env = {"GIT_DIR": os.path.join(other, ".git"), "GIT_WORK_TREE": other}
+            self.assertEqual(self.probe(".claude/worktrees", env=env)[0], 0)
+        finally:
+            shutil.rmtree(other)
+
+    def test_no_path_is_a_usage_error(self):
+        self.repo()
+        self.assertEqual(self.probe()[0], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
