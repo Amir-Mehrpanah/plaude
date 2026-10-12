@@ -11,17 +11,25 @@ names its source, and the sources here are:
     field alone, never by a pattern over the detail text;
   * the events file    -- the lines, through `planwatch.line_kind`;
   * `watch.json`       -- the last gate verdict per event (labelled `(watch.json)`);
-  * the watch lock     -- whether a watch runs and its pid (`planwatch.lock_held`).
+  * the watch lock     -- whether a watch runs and its pid (`planwatch.lock_held`);
+  * `journal`          -- a workflow run's journal: which agent started, finished;
+  * `transcript`       -- an agent's own transcript: tokens, first/last timestamp;
+  * `run file`         -- the run state file, which exists only once a run ended;
+  * `inferred: <name>` -- a state read off no typed field (OPEN_JOURNAL,
+    CLOSED_JOURNAL below), named as the heuristic it is.
 
 The module only reads. It never starts the watch; `planwatch.ensure` is the pane's
 one allowed write and is called by `plantui`, once per opening.
 """
 
 import calendar
+import glob
+import json
 import os
 import time
 import unicodedata
 
+import plantree
 import planwatch
 
 STYLES = ("wake", "quiet", "bad", "dim", "running", "done", "failed", "inferred")
@@ -183,6 +191,347 @@ def watch_header(plans_dir, project, count=None, lines=()):
 
 
 # ---------------------------------------------------------------------------
+# Workflow runs, read off the session's directory while they run.
+#
+# Step 0 measured that mid-run only the journal, each agent's `meta.json` and
+# transcript, and the script file are on disk; the run state file (with `log()`
+# lines, `durationMs`, per-agent `state` and `startedAt`) appears at run end.
+
+# The two named heuristics behind a run's shown state when no run file exists.
+OPEN_JOURNAL = "open-journal"
+CLOSED_JOURNAL = "closed-journal"
+
+# What each rests on -- a string constant cannot carry a docstring, so it is
+# said here; `Run.state` is the only reader of either name.
+RUN_HEURISTICS = {
+    OPEN_JOURNAL: (
+        "some `started` line has no matching `result`, and there is no run file. "
+        "Rests on step 0: the run file is absent for the whole of a live run and "
+        "appears at its end (one two-agent run). Not measured: a longer run never "
+        "rewriting it mid-run; an agent that died without a `result` reads the same."),
+    CLOSED_JOURNAL: (
+        "every `started` has a `result` and there is no run file. A closed journal "
+        "with no run file can still be a script running non-agent code, or one about "
+        "to start its next agent -- which is why the shown state carries a `?`."),
+}
+
+# A completed run that ended longer ago than this is folded to its one line.
+FOLD_AFTER_SECONDS = 3600
+
+
+def iso_clock(stamp):
+    """`HH:MM:SS` local time of a transcript's ISO timestamp (which carries
+    milliseconds), or the stamp as given if it does not parse."""
+    return local_clock(stamp.split(".")[0] + "Z" if "." in stamp else stamp)
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def ms_clock(millis):
+    """`HH:MM:SS` local time of an epoch-milliseconds number, "?" if it is not one."""
+    if not is_number(millis):
+        return "?"
+    return time.strftime("%H:%M:%S", time.localtime(millis / 1000.0))
+
+
+def read_json(path):
+    """A JSON object read from `path`, or None if absent or not valid."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                "cache_read_input_tokens")
+
+
+class TranscriptReader(object):
+    """An agent's transcript, read incrementally by byte offset (transcripts reach
+    hundreds of KB). Keeps the first and last `timestamp` and the tokens of the
+    **last** assistant line -- its four `message.usage` fields summed, the figure
+    that matched the run file for one measured agent (not the sum over turns).
+    Unreadable lines are counted in `bad`, not hidden."""
+
+    def __init__(self, path):
+        self.reader = EventReader(path)
+        self.first = self.last = None
+        self.tokens = None
+        self.bad = 0
+
+    def poll(self):
+        new = self.reader.read_new()
+        if self.reader.take_notices():
+            # The file shrank and `new` is its re-read from the start.
+            self.first = self.last = self.tokens = None
+            self.bad = 0
+        for _lineno, line in new:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                self.bad += 1
+                continue
+            if not isinstance(record, dict):
+                self.bad += 1
+                continue
+            stamp = record.get("timestamp")
+            if isinstance(stamp, str):
+                self.first = self.first or stamp
+                self.last = stamp
+            message = record.get("message")
+            usage = message.get("usage") if isinstance(message, dict) \
+                and record.get("type") == "assistant" else None
+            if isinstance(usage, dict):
+                self.tokens = sum(usage[name] for name in USAGE_FIELDS
+                                  if is_number(usage.get(name)))
+
+
+def compact(value):
+    """A journal `result` for one line: a string as given (newlines folded to a
+    space), anything else -- an object from a schema'd agent -- as compact JSON,
+    never by picking fields out of it."""
+    if isinstance(value, str):
+        return " ".join(value.split())
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+class Run(object):
+    """One workflow run of one session: the journal folded, plus what the agents'
+    `meta.json` and transcripts and the run state file add. `poll()` reads only
+    what is new."""
+
+    def __init__(self, row_key, session_id, journal):
+        self.row_key = row_key
+        self.session_id = session_id
+        self.journal = journal
+        self.dir = os.path.dirname(journal)
+        self.run_id = os.path.basename(self.dir)
+        # <session dir>/subagents/workflows/<runId>/journal.jsonl
+        session_dir = os.path.dirname(os.path.dirname(os.path.dirname(self.dir)))
+        self.run_file_path = os.path.join(session_dir, "workflows",
+                                          self.run_id + ".json")
+        self.reader = EventReader(journal)
+        self.launched = 0
+        self.agents = {}     # journal key -> agent dict
+        self.order = []      # journal keys, in first-start order
+        self.bad = []        # (text, "bad") rows for journal lines skipped
+        self.meta = {}       # agentId -> meta.json dict
+        self.transcripts = {}
+        self.run_file = None
+        self.mtime = 0
+
+    def poll(self):
+        try:
+            self.mtime = os.path.getmtime(self.journal)
+        except OSError:
+            pass
+        new = self.reader.read_new()
+        if self.reader.take_notices():
+            # The journal shrank and `new` is its re-read from the start.
+            self.launched, self.agents, self.order, self.bad = 0, {}, [], []
+        for lineno, line in new:
+            self.fold(lineno, line)
+        for agent in self.agents.values():
+            aid = agent["agentId"]
+            if not isinstance(aid, str):
+                continue
+            if aid not in self.meta:
+                data = read_json(os.path.join(self.dir, "agent-{}.meta.json".format(aid)))
+                if data is not None:
+                    self.meta[aid] = data
+            reader = self.transcripts.get(aid)
+            if reader is None:
+                reader = self.transcripts[aid] = TranscriptReader(
+                    os.path.join(self.dir, "agent-{}.jsonl".format(aid)))
+            reader.poll()
+        self.run_file = read_json(self.run_file_path)
+
+    def fold(self, lineno, line):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            record = None
+        kind = record.get("type") if isinstance(record, dict) else None
+        if kind == "launched":
+            self.launched += 1
+        elif kind in ("started", "result") and isinstance(record.get("key"), str):
+            agent = self.agents.get(record["key"])
+            if agent is None:
+                agent = {"key": record["key"], "agentId": record.get("agentId"),
+                         "label": None, "phase": None, "finished": False,
+                         "result": None}
+                self.agents[record["key"]] = agent
+                self.order.append(record["key"])
+            if kind == "started":
+                agent["agentId"] = record.get("agentId") or agent["agentId"]
+                agent["label"] = record.get("label")
+                agent["phase"] = record.get("phase")
+            else:
+                agent["finished"] = True
+                agent["result"] = record.get("result")
+        else:
+            self.bad.append(("journal line {} unreadable -- skipped".format(lineno),
+                             "bad"))
+
+    # -- what the pane shows ------------------------------------------------
+
+    def name(self):
+        """The run file's `workflowName`, else the run id alone (never read off
+        the script file name)."""
+        given = (self.run_file or {}).get("workflowName")
+        return given if isinstance(given, str) and given else self.run_id
+
+    def started(self):
+        return len(self.agents)
+
+    def finished(self):
+        return sum(1 for agent in self.agents.values() if agent["finished"])
+
+    def state(self):
+        """`(text, source)`: the run file's `status` when that file exists, else
+        one of the two named heuristics (OPEN_JOURNAL, CLOSED_JOURNAL)."""
+        if self.run_file is not None and isinstance(self.run_file.get("status"), str):
+            return self.run_file["status"], "run file"
+        if self.started() > self.finished():
+            return "running", "inferred: " + OPEN_JOURNAL
+        return "ended?", "inferred: " + CLOSED_JOURNAL + ", no run file"
+
+    def ended_at(self):
+        """Epoch seconds the run ended, from the run file only (`startTime` plus
+        `durationMs`, else its mtime); None when there is no run file."""
+        if self.run_file is None:
+            return None
+        start, took = self.run_file.get("startTime"), self.run_file.get("durationMs")
+        if is_number(start) and is_number(took):
+            return (start + took) / 1000.0
+        try:
+            return os.path.getmtime(self.run_file_path)
+        except OSError:
+            return None
+
+    def file_agent(self, agent_id):
+        """The run file's `workflowProgress` entry for an agent, or {}."""
+        progress = (self.run_file or {}).get("workflowProgress")
+        for entry in progress if isinstance(progress, list) else ():
+            if isinstance(entry, dict) and entry.get("agentId") == agent_id:
+                return entry
+        return {}
+
+    def transcript_tokens(self):
+        return sum(t.tokens or 0 for t in self.transcripts.values())
+
+
+def poll_runs(sessions, cache, claude_dir=None):
+    """The runs of `sessions` (`{row key: sessionId}`), newest journal first.
+
+    Globs `<claude dir>/projects/*/<sessionId>/subagents/workflows/*/journal.jsonl`
+    (the session id is unique, so no cwd-to-slug mapping is computed); the claude
+    dir is `plantree.claude_dir()` unless given. `cache` (path -> Run) keeps each
+    run's read offsets between calls; runs whose journal is gone are dropped."""
+    base = os.path.join(claude_dir or plantree.claude_dir(), "projects")
+    seen, ids = set(), set()
+    for row_key, session_id in sorted(sessions.items()):
+        if session_id in ids:
+            continue
+        ids.add(session_id)
+        pattern = os.path.join(glob.escape(base), "*", glob.escape(session_id),
+                               "subagents", "workflows", "*", "journal.jsonl")
+        for journal in sorted(glob.glob(pattern)):
+            seen.add(journal)
+            run = cache.get(journal)
+            if run is None:
+                run = cache[journal] = Run(row_key, session_id, journal)
+            run.row_key = row_key
+            run.poll()
+    for gone in [path for path in cache if path not in seen]:
+        del cache[gone]
+    return sorted((cache[path] for path in seen), key=lambda r: -r.mtime)
+
+
+def runs_for_session(session_id, claude_dir=None):
+    """The runs of one session, folded once, newest first."""
+    return poll_runs({session_id: session_id}, {}, claude_dir)
+
+
+def agent_rows(run):
+    """The indented lines under a run: `(text, style)` per agent in start order."""
+    rows = []
+    for key in run.order:
+        agent = run.agents[key]
+        aid = agent["agentId"]
+        meta = run.meta.get(aid) or {}
+        reader = run.transcripts.get(aid)
+        entry = run.file_agent(aid)
+        parts = ["  " + str(agent["label"] or agent["key"])]
+        if agent["phase"]:
+            parts.append("phase " + str(agent["phase"]))
+        if meta.get("agentType"):
+            parts.append(str(meta["agentType"]))
+        parts.append("done (journal)" if agent["finished"] else "running (journal)")
+        if reader is not None and reader.tokens is not None:
+            parts.append("tok {} (transcript)".format(reader.tokens))
+        if reader is not None and reader.first:
+            parts.append("{}-{} (transcript)".format(iso_clock(reader.first),
+                                                     iso_clock(reader.last)))
+        if entry:
+            took = entry.get("durationMs")
+            parts.append("run file: {} tok {} {} start {}".format(
+                entry.get("state", "?"), entry.get("tokens", "?"),
+                "{:.1f}s".format(took / 1000.0) if is_number(took) else "?s",
+                ms_clock(entry.get("startedAt"))))
+        if meta.get("worktreePath"):
+            parts.append("worktree " + str(meta["worktreePath"]))
+        if agent["finished"] and agent["result"] is not None:
+            parts.append("=> " + compact(agent["result"]))
+        rows.append(("  ".join(parts), "done" if agent["finished"] else "running"))
+        if reader is not None and reader.bad:
+            rows.append(("    {} transcript line(s) unreadable -- skipped (transcript)"
+                         .format(reader.bad), "bad"))
+    return rows
+
+
+def run_lines(runs, sessions=0, now=None):
+    """The pane's `runs` section as `(text, style, row_key)`: a heading, then per
+    run (newest first) one line and, unless the run file says `completed` and it
+    ended over `FOLD_AFTER_SECONDS` ago, the run's unreadable journal lines and
+    one indented line per agent. `row_key` is the tree row whose session owns the
+    line (what <CR> attaches to). A run file `status` other than `completed` is
+    shown as given in `dim`: no other value has been measured."""
+    now = time.time() if now is None else now
+    out = [("runs -- {} run(s) in {} session(s) with a plaude record "
+            "(journal; tokens from transcripts unless marked)".format(
+                len(runs), sessions), "dim", None)]
+    for run in runs:
+        text, source = run.state()
+        if source == "run file":
+            style = "done" if text == "completed" else "dim"
+        else:
+            style = "running" if text == "running" else "inferred"
+        head = "{} {} {} ({})  agents {}/{}  tok {} (transcript)".format(
+            run.row_key, run.name(), text, source, run.finished(), run.started(),
+            run.transcript_tokens())
+        if run.run_file is not None and run.run_file.get("totalTokens") is not None:
+            head += "  tok {} (run file)".format(run.run_file["totalTokens"])
+        took = run.run_file.get("durationMs") if run.run_file else None
+        if is_number(took):
+            head += "  {:.1f}s (run file)".format(took / 1000.0)
+        out.append((head, style, run.row_key))
+        ended = run.ended_at()
+        if text == "completed" and source == "run file" and ended is not None \
+                and now - ended > FOLD_AFTER_SECONDS:
+            continue
+        for row in run.bad:
+            out.append(("  " + row[0], row[1], run.row_key))
+        for row in agent_rows(run):
+            out.append((row[0], row[1], run.row_key))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # The pane as a view: what `plantui` keeps between passes of its loop.
 
 # The newest lines kept in memory; older ones are dropped from the front, and the
@@ -253,13 +602,35 @@ class PaneView(object):
         self.stream = stream
         self.top = 0
         self.cursor = None
+        # The workflow runs of the tree's sessions, below the stream: polled by
+        # `poll_runs` only while the pane is the view. `targets[i]` is the row key
+        # whose session owns display row `i`, None for an event row.
+        self.run_cache = {}
+        self.run_lines = []
+        self.targets = []
         try:
             self.message = ensure(stream.plans_dir, stream.project)
         except (OSError, IOError, ValueError) as problem:
             self.message = "watch not started -- {}".format(problem)
 
+    def poll_runs(self, sessions, now=None, claude_dir=None):
+        """Re-read the runs of `sessions` (`{row key: sessionId}`) and rebuild the
+        run lines. Called every pass the pane is open, never from the tree."""
+        runs = poll_runs(sessions, self.run_cache, claude_dir)
+        self.run_lines = run_lines(runs, len(sessions),
+                                   time.time() if now is None else now)
+
+    def total(self):
+        """How many display rows there are: the stream's, then the runs'."""
+        return self.stream.count() + len(self.run_lines)
+
     def rows(self, kinds, width):
-        return self.stream.rows(kinds, width)
+        """The event rows, then the `runs` section, cut to `width`; fills
+        `targets` to match."""
+        events = self.stream.rows(kinds, width)
+        self.targets = [None] * len(events) + [t[2] for t in self.run_lines]
+        return events + [(fit_width(text, width), style)
+                         for text, style, _key in self.run_lines]
 
     def settle(self, count, was_last):
         """Keep the cursor valid; a cursor that was on the last row (or none yet)
@@ -315,4 +686,5 @@ def last_lineno(lines):
 
 
 def pane_hint():
-    return "↑↓ move  home/end jump  wheel  click select  drag copy  r reload  w ← esc back  ? keys"
+    return ("↑↓ move  home/end jump  wheel  click select  <CR>/dbl-click on a run attaches  "
+            "drag copy  r reload  w ← esc back  ? keys")

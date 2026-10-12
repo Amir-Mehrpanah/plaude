@@ -319,7 +319,14 @@ HELP = """plans tui -- keys
                      it as on the tree. A wake kind is bold, a quiet one dim, a
                      malformed one red -- by the KIND field alone. r reloads,
                      ? is this help; w, <Left> or a bare <Esc> go back to the
-                     tree, on the row you left
+                     tree, on the row you left. Below the events, a `runs`
+                     section lists the workflow runs of the sessions on the
+                     tree's rows -- one line a run, one an agent, each state
+                     naming its source (journal, transcript, run file, or
+                     `inferred: <heuristic>`). A live run is read off its
+                     journal and transcripts, since the run file appears only
+                     when it ends. <CR>, t or a double-click on a run or agent
+                     line attaches to the session that owns it
 
   <CR>  m            open this plan with Claude: attach to its session, or start
                      one on `plan-<id>` and attach -- a session started this way
@@ -4383,8 +4390,22 @@ def footer_for(message, rows, selected, states, drafting, plans, progress, queue
 
 
 STYLE_ATTRS = {"wake": curses.A_BOLD, "quiet": curses.A_DIM, "dim": curses.A_DIM,
-               "bad": None, "failed": None, "running": None, "done": None,
-               "inferred": curses.A_DIM}
+               "bad": None, "failed": None, "running": curses.A_BOLD,
+               "done": curses.A_DIM, "inferred": curses.A_DIM}
+
+
+def pane_sessions(rows):
+    """`{row key: sessionId}` for the tree's rows that have a live plaude session
+    (decision T4): Claude's own record, keyed by tmux session name through
+    `session_records`, names the session id. Nothing else is read."""
+    _, by_tmux = session_records()
+    sessions = {}
+    for row in rows:
+        if row["kind"] in ("plan", "report"):
+            session_id = (by_tmux.get(session_name(row["key"])) or {}).get("sessionId")
+            if session_id:
+                sessions[row["key"]] = session_id
+    return sessions
 
 
 def draw_pane(stdscr, pane, height, width):
@@ -5137,9 +5158,11 @@ def loop(stdscr, args):
                     streams[watched] = planpane.Stream(args.plans_dir, watched)
                 stream = streams[watched]
                 if pane is not None and pane.stream is stream:
-                    was_last = pane.on_last(stream.count())
+                    was_last = pane.on_last(pane.total())
                     stream.poll()
-                    pane.settle(stream.count(), was_last)
+                    # Runs are read only while the pane is the view, never on the tree.
+                    pane.poll_runs(pane_sessions(rows))
+                    pane.settle(pane.total(), was_last)
                 else:
                     stream.poll()
                 marks.setdefault(watched, planpane.last_lineno(stream.lines()))
@@ -5234,10 +5257,18 @@ def loop(stdscr, args):
                 if clicked is None or landed != clicked:
                     continue
                 if view == "events":
-                    # A click selects a line; a double-click has nothing to open
-                    # on an event line, so it is a second selection.
+                    # A click selects a line; a second click on the same line
+                    # inside DOUBLE_CLICK_SECONDS attaches when it is a run or
+                    # agent line, and is a second selection on an event line.
                     pane.cursor = clicked
-                    continue
+                    was, when = last_click
+                    if (was == clicked and time.time() - when <= DOUBLE_CLICK_SECONDS
+                            and pane.targets[clicked]):
+                        last_click = (None, 0.0)
+                        key = ord("t")
+                    else:
+                        last_click = (clicked, time.time())
+                        continue
                 key, last_click = click_key(clicked, rows, last_click,
                                             states, drafting, plans)
                 log("click row={} -> key={!r}".format(clicked, key))
@@ -5285,6 +5316,16 @@ def loop(stdscr, args):
                 reload_now = True
             elif key == ord("?"):
                 show_help(stdscr)
+            elif key in (10, 13, curses.KEY_ENTER, ord("t")):
+                # A run or agent line attaches to the session that owns it, as `t`
+                # does on its row; an event line has nothing to attach to.
+                owner = (pane.targets[pane.cursor]
+                         if pane.cursor is not None and pane.cursor < len(pane.targets)
+                         else None)
+                if owner:
+                    reload_now, message = attach_session(stdscr, session_name(owner)), ""
+                else:
+                    message = "no session on this line -- <CR> attaches from a run or agent line"
             elif key != curses.KEY_RESIZE:
                 message = "events pane: w, <Left> or <Esc> go back"
             continue
@@ -5308,7 +5349,8 @@ def loop(stdscr, args):
                 stream.poll()
                 # Once per opening, here and never from the poll (decision T3).
                 pane = planpane.PaneView(stream)
-                pane.settle(stream.count(), True)
+                pane.poll_runs(pane_sessions(rows))
+                pane.settle(pane.total(), True)
                 marks[watched] = planpane.last_lineno(stream.lines())
                 unseen = 0
                 view, message = "events", pane.message

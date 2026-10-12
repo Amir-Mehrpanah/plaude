@@ -1,6 +1,7 @@
 """Tests for planpane's event reader, rows and watch header. No curses, no
 terminal: each test builds a scratch plans tree under `tempfile.mkdtemp()`."""
 
+import json
 import os
 import shutil
 import sys
@@ -243,6 +244,244 @@ class StreamAndView(Scratch):
         self.assertEqual(view.row_at(20, 10, 10), 16)
         self.assertIsNone(view.row_at(20, 10, 11))
         self.assertIsNone(view.row_at(9, 10, 5))
+
+
+SID = "d2e9610f-aeae-4a8d-8c99-5c96e92feb46"
+
+
+def usage(n):
+    return {"input_tokens": n, "output_tokens": 1, "cache_creation_input_tokens": 2,
+            "cache_read_input_tokens": 3}
+
+
+class Runs(unittest.TestCase):
+    """A fabricated session dir shaped like the measured ones (step 0)."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.session = os.path.join(self.root, "projects", "-slug", SID)
+        os.makedirs(os.path.join(self.session, "workflows"))
+
+    def run_dir(self, run_id):
+        path = os.path.join(self.session, "subagents", "workflows", run_id)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def journal(self, run_id, lines, mode="w"):
+        with open(os.path.join(self.run_dir(run_id), "journal.jsonl"), mode) as handle:
+            for line in lines:
+                handle.write((line if isinstance(line, str) else json.dumps(line)) + "\n")
+
+    def transcript(self, run_id, agent, assistants, mode="w"):
+        with open(os.path.join(self.run_dir(run_id), "agent-{}.jsonl".format(agent)),
+                  mode) as handle:
+            for i, n in enumerate(assistants):
+                handle.write(json.dumps({
+                    "type": "assistant", "timestamp": "2026-10-12T10:00:0{}.250Z".format(i),
+                    "message": {"usage": usage(n)}}) + "\n")
+
+    def meta(self, run_id, agent, **extra):
+        data = {"agentType": "workflow-subagent", "description": "x"}
+        data.update(extra)
+        with open(os.path.join(self.run_dir(run_id), "agent-{}.meta.json".format(agent)),
+                  "w") as handle:
+            json.dump(data, handle)
+
+    def runfile(self, run_id, **fields):
+        data = {"workflowName": "wf-name", "status": "completed", "totalTokens": 99,
+                "durationMs": 5000, "startTime": 1791742130487, "workflowProgress": []}
+        data.update(fields)
+        with open(os.path.join(self.session, "workflows", run_id + ".json"), "w") as h:
+            json.dump(data, h)
+
+    def poll(self, cache=None):
+        return planpane.poll_runs({"row-a": SID}, {} if cache is None else cache,
+                                  self.root)
+
+    def test_finished_run_with_all_sources(self):
+        self.journal("wf_1", [{"type": "launched"},
+                              {"type": "started", "key": "k1", "agentId": "a1",
+                               "label": "probe", "phase": "probe"},
+                              {"type": "result", "key": "k1", "agentId": "a1",
+                               "result": "done"}])
+        self.meta("wf_1", "a1", worktreePath="/tmp/wt")
+        self.transcript("wf_1", "a1", [10])
+        self.runfile("wf_1", workflowProgress=[
+            {"type": "workflow_agent", "agentId": "a1", "state": "done",
+             "tokens": 16, "startedAt": 1791742130570, "durationMs": 6199}])
+        (run,) = self.poll()
+        self.assertEqual(run.state(), ("completed", "run file"))
+        self.assertEqual(run.name(), "wf-name")
+        lines = planpane.run_lines([run], 1, 1791742130.5 + 60)
+        self.assertEqual(lines[1][2], "row-a")
+        self.assertIn("completed (run file)", lines[1][0])
+        self.assertIn("agents 1/1", lines[1][0])
+        self.assertIn("tok 16 (transcript)", lines[1][0])
+        self.assertIn("tok 99 (run file)", lines[1][0])
+        agent = lines[2][0]
+        self.assertIn("phase probe", agent)
+        self.assertIn("workflow-subagent", agent)
+        self.assertIn("done (journal)", agent)
+        self.assertIn("tok 16 (transcript)", agent)
+        self.assertIn("run file: done tok 16", agent)
+        self.assertIn("worktree /tmp/wt", agent)
+        self.assertIn("=> done", agent)
+
+    def test_unfinished_run_is_inferred_open_journal(self):
+        self.journal("wf_2", [{"type": "launched"},
+                              {"type": "started", "key": "k1", "agentId": "a1",
+                               "label": "slow"}])
+        self.transcript("wf_2", "a1", [5])
+        (run,) = self.poll()
+        self.assertEqual(run.state(), ("running", "inferred: open-journal"))
+        self.assertEqual(run.name(), "wf_2")
+        lines = planpane.run_lines([run], 1)
+        self.assertIn("running (inferred: open-journal)", lines[1][0])
+        self.assertEqual(lines[1][1], "running")
+        self.assertIn("running (journal)", lines[2][0])
+        self.assertNotIn("phase", lines[2][0])
+
+    def test_closed_journal_without_run_file_carries_a_question_mark(self):
+        self.journal("wf_3", [{"type": "launched"},
+                              {"type": "started", "key": "k1", "agentId": "a1"},
+                              {"type": "result", "key": "k1", "agentId": "a1",
+                               "result": "x"}])
+        (run,) = self.poll()
+        self.assertEqual(run.state()[0], "ended?")
+        self.assertIn("closed-journal", run.state()[1])
+        self.assertIn(planpane.OPEN_JOURNAL, planpane.RUN_HEURISTICS)
+        self.assertIn(planpane.CLOSED_JOURNAL, planpane.RUN_HEURISTICS)
+
+    def test_object_result_beside_string_result(self):
+        self.journal("wf_4", [{"type": "started", "key": "k1", "agentId": "a1", "label": "s"},
+                              {"type": "result", "key": "k1", "agentId": "a1",
+                               "result": {"answer": "hi", "n": 7}},
+                              {"type": "started", "key": "k2", "agentId": "a2", "label": "t"},
+                              {"type": "result", "key": "k2", "agentId": "a2",
+                               "result": "plain\ntext"}])
+        (run,) = self.poll()
+        rows = planpane.agent_rows(run)
+        self.assertIn('=> {"answer":"hi","n":7}', rows[0][0])
+        self.assertIn("=> plain text", rows[1][0])
+
+    def test_token_figure_is_the_last_assistant_line_of_three(self):
+        self.journal("wf_5", [{"type": "started", "key": "k1", "agentId": "a1"}])
+        self.transcript("wf_5", "a1", [100, 200, 300])
+        (run,) = self.poll()
+        reader = run.transcripts["a1"]
+        self.assertEqual(reader.tokens, 306)
+        self.assertEqual(reader.first, "2026-10-12T10:00:00.250Z")
+        self.assertEqual(reader.last, "2026-10-12T10:00:02.250Z")
+
+    def test_transcript_grown_between_polls_is_read_once(self):
+        self.journal("wf_6", [{"type": "started", "key": "k1", "agentId": "a1"}])
+        self.transcript("wf_6", "a1", [1])
+        cache = {}
+        (run,) = self.poll(cache)
+        reader = run.transcripts["a1"]
+        offset = reader.reader.offset
+        self.assertEqual(reader.tokens, 7)
+        self.transcript("wf_6", "a1", [50], mode="a")
+        (again,) = self.poll(cache)
+        self.assertIs(again, run)
+        self.assertIs(run.transcripts["a1"], reader)
+        self.assertEqual(reader.reader.count, 2)
+        self.assertGreater(reader.reader.offset, offset)
+        self.assertEqual(reader.tokens, 56)
+
+    def test_journal_grown_between_polls(self):
+        self.journal("wf_7", [{"type": "started", "key": "k1", "agentId": "a1"}])
+        cache = {}
+        (run,) = self.poll(cache)
+        self.assertEqual((run.started(), run.finished()), (1, 0))
+        self.journal("wf_7", [{"type": "result", "key": "k1", "agentId": "a1",
+                              "result": "ok"}], mode="a")
+        self.poll(cache)
+        self.assertEqual((run.started(), run.finished()), (1, 1))
+
+    def test_run_file_disagreeing_with_transcript_shows_both(self):
+        self.journal("wf_8", [{"type": "started", "key": "k1", "agentId": "a1"},
+                              {"type": "result", "key": "k1", "agentId": "a1",
+                               "result": "x"}])
+        self.transcript("wf_8", "a1", [10])
+        self.runfile("wf_8", workflowProgress=[
+            {"agentId": "a1", "state": "done", "tokens": 231, "durationMs": 1000}])
+        (run,) = self.poll()
+        agent = planpane.agent_rows(run)[0][0]
+        self.assertIn("tok 16 (transcript)", agent)
+        self.assertIn("run file: done tok 231", agent)
+
+    def test_malformed_journal_line_skipped_and_shown_bad(self):
+        self.journal("wf_9", [{"type": "launched"}, "{not json",
+                              {"type": "started", "key": "k1", "agentId": "a1"}])
+        (run,) = self.poll()
+        self.assertEqual(run.started(), 1)
+        lines = planpane.run_lines([run], 1)
+        bad = [line for line in lines if line[1] == "bad"]
+        self.assertEqual(len(bad), 1)
+        self.assertIn("journal line 2", bad[0][0])
+
+    def test_old_completed_run_folds_to_its_one_line(self):
+        self.journal("wf_a", [{"type": "started", "key": "k1", "agentId": "a1"},
+                              {"type": "result", "key": "k1", "agentId": "a1",
+                               "result": "x"}])
+        self.runfile("wf_a")
+        (run,) = self.poll()
+        end = 1791742130.487 + 5
+        self.assertEqual(len(planpane.run_lines([run], 1, end + 7200)), 2)
+        self.assertEqual(len(planpane.run_lines([run], 1, end + 60)), 3)
+
+    def test_newest_run_first_and_runs_of_other_sessions_ignored(self):
+        self.journal("wf_old", [{"type": "launched"}])
+        self.journal("wf_new", [{"type": "launched"}])
+        os.utime(os.path.join(self.run_dir("wf_old"), "journal.jsonl"), (1000, 1000))
+        other = os.path.join(self.root, "projects", "-slug", "other-session",
+                             "subagents", "workflows", "wf_x")
+        os.makedirs(other)
+        with open(os.path.join(other, "journal.jsonl"), "w") as handle:
+            handle.write('{"type":"launched"}\n')
+        runs = self.poll()
+        self.assertEqual([r.run_id for r in runs], ["wf_new", "wf_old"])
+        self.assertEqual([r.run_id for r in
+                          planpane.runs_for_session(SID, self.root)],
+                         ["wf_new", "wf_old"])
+
+    def test_claude_config_dir_is_honoured(self):
+        self.journal("wf_b", [{"type": "launched"}])
+        was = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = self.root
+        try:
+            runs = planpane.runs_for_session(SID)
+        finally:
+            if was is None:
+                del os.environ["CLAUDE_CONFIG_DIR"]
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = was
+        self.assertEqual([r.run_id for r in runs], ["wf_b"])
+
+    def test_view_appends_run_rows_below_the_events(self):
+        self.journal("wf_c", [{"type": "started", "key": "k1", "agentId": "a1",
+                               "label": "L"}])
+        plans = os.path.join(self.root, "plans")
+        os.makedirs(os.path.join(plans, "proj", ".plaude"))
+        view = planpane.PaneView(planpane.Stream(plans, "proj"),
+                                 ensure=lambda *a: "ok")
+        view.poll_runs({"row-a": SID}, now=0, claude_dir=self.root)
+        rows = view.rows({}, 200)
+        self.assertEqual(view.total(), len(rows))
+        self.assertEqual(view.targets[0], None)
+        self.assertEqual(view.targets[-1], "row-a")
+        self.assertTrue(rows[0][0].startswith("runs --"))
+
+
+class RunsNoSessions(unittest.TestCase):
+
+    def test_no_sessions_no_runs(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.assertEqual(planpane.poll_runs({}, {}, root), [])
+        self.assertEqual(len(planpane.run_lines([], 0)), 1)
 
 
 if __name__ == "__main__":
