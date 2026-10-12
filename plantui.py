@@ -5500,7 +5500,7 @@ def loop(stdscr, args):
             status, confirmed = choose_status(stdscr, node.get("status", ""))
             if confirmed and status != node.get("status"):
                 try:
-                    plantree.set_field(node["path"], "status", status)
+                    plantree.set_status(plans, node, status)
                     message = "{} is now {}".format(node["plan"], status)
                 except (ValueError, EnvironmentError) as problem:
                     message = "could not set status -- {}".format(problem)

@@ -276,6 +276,63 @@ def set_field(path, key, value):
         handle.writelines(lines)
 
 
+UNFINISHED = ("live", "trial", "backlog")
+
+
+def root_status_problems(plans):
+    """Drift lines for roots that are `backlog` or `done` above a descendant that is
+    `live`, `trial` or `backlog` -- a pure function of the tree, so `check` and every
+    status writer can ask it of the tree as it would be after a write. Roots only
+    (no `parent:`, or a parent that is missing); inner nodes are not covered, and
+    progress records are not in `plans` so they are not descendants."""
+    children = children_of(plans)
+    out = []
+    for root in roots_of(plans):
+        if root.get("status") not in ("backlog", "done"):
+            continue
+        found, seen, stack = [], {root["plan"]}, list(children.get(root["plan"], []))
+        while stack:
+            node = stack.pop()
+            if node["plan"] in seen:
+                continue
+            seen.add(node["plan"])
+            if node.get("status") in UNFINISHED:
+                found.append(node)
+            stack.extend(children.get(node["plan"], []))
+        if found:
+            found.sort(key=lambda p: p["plan"])
+            out.append("  root {} above unfinished work: {} -> {}".format(
+                root.get("status"), root["file"],
+                ", ".join("{} ({})".format(n["plan"], n.get("status")) for n in found)))
+    return out
+
+
+def status_write_problems(plans, plan_id, status):
+    """What `root_status_problems` would report if `plan_id` were set to `status`,
+    minus what it already reports now -- so a write is refused only for a breakage
+    it causes, and a tree already in breach can still be repaired. Empty when
+    `plan_id` is not in `plans`."""
+    if plan_id not in plans:
+        return []
+    after = dict(plans)
+    after[plan_id] = dict(plans[plan_id], status=status)
+    before = set(root_status_problems(plans))
+    return [line for line in root_status_problems(after) if line not in before]
+
+
+def set_status(plans, plan, status):
+    """`set_field(path, "status", ...)` for a node, refusing -- with ValueError
+    naming the root, its status and the offending descendants -- a write that would
+    leave a root `backlog` or `done` above live, trial or backlog work. A progress
+    record (`progress_for:`) is no part of the tree and is written unchecked."""
+    if "progress_for" not in plan:
+        problems = status_write_problems(plans, plan["plan"], status)
+        if problems:
+            raise ValueError("refused: setting {} to {} -- {}".format(
+                plan["plan"], status, "; ".join(l.strip() for l in problems)))
+    set_field(plan["path"], "status", status)
+
+
 def paint(text, code, color):
     return "\033[{}m{}\033[0m".format(code, text) if color else text
 
@@ -383,6 +440,7 @@ def check(plans, progress, unmarked, out):
         stack.extend(children.get(plan["plan"], []))
     for name in sorted(ids - seen):
         out.append("  unreachable (parent cycle?): {}".format(plans[name]["file"]))
+    out.extend(root_status_problems(plans))
     # Rules are validated in their own module, loaded only when some plan carries
     # one, so a tree without rules -- every tree until it opts in -- reads exactly
     # as it did and pays nothing for the feature.
