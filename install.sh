@@ -98,6 +98,7 @@ link "$TOOLS/statusline-command.sh" "$CONFIG/statusline-command.sh" || exit 1
 # Claude Code finds a saved workflow by name in ~/.claude/workflows/ when the project has
 # none of its own (measured); one shared script serves every project.
 link "$TOOLS/workflows/plaude-step-loop.js" "$CONFIG/workflows/plaude-step-loop.js" || exit 1
+link "$TOOLS/workflows/plaude-round.js"     "$CONFIG/workflows/plaude-round.js"     || exit 1
 # A copy, not a link: it is the user's to edit, and a `git pull` must not undo
 # their bindings. So an existing one is never replaced.
 if [ -e "$HOME/.tmux-plaude.conf" ]; then
