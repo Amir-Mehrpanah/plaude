@@ -82,6 +82,19 @@ class ScriptRules(unittest.TestCase):
         types = re.findall(r"agentType: '", code)
         self.assertEqual(len(spawns), len(types))
 
+    def test_implementer_and_verifier_models_are_args_with_defaults(self):
+        code = strip_comments(source())
+        self.assertIn("args.implementModel", code)
+        self.assertRegex(code, r"const implementModel = .*: 'sonnet'")
+        self.assertIn("args.verifyModel", code)
+        self.assertRegex(code, r"const verifyModel = .*: 'haiku'")
+        implement = re.search(r"\{ agentType: 'general-purpose', isolation[^\n]*", code).group(0)
+        verify = re.search(r"\{ agentType: 'general-purpose', model[^\n]*", code).group(0)
+        self.assertIn("model: implementModel", implement)
+        self.assertIn("model: verifyModel", verify)
+        for planner in re.findall(r"\{ agentType: 'planner'[^\n]*", code):
+            self.assertNotIn("model", planner)
+
 
 @unittest.skipUnless(shutil.which("node"), "node not on PATH")
 class NodeSyntax(unittest.TestCase):

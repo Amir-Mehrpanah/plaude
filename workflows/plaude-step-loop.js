@@ -128,6 +128,10 @@ const VERDICT = {
 
 const parent = args && args.parent
 const maxAgents = args && Number.isInteger(args.maxAgents) ? args.maxAgents : 4
+// The implementer and the verifier run on their own models; the planner passes keep the
+// planner agent's own.
+const implementModel = args && typeof args.implementModel === 'string' && args.implementModel ? args.implementModel : 'sonnet'
+const verifyModel = args && typeof args.verifyModel === 'string' && args.verifyModel ? args.verifyModel : 'haiku'
 let agents = 0
 const steps = []
 let lastRecorded = null
@@ -196,7 +200,7 @@ while (true) {
   const hand = await spawn(
     `Implement plan ${node}. Read it with \`plans path ${node}\`. Work in your worktree; commit with a ` +
       `\`plan: ${node}\` trailer. ${landing}${retryNote} Return the hand-off schema; put in measured only what you ran.`,
-    { agentType: 'general-purpose', isolation: 'worktree', schema: HANDOFF, label: `implement ${node}`, phase: 'implement' },
+    { agentType: 'general-purpose', isolation: 'worktree', model: implementModel, schema: HANDOFF, label: `implement ${node}`, phase: 'implement' },
   )
   if (!hand) return result('error', { error: 'implementer returned nothing', node })
 
@@ -209,7 +213,7 @@ while (true) {
     `Verify the hand-off for plan ${node} (read it with \`plans path ${node}\`). You did not write the code. ` +
       `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${verifyBrief} ` +
       `Hand-off: ${JSON.stringify(hand)}`,
-    { agentType: 'general-purpose', schema: VERDICT, label: `verify ${node}`, phase: 'verify' },
+    { agentType: 'general-purpose', model: verifyModel, schema: VERDICT, label: `verify ${node}`, phase: 'verify' },
   )
   if (!verdict) return result('error', { error: 'verifier returned nothing', node })
 
