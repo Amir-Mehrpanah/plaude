@@ -236,7 +236,8 @@ const tasks = problem
 const byId = {}
 for (const t of tasks) byId[t.id] = t
 
-let agents = 0
+let agents = 0 // task spawns only: the budget counts these
+let waits = 0 // NO-GO waiter spawns, never charged against maxAgents (R7)
 const agentsByRole = {}
 let gate = 'GO'
 let halt = null // 'fail' | 'inconsistent' | 'cap' once set, nothing new starts
@@ -258,6 +259,7 @@ const result = (stoppedBecause, extra) =>
       }),
       stoppedBecause,
       agents,
+      waits,
       agentsByRole,
       maxAgents,
       unstarted,
@@ -276,7 +278,8 @@ const covers = (need) => maxAgents - agents >= need
 const spawn = async (stage, prompt, extra) => {
   const st = stages[stage]
   if (!st.agentType) throw new Error('every spawn sets agentType')
-  agents += 1
+  if (stage === 'wait') waits += 1
+  else agents += 1
   agentsByRole[st.role] = (agentsByRole[st.role] || 0) + 1
   const opts = Object.assign({}, extra)
   if (st.model) opts.model = st.model
@@ -426,7 +429,7 @@ const startTasks = () => {
   if (ready.length === 0) return
   if (gate === 'NO-GO') {
     // one shared waiter, however many starts pend; it never stops the round (R7)
-    if (runningOf('wait') === 0 && covers(1 + reserve)) {
+    if (runningOf('wait') === 0) {
       track('wait', async () => {
         const w = await spawn(
           'wait',
@@ -436,7 +439,7 @@ const startTasks = () => {
             `There is no time limit and no try count: return only on GO.`,
           { schema: WAITED, label: 'wait', phase: 'run' },
         )
-        // a waiter that returns without GO (an agent error) is replaced on the next pass, under the budget check
+        // a waiter that returns without GO (an agent error) is replaced on the next pass, without limit
         if (w && w.gate === 'GO') gate = 'GO'
       })
     }

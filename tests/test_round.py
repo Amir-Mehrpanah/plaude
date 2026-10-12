@@ -328,6 +328,8 @@ class Behaviour(unittest.TestCase):
     def test_one_waiter_is_shared_and_no_task_is_skipped(self):
         out = self.run_round(table([task("a"), task("b"), task("c")]), openGate="NO-GO")
         self.assertEqual(len(out["by"]("wait")), 1)
+        self.assertEqual(out["result"]["waits"], 1)
+        self.assertEqual(out["result"]["agents"], len(out["calls"]) - 1, "the waiter is not charged to the budget")
         wait = out["by"]("wait")[0]
         for c in out["by"]("implement"):
             self.assertGreater(c["start"], wait["end"])
@@ -339,7 +341,7 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(out["by"]("wait"), [])
 
     def test_a_no_go_mid_round_does_not_stop_running_work_or_the_round(self):
-        out = self.run_round(table([task("a"), task("b", after=["a"]), task("c")], max_agents=11),
+        out = self.run_round(table([task("a"), task("b", after=["a"]), task("c")], ),
                              recordGate=["a"], delay={"implement c": 30})
         self.assertEqual(len(out["by"]("wait")), 1)
         self.assertEqual(len(self.row(out, "b")["attempts"]), 1)
@@ -347,10 +349,22 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(out["result"]["stoppedBecause"], "done")
 
     def test_a_waiter_that_fails_is_replaced_never_abandoned(self):
-        out = self.run_round(table([task("a")], max_agents=20), openGate="NO-GO", waiterNull=5)
+        out = self.run_round(table([task("a")]), openGate="NO-GO", waiterNull=5)
         self.assertEqual(len(out["by"]("wait")), 6)
         self.assertEqual(out["result"]["stoppedBecause"], "done")
         self.assertEqual(len(self.row(out, "a")["attempts"]), 1)
+
+    def test_many_waiters_never_cost_a_task_its_start(self):
+        out = self.run_round(table([task("a"), task("b"), task("c")]), openGate="NO-GO", waiterNull=10)
+        r = out["result"]
+        self.assertEqual(len(out["by"]("wait")), 11)
+        self.assertEqual(r["waits"], 11)
+        self.assertEqual(r["stoppedBecause"], "done")
+        self.assertEqual(r["unstarted"], [])
+        self.assertLessEqual(r["agents"], r["maxAgents"])
+        self.assertEqual(r["agentsByRole"]["r-wait"], 11)
+        for name in "abc":
+            self.assertEqual(len(self.row(out, name)["attempts"]), 1)
 
     def test_cap_reserves_the_record_pass(self):
         out = self.run_round(table([task("a"), task("b"), task("c")], max_agents=5))
