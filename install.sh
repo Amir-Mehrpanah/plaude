@@ -103,9 +103,10 @@ else
     cp "$TOOLS/plaude.tmux.conf" "$HOME/.tmux-plaude.conf" && say "copied" "$HOME/.tmux-plaude.conf"
 fi
 
-# Two entries, each only if it is not already what it should be: `statusLine`,
-# and one PreToolUse hook -- the guard that keeps plan-tree edits with the planner
-# agent. Everything else in this file is the user's -- model, permissions,
+# Four entries, each only if it is not already what it should be: `statusLine`,
+# one PreToolUse hook -- the guard that keeps plan-tree edits with the planner
+# agent -- and the two `permissions.allow` rules `Bash(plaude-land:*)` and
+# `Bash(plaude-ff:*)`, appended after whatever the user already allows. Everything else in this file is the user's -- model, permissions,
 # autoMode, their own hooks -- and a rewrite that "helpfully" normalised any of it
 # would be a bug that ate settings. The hook is recognised by its script's name,
 # so an entry the user has since edited (another interpreter, a timeout) is left
@@ -162,6 +163,15 @@ else:
     say("added", "the planner hook")
     changed = True
 
+allow = settings.setdefault("permissions", collections.OrderedDict()).setdefault("allow", [])
+for rule in ("Bash(plaude-land:*)", "Bash(plaude-ff:*)"):
+    if rule in allow:
+        say("already", "allow " + rule)
+    else:
+        allow.append(rule)
+        say("added", "allow " + rule)
+        changed = True
+
 if not changed:
     raise SystemExit(0)
 if os.path.exists(path) and not os.path.exists(path + suffix):
@@ -169,7 +179,7 @@ if os.path.exists(path) and not os.path.exists(path + suffix):
     print("  {:<14} {}".format("kept a copy", path + suffix))
 temp = path + ".plaude-install.tmp"
 with open(temp, "w", encoding="utf-8") as handle:
-    json.dump(settings, handle, indent=2)
+    json.dump(settings, handle, indent=2, ensure_ascii=False)
     handle.write("\n")
 os.replace(temp, path)
 PYEOF

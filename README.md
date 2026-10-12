@@ -23,10 +23,11 @@ baking its own location into the links.
 
 It refuses to edit your shell rc: if `~/.local/bin` is not on `$PATH` it prints
 the line to add. It never touches host-local state — sessions, tmux, folds, the
-log, the trash — and prints that list. It patches exactly two entries in
-`~/.claude/settings.json` — `statusLine`, and one `PreToolUse` hook
+log, the trash — and prints that list. It patches exactly four entries in
+`~/.claude/settings.json` — `statusLine`, one `PreToolUse` hook
 (`hooks/planner-owns-plans.py`) that refuses plan-tree edits from anyone but the
-planner agent — keeping a `.before-plaude-install` copy
+planner agent, and the `permissions.allow` rules `Bash(plaude-land:*)` and
+`Bash(plaude-ff:*)` — keeping a `.before-plaude-install` copy
 of anything it changes or moves aside, and it does not write a project's
 `.claude/settings.json`, because the plan-tree SessionStart hook is per project
 and lives in the project it fences. It ends by running `plans doctor`, and exits
