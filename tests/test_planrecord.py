@@ -149,6 +149,32 @@ class Status(Record):
         self.assertEqual(self.frontmatter()["note"], "keep me")
 
 
+class Note(Record):
+
+    def test_note_is_set_in_the_same_write(self):
+        self.write("a", "note: old", cwd=False)
+        result = self.record(HANDOFF, VERDICT, "--done", "--note", "landed abc1234 2026-10-15: unverified")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        fm = self.frontmatter()
+        self.assertEqual((fm["status"], fm["note"]), ("done", "landed abc1234 2026-10-15: unverified"))
+        self.assertEqual(self.text().count("note:"), 1)
+
+    def test_note_is_added_when_the_node_has_none(self):
+        self.record(HANDOFF, None, "--trial", "--note", "n")
+        self.assertEqual(self.frontmatter()["note"], "n")
+
+    def test_a_refused_record_writes_no_note(self):
+        before = self.text()
+        self.refused(self.record(HANDOFF, VERDICT, "--note", "n"), "needs --done or --trial")
+        self.assertUntouched(before)
+
+    def test_empty_or_multiline_note_is_refused(self):
+        before = self.text()
+        for bad in ("", "  ", "a\nb"):
+            self.refused(self.record(HANDOFF, VERDICT, "--done", "--note", bad), "--note")
+        self.assertUntouched(before)
+
+
 class Refusals(Record):
 
     def refuses_nothing_written(self, data, message):

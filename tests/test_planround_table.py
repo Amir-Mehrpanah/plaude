@@ -14,12 +14,9 @@ import plantree  # noqa: E402
 import planround  # noqa: E402
 import test_planrules as base  # noqa: E402
 
-ROLES = ("roles:\n  - opener model=haiku effort=low agent=general-purpose\n"
-         "  - impl model=sonnet agent=general-purpose\n"
-         "  - ver agent=Explore\n  - rec agent=Plan effort=medium\n"
-         "  - waiter agent=general-purpose\n")
-STAGES = ("  - stage open opener\n  - stage implement impl\n"
-          "  - stage verify ver\n  - stage record rec\n  - stage wait waiter\n")
+ROLES = ("roles:\n  - impl model=sonnet agent=general-purpose\n"
+         "  - ver agent=Explore effort=medium\n")
+STAGES = "  - stage implement impl\n  - stage verify ver\n"
 
 
 class Table(base.Tree):
@@ -41,7 +38,7 @@ class Table(base.Tree):
         return result
 
     def parent(self, more_round="", status="live"):
-        """The parent `p`: roles, all five stage bindings and a pre-push check, so
+        """The parent `p`: roles, both stage bindings and a pre-push check, so
         its cwd has tests. `more_round` adds round items (`land` ...)."""
         self.script("bin/t")
         self.write("p", ROLES + "check:\n  - git:pre-push bin/t\nround:\n" + STAGES
@@ -115,10 +112,10 @@ class Output(Table):
 
     def test_json_pinned(self):
         self.three()
-        result = self.table("p", "--json")
+        result = self.table("p", "--json", "--round-id", "r1")
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         want = {
-            "project": "t", "parents": ["p"], "batch": 3, "baseAgents": 10,
+            "project": "t", "parents": ["p"], "roundId": "r1", "baseAgents": 6,
             "land": "plaude-land", "afterLand": "plaude-ff",
             "held": [], "drafts": [],
             "tasks": [
@@ -129,26 +126,21 @@ class Output(Table):
                 {"id": "c", "cwd": self.project, "after": [], "landed": ["a"],
                  "locks": ["gpu"], "tests": True}],
             "stages": {
-                "open": {"role": "opener", "agentType": "general-purpose",
-                         "model": "haiku", "effort": "low"},
                 "implement": {"role": "impl", "agentType": "general-purpose",
                               "model": "sonnet", "effort": None},
                 "verify": {"role": "ver", "agentType": "Explore", "model": None,
-                           "effort": None},
-                "record": {"role": "rec", "agentType": "Plan", "model": None,
-                           "effort": "medium"},
-                "wait": {"role": "waiter", "agentType": "general-purpose",
-                         "model": None, "effort": None}}}
+                           "effort": "medium"}}}
         self.assertEqual(json.loads(result.stdout), want)
         self.assertEqual(result.stdout, json.dumps(want, sort_keys=True) + "\n")
 
     def test_text_states_the_count(self):
         self.three()
-        result = self.table("p")
+        result = self.table("p", "--round-id", "r1")
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
-        self.assertEqual(lines[0], "round table: 3 task(s), base 10 agents (3N+1), "
-                                   "record batch 3")
+        self.assertEqual(lines[0], "round table r1: 3 task(s), base 6 agents (N+T: one "
+                                   "implementer per task, one verifier per task with "
+                                   "tests; a judged retry costs 1 + its tests)")
         self.assertEqual(lines[1], "  a  tests=yes  after=-  landed=-  locks=-")
         self.assertEqual(lines[2], "  b  tests=yes  after=a  landed=-  locks=gpu")
 
@@ -170,7 +162,7 @@ class Output(Table):
         body = json.loads(self.table("p", "--json").stdout)
         self.assertEqual([t["id"] for t in body["tasks"]], ["a"])
         self.assertEqual((body["held"], body["drafts"]), (["h"], ["d"]))
-        self.assertEqual(body["baseAgents"], 4)
+        self.assertEqual(body["baseAgents"], 2)
         text = self.table("p").stdout
         self.assertIn("held (last_attempt: fail): h", text)
         self.assertIn("drafts (not written yet): d", text)
@@ -185,19 +177,44 @@ class Output(Table):
         self.assertEqual(body["parents"], ["p", "q"])
 
 
-class Batch(Table):
+class Options(Table):
 
-    def test_accepted_and_refused(self):
+    def test_batch_is_refused_as_an_unknown_argument(self):
         self.parent()
         self.child("a")
-        body = json.loads(self.table("p", "--json", "--batch", "7").stdout)
-        self.assertEqual(body["batch"], 7)
-        for bad in ("0", "-1", "x", "2.5", "", "+3"):
-            result = self.table("p", "--batch", bad)
+        for args in (("--batch", "7"), ("--batch",)):
+            result = self.table("p", *args)
+            self.assertEqual((result.returncode, result.stdout), (2, ""), args)
+            self.assertIn("usage: plans round table", result.stderr)
+        self.assertNotIn("batch", json.loads(self.table("p", "--json").stdout))
+
+    def test_round_id_default_and_override(self):
+        self.parent()
+        self.child("a")
+        default = json.loads(self.table("p", "--json").stdout)["roundId"]
+        self.assertRegex(default, r"^t-\d{8}T\d{6}Z$")
+        got = json.loads(self.table("p", "--json", "--round-id", "x-1").stdout)["roundId"]
+        self.assertEqual(got, "x-1")
+        for bad in ("two words", "-x"):
+            result = self.table("p", "--round-id", bad)
             self.assertEqual(result.returncode, 2, bad)
-            self.assertIn("--batch must be a positive integer", result.stderr)
-            self.assertEqual(result.stdout, "")
-        self.assertEqual(self.table("p", "--batch").returncode, 2)
+        self.assertEqual(self.table("p", "--round-id").returncode, 2)
+
+    def test_base_agents_counts_tests(self):
+        self.parent("  - land bin/t\n")
+        self.child("a")
+        self.child("b", cwd=self.other_dir())
+        self.child("c", cwd=self.other_dir())
+        self.assertEqual(json.loads(self.table("p", "--json").stdout)["baseAgents"], 4)
+
+    def test_verify_unbound_is_fine_without_tests(self):
+        self.script("bin/t")
+        self.write("p", "roles:\n  - impl agent=general-purpose\nround:\n"
+                        "  - stage implement impl\n  - land bin/t")
+        self.child("a", cwd=self.other_dir())
+        result = self.table("p", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(json.loads(result.stdout)["stages"]), ["implement"])
 
 
 class Refusals(Table):
@@ -218,13 +235,18 @@ class Refusals(Table):
         self.script("bin/t")
         self.write("p", "roles:\n  - impl agent=general-purpose\n  - bare\n"
                         "check:\n  - git:pre-push bin/t\n"
-                        "round:\n  - stage open impl\n  - stage implement ghost\n"
-                        "  - stage verify bare\n  - stage record impl")
+                        "round:\n  - stage implement ghost\n  - stage verify bare")
         self.child("a")
         self.assertEqual(self.lines("p"), [
             "round table: stage implement on unknown role: ghost",
-            "round table: stage verify role bare has no agent=",
-            "round table: stage unbound: wait"])
+            "round table: stage verify role bare has no agent="])
+
+    def test_verify_unbound_is_refused_when_a_task_has_tests(self):
+        self.script("bin/t")
+        self.write("p", "roles:\n  - impl agent=general-purpose\ncheck:\n"
+                        "  - git:pre-push bin/t\nround:\n  - stage implement impl")
+        self.child("a")
+        self.assertEqual(self.lines("p"), ["round table: stage unbound: verify"])
 
     def test_dependency_outside_table(self):
         self.parent()

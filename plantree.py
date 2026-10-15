@@ -335,6 +335,30 @@ def set_status(plans, plan, status):
     set_field(plan["path"], "status", status)
 
 
+def set_statuses(plans, status, ids):
+    """`plans status`: `set_status` for every id, all checked before any is written.
+    Each id is checked against the tree as the ones before it would leave it, so the
+    root-status invariant holds for the whole batch. Returns the refusal lines (nothing
+    written) or []."""
+    if status not in STATUS_STYLE:
+        return ["unknown status: {} (one of {})".format(status, ", ".join(sorted(STATUS_STYLE)))]
+    if not ids:
+        return ["usage: plans status <status> <id>..."]
+    refusals = [ "unknown plan: {}".format(i) for i in ids if i not in plans]
+    if refusals:
+        return refusals
+    trial = dict(plans)
+    for plan_id in ids:
+        problems = status_write_problems(trial, plan_id, status)
+        if problems:
+            return ["refused: setting {} to {} -- {}".format(
+                plan_id, status, "; ".join(l.strip() for l in problems))]
+        trial[plan_id] = dict(trial[plan_id], status=status)
+    for plan_id in ids:
+        set_status(plans, plans[plan_id], status)
+    return []
+
+
 def paint(text, code, color):
     return "\033[{}m{}\033[0m".format(code, text) if color else text
 
@@ -489,7 +513,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
                         choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch", "roles",
-                                 "record"))
+                                 "record", "status"))
     parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`; KIND, for `event`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
@@ -501,6 +525,7 @@ def main():
                         help="`record`: a finished, passed step is a trial")
     parser.add_argument("--no-hold", action="store_true",
                         help="`record`: on a failed verdict, set no `last_attempt:` hold")
+    parser.add_argument("--note", help="`record`: set the node's `note:` in the same write")
     parser.add_argument("--plans-dir", default=default_plans_dir())
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto")
     parser.add_argument("--cwd", help="`gate`: only plans whose cwd: is this directory")
@@ -522,7 +547,7 @@ def main():
     # `pre-push` hook the remote's name and URL, and the hook passes them on as
     # git hooks do. Anything else is refused exactly as `parse_args` would.
     args, extra = parser.parse_known_args()
-    if extra and args.command not in ("gate", "event"):
+    if extra and args.command not in ("gate", "event", "status"):
         parser.error("unrecognized arguments: " + " ".join(extra))
 
     color = args.color == "always" or (args.color == "auto" and sys.stdout.isatty())
@@ -590,13 +615,23 @@ def main():
         data = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
         try:
             print(planrecord.record(load(args.plans_dir)[0], data, args.done, args.trial,
-                                    args.no_hold))
+                                    args.no_hold, note=args.note))
         except planrecord.Refused as error:
             refuse(str(error))
         return 0
 
     if not os.path.isdir(args.plans_dir):
         sys.exit("no plans directory: {}".format(args.plans_dir))
+
+    # `status <status> <id>...`: argparse hands the first positional to `target`
+    # and the rest to `extra`. Every refusal is exit 2 with nothing written.
+    if args.command == "status":
+        if not args.target:
+            refuse("usage: plans status <status> <id>...")
+        problems = set_statuses(load(args.plans_dir)[0], args.target, extra)
+        if problems:
+            refuse("\n".join(problems))
+        return 0
 
     if args.command == "tui":
         import plantui

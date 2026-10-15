@@ -60,22 +60,24 @@ class Drift(Round):
         self.write("a", "roles:\n  - impl\nround:\n"
                         "  - frob x\n"
                         "  - lock\n"
-                        "  - stage open\n"
+                        "  - stage implement\n"
+                        "  - stage record impl\n"
                         "  - after nowhere\n"
                         "  - landed a\n"
                         "  - lock Bad_Name\n"
                         "  - stage sweep impl\n"
-                        "  - stage open ghost\n"
+                        "  - stage implement ghost\n"
                         "  - land nothing-here --x")
         self.assertEqual(self.drift(), [
             "  unknown round verb: a.md -> frob",
             "  round item without argument: a.md -> lock",
             "  round item without argument: a.md -> stage",
+            "  unknown round stage: a.md -> record",
             "  round dependency on unknown plan: a.md -> nowhere",
             "  round dependency on itself: a.md",
             "  bad round lock name: a.md -> Bad_Name",
             "  unknown round stage: a.md -> sweep",
-            "  round stage on unknown role: a.md -> open ghost",
+            "  round stage on unknown role: a.md -> implement ghost",
             "  round command not found: a.md -> nothing-here",
         ])
 
@@ -93,26 +95,26 @@ class Drift(Round):
 
     def test_stage_bound_twice_and_slot_declared_twice(self):
         self.script("bin/land")
-        self.write("a", "roles:\n  - impl\nround:\n  - stage open impl\n"
+        self.write("a", "roles:\n  - impl\nround:\n  - stage implement impl\n"
                         "  - land bin/land")
-        self.write("b", "status: done\nround:\n  - stage open impl\n"
+        self.write("b", "status: done\nround:\n  - stage implement impl\n"
                         "  - land bin/land\n  - after_land bin/land")
         self.write("c", "round:\n  - after_land bin/land")
         self.assertEqual(self.drift(), [
-            "  round stage bound twice: open (a.md, b.md)",
+            "  round stage bound twice: implement (a.md, b.md)",
             "  round after_land declared twice: (b.md, c.md)",
             "  round land declared twice: (a.md, b.md)",
         ])
 
     def test_other_project_is_separate(self):
-        self.write("a", "roles:\n  - impl\nround:\n  - stage open impl")
-        path = self.write("b", "round:\n  - stage open impl")
+        self.write("a", "roles:\n  - impl\nround:\n  - stage implement impl")
+        path = self.write("b", "round:\n  - stage implement impl")
         with open(path) as handle:
             text = handle.read()
         with open(path, "w") as handle:
             handle.write(text.replace("project: t", "project: u"))
         self.assertEqual(self.drift(), [
-            "  round stage on unknown role: b.md -> open impl"])
+            "  round stage on unknown role: b.md -> implement impl"])
 
     def test_relative_command_resolves_in_the_declaring_cwd(self):
         self.script("bin/land")

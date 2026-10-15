@@ -26,7 +26,7 @@ prose_only:
   - 'whether an edit is urgent is a judgement -- never stop a running workflow for a non-urgent edit; a gate decides whether to start, never whether to stop'
   - 'a walker that ignores .gitignore cannot be detected from outside it -- a tool that walks this repo excludes .claude/worktrees, where Claude Code puts agent worktrees'
   - 'whether a loop terminates cannot be read off a command -- every wait is plans wait or a bounded run_in_background call, never a foreground loop past the 600 s Bash cap'
-  - 'a gate agent per task is a round-script shape, caught by plans round lint -- implementers never run the gate; the round runs one shared gate, and only on NO-GO'
+  - 'a round script spawns no agent for a shell command -- implementers never run the gate; on NO-GO the round pauses and the orchestrator waits in shell with plans wait, never in an agent (plans round lint catches the gate-only agent)'
   - 'delegation is a judgement about the work -- the orchestrator delegates, and debugs nothing hands-on'
 ---
 

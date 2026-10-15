@@ -10,7 +10,7 @@ drift `plans check` prints; see the README's Rounds.
     plans round lint <js>      lint a Workflow round script; exit 0 clean, 1 findings,
                                2 unreadable
     plans round lint --hook    PreToolUse:Workflow: lint the script the call names
-    plans round table <parent>... [--json] [--batch N]
+    plans round table <parent>... [--json] [--round-id ID]
                                the task table of the parents' runnable children
 
 Every lint finding is a HEURISTIC over code, never an authority: it prints
@@ -20,6 +20,7 @@ literals, and counts braces and parens; a script it cannot see through the same 
 may be mis-read in either direction. Each heuristic below states what it assumes.
 """
 
+import datetime
 import json
 import os
 import re
@@ -33,7 +34,7 @@ import plantree
 DEPENDENCY_VERBS = ("after", "landed")
 COMMAND_VERBS = ("land", "after_land")
 VERBS = DEPENDENCY_VERBS + ("lock", "stage") + COMMAND_VERBS
-STAGES = ("open", "implement", "verify", "record", "wait")
+STAGES = ("implement", "verify")
 LOCK_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 
 
@@ -268,8 +269,6 @@ def match_close(code, i, open_ch, close_ch):
 # The six heuristics. Each takes (src, nc, code, literals) and returns
 # [(name, offset, why)].
 
-_LOOP_HEAD = re.compile(r"\b(?:for|while)\b\s*(?:await\s*)?\(")
-_ITER_CALL = re.compile(r"\.\s*(?:map|forEach)\s*\(")
 _AGENT_CALL = re.compile(r"(?<![A-Za-z0-9_$.])agent\s*\(")
 _BASH_C = re.compile(r"""bash\s+-c\s+'[^']*?(\$[A-Za-z_][A-Za-z0-9_]*)""")
 
@@ -381,54 +380,26 @@ def h_agent_without_type(src, nc, code, literals):
     return out
 
 
-def loop_bodies(code):
-    """`(start, end)` spans of loop bodies: a `for` / `while` body (a block, or one
-    statement up to its `;`) and the argument list of `.map(` / `.forEach(`.
-    Lexical only: a function defined outside a loop but called inside one is not
-    inside."""
-    spans = []
-    for found in _LOOP_HEAD.finditer(code):
-        close = match_close(code, found.end() - 1, "(", ")")
-        if close < 0:
-            continue
-        j = close + 1
-        while j < len(code) and code[j].isspace():
-            j += 1
-        if code[j:j + 1] == "{":
-            end = match_close(code, j, "{", "}")
-            spans.append((j, len(code) if end < 0 else end + 1))
-        else:
-            end = code.find(";", j)
-            spans.append((j, len(code) if end < 0 else end + 1))
-    for found in _ITER_CALL.finditer(code):
-        end = match_close(code, found.end() - 1, "(", ")")
-        spans.append((found.end() - 1, len(code) if end < 0 else end + 1))
-    return spans
-
-
-def h_gate_agent_per_task(src, nc, code, literals):
+def h_gate_agent(src, nc, code, literals):
     """An `agent(` call that is a gate-only agent -- its text has a string with
-    `plans gate` and a schema whose `required` is exactly ['gate'] -- lexically inside
-    a loop body. A gate-only agent outside every loop (the shared waiter) passes."""
+    `plans gate` and a schema whose `required` is exactly ['gate'], in a loop or
+    not. No gate-only agent is legitimate: the orchestrator reads the gate in shell."""
     out = []
-    loops = loop_bodies(code)
     for start, end in agent_calls(code):
         text = nc[start:end]
         if "plans gate" not in text:
             continue
         if not re.search(r"""required\s*:\s*\[\s*(['"])gate\1\s*\]""", text):
             continue
-        if any(a <= start < b for a, b in loops):
-            out.append(("gate-agent-per-task", start,
-                        "a gate-only agent() inside a loop costs one agent per "
-                        "iteration; read the gate from an agent that returns anyway "
-                        "(heuristic: `plans gate` text, required ['gate'], and "
-                        "lexical loop nesting)"))
+        out.append(("gate-agent", start,
+                    "a gate-only agent() is an agent whose job is a shell "
+                    "command; the orchestrator reads the gate in shell and passes "
+                    "it in args (heuristic: `plans gate` text and required ['gate'])"))
     return out
 
 
 HEURISTICS = (h_bash_c_single_quote, h_nondeterminism, h_meta_not_literal,
-              h_literal_model, h_agent_without_type, h_gate_agent_per_task)
+              h_literal_model, h_agent_without_type, h_gate_agent)
 
 
 def lint_source(src, name="<script>"):
@@ -501,7 +472,6 @@ def hook(raw):
 RUNNABLE = ("backlog", "live", "redo")
 DEFAULT_LAND = "plaude-land"
 DEFAULT_AFTER_LAND = "plaude-ff"
-DEFAULT_BATCH = 3
 TESTS_EVENT = "git:pre-push"
 
 
@@ -576,7 +546,7 @@ def own_items(plan, verb):
     return out
 
 
-def table(plans, parents, batch):
+def table(plans, parents, round_id=None):
     """`(table, refusals)` for the named parents. `table` is None when anything
     is refused; every refusal is one line."""
     refusals = []
@@ -608,9 +578,12 @@ def table(plans, parents, batch):
     roles = planroles.roles(plans, project)
     bound = stage_roles(plans, project)
     stages = {}
+    needs_verify = any(has_tests(plans, planroles.cwd_of(plan)) for plan in tasks)
     for stage in STAGES:
         role = bound.get(stage)
         if role is None:
+            if stage == "verify" and not needs_verify:
+                continue
             refusals.append("round table: stage unbound: {}".format(stage))
         elif role not in roles:
             refusals.append("round table: stage {} on unknown role: {}".format(stage, role))
@@ -648,20 +621,29 @@ def table(plans, parents, batch):
         return None, refusals
     return {"project": project, "parents": list(parents), "tasks": rows,
             "held": [p["plan"] for p in held], "drafts": [p["plan"] for p in drafts],
-            "stages": stages, "land": land, "afterLand": after_land, "batch": batch,
-            "baseAgents": 3 * len(rows) + 1}, []
+            "stages": stages, "land": land, "afterLand": after_land,
+            "roundId": round_id or default_round_id(project),
+            "baseAgents": len(rows) + sum(1 for row in rows if row["tests"])}, []
+
+
+def default_round_id(project):
+    """`<project>-<UTC yyyymmddThhmmssZ>`."""
+    return "{}-{}".format(project, datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ"))
 
 
 def render(body):
     """The text form: a header stating the base agent count, one line per task."""
-    lines = ["round table: {} task(s), base {} agents (3N+1), record batch {}".format(
-        len(body["tasks"]), body["baseAgents"], body["batch"])]
+    lines = ["round table {}: {} task(s), base {} agents (N+T: one implementer per task, "
+             "one verifier per task with tests; a judged retry costs 1 + its tests)".format(
+                 body["roundId"], len(body["tasks"]), body["baseAgents"])]
     for row in body["tasks"]:
         lines.append("  {}  tests={}  after={}  landed={}  locks={}".format(
             row["id"], "yes" if row["tests"] else "no", ",".join(row["after"]) or "-",
             ",".join(row["landed"]) or "-", ",".join(row["locks"]) or "-"))
     for stage in STAGES:
-        info = body["stages"][stage]
+        info = body["stages"].get(stage)
+        if info is None:
+            continue
         lines.append("  stage {}: role {} agent={} model={} effort={}".format(
             stage, info["role"], info["agentType"], info["model"] or "-",
             info["effort"] or "-"))
@@ -674,25 +656,25 @@ def render(body):
 
 
 def table_main(argv):
-    usage = ("usage: plans round table <parent>... [--json] [--batch N] "
+    usage = ("usage: plans round table <parent>... [--json] [--round-id ID] "
              "[--plans-dir DIR]\n")
-    parents, as_json, batch, plans_dir = [], False, DEFAULT_BATCH, None
+    parents, as_json, round_id, plans_dir = [], False, None, None
     i = 0
     while i < len(argv):
         word = argv[i]
         if word == "--json":
             as_json = True
-        elif word in ("--batch", "--plans-dir"):
+        elif word in ("--round-id", "--plans-dir"):
             if i + 1 >= len(argv):
                 sys.stderr.write(usage)
                 return 2
             i += 1
             if word == "--plans-dir":
                 plans_dir = argv[i]
-            elif re.match(r"^[0-9]+$", argv[i]) and int(argv[i]) > 0:
-                batch = int(argv[i])
+            elif re.match(r"^\S+$", argv[i]) and not argv[i].startswith("-"):
+                round_id = argv[i]
             else:
-                sys.stderr.write("round table: --batch must be a positive integer, "
+                sys.stderr.write("round table: --round-id must be one word, "
                                  "got {!r}\n".format(argv[i]))
                 return 2
         elif word.startswith("-"):
@@ -708,7 +690,7 @@ def table_main(argv):
     if not os.path.isdir(plans_dir):
         sys.stderr.write("no plans directory: {}\n".format(plans_dir))
         return 2
-    body, refusals = table(plantree.load(plans_dir)[0], parents, batch)
+    body, refusals = table(plantree.load(plans_dir)[0], parents, round_id)
     if body is None:
         for line in refusals:
             sys.stderr.write(line + "\n")
@@ -719,7 +701,7 @@ def table_main(argv):
 
 def main(argv):
     usage = ("usage: plans round lint <js> | plans round lint --hook | "
-             "plans round table <parent>... [--json] [--batch N]\n")
+             "plans round table <parent>... [--json] [--round-id ID]\n")
     if argv and argv[0] == "table":
         return table_main(argv[1:])
     if len(argv) < 2 or argv[0] != "lint":

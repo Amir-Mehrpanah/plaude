@@ -4,8 +4,9 @@ One JSON object on stdin, `{"handoff": {...}, "verdict": {...}}`, `verdict`
 optional. The shapes are the two schemas in `plaude-workflows` ("Step 2" (a)).
 From the typed fields alone this sets the node's `status:`, appends an
 `## Outcome <date>` block, and sets or removes the `last_attempt:` hold, in one
-write. It never reads the node's prose and never touches `note:`: the planner
-names the commit there, and makes the `done` vs `trial` call by passing a flag.
+write. It never reads the node's prose and touches `note:` only when `--note <text>`
+is given, in the same write: the caller names the commit there, and makes the `done`
+vs `trial` call by passing a flag.
 
 Nothing is written unless every check passes; a refusal is exit 2.
 """
@@ -240,7 +241,7 @@ def rewrite(text, updates):
     return "\n".join(lines)
 
 
-def record(plans, data, done, trial, no_hold, today=None):
+def record(plans, data, done, trial, no_hold, today=None, note=None):
     """Records stdin's `data` into the plan it names; returns the line to print.
     `today` is the heading's date, for tests."""
     handoff, verdict = parse(data)
@@ -260,6 +261,10 @@ def record(plans, data, done, trial, no_hold, today=None):
     if recorded(text, handoff["commit"]):
         raise Refused("{} already records commit {}".format(plan["plan"], handoff["commit"]))
     updates = {"status": status}
+    if note is not None:
+        if not note.strip() or "\n" in note or "\r" in note:
+            raise Refused("--note must be one non-empty line")
+        updates["note"] = note.strip()
     if hold == "fail" and not no_hold:
         updates["last_attempt"] = "fail"
     elif hold is not None:

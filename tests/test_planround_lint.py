@@ -49,14 +49,13 @@ CASES = {
     "agent-without-type": (
         "agent(p, { model: role.model });\n",
         "agent(p, { agentType: t, model: role.model });\nasync function agent(a, b) {}\n"),
-    "gate-agent-per-task": (
+    "gate-agent": (
         "for (const t of tasks) {\n"
         "  await agent('run plans gate PreToolUse:Agent', "
         "{ agentType: w, schema: { required: ['gate'] } });\n}\n",
-        "async function waiter() {\n"
-        "  return agent('run plans gate PreToolUse:Agent', "
-        "{ agentType: w, schema: { required: ['gate'] } });\n}\n"
-        "for (const t of tasks) { await agent('do it', { agentType: w }); }\n"),
+        "for (const t of tasks) { await agent('do it', { agentType: w }); }\n"
+        "await agent('verify; then run plans gate', "
+        "{ agentType: w, schema: { required: ['gate', 'verdict'] } });\n"),
 }
 
 
@@ -100,7 +99,12 @@ class Heuristics(unittest.TestCase):
     def test_gate_agent_in_map_callback(self):
         src = ("tasks.map(t => agent('plans gate PreToolUse:Agent', "
                "{ agentType: w, schema: { required: ['gate'] } }));\n")
-        self.assertEqual(names(planround.lint_source(src)), ["gate-agent-per-task"])
+        self.assertEqual(names(planround.lint_source(src)), ["gate-agent"])
+
+    def test_gate_agent_outside_any_loop_is_refused_too(self):
+        src = ("async function waiter() {\n  return agent('run plans gate PreToolUse:Agent', "
+               "{ agentType: w, schema: { required: ['gate'] } });\n}\n")
+        self.assertEqual(names(planround.lint_source(src)), ["gate-agent"])
 
     def test_non_gate_only_agent_in_loop_passes(self):
         src = ("for (const t of ts) { await agent('plans gate PreToolUse:Agent', "

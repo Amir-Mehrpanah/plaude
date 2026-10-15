@@ -202,7 +202,7 @@ A round schedules many nodes at once. What it needs from the tree is one block l
 | `after <id>` | a task node | start after `<id>`'s outcome is recorded, whatever it was |
 | `landed <id>` | a task node | start only if `<id>` landed |
 | `lock <name>` | a task node | named mutex, `[a-z][a-z0-9-]*` |
-| `stage <stage> <role>` | any node of the project, any status | binds `open`, `implement`, `verify`, `record` or `wait` to a role from `roles:` |
+| `stage <stage> <role>` | any node of the project, any status | binds `implement` or `verify` to a role from `roles:` (`open`, `record` and `wait` are gone: no agent does those) |
 | `land <command>` | same | the landing command; default `plaude-land` |
 | `after_land <command>` | same | run after a `LANDED`; default `plaude-ff` |
 
@@ -212,6 +212,19 @@ unknown stage, a stage on a role the project's `roles:` does not declare, a stag
 a `land` / `after_land` declared on two nodes of one project, and a `land` /
 `after_land` command whose first word does not resolve in the declaring plan's `cwd:`
 or on `PATH`. The defaults are not written anywhere in the tree.
+
+`workflows/plaude-round.js` runs a round: args are `plans round table <parent>...
+--json` plus `maxAgents`, `gate` and `answers`. It spawns only `implement` (every task)
+and `verify` (tasks with tests); labels are `<roundId> <stage> <task>`. Everything else
+is the orchestrator's shell: `plans round table`, `plans status live <ids>`, `plans gate
+PreToolUse:Agent </dev/null`, then start the workflow with that reading as `gate`. On
+return, record every `toRecord` entry (`plans record [--done|--trial] --note ...`; an
+untested task has no verdict and is noted unverified). A `pause` (`gate`: NO-GO with a
+start pending; `record`: a pending task waits on a finished, unrecorded one) is answered
+by appending `answers[pause.n] = {gate: <fresh reading>, records: {<plan>: {recorded,
+onFail}}}` and resuming with `resumeFromRunId`; on NO-GO wait in shell with `plans wait
+--after <n>`, re-armed until `plans gate` reads GO. After the final return,
+`plans status backlog <unstarted>`.
 
 ## Gate probes
 
@@ -312,27 +325,39 @@ of its own. It gates `Agent` and `Workflow` spawns on quota, hold and exempt
 `.claude/worktrees` to be git-ignored on a spawn, applies `plans probe scope
 --strict` to the file tools, and samples both spawn gates in `watch:`. The
 `prose_only` lines say why the rest (round-internal spawns, urgency, build walkers,
-loop bounds, gate-agent shape, delegation) cannot be coded. These hold by
+loop bounds, agents that only run a shell command, delegation) cannot be coded. These hold by
 construction and have no line: a single watch (the `watch.lock` flock), gating
 starts only (checks hang on spawn events), and plan files only through the planner
 (`hooks/planner-owns-plans.py`).
 
 ## Round task table
 
-`plans round table <parent>... [--json] [--batch N] [--plans-dir DIR]` computes what a
+`plans round table <parent>... [--json] [--round-id ID] [--plans-dir DIR]` computes what a
 round starts from. Tasks are the runnable direct children of each parent: status
 `backlog`, `live` or `redo`, `live` first, then `order:`. A child with
 `last_attempt: fail` is listed under `held`, a `draft` under `drafts`; neither is a
 task. Per task: `{id, cwd, after, landed, locks, tests}`, where `tests` is true when an
 active plan with the same `cwd:` declares a `git:pre-push` check (`plans gate`'s own
 selection). JSON (sorted keys): `{project, parents, tasks, held, drafts, stages: {stage:
-{role, agentType, model, effort}}, land, afterLand, batch, baseAgents}`, with
-`baseAgents = 3N + 1`; the text form states that count in its header. `--batch` is the
-record batch size: any positive integer, default 3, anything else refused. Exit 2, one
+{role, agentType, model, effort}}, land, afterLand, roundId, baseAgents}`, with
+`baseAgents = N + T` (T = tasks with `tests`; a judged retry costs 1 + its tests); the
+text form states that count in its header. The stages are `implement` and `verify`
+(`verify` is required only when a task has tests; a `stage open|record|wait` item is
+reported as an unknown round stage). `roundId` is `<project>-<UTC time>`, or the
+`--round-id` word. `--batch` is gone and refused. Exit 2, one
 line each, for: a parent unknown or in another project; a stage unbound, bound to an
 unknown role, or to a role with no `agent=`; an `after` / `landed` target neither in the
 table nor `done`; a dependency cycle within the table; a task with no `tests` while the
 landing command is the default `plaude-land`, which refuses without `plaude.land.test`.
+
+## Round shell commands
+
+`plans status <status> <id>...` sets each node's `status:` through the tree's own
+writer, so the root-status invariant applies; every id is checked before any is
+written, and a refusal is exit 2. `plans record --note <text>` also sets `note:` in
+the same write as status and Outcome. The round workflow spawns only implementer and
+verifier agents: the orchestrator runs the gate, waits (`plans wait`), records and sets
+statuses in shell.
 
 ## Round script lint
 
@@ -340,7 +365,7 @@ landing command is the default `plaude-land`, which refuses without `plaude.land
 prints `heuristic <name>: <file>:<line> <why>` per finding (exit 0 clean, 1 findings,
 2 unreadable). Every finding is a heuristic over a light lexical pass, never proof:
 `bash-c-single-quote`, `nondeterminism`, `meta-not-literal`, `literal-model`,
-`agent-without-type`, `gate-agent-per-task`. `plans round lint --hook` is the
+`agent-without-type`, `gate-agent`. `plans round lint --hook` is the
 `PreToolUse:Workflow` form: it lints `<cwd>/.claude/workflows/<name>.js`, then
 `~/.claude/workflows/<name>.js`, exits 2 on findings, and is GO with a stated reason for
 a resume or a name it cannot resolve. The default rules template runs it.
