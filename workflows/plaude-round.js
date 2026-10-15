@@ -1,20 +1,23 @@
 export const meta = {
   name: 'plaude-round',
-  description: 'Run a round of plaude nodes at once from a task table: dependencies, locks, one shared gate on NO-GO, batched records',
-  whenToUse: 'The JSON of `plans round table <parent>... --json`, plus maxAgents, as args',
+  description: 'Run a round of plaude nodes at once from a task table: dependencies, locks, implementers and verifiers only; pauses for the orchestrator on NO-GO or a waiting dependent',
+  whenToUse: 'The JSON of `plans round table <parent>... --json` plus maxAgents, gate and answers as args. The orchestrator reads the gate, waits, records and sets statuses in shell (README, Rounds); this script spawns only implement and verify agents',
   phases: [
-    { title: 'open', detail: 'one pass flips every task live and reads the gate' },
-    { title: 'run', detail: 'implement and verify each task as its dependencies, locks and the gate allow' },
-    { title: 'record', detail: 'unstarted tasks go back to backlog' },
+    { title: 'run', detail: 'implement each task, and verify those with tests, as dependencies, locks and the gate allow' },
   ],
 }
 
-// Design: plans plaude-orchestrate-round (R1-R11), plaude-workflows (Step 2, D1, D3, D7, F1, F2).
-// args is exactly `plans round table --json` plus maxAgents; it carries ids, edges, roles and counts,
-// never node bodies. Every agent reads its node with `plans path <id>` (D1).
-// The script acts on typed fields only; it never reads meaning out of onFail.reason or any prose.
-// HANDOFF and VERDICT below are byte-identical copies of plaude-step-loop.js (a script cannot
-// import); tests/test_round.py fails on any difference.
+// Design: plans plaude-orchestrate-round (step 4b), plaude-workflows (Step 2, D1, D3, D7, F1, F2).
+// args is `plans round table --json` plus maxAgents, gate (the orchestrator's reading taken right before launch or
+// resume) and answers (one entry per pause); it carries ids, edges, roles and counts, never node bodies. Every agent
+// reads its node with `plans path <id>` (D1). The script acts on typed fields only; it never reads meaning out of
+// onFail.reason or any prose.
+// Only `implement` and `verify` are spawned. Waiting, gate reads, status writes and records are shell the orchestrator
+// runs: no agent here has a shell command as its job.
+// The resume cache key is the prompt text (measured), so no gate reading, time, pause number or race outcome is ever
+// interpolated into a prompt. tests/test_round.py pins that.
+// HANDOFF and VERDICT below are byte-identical copies of plaude-step-loop.js (a script cannot import);
+// tests/test_round.py fails on any difference.
 
 const HANDOFF = {
   type: 'object',
@@ -103,118 +106,128 @@ const VERDICT = {
 
 const GATE = { enum: ['GO', 'NO-GO'] }
 
-const OPEN = {
+// What a land command's last line says, as a typed field: `LANDED <sha> -> <remote>/<target>` is
+// {result: LANDED, sha}, `LAND-FAIL <why>` is {result: LAND_FAIL, why}, and `none` means nothing was landed
+// by this agent (a task with tests: the verifier lands).
+const LAND = {
   type: 'object',
   additionalProperties: false,
-  required: ['gate', 'live'],
-  properties: { gate: GATE, live: { type: 'array', items: { type: 'string' } } },
+  required: ['result', 'sha', 'why'],
+  properties: {
+    result: { enum: ['LANDED', 'LAND_FAIL', 'none'] },
+    sha: { type: ['string', 'null'] },
+    why: { type: 'string', maxLength: 200 },
+  },
 }
 
+// The implementer's return: the hand-off, and the land command's outcome (`none` for a task with tests).
+const IMPLEMENTED = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['handoff', 'land'],
+  properties: { handoff: HANDOFF, land: LAND },
+}
+
+// The verifier's return, for a task with tests only.
 const VERIFIED = {
   type: 'object',
   additionalProperties: false,
   required: ['verdict', 'land', 'gate'],
-  properties: {
-    verdict: VERDICT,
-    land: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['result', 'sha', 'why'],
-      properties: {
-        result: { enum: ['LANDED', 'LAND_FAIL', 'none'] },
-        sha: { type: ['string', 'null'] },
-        why: { type: 'string', maxLength: 200 },
-      },
-    },
-    gate: GATE,
-  },
+  properties: { verdict: VERDICT, land: LAND, gate: GATE },
 }
 
-const RECORDED = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['results', 'gate'],
-  properties: {
-    results: {
-      type: 'array',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['plan', 'recorded', 'onFail'],
-        properties: {
-          plan: { type: 'string' },
-          recorded: { type: 'boolean' },
-          onFail: {
-            anyOf: [
-              { type: 'null' },
-              {
-                type: 'object',
-                additionalProperties: false,
-                required: ['action', 'reason'],
-                properties: {
-                  action: { enum: ['retry', 'investigate', 'skip', 'stop'] },
-                  reason: { type: 'string', maxLength: 200 },
-                },
-              },
-            ],
-          },
-        },
-      },
-    },
-    gate: GATE,
-  },
-}
+const ACTIONS = ['retry', 'investigate', 'skip', 'stop']
 
-// The shared waiter returns only on GO; its one required field is the gate reading.
-const WAITED = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['gate'],
-  properties: { gate: GATE },
-}
-
-const STAGES = ['open', 'implement', 'verify', 'record', 'wait']
+// Only implement and verify are spawned. Gate reads, waiting, status writes and records are the
+// orchestrator's shell; nothing in this script is an agent whose job is a shell command.
+const STAGES = ['implement', 'verify']
 
 const isCount = (n) => Number.isInteger(n) && n > 0
 const isText = (s) => typeof s === 'string' && s.length > 0
+const isWord = (s) => isText(s) && !/\s/.test(s)
 const textList = (a) => Array.isArray(a) && a.every(isText)
+const isGate = (g) => g === 'GO' || g === 'NO-GO'
+
+// The orchestrator's reply to one pause: a fresh gate reading and, per recorded task, whether `plans record`
+// took it and the judged onFail (null for a pass).
+const badAnswer = (a, i) => {
+  if (!a || typeof a !== 'object') return `args.answers[${i}] is not an object`
+  if (!isGate(a.gate)) return `args.answers[${i}].gate is not GO or NO-GO`
+  if (!a.records || typeof a.records !== 'object' || Array.isArray(a.records)) return `args.answers[${i}].records is not an object`
+  for (const plan of Object.keys(a.records)) {
+    const r = a.records[plan]
+    if (!r || typeof r !== 'object' || typeof r.recorded !== 'boolean') return `args.answers[${i}].records.${plan}.recorded is not a boolean`
+    if (r.onFail !== null && r.onFail !== undefined) {
+      if (typeof r.onFail !== 'object' || ACTIONS.indexOf(r.onFail.action) < 0) return `args.answers[${i}].records.${plan}.onFail.action is not one of ${ACTIONS.join(', ')}`
+    }
+  }
+  return null
+}
 
 // A malformed table is refused before any spawn.
 const badArgs = (a) => {
   if (!a || typeof a !== 'object') return 'args is not an object'
+  if (!isWord(a.roundId)) return 'args.roundId is not one word'
   if (!Array.isArray(a.tasks)) return 'args.tasks is not a list'
-  if (!isCount(a.batch)) return 'args.batch is not a positive integer'
-  if (!isCount(a.baseAgents)) return 'args.baseAgents is not a positive integer'
+  if (a.batch !== undefined) return 'args.batch is no longer accepted: records are the orchestrator\'s'
+  if (!Number.isInteger(a.baseAgents) || a.baseAgents < 0) return 'args.baseAgents is not a non-negative integer'
   if (a.maxAgents !== undefined && !isCount(a.maxAgents)) return 'args.maxAgents is not a positive integer'
   if (!isText(a.land)) return 'args.land is not a command'
   if (!isText(a.afterLand)) return 'args.afterLand is not a command'
+  if (a.gate !== undefined && !isGate(a.gate)) return 'args.gate is not GO or NO-GO'
+  if (a.answers !== undefined && !Array.isArray(a.answers)) return 'args.answers is not a list'
   if (!a.stages || typeof a.stages !== 'object') return 'args.stages is missing'
+  const ids = new Set()
+  let tested = false
+  for (const t of a.tasks) {
+    if (!t || !isWord(t.id) || !isText(t.cwd)) return 'a task needs id (one word) and cwd'
+    if (ids.has(t.id)) return `duplicate task ${t.id}`
+    ids.add(t.id)
+    if (!textList(t.after) || !textList(t.landed) || !textList(t.locks)) return `task ${t.id}: after, landed and locks must be lists of ids`
+    if (typeof t.tests !== 'boolean') return `task ${t.id}: tests is not a boolean`
+    if (t.tests) tested = true
+  }
   for (const stage of STAGES) {
     const s = a.stages[stage]
+    if (!s && stage === 'verify' && !tested) continue
     if (!s || typeof s !== 'object' || !isText(s.role) || !isText(s.agentType)) return `args.stages.${stage} needs role and agentType`
     for (const key of ['model', 'effort']) {
       if (s[key] !== undefined && s[key] !== null && typeof s[key] !== 'string') return `args.stages.${stage}.${key} is not text`
     }
   }
-  const ids = new Set()
-  for (const t of a.tasks) {
-    if (!t || !isText(t.id) || !isText(t.cwd)) return 'a task needs id and cwd'
-    if (ids.has(t.id)) return `duplicate task ${t.id}`
-    ids.add(t.id)
-    if (!textList(t.after) || !textList(t.landed) || !textList(t.locks)) return `task ${t.id}: after, landed and locks must be lists of ids`
-    if (typeof t.tests !== 'boolean') return `task ${t.id}: tests is not a boolean`
+  const answers = a.answers || []
+  for (let i = 0; i < answers.length; i++) {
+    const bad = badAnswer(answers[i], i)
+    if (bad) return bad
   }
   return null
 }
 
 const problem = badArgs(args)
+const roundId = problem ? (args && typeof args.roundId === 'string' ? args.roundId : null) : args.roundId
 const stages = problem ? {} : args.stages
-const batch = problem ? 0 : args.batch
 const maxAgents = problem ? 0 : Number.isInteger(args.maxAgents) ? args.maxAgents : args.baseAgents
 const land = problem ? '' : args.land
 const afterLand = problem ? '' : args.afterLand
+const answers = problem ? [] : args.answers || []
 
-// One entry per task; `attempts` is the round's record of it.
+// The table this round runs on, returned as it came: the orchestrator joins runs to it.
+const table = problem
+  ? null
+  : {
+      project: args.project,
+      parents: args.parents,
+      tasks: args.tasks,
+      held: args.held,
+      drafts: args.drafts,
+      stages: args.stages,
+      land: args.land,
+      afterLand: args.afterLand,
+      roundId: args.roundId,
+      baseAgents: args.baseAgents,
+    }
+
+// One entry per task; `attempts` is the round's account of it.
 const tasks = problem
   ? []
   : args.tasks.map((t) => ({
@@ -224,7 +237,7 @@ const tasks = problem
       landed: t.landed,
       locks: t.locks,
       tests: t.tests,
-      state: 'pending', // pending | running | queued | resolved | prereq
+      state: 'pending', // pending | running | finished (awaits its record) | resolved (recorded, or nothing to record) | prereq
       started: false,
       attempts: [],
       prereq: null,
@@ -236,22 +249,33 @@ const tasks = problem
 const byId = {}
 for (const t of tasks) byId[t.id] = t
 
-let agents = 0 // task spawns only: the budget counts these
-let waits = 0 // NO-GO waiter spawns, never charged against maxAgents (R7)
+let agents = 0
 const agentsByRole = {}
-let gate = 'GO'
+// The only gate readings in hand: args.gate, a verifier's return, an answer. Latest arrival wins.
+let gate = problem ? 'GO' : args.gate || 'GO'
 let halt = null // 'fail' | 'inconsistent' | 'cap' once set, nothing new starts
 let sawError = false
-let reserve = 0 // spawns already owed by started tasks (a verifier and a record pass each): reserved in the budget
-const queue = [] // tasks awaiting a record pass
+let reserve = 0 // verifiers already owed by started tasks: held back in the budget
 const heldLocks = new Set()
-const running = new Set() // {kind, p}
-let unstarted = []
-let backlogged = false
+const running = new Set()
+let pauseN = 0
 
-const result = (stoppedBecause, extra) =>
-  Object.assign(
+const toRecord = () =>
+  tasks
+    .filter((t) => t.state === 'finished')
+    .map((t) => {
+      const attempt = t.attempts[t.attempts.length - 1]
+      return { plan: t.id, handoff: t.hand, verdict: t.verdictFull, land: attempt.land }
+    })
+
+const result = (stoppedBecause, pause, extra) => {
+  const final = !pause
+  return Object.assign(
     {
+      roundId,
+      table,
+      pause: pause || null,
+      toRecord: problem ? [] : toRecord(),
       tasks: tasks.map((t) => {
         const row = { plan: t.id, attempts: t.attempts, prereq: t.prereq }
         if (t.error) row.error = t.error
@@ -259,27 +283,30 @@ const result = (stoppedBecause, extra) =>
       }),
       stoppedBecause,
       agents,
-      waits,
       agentsByRole,
       maxAgents,
-      unstarted,
-      backlogged,
+      // meaningful on a final return only: at a pause nothing is unstarted for good
+      unstarted: final ? tasks.filter((t) => !t.started && t.attempts.length === 0).map((t) => t.id) : [],
     },
     extra || {},
   )
+}
 
-if (problem) return result('bad-args', { error: problem })
+if (problem) return result('bad-args', null, { error: problem })
 
-// Budget is checked before every spawn: `need` is this spawn plus the rest of its unit
-// plus every spawn already owed by a started task: its verifier, and a worst-case record pass of its own.
+log(`round ${roundId} table ${JSON.stringify(table)}`)
+
+// A task's unit: its implementer, and its verifier when it has tests.
+const unit = (t) => (t.tests ? 2 : 1)
+// Budget is checked before every start: the task's unit plus the verifiers already owed by started tasks.
 const covers = (need) => maxAgents - agents >= need
-// Counts the spawn, and counts it under its stage's role. An agent() that throws or returns
-// null yields null here. The agentType, model and effort come from the role map, never a literal.
+
+// Counts the spawn, and counts it under its stage's role. An agent() that throws or returns null yields
+// null here. The agentType, model and effort come from the role map, never a literal.
 const spawn = async (stage, prompt, extra) => {
   const st = stages[stage]
   if (!st.agentType) throw new Error('every spawn sets agentType')
-  if (stage === 'wait') waits += 1
-  else agents += 1
+  agents += 1
   agentsByRole[st.role] = (agentsByRole[st.role] || 0) + 1
   const opts = Object.assign({}, extra)
   if (st.model) opts.model = st.model
@@ -290,41 +317,6 @@ const spawn = async (stage, prompt, extra) => {
     return null
   }
 }
-
-const noteGate = (reading) => {
-  if (reading === 'GO' || reading === 'NO-GO') gate = reading
-}
-
-const GATE_CMD = 'plans gate PreToolUse:Agent </dev/null'
-
-// ---- the opening pass -------------------------------------------------------------------
-
-phase('open')
-const ids = tasks.map((t) => t.id)
-if (ids.length === 0) return result('done')
-if (!covers(1)) return result('cap')
-const opened = await spawn(
-  'open',
-  `Open a round of ${ids.length} plaude node(s): ${ids.join(', ')}. Read each with \`plans path <id>\`. ` +
-    `Set each one's status to live. Run \`${GATE_CMD}\` and return gate (GO or NO-GO). ` +
-    `Return live: the ids you set live.`,
-  { schema: OPEN, label: 'open', phase: 'open' },
-)
-if (!opened) return result('error', { error: 'opening pass returned nothing' })
-noteGate(opened.gate)
-
-// ---- the scheduler ----------------------------------------------------------------------
-
-const track = (kind, work) => {
-  const entry = { kind }
-  entry.p = work().then(
-    () => entry,
-    () => entry,
-  )
-  running.add(entry)
-  return entry
-}
-const runningOf = (kind) => [...running].filter((e) => e.kind === kind).length
 
 // `after x`: x's outcome is recorded, whatever it was. `landed x`: x's last attempt landed.
 // A target outside the table was `done` when the table was made, so it is satisfied.
@@ -353,65 +345,40 @@ const settle = () => {
   }
 }
 
-const depsMet = (t) =>
-  t.after.concat(t.landed).every((x) => !byId[x] || byId[x].state === 'resolved')
+const depsMet = (t) => t.after.concat(t.landed).every((x) => !byId[x] || byId[x].state === 'resolved')
 const locksFree = (t) => t.locks.every((l) => !heldLocks.has(l))
+const affordable = (t) => covers(unit(t) + reserve)
 
+// The briefs hold only the task id, the stage's fixed text, the table's own fields and, for a judged retry, the
+// failed verdict a verifier returned. Never a gate reading, a time, a pause number or a race outcome: the resume
+// cache key is the prompt text, so such a value would re-run every agent after it.
 const implementBrief = (t) => {
   const landing = t.tests
-    ? 'Do not land; the verifier lands.'
-    : `This repo declares no tests: after committing, run \`${land}\` from your worktree and, on LANDED, \`${afterLand}\`.`
-  const retry = t.failed
-    ? ` This is a retry; the previous attempt's failed verdict: ${JSON.stringify(t.failed)}.`
-    : ''
+    ? 'Do not land; the verifier lands. Return land {result: none, sha: null, why: ""}.'
+    : `This repo declares no tests: after committing, run \`${land}\` from your worktree. If its last line is ` +
+      `\`LANDED <sha> -> ...\`, run \`${afterLand}\`, then \`plans event LANDED ${t.id} <sha>\`; if it is ` +
+      `\`LAND-FAIL <why>\`, run \`plans event LAND_FAIL ${t.id} <why>\`. Return land from that last line: ` +
+      `{result: LANDED, sha, why: ""} or {result: LAND_FAIL, sha: null, why}. Nothing verifies this task after you: ` +
+      `put in measured only what you ran.`
+  const retry = t.failed ? ` This is a retry; the previous attempt's failed verdict: ${JSON.stringify(t.failed)}.` : ''
   return (
     `Implement plan ${t.id}. Read it with \`plans path ${t.id}\`. Work in your worktree (repo ${t.cwd}); ` +
-    `commit with a \`plan: ${t.id}\` trailer. ${landing}${retry} Return the hand-off schema; put in measured only what you ran.`
+    `commit with a \`plan: ${t.id}\` trailer. ${landing}${retry} Return {handoff, land}: the hand-off schema, and land. ` +
+    `Put in measured only what you ran.`
   )
 }
 
-const verifyBrief = (t) => {
-  const how = t.tests
-    ? `Tests are declared: run the git:pre-push command from the plan's check: entry inside the implementer's worktree at the commit ` +
-      `(find it with \`git worktree list\`), report it in ran. On pass run \`${land}\` there and, on LANDED, \`${afterLand}\`.`
-    : `No tests are declared; the implementer ran \`${land}\`: check that the commit is on the target branch.`
-  return (
-    `Verify the hand-off for plan ${t.id} (read it with \`plans path ${t.id}\`). You did not write the code. ` +
-    `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${how} ` +
-    `Then run \`plans event LANDED ${t.id} <sha>\` or \`plans event LAND_FAIL ${t.id} <why>\`, then \`${GATE_CMD}\`. ` +
-    `Return verdict (the verdict schema), land {result: LANDED, LAND_FAIL or none, sha, why} and gate. ` +
-    `Hand-off: ${JSON.stringify(t.hand)}`
-  )
-}
+const verifyBrief = (t) =>
+  `Verify the hand-off for plan ${t.id} (read it with \`plans path ${t.id}\`). You did not write the code. ` +
+  `Compare files to \`git show --name-only <commit>\` and re-run each measured command. Tests are declared: run the ` +
+  `git:pre-push command from the plan's check: entry inside the implementer's worktree at the commit (find it with ` +
+  `\`git worktree list\`), report it in ran. On pass run \`${land}\` there and, on LANDED, \`${afterLand}\`. ` +
+  `Then run \`plans event LANDED ${t.id} <sha>\` or \`plans event LAND_FAIL ${t.id} <why>\`, then ` +
+  `\`plans gate PreToolUse:Agent </dev/null\`. Return verdict (the verdict schema), land {result: LANDED, LAND_FAIL or ` +
+  `none, sha, why} and gate. Hand-off: ${JSON.stringify(t.hand)}`
 
-// implement, then verify, then queue for a record pass.
-const runTask = async (t) => {
-  const hand = await spawn('implement', implementBrief(t), {
-    isolation: 'worktree',
-    schema: HANDOFF,
-    label: `implement ${t.id}`,
-    phase: 'run',
-  })
-  if (!hand) return unfinished(t, 'implementer returned nothing', 2)
-  t.hand = hand
-  if (!covers(reserve)) {
-    // never reached while the check at start holds; kept so a short budget leaves the node live
-    halt = halt || 'cap'
-    return unfinished(t, 'budget does not cover the verifier', 2)
-  }
-  reserve -= 1
-  const out = await spawn('verify', verifyBrief(t), { schema: VERIFIED, label: `verify ${t.id}`, phase: 'run' })
-  if (!out) return unfinished(t, 'verifier returned nothing', 1)
-  noteGate(out.gate)
-  t.verdictFull = out.verdict
-  t.attempts.push({ commit: hand.commit, verdict: out.verdict.verdict, land: out.land, onFail: null })
-  for (const l of t.locks) heldLocks.delete(l)
-  t.state = 'queued'
-  queue.push(t)
-}
-
-// A task that produced nothing recordable stays live in the tree: it is resolved for its
-// dependents with no landing, its record reservation is released, and the round says why.
+// A task that produced nothing recordable stays live in the tree: it is resolved for its dependents with no
+// landing, its verifier reservation is released, and the round says why.
 const unfinished = (t, why, owes) => {
   sawError = true
   t.error = why
@@ -420,94 +387,98 @@ const unfinished = (t, why, owes) => {
   t.state = 'resolved'
 }
 
+// implement, then (tests) verify; the task then waits in toRecord for the orchestrator.
+const runTask = async (t) => {
+  const owes = t.tests ? 1 : 0
+  const out = await spawn('implement', implementBrief(t), {
+    isolation: 'worktree',
+    schema: IMPLEMENTED,
+    label: `${roundId} implement ${t.id}`,
+    phase: 'run',
+  })
+  if (!out) return unfinished(t, 'implementer returned nothing', owes)
+  t.hand = out.handoff
+  let land = out.land
+  let verdict = null
+  if (t.tests) {
+    // never short while the start check holds; kept so a short budget leaves the node live
+    if (!covers(1)) {
+      halt = halt || 'cap'
+      return unfinished(t, 'budget does not cover the verifier', owes)
+    }
+    reserve -= 1
+    const checked = await spawn('verify', verifyBrief(t), {
+      schema: VERIFIED,
+      label: `${roundId} verify ${t.id}`,
+      phase: 'run',
+    })
+    if (!checked) return unfinished(t, 'verifier returned nothing', 0)
+    gate = checked.gate
+    verdict = checked.verdict
+    land = checked.land
+  }
+  t.verdictFull = verdict
+  t.attempts.push({ commit: out.handoff.commit, verdict: verdict ? verdict.verdict : null, land, onFail: null })
+  for (const l of t.locks) heldLocks.delete(l)
+  t.state = 'finished'
+}
+
 const startTasks = () => {
-  settle()
-  if (halt) return
   const ready = tasks.filter((t) => t.state === 'pending' && depsMet(t))
   // retries first: they already hold a place in the round
   ready.sort((a, b) => (b.failed ? 1 : 0) - (a.failed ? 1 : 0))
-  if (ready.length === 0) return
-  if (gate === 'NO-GO') {
-    // one shared waiter, however many starts pend; it never stops the round (R7)
-    if (runningOf('wait') === 0) {
-      track('wait', async () => {
-        const w = await spawn(
-          'wait',
-          `Wait for the gate. Loop: run \`${GATE_CMD}\`; when it reads GO return gate GO. Otherwise run ` +
-            `\`plans wait --after <n>\` as one bounded Bash call (timeout 600000 ms; start with --after 0, then n is the ` +
-            `number it printed, or the number after TIMEOUT), then try the gate again. Repeat until GO. ` +
-            `There is no time limit and no try count: return only on GO.`,
-          { schema: WAITED, label: 'wait', phase: 'run' },
-        )
-        // a waiter that returns without GO (an agent error) is replaced on the next pass, without limit
-        if (w && w.gate === 'GO') gate = 'GO'
-      })
-    }
-    return
-  }
   for (const t of ready) {
-    if (!locksFree(t)) continue
-    // this task's implement, verify and record pass, and what the started tasks still owe
-    if (!covers(3 + reserve)) continue
+    if (!locksFree(t) || !affordable(t)) continue
     for (const l of t.locks) heldLocks.add(l)
     t.state = 'running'
     t.started = true
     t.error = null
-    reserve += 2
-    track('task', () => runTask(t))
-  }
-}
-
-const hasWaitingDependent = (t) =>
-  tasks.some((o) => o.state === 'pending' && o.after.concat(o.landed).indexOf(t.id) >= 0)
-
-const recordBrief = (items, backlog) => {
-  const parts = []
-  if (items.length > 0) {
-    parts.push(
-      `Record these ${items.length} step(s). For each, pipe {"handoff": <hand-off>, "verdict": <verdict>} to \`plans record\` ` +
-        `(--done or --trial for a finished passed step: make that call; add --no-hold only when you judge onFail retry), set the node's ` +
-        `\`note:\` naming the commit, and make any shape call. On a fail verdict judge onFail: retry, investigate (file a draft child), ` +
-        `skip or stop, reason at most 200 characters; on pass onFail is null. Return one result per plan: recorded (false if ` +
-        `\`plans record\` refused) and onFail. Steps: ${JSON.stringify(items)}.`,
+    reserve += t.tests ? 1 : 0
+    const entry = {}
+    entry.p = runTask(t).then(
+      () => entry,
+      () => entry,
     )
+    running.add(entry)
   }
-  if (backlog.length > 0) {
-    parts.push(`These nodes were never started: set each one's status back to backlog: ${backlog.join(', ')}.`)
-  }
-  return parts.join(' ') + ` Then run \`${GATE_CMD}\` and return gate. Read any node with \`plans path <id>\`.`
 }
 
-const applyRecord = (batchTasks, rec) => {
-  if (!rec) {
-    sawError = true
-    for (const t of batchTasks) {
-      t.error = 'record pass returned nothing; node left as is'
-      t.state = 'resolved'
-    }
-    return
-  }
-  noteGate(rec.gate)
-  for (const t of batchTasks) {
-    const r = rec.results.find((x) => x.plan === t.id)
-    t.state = 'resolved'
+// R6: a run pauses only for a NO-GO reading with a start pending, or when a pending task depends on a finished
+// task that is not yet recorded. Recomputed every pass, so a GO reading arriving while it drains cancels a gate
+// pause and nothing else does.
+const pauseWhy = () => {
+  if (halt) return null
+  if (gate === 'NO-GO' && tasks.some((t) => t.state === 'pending' && depsMet(t) && affordable(t))) return 'gate'
+  const waiting = tasks.some(
+    (t) => t.state === 'pending' && t.after.concat(t.landed).some((x) => byId[x] && byId[x].state === 'finished'),
+  )
+  return waiting ? 'record' : null
+}
+
+// The orchestrator's reply to pause i: the reading, then each task's record result, through the same logic as
+// every judged outcome. A finished task the answer does not name stays in toRecord.
+const applyAnswer = (a) => {
+  gate = a.gate
+  for (const t of tasks) {
+    if (t.state !== 'finished' || !a.records[t.id]) continue
+    const r = a.records[t.id]
     const attempt = t.attempts[t.attempts.length - 1]
+    t.state = 'resolved'
     t.failed = null
-    if (!r || !r.recorded) {
+    if (!r.recorded) {
       t.error = 'not recorded'
+      sawError = true
       continue
     }
-    attempt.onFail = r.onFail
+    attempt.onFail = r.onFail || null
     if (attempt.verdict !== 'fail') continue
     if (!r.onFail) {
       halt = halt || 'inconsistent'
-      continue
-    }
-    if (r.onFail.action === 'stop') {
+    } else if (r.onFail.action === 'stop') {
       halt = halt || 'fail'
     } else if (r.onFail.action === 'retry') {
-      // a retry is three spawns and its own record pass; the budget decides, as with every start
-      if (!halt && covers(3 + reserve)) {
+      // a retry costs its unit again; the budget decides, as with every start
+      if (!halt && affordable(t)) {
         t.failed = t.verdictFull
         t.started = false
         t.state = 'pending'
@@ -520,59 +491,27 @@ const applyRecord = (batchTasks, rec) => {
   }
 }
 
-const startRecord = () => {
-  if (runningOf('record') > 0 || queue.length === 0) return
-  const taskRunning = runningOf('task') > 0
-  const due = queue.length >= batch || queue.some(hasWaitingDependent) || !taskRunning
-  if (!due) return
-  if (!covers(1)) {
-    halt = halt || 'cap'
-    return
-  }
-  // tasks with a dependent waiting go first
-  queue.sort((a, b) => (hasWaitingDependent(b) ? 1 : 0) - (hasWaitingDependent(a) ? 1 : 0))
-  const take = queue.splice(0, batch)
-  reserve -= take.length
-  const items = take.map((t) => ({ plan: t.id, handoff: t.hand, verdict: t.verdictFull }))
-  track('record', async () => {
-    const rec = await spawn('record', recordBrief(items, []), {
-      schema: RECORDED,
-      label: `record ${take.map((t) => t.id).join(',')}`,
-      phase: 'run',
-    })
-    applyRecord(take, rec)
-  })
-}
-
 phase('run')
 while (true) {
-  startTasks()
-  startRecord()
-  if (running.size === 0) break
-  const done = await Promise.race([...running].map((e) => e.p))
-  running.delete(done)
-}
-
-// Anything still pending now cannot start: a stop, a budget that cannot cover it, or a prereq.
-settle()
-unstarted = tasks.filter((t) => !t.started && t.attempts.length === 0).map((t) => t.id)
-if (!halt && tasks.some((t) => t.state === 'pending' && !t.started)) halt = 'cap'
-
-if (unstarted.length > 0) {
-  phase('record')
-  if (covers(1)) {
-    const rec = await spawn('record', recordBrief([], unstarted), {
-      schema: RECORDED,
-      label: 'record backlog',
-      phase: 'record',
-    })
-    if (rec) {
-      noteGate(rec.gate)
-      backlogged = true
-    } else {
-      sawError = true
-    }
+  settle()
+  const why = pauseWhy()
+  if (!why && !halt) startTasks()
+  if (running.size > 0) {
+    const done = await Promise.race([...running].map((e) => e.p))
+    running.delete(done)
+    continue
   }
+  if (!why) break
+  // idle at a pause: apply this pause's answer and go on, or hand back to the orchestrator
+  if (pauseN < answers.length) {
+    applyAnswer(answers[pauseN])
+    pauseN += 1
+    continue
+  }
+  return result(null, { n: pauseN, why })
 }
 
+// Nothing runs and nothing can start: anything still pending is a stop, a budget that cannot cover it, or a prereq.
+settle()
+if (!halt && tasks.some((t) => t.state === 'pending' && !t.started)) halt = 'cap'
 return result(halt || (sawError ? 'error' : 'done'))
