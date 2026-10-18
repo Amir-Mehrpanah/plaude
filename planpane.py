@@ -253,8 +253,10 @@ USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens",
 class TranscriptReader(object):
     """An agent's transcript, read incrementally by byte offset (transcripts reach
     hundreds of KB). Keeps the first and last `timestamp` and the tokens of the
-    **last** assistant line -- its four `message.usage` fields summed, the figure
-    that matched the run file for one measured agent (not the sum over turns).
+    **last** assistant line -- its four `message.usage` fields summed (not the sum
+    over turns). The run file's `workflowProgress[].tokens` is close to this figure
+    but not equal: on the four agents of the real round that had both, they differed
+    by 282 to 1480, and why is unknown. The two are kept apart, never reconciled.
     Unreadable lines are counted in `bad`, not hidden."""
 
     def __init__(self, path):
@@ -324,7 +326,8 @@ class Run(object):
         self.run_file = None
         self.mtime = 0
 
-    def poll(self):
+    def poll_journal(self):
+        """Read only the journal: its mtime and what is new, folded."""
         try:
             self.mtime = os.path.getmtime(self.journal)
         except OSError:
@@ -335,6 +338,9 @@ class Run(object):
             self.launched, self.agents, self.order, self.bad = 0, {}, [], []
         for lineno, line in new:
             self.fold(lineno, line)
+
+    def poll(self):
+        self.poll_journal()
         for agent in self.agents.values():
             aid = agent["agentId"]
             if not isinstance(aid, str):
@@ -450,6 +456,27 @@ def poll_runs(sessions, cache, claude_dir=None):
     for gone in [path for path in cache if path not in seen]:
         del cache[gone]
     return sorted((cache[path] for path in seen), key=lambda r: -r.mtime)
+
+
+def runs_for_round(round_id, claude_dir=None):
+    """The runs whose agents all carry `round_id`, across every session, newest first.
+
+    Globs `<claude dir>/projects/*/*/subagents/workflows/*/journal.jsonl` and reads
+    only each journal; the runs of the round are then polled in full, so no other
+    run's transcripts, `meta.json` or run file is read."""
+    base = os.path.join(glob.escape(claude_dir or plantree.claude_dir()), "projects")
+    pattern = os.path.join(base, "*", "*", "subagents", "workflows", "*", "journal.jsonl")
+    found = []
+    for journal in sorted(glob.glob(pattern)):
+        run_dir = os.path.dirname(journal)
+        session_id = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(run_dir))))
+        run = Run(session_id, session_id, journal)
+        run.poll_journal()
+        if run_round_id(run) == round_id:
+            found.append(run)
+    for run in found:
+        run.poll()
+    return sorted(found, key=lambda r: -r.mtime)
 
 
 def runs_for_session(session_id, claude_dir=None):
@@ -617,17 +644,22 @@ def split_rounds(runs):
 def round_agents(runs):
     """The round's agents, one per journal key across its runs (a resume replays the
     earlier `started` / `result`; the newest run's reading of a key wins):
-    `{key, stage, task, agentId, finished, result, tokens}`. `runs` newest first."""
+    `{key, stage, task, agentId, finished, result, tokens, fileTokens}`; `fileTokens` is
+    the run file's `workflowProgress` figure for the agent, None when it has none.
+    `runs` newest first."""
     by_key = {}
     for run in reversed(runs):          # oldest first, so a newer run overrides
         for key in run.order:
             agent = run.agents[key]
             _round, stage, task = parse_label(agent["label"])
             reader = run.transcripts.get(agent["agentId"])
+            found = run.file_agent(agent["agentId"]).get("tokens")
+            file_tokens = found if is_number(found) else None
             by_key[key] = {"key": key, "stage": stage, "task": task,
                            "agentId": agent["agentId"], "finished": agent["finished"],
                            "result": agent["result"],
-                           "tokens": reader.tokens if reader else None}
+                           "tokens": reader.tokens if reader else None,
+                           "fileTokens": file_tokens}
     return list(by_key.values())
 
 
@@ -708,7 +740,9 @@ def round_fold(table, agents, events=(), facts=None, pause=None, file_tasks=None
     `events`: `(lineno, line)` of the project's stream; `facts`: `tree_facts` or None;
     `pause`: the newest run's `(why, n)` from its run file, or None; `file_tasks`: its
     `result.tasks` or None. Returns `{tasks: [{task, parts, detail}], byRole:
-    {role: {agents, tokens}}, started, role_source}`. A task's `parts` are
+    {role: {agents, tokens, fileTokens, fileAgents}}, started, role_source}`. `tokens`
+    is the transcripts' figure over all the role's agents; `fileTokens` is the run
+    file's, summed over the `fileAgents` agents that have one. A task's `parts` are
     `(text, source)`, each naming the source it was read from; two sources that
     disagree are both shown, never reconciled."""
     facts = facts or {}
@@ -795,9 +829,13 @@ def round_fold(table, agents, events=(), facts=None, pause=None, file_tasks=None
     by_role = {}
     for agent in agents:
         role = roles.get(agent["stage"], "?" if table is not None else agent["stage"])
-        slot = by_role.setdefault(role, {"agents": 0, "tokens": 0})
+        slot = by_role.setdefault(role, {"agents": 0, "tokens": 0,
+                                         "fileTokens": 0, "fileAgents": 0})
         slot["agents"] += 1
         slot["tokens"] += agent["tokens"] or 0
+        if agent.get("fileTokens") is not None:
+            slot["fileTokens"] += agent["fileTokens"]
+            slot["fileAgents"] += 1
     return {"tasks": tasks, "byRole": by_role, "started": len(agents),
             "role_source": "table" if table is not None else None}
 
@@ -855,8 +893,11 @@ def round_rows(round_id, runs, events=(), facts_for=None):
             out.append(("      " + line + " (journal)", "dim", key))
     for role in sorted(fold["byRole"]):
         slot = fold["byRole"][role]
-        out.append(("  role {} -- agents {} tok {} (journal; transcript){}".format(
+        out.append(("  role {} -- agents {} tok {} (journal; transcript){}{}".format(
             role, slot["agents"], slot["tokens"],
+            "  tok {} (run file, {} of {} agents)".format(
+                slot["fileTokens"], slot["fileAgents"], slot["agents"])
+            if slot["fileAgents"] else "",
             "" if fold["role_source"] else "  [by stage: table not yet on disk]"),
             "dim", key))
     for run in runs:

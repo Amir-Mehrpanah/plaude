@@ -272,3 +272,110 @@ class Command(Roles):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+RID = "proj-20261018T140308Z"
+TABLE = {"project": "proj", "roundId": RID, "stages": {
+    "implement": {"role": "implementer"}, "verify": {"role": "verifier"}},
+    "tasks": [{"id": "proj-a", "after": [], "landed": [], "locks": []}]}
+
+
+class Round(Roles):
+    """`plans roles --round`, run as a subprocess over a fabricated config dir."""
+
+    def setUp(self):
+        Roles.setUp(self)
+        self.cfg = os.path.join(self.root, "cfg")
+        self.session = os.path.join(self.cfg, "projects", "-slug",
+                                    "d2e9610f-aeae-4a8d-8c99-5c96e92feb46")
+
+    def build(self, table=True, by_role=None, progress=()):
+        run_dir = os.path.join(self.session, "subagents", "workflows", "wf_1")
+        os.makedirs(run_dir)
+        os.makedirs(os.path.join(self.session, "workflows"))
+        lines = []
+        for key, agent, stage in (("k1", "a1", "implement"), ("k2", "a2", "verify"),
+                                  ("k3", "a3", "verify")):
+            lines.append({"type": "started", "key": key, "agentId": agent,
+                          "label": "{} {} proj-a".format(RID, stage)})
+            usage = {"input_tokens": 100 * int(key[1]), "output_tokens": 0}
+            with open(os.path.join(run_dir, "agent-{}.jsonl".format(agent)), "w") as h:
+                h.write(json.dumps({"type": "assistant", "message": {"usage": usage}})
+                        + "\n")
+        with open(os.path.join(run_dir, "journal.jsonl"), "w") as handle:
+            handle.write("".join(json.dumps(line) + "\n" for line in lines))
+        result = {"roundId": RID, "agents": 3, "maxAgents": 6,
+                  "agentsByRole": {"implementer": 1, "verifier": 2}
+                    if by_role is None else by_role}
+        if table:
+            result["table"] = TABLE
+        with open(os.path.join(self.session, "workflows", "wf_1.json"), "w") as handle:
+            json.dump({"status": "completed", "result": result,
+                       "workflowProgress": list(progress)}, handle)
+
+    def test_text_output_and_the_json(self):
+        self.build(progress=[{"agentId": "a1", "tokens": 90},
+                             {"agentId": "a3", "tokens": 290}])
+        result = self.run_plans("roles", "--round", RID)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split("\n"), [
+            "round " + RID + " -- runs 1, agents 3 (journal), 3 (run file: agents), "
+            "cap 6 (run file: maxAgents)",
+            "role implementer -- agents 1 (journal) 1 (run file: agentsByRole)  "
+            "tok 100 (transcript, last turn)  tok 90 (run file, 1 of 1 agents)",
+            "role verifier -- agents 2 (journal) 2 (run file: agentsByRole)  "
+            "tok 500 (transcript, last turn)  tok 290 (run file, 1 of 2 agents)",
+            ""])
+        result = self.run_plans("roles", "--round", RID, "--json")
+        self.assertEqual(json.loads(result.stdout), {
+            "round": RID, "runs": ["wf_1"], "started": 3, "agents": 3, "maxAgents": 6,
+            "role_source": "table", "roles": {
+                "implementer": {"agents": 1, "agentsByRole": 1, "tokens": 100,
+                                "fileTokens": 90, "fileAgents": 1},
+                "verifier": {"agents": 2, "agentsByRole": 2, "tokens": 500,
+                             "fileTokens": 290, "fileAgents": 1}}})
+        self.assertEqual(result.stdout, json.dumps(json.loads(result.stdout),
+                                                   sort_keys=True) + "\n")
+
+    def test_journal_and_run_file_disagree_both_printed(self):
+        self.build(by_role={"implementer": 2, "verifier": 2, "scout": 1})
+        lines = self.run_plans("roles", "--round", RID).stdout.split("\n")
+        self.assertIn("role implementer -- agents 1 (journal) 2 (run file: agentsByRole)  "
+                      "tok 100 (transcript, last turn)  tok - (run file, 0 of 1 agents)",
+                      lines)
+        self.assertIn("role scout -- agents - (journal) 1 (run file: agentsByRole)  "
+                      "tok - (transcript, last turn)  tok - (run file, - of - agents)",
+                      lines)
+        data = json.loads(self.run_plans("roles", "--round", RID, "--json").stdout)
+        self.assertIsNone(data["roles"]["scout"]["agents"])
+        self.assertIsNone(data["roles"]["implementer"]["fileTokens"])
+
+    def test_no_run_carries_the_id(self):
+        self.build()
+        for extra in ((), ("--json",)):
+            result = self.run_plans("roles", "--round", "other-1", *extra)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr.decode() if isinstance(result.stderr, bytes)
+                             else result.stderr,
+                             "plans roles: no workflow run carries round other-1\n")
+
+    def test_no_table_on_disk_names_stages(self):
+        self.build(table=False, by_role={})
+        lines = self.run_plans("roles", "--round", RID).stdout.split("\n")
+        self.assertEqual(lines[1], "role implement -- agents 1 (journal) - (run file: "
+                         "agentsByRole)  tok 100 (transcript, last turn)  tok - "
+                         "(run file, 0 of 1 agents)  [by stage: table not yet on disk]")
+        self.assertIn("role verify -- agents 2", lines[2])
+
+    def test_no_project_is_resolved(self):
+        # Two projects in the tree: plain `roles` exits 2, `--round` does not ask.
+        self.write("a", "note: x")
+        path = self.write("b", "note: x")
+        with open(path) as handle:
+            text = handle.read()
+        with open(path, "w") as handle:
+            handle.write(text.replace("project: t", "project: u"))
+        self.build()
+        self.assertEqual(self.run_plans("roles").returncode, 2)
+        self.assertEqual(self.run_plans("roles", "--round", RID).returncode, 0)

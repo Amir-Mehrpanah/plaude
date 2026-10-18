@@ -679,10 +679,64 @@ class Rounds(Runs):
         table = dict(TABLE, stages={"implement": {"role": "coder"},
                                     "verify": {"role": "checker"}})
         fold = planpane.round_fold(table, agents)
-        self.assertEqual(fold["byRole"], {"coder": {"agents": 1, "tokens": 5},
-                                          "checker": {"agents": 1, "tokens": 0}})
+        self.assertEqual(fold["byRole"], {
+            "coder": {"agents": 1, "tokens": 5, "fileTokens": 0, "fileAgents": 0},
+            "checker": {"agents": 1, "tokens": 0, "fileTokens": 0, "fileAgents": 0}})
         self.assertEqual(set(planpane.round_fold(None, agents)["byRole"]),
                          {"implement", "verify"})
+
+    def other_session(self, sid="aaaaaaaa-0000-4000-8000-000000000000"):
+        """A second session dir under another project slug, in the same config dir."""
+        path = os.path.join(self.root, "projects", "-other", sid, "subagents",
+                            "workflows", "wf_9")
+        os.makedirs(path)
+        return path
+
+    def test_runs_for_round_spans_sessions_and_skips_others_without_transcripts(self):
+        self.pass_one()                              # this round, session SID
+        mine = self.other_session()
+        with open(os.path.join(mine, "journal.jsonl"), "w") as handle:
+            handle.write(json.dumps(started("k9", "a9", "verify", TB)) + "\n")
+        foreign = self.other_session("bbbbbbbb-0000-4000-8000-000000000000")
+        with open(os.path.join(foreign, "journal.jsonl"), "w") as handle:
+            handle.write(json.dumps(started("k8", "a8", "verify", TB, rid="other")) + "\n")
+            handle.write(json.dumps(started("k7", "a7", "implement", TB, rid="other")) + "\n")
+        generic = self.other_session("cccccccc-0000-4000-8000-000000000000")
+        with open(os.path.join(generic, "journal.jsonl"), "w") as handle:
+            handle.write(json.dumps({"type": "started", "key": "g", "agentId": "ag",
+                                     "label": "scout"}) + "\n")
+        for directory, agent in ((foreign, "a8"), (generic, "ag")):
+            with open(os.path.join(directory, "agent-{}.jsonl".format(agent)), "w") as h:
+                h.write(json.dumps({"type": "assistant", "message": {"usage": usage(1)}})
+                        + "\n")
+        runs = planpane.runs_for_round(RID, self.root)
+        self.assertEqual(sorted(r.session_id for r in runs),
+                         sorted([SID, "aaaaaaaa-0000-4000-8000-000000000000"]))
+        self.assertEqual({r.row_key for r in runs}, {r.session_id for r in runs})
+        self.assertTrue(all(r.transcripts for r in runs))
+        self.assertEqual(planpane.runs_for_round("nope", self.root), [])
+        # A non-matching run is journal-only: poll_journal alone reads no transcript.
+        run = planpane.Run("x", "x", os.path.join(foreign, "journal.jsonl"))
+        run.poll_journal()
+        self.assertEqual(run.transcripts, {})
+
+    def test_file_tokens_and_agents_with_one_agent_absent(self):
+        self.pass_one()
+        self.runfile("wf_1", workflowProgress=[{"agentId": "a1", "tokens": 120}],
+                     result={"roundId": RID, "table": TABLE, "maxAgents": 6})
+        agents = planpane.round_agents(self.poll())
+        self.assertEqual({a["agentId"]: a["fileTokens"] for a in agents},
+                         {"a1": 120, "a2": None})
+        fold = planpane.round_fold(TABLE, agents)
+        self.assertEqual(fold["byRole"]["implementer"],
+                         {"agents": 1, "tokens": 116, "fileTokens": 120, "fileAgents": 1})
+        self.assertEqual(fold["byRole"]["verifier"],
+                         {"agents": 1, "tokens": 56, "fileTokens": 0, "fileAgents": 0})
+        self.assertIn("role implementer -- agents 1 tok 116 (journal; transcript)"
+                      "  tok 120 (run file, 1 of 1 agents)", self.text())
+        self.assertIn("role verifier -- agents 1 tok 56 (journal; transcript)\n",
+                      self.text() + "\n")
+        self.assertNotIn("not yet on disk]", self.text())
 
     def test_tree_facts(self):
         self.node(TA, "done", "2026-10-12")

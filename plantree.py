@@ -538,6 +538,7 @@ def main():
     parser.add_argument("--no-watch", action="store_true",
                         help="`wait`: scan only, without first ensuring the watch is running")
     parser.add_argument("--json", action="store_true", help="`roles`: print JSON")
+    parser.add_argument("--round", help="`roles`: agents and tokens per role of this round id")
     parser.add_argument("--ensure", action="store_true", help="`watch`: start the watch unless one runs")
     parser.add_argument("--run", action="store_true", help="`watch`: be the watch (holds the lock)")
     parser.add_argument("--stop", action="store_true", help="`watch`: stop the running watch")
@@ -651,7 +652,7 @@ def main():
 
     if args.command == "roles":
         import planroles
-        return planroles.show(plans, args.project, args.json)
+        return planroles.show(plans, args.project, args.json, args.round)
 
     if args.command == "route":
         import planrules

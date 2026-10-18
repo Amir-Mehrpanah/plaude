@@ -12,6 +12,7 @@ and `effort` are syntax-checked, not looked up; `agent` is looked up.
 import json
 import os
 import re
+import sys
 
 import plantree
 
@@ -191,9 +192,66 @@ def enforced(map_, name):
     return "yes"
 
 
-def show(plans, project, as_json):
+def dash(value):
+    return "-" if value is None else str(value)
+
+
+def round_report(round_id, as_json):
+    """`plans roles --round <id>`: the agents and tokens per role of one round, read
+    through `planpane` (journals of every session, the run file, the transcripts)
+    and never reconciled -- each figure names its source. Exit 1 when no workflow run
+    carries the round."""
+    import planpane
+    runs = planpane.runs_for_round(round_id)
+    if not runs:
+        sys.stderr.write("plans roles: no workflow run carries round {}\n".format(round_id))
+        return 1
+    table, _source = planpane.round_table(runs, round_id)
+    fold = planpane.round_fold(table, planpane.round_agents(runs))
+    result = planpane.run_result(runs[0]) or {}
+    by_role = result.get("agentsByRole")
+    by_role = by_role if isinstance(by_role, dict) else {}
+    number = planpane.is_number
+    figures = {}
+    for key in ("agents", "maxAgents"):
+        figures[key] = result[key] if number(result.get(key)) else None
+    roles_ = {}
+    for name in sorted(set(fold["byRole"]) | set(by_role)):
+        slot = fold["byRole"].get(name)
+        given = by_role.get(name)
+        roles_[name] = {
+            "agents": slot["agents"] if slot else None,
+            "agentsByRole": given if number(given) else None,
+            "tokens": slot["tokens"] if slot else None,
+            "fileTokens": slot["fileTokens"] if slot and slot["fileAgents"] else None,
+            "fileAgents": slot["fileAgents"] if slot else None}
+    if as_json:
+        print(json.dumps({"round": round_id, "runs": [r.run_id for r in runs],
+                          "started": fold["started"], "agents": figures["agents"],
+                          "maxAgents": figures["maxAgents"],
+                          "role_source": fold["role_source"], "roles": roles_},
+                         sort_keys=True))
+        return 0
+    print("round {} -- runs {}, agents {} (journal), {} (run file: agents), cap {} "
+          "(run file: maxAgents)".format(round_id, len(runs), fold["started"],
+                                         dash(figures["agents"]),
+                                         dash(figures["maxAgents"])))
+    for name, row in roles_.items():
+        print("role {} -- agents {} (journal) {} (run file: agentsByRole)  "
+              "tok {} (transcript, last turn)  tok {} (run file, {} of {} agents){}".format(
+                  name, dash(row["agents"]), dash(row["agentsByRole"]),
+                  dash(row["tokens"]), dash(row["fileTokens"]), dash(row["fileAgents"]),
+                  dash(row["agents"]),
+                  "" if fold["role_source"] else "  [by stage: table not yet on disk]"))
+    return 0
+
+
+def show(plans, project, as_json, round_id=None):
     """`plans roles`: the resolved map of one project. Exit 2 when the project is
-    unresolved, else 0."""
+    unresolved, else 0. With `round_id`, the round's per-role report instead, which
+    resolves no project (a round id is matched across every project's sessions)."""
+    if round_id:
+        return round_report(round_id, as_json)
     import planwatch
     project = planwatch.project_of(plans, project)
     if not project:

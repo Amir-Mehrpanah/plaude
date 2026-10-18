@@ -196,6 +196,14 @@ type, `no (no agent type)`, `no (no edit scope)`); `--json` prints
 `{"project": ..., "roles": {...}}` for a Workflow's `args`. It exits 2 when no
 single project can be chosen. Nothing ships a default map.
 
+`plans roles --round <id> [--json]` prints one round's agents and tokens per role,
+without choosing a project: it finds the round's workflow runs among every session's
+journals. Each figure names its source. Agent counts come from the journal and from
+the run file's `result.agentsByRole`; tokens come from the transcripts (the last
+turn's usage) and, separately, from the run file's per-agent `tokens`, which can be
+missing for some agents (`2 of 3 agents`). Disagreeing figures are both printed and
+never reconciled. It exits 1 when no run carries the id.
+
 ## Rounds
 
 A round schedules many nodes at once. What it needs from the tree is one block list,
