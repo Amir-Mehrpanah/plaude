@@ -21,6 +21,13 @@ watch:
   - gate PreToolUse:Workflow
   - wake LAND_FAIL
   - quiet LANDED
+roles:
+  - 'planner agent=planner gate=no edit=plans'
+  - 'implementer model={implementer_model} agent=general-purpose edit=cwd'
+  - 'verifier model={verifier_model} agent=general-purpose edit=cwd'
+round:
+  - stage implement implementer
+  - stage verify verifier
 prose_only:
   - 'no hook fires for a workflow''s own agent() spawns (A2) and SubagentStart cannot block (probe S) -- a round checks the shared gate before it starts each task, and starts none on NO-GO'
   - 'whether an edit is urgent is a judgement -- never stop a running workflow for a non-urgent edit; a gate decides whether to start, never whether to stop'
@@ -33,8 +40,11 @@ prose_only:
 # Default orchestration rules
 
 A template, not a live plan. Init (plaude-orchestrate-init) copies the
-`check:`, `watch:` and `prose_only:` lines into a project's tree after filling
-`{quota_max}` (the 7-day quota percent above which no agent starts) and
-`{hold_secs}` (how long a NO-GO must hold before it blocks). Nothing else here
+`check:`, `watch:`, `roles:`, `round:` and `prose_only:` lines into a project's
+tree after filling the placeholders, each described in `orchestrate-init.json`:
+`{quota_max}` (the 7-day quota percent above which no agent starts),
+`{hold_secs}` (how long a NO-GO must hold before it blocks), and the models of
+the implementer and verifier roles. A `git:pre-push` check is not here: the
+sidecar's `prepush` answer decides it. Nothing else here
 is a rule: single watch, starts-only gating and plan edits through the planner
 hold by construction.

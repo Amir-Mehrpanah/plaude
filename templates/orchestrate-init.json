@@ -1,0 +1,26 @@
+[
+  {"name": "quota_max", "type": "int:1:100", "suggest": 80,
+   "question": "Percent of the 7-day quota used above which no agent starts"},
+  {"name": "hold_secs", "type": "int:1:86400", "suggest": 600,
+   "question": "Seconds a NO-GO must hold before it blocks"},
+  {"name": "implementer_model", "type": "model", "suggest": "sonnet",
+   "question": "Model for the implementer role"},
+  {"name": "verifier_model", "type": "model", "suggest": "sonnet",
+   "question": "Model for the verifier role"},
+  {"name": "test_cmd", "type": "command",
+   "question": "Command that runs the project's tests (plaude.land.test)"},
+  {"name": "prepush", "type": "yesno",
+   "question": "Add a git:pre-push check running the test command? Answer no if CI/CD owns testing",
+   "lines": [{"key": "check", "line": "git:pre-push {test_cmd}"}]},
+  {"name": "gate", "type": "commands", "suggest": [],
+   "question": "Further gate commands (heat, disk, a CI queue), one per line",
+   "lines": [
+     {"key": "check", "line": "PreToolUse:Agent plans probe exempt --roles -- plans probe hold --for {hold_secs} -- {gate}"},
+     {"key": "check", "line": "PreToolUse:Workflow plans probe exempt --resume -- plans probe hold --for {hold_secs} -- {gate}"}]},
+  {"name": "wake", "type": "kinds", "suggest": [],
+   "question": "Further event kinds that wake the orchestrator, one per line",
+   "lines": [{"key": "watch", "line": "wake {wake}"}]},
+  {"name": "quiet", "type": "kinds", "suggest": [],
+   "question": "Further event kinds to keep quiet, one per line",
+   "lines": [{"key": "watch", "line": "quiet {quiet}"}]}
+]
