@@ -208,13 +208,13 @@ const agent = async (prompt, opts) => {
     const land = tested ? { result: 'none', sha: null, why: '' }
       : landFail ? { result: 'LAND_FAIL', sha: null, why: 'x' } : { result: 'LANDED', sha: 'abc1234', why: '' }
     out = (sc.implNull || []).indexOf(id) >= 0 ? null
-      : { handoff: { plan: id, finished: true, commit: 'abc1234', files: [], measured: [], decided: [], unverified: [] }, land }
+      : { handoff: { plan: sc.prosePlan ? 'I implemented the thing' : id, finished: true, commit: 'abc1234', files: [], measured: [], decided: [], unverified: [] }, land }
   } else if (stage === 'verify') {
     const fails = (sc.verifyFail || {})[id] || []
     const fail = !!fails[attempt[id] - 1]
     const g = (sc.verifyGate || {})[id] || 'GO'
     out = (sc.verifyNull || []).indexOf(id) >= 0 ? null
-      : { verdict: { plan: id, verdict: fail ? 'fail' : 'pass', ran: [], disagreements: [] },
+      : { verdict: { plan: sc.prosePlan ? 'verified OK' : id, verdict: fail ? 'fail' : 'pass', ran: [], disagreements: [] },
           land: { result: fail ? 'none' : landFail ? 'LAND_FAIL' : 'LANDED', sha: 'abc1234', why: '' }, gate: g }
   }
   call.end = ++seq
@@ -430,6 +430,30 @@ class Behaviour(unittest.TestCase):
         self.assertIn("verifier lands", tested["by"]("implement")[0]["prompt"])
         self.assertIn("plaude-land", tested["by"]("verify")[0]["prompt"])
         self.assertEqual(tested["result"]["toRecord"][0]["verdict"]["verdict"], "pass")
+
+    def test_prose_in_a_plan_field_is_replaced_by_the_task_id_and_recorded(self):
+        out = self.run_round(table([task("a"), task("b", tests=False)]), prosePlan=True)
+        entries = {e["plan"]: e for e in out["result"]["toRecord"]}
+        self.assertEqual(sorted(entries), ["a", "b"])
+        for name, entry in entries.items():
+            self.assertEqual(entry["handoff"]["plan"], name)
+            self.assertEqual(entry["planFieldWas"]["handoff"], "I implemented the thing")
+        self.assertEqual(entries["a"]["verdict"]["plan"], "a")
+        self.assertEqual(entries["a"]["planFieldWas"]["verdict"], "verified OK")
+        self.assertIsNone(entries["b"]["verdict"])
+        sys.path.insert(0, ROOT)
+        try:
+            import planrecord
+        finally:
+            sys.path.remove(ROOT)
+        data = json.dumps({"handoff": entries["a"]["handoff"], "verdict": entries["a"]["verdict"]})
+        handoff, verdict = planrecord.parse(data.encode("utf-8"))
+        self.assertEqual(handoff["plan"], verdict["plan"])
+        planrecord.parse(json.dumps({"handoff": entries["b"]["handoff"]}).encode("utf-8"))
+
+    def test_a_correct_plan_field_leaves_no_note(self):
+        out = self.run_round(table([task("a")]))
+        self.assertNotIn("planFieldWas", out["result"]["toRecord"][0])
 
     def test_labels_match_the_grammar(self):
         out = self.run_round(table([task("a"), task("b", tests=False)], roundId="proj-20261015T010203Z"))

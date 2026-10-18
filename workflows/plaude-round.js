@@ -265,7 +265,9 @@ const toRecord = () =>
     .filter((t) => t.state === 'finished')
     .map((t) => {
       const attempt = t.attempts[t.attempts.length - 1]
-      return { plan: t.id, handoff: t.hand, verdict: t.verdictFull, land: attempt.land }
+      const entry = { plan: t.id, handoff: t.hand, verdict: t.verdictFull, land: attempt.land }
+      if (t.planFieldWas) entry.planFieldWas = t.planFieldWas
+      return entry
     })
 
 const result = (stoppedBecause, pause, extra) => {
@@ -387,6 +389,17 @@ const unfinished = (t, why, owes) => {
   t.state = 'resolved'
 }
 
+// An agent's typed `plan` field sometimes holds prose (measured 2026-10-18, 4 of 6 results). The script knows the
+// task id, so it sets the field to it, and keeps what the agent wrote in t.planFieldWas[which], shown on the
+// toRecord entry. Post-processing only: no prompt changes.
+const fixPlan = (t, which, obj) => {
+  if (obj && obj.plan !== t.id) {
+    t.planFieldWas = Object.assign(t.planFieldWas || {}, { [which]: obj.plan })
+    return Object.assign({}, obj, { plan: t.id })
+  }
+  return obj
+}
+
 // implement, then (tests) verify; the task then waits in toRecord for the orchestrator.
 const runTask = async (t) => {
   const owes = t.tests ? 1 : 0
@@ -397,7 +410,7 @@ const runTask = async (t) => {
     phase: 'run',
   })
   if (!out) return unfinished(t, 'implementer returned nothing', owes)
-  t.hand = out.handoff
+  t.hand = fixPlan(t, 'handoff', out.handoff)
   let land = out.land
   let verdict = null
   if (t.tests) {
@@ -414,7 +427,7 @@ const runTask = async (t) => {
     })
     if (!checked) return unfinished(t, 'verifier returned nothing', 0)
     gate = checked.gate
-    verdict = checked.verdict
+    verdict = fixPlan(t, 'verdict', checked.verdict)
     land = checked.land
   }
   t.verdictFull = verdict
