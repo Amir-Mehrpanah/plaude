@@ -132,12 +132,13 @@ def parse(data):
     return body["handoff"], body.get("verdict")
 
 
-def decide(handoff, verdict, done, trial):
+def decide(handoff, verdict, done, trial, live=False):
     """`(status, hold)` from the typed fields. `hold` is "fail" to set the key,
     False to remove it, None to leave it. A flag is only the planner's call
-    between `done` and `trial` for a finished, not-failed step; anywhere else it
-    contradicts the fields and is refused rather than ignored."""
-    flag = "done" if done else "trial" if trial else None
+    between `done`, `trial` and `live` (one step of a longer node finished) for a
+    finished, not-failed step; anywhere else it contradicts the fields and is
+    refused rather than ignored."""
+    flag = "done" if done else "trial" if trial else "live" if live else None
     failed = verdict is not None and verdict["verdict"] == "fail"
     hold = "fail" if failed else (False if verdict is not None else None)
     if not handoff["finished"] or failed:
@@ -145,7 +146,7 @@ def decide(handoff, verdict, done, trial):
             raise Refused("--{} on a step that is not finished and passed".format(flag))
         return "live", hold
     if flag is None:
-        raise Refused("a finished step needs --done or --trial")
+        raise Refused("a finished step needs --done, --trial or --live")
     return flag, hold
 
 
@@ -241,16 +242,16 @@ def rewrite(text, updates):
     return "\n".join(lines)
 
 
-def record(plans, data, done, trial, no_hold, today=None, note=None):
+def record(plans, data, done, trial, no_hold, today=None, note=None, live=False):
     """Records stdin's `data` into the plan it names; returns the line to print.
     `today` is the heading's date, for tests."""
     handoff, verdict = parse(data)
     plan = plans.get(handoff["plan"])
     if plan is None:
         raise Refused("handoff.plan is not a known plan: {}".format(handoff["plan"]))
-    if done and trial:
-        raise Refused("--done and --trial are exclusive")
-    status, hold = decide(handoff, verdict, done, trial)
+    if [done, trial, live].count(True) > 1:
+        raise Refused("--done, --trial and --live are exclusive")
+    status, hold = decide(handoff, verdict, done, trial, live)
     import plantree
     problems = plantree.status_write_problems(plans, plan["plan"], status)
     if problems:

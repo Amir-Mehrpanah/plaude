@@ -128,11 +128,11 @@ class Status(Record):
 
     def test_finished_pass_without_a_flag_is_refused(self):
         before = self.text()
-        self.refused(self.record(HANDOFF, VERDICT), "--done or --trial")
+        self.refused(self.record(HANDOFF, VERDICT), "--done, --trial or --live")
         self.assertUntouched(before)
 
     def test_finished_without_verdict_needs_a_flag(self):
-        self.refused(self.record(HANDOFF), "--done or --trial")
+        self.refused(self.record(HANDOFF), "--done, --trial or --live")
         self.assertEqual(self.record(HANDOFF, None, "--done").returncode, 0)
         self.assertEqual(self.frontmatter()["status"], "done")
 
@@ -147,6 +147,46 @@ class Status(Record):
         self.write("a", "note: keep me", cwd=False)
         self.record(HANDOFF, VERDICT, "--done")
         self.assertEqual(self.frontmatter()["note"], "keep me")
+
+
+class Live(Record):
+
+    def test_live_on_a_finished_pass_keeps_live_and_removes_the_hold(self):
+        self.record(HANDOFF, FAIL)
+        result = self.record(dict(HANDOFF, commit="def5678"), VERDICT, "--live")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "recorded a: status live\n")
+        self.assertEqual(self.frontmatter()["status"], "live")
+        self.assertNotIn("last_attempt", self.frontmatter())
+        self.assertEqual(self.text().count("## Outcome"), 2)
+
+    def test_live_with_no_verdict_leaves_the_hold(self):
+        self.record(HANDOFF, FAIL)
+        result = self.record(dict(HANDOFF, commit="def5678"), None, "--live")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        fields = self.frontmatter()
+        self.assertEqual((fields["status"], fields["last_attempt"]), ("live", "fail"))
+        self.assertEqual(self.text().count("## Outcome"), 2)
+
+    def test_live_with_done_or_trial_is_refused(self):
+        before = self.text()
+        for other in ("--done", "--trial"):
+            self.refused(self.record(HANDOFF, VERDICT, "--live", other), "exclusive")
+        self.assertUntouched(before)
+
+    def test_live_on_an_unfinished_or_failed_step_is_refused(self):
+        before = self.text()
+        self.refused(self.record(dict(HANDOFF, finished=False), None, "--live"), "not finished")
+        self.refused(self.record(HANDOFF, FAIL, "--live"), "not finished")
+        self.assertUntouched(before)
+
+    def test_live_with_note_writes_it_in_the_same_write(self):
+        self.write("a", "note: old", cwd=False)
+        result = self.record(HANDOFF, VERDICT, "--live", "--note", "step 2 landed abc1234")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        fields = self.frontmatter()
+        self.assertEqual((fields["status"], fields["note"]), ("live", "step 2 landed abc1234"))
+        self.assertIn("## Outcome", self.text())
 
 
 class Note(Record):
@@ -165,7 +205,7 @@ class Note(Record):
 
     def test_a_refused_record_writes_no_note(self):
         before = self.text()
-        self.refused(self.record(HANDOFF, VERDICT, "--note", "n"), "needs --done or --trial")
+        self.refused(self.record(HANDOFF, VERDICT, "--note", "n"), "needs --done, --trial or --live")
         self.assertUntouched(before)
 
     def test_empty_or_multiline_note_is_refused(self):

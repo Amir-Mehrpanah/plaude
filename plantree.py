@@ -517,7 +517,8 @@ def main():
     parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`; KIND, for `event`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
-                        help="only unfinished nodes (live, redo) and their ancestors")
+                        help="only unfinished nodes (live, redo) and their ancestors; "
+                             "`record`: a finished, passed step leaves the node live")
     parser.add_argument("--stale", action="store_true", help="only stale nodes and their ancestors")
     parser.add_argument("--done", action="store_true",
                         help="`record`: a finished, passed step is done")
@@ -615,7 +616,7 @@ def main():
         data = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read()
         try:
             print(planrecord.record(load(args.plans_dir)[0], data, args.done, args.trial,
-                                    args.no_hold, note=args.note))
+                                    args.no_hold, note=args.note, live=args.live))
         except planrecord.Refused as error:
             refuse(str(error))
         return 0
