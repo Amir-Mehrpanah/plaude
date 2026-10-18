@@ -475,6 +475,247 @@ class Runs(unittest.TestCase):
         self.assertTrue(rows[0][0].startswith("runs --"))
 
 
+RID = "proj-20261018T140308Z"
+TA, TB, TC = "proj-a", "proj-b", "proj-c"
+TABLE = {
+    "project": "proj", "roundId": RID, "baseAgents": 6,
+    "tasks": [
+        {"id": TA, "after": [], "landed": [], "locks": ["readme"], "tests": True},
+        {"id": TB, "after": [], "landed": [], "locks": ["readme"], "tests": True},
+        {"id": TC, "after": [TA], "landed": [], "locks": [], "tests": True}],
+    "stages": {"implement": {"role": "implementer"}, "verify": {"role": "verifier"}},
+}
+
+
+def started(key, agent, stage, task, rid=RID):
+    return {"type": "started", "key": key, "agentId": agent, "phase": "run",
+            "label": "{} {} {}".format(rid, stage, task)}
+
+
+def result(key, agent, value):
+    return {"type": "result", "key": key, "agentId": agent, "result": value}
+
+
+class Rounds(Runs):
+    """A round as the round script labels it, at several moments: live (no run
+    file, no table), paused for a record, resumed, and finished."""
+
+    def setUp(self):
+        Runs.setUp(self)
+        self.plans = os.path.join(self.root, "plans")
+        os.makedirs(os.path.join(self.plans, "proj"))
+
+    def node(self, plan, status, outcome=None):
+        text = "---\nplan: {}\nproject: proj\nstatus: {}\n---\n\n# {}\n".format(
+            plan, status, plan)
+        if outcome:
+            text += "\n## Outcome {}\n\n- commit: `abc`\n".format(outcome)
+        with open(os.path.join(self.plans, "proj", plan + ".md"), "w") as handle:
+            handle.write(text)
+
+    def rows(self, events=()):
+        runs = self.poll()
+        return planpane.run_lines(
+            runs, 1, 1791742130.5 + 60, list(events),
+            lambda ids: planpane.tree_facts(self.plans, ids))
+
+    def text(self, events=()):
+        return "\n".join(row[0] for row in self.rows(events))
+
+    def line(self, task, events=()):
+        (found,) = [row[0] for row in self.rows(events) if row[0].startswith("  " + task)]
+        return found
+
+    def pass_one(self):
+        """A, verified; B never started (lock); the run paused for a record."""
+        self.journal("wf_1", [{"type": "launched"},
+                              started("k1", "a1", "implement", TA),
+                              result("k1", "a1", {"handoff": {"commit": "c1"}}),
+                              started("k2", "a2", "verify", TA),
+                              result("k2", "a2", {"verdict": {"verdict": "pass"}})])
+        self.transcript("wf_1", "a1", [100, 110])
+        self.transcript("wf_1", "a2", [50])
+
+    def paused_file(self):
+        self.runfile("wf_1", result={
+            "roundId": RID, "table": TABLE, "maxAgents": 6, "agents": 2,
+            "pause": {"n": 0, "why": "record"},
+            "toRecord": [{"plan": TA}], "stoppedBecause": None,
+            "tasks": [{"plan": TA, "attempts": [
+                {"commit": "c1", "verdict": "pass",
+                 "land": {"result": "LANDED", "sha": "5dc6d27", "why": ""}}]}]})
+
+    def test_live_round_has_labels_but_no_table(self):
+        self.journal("wf_1", [{"type": "launched"},
+                              started("k1", "a1", "implement", TA)])
+        self.transcript("wf_1", "a1", [100])
+        text = self.text()
+        self.assertIn("round {} -- 1 task(s) (table: not yet on disk), agents 1".format(RID),
+                      text)
+        self.assertIn("proj-a  running implement (journal)", text)
+        self.assertIn("newest run has no run file yet", text)
+        self.assertIn("role implement -- agents 1", text)
+        self.assertIn("[by stage: table not yet on disk]", text)
+        self.assertEqual(self.rows()[1][1], "running")
+
+    def test_paused_for_record_shows_waiting_as_inferred(self):
+        self.pass_one()
+        self.paused_file()
+        self.node(TA, "done", "2026-10-18")
+        text = self.text()
+        self.assertIn("(table: run file), agents 2/6 (run file)", text)
+        self.assertIn("newest run returned pause record n=0; to record ['proj-a']"
+                      " (run file)", text)
+        self.assertIn("attempts 1 last verdict pass land LANDED 5dc6d27 (run file)",
+                      self.line(TA))
+        self.assertIn("recorded; tree status done, Outcome 2026-10-18 "
+                      "(inferred: status-and-outcome)", self.line(TA))
+        # B: nothing running holds the lock, so no lock reason; only the pause.
+        self.assertIn("waiting: run returned pause record (inferred: unmet-conditions)",
+                      self.line(TB))
+        # C waits on A, which the tree shows recorded: that condition is met.
+        self.assertNotIn("after proj-a not recorded", self.line(TC))
+        self.assertIn("role implementer -- agents 1 tok 116", text)
+        self.assertIn("role verifier -- agents 1 tok 56", text)
+
+    def test_after_unmet_until_the_tree_says_recorded(self):
+        self.pass_one()
+        self.paused_file()
+        self.node(TA, "live")
+        self.assertIn("after proj-a not recorded", self.line(TC))
+        self.assertIn("tree status live", self.line(TA))
+        self.assertNotIn("recorded;", self.line(TA))
+
+    def test_lock_held_by_a_running_task(self):
+        self.journal("wf_1", [started("k1", "a1", "implement", TA)])
+        self.runfile("wf_1", status="running", result={
+            "roundId": RID, "table": TABLE, "pause": None, "toRecord": [],
+            "tasks": [], "stoppedBecause": None})
+        self.assertIn("lock readme held by proj-a", self.line(TB))
+        self.assertIn("(inferred: unmet-conditions)", self.line(TB))
+
+    def test_resume_replays_earlier_lines_and_counts_each_agent_once(self):
+        self.pass_one()
+        self.paused_file()
+        self.node(TA, "done", "2026-10-18")
+        os.utime(os.path.join(self.run_dir("wf_1"), "journal.jsonl"), (1, 1))
+        # The resumed run's journal keeps the earlier started / result, then goes on.
+        self.journal("wf_2", [
+            {"type": "launched"},
+            started("k1", "a1", "implement", TA), result("k1", "a1", {"handoff": {}}),
+            started("k2", "a2", "verify", TA), result("k2", "a2", {"verdict": {}}),
+            started("k3", "a3", "implement", TB),
+            started("k4", "a4", "implement", TC)])
+        self.transcript("wf_2", "a3", [10])
+        text = self.text()
+        self.assertIn("agents 4/6 (run file)", text)     # not 6: k1, k2 once each
+        self.assertIn("running implement (journal)", self.line(TB))
+        self.assertIn("running implement (journal)", self.line(TC))
+        # The newest run (wf_2) has no run file: wf_1's pause is not shown as current.
+        self.assertIn("newest run has no run file yet", text)
+        self.assertNotIn("newest run returned pause", text)
+        self.assertIn("run wf_1 completed (run file)", text)
+        self.assertIn("run wf_2 running (inferred: open-journal)", text)
+
+    def test_event_and_run_file_disagree_both_shown(self):
+        self.pass_one()
+        self.paused_file()
+        event = "2026-10-18T10:00:00Z LAND_FAIL proj-a pre-push failed"
+        line = self.line(TA, [(7, event)])
+        self.assertIn("not landed pre-push failed (event line 7)", line)
+        self.assertIn("land LANDED 5dc6d27 (run file)", line)
+
+    def test_landing_read_by_kind_and_first_detail_word_only(self):
+        events = [(1, "2026-10-18T10:00:00Z LANDED proj-a abc1234"),
+                  (2, "2026-10-18T10:00:01Z HOT proj-a LANDED"),
+                  (3, "2026-10-18T10:00:02Z LAND_FAIL proj-b nope"),
+                  (4, "2026-10-18T10:00:03Z LANDED proj-b def5678")]
+        self.assertEqual(planpane.landing_events(events), {
+            "proj-a": (1, "LANDED", "abc1234"), "proj-b": (4, "LANDED", "def5678")})
+
+    def test_final_return_and_the_table_from_the_log_line(self):
+        self.pass_one()
+        self.runfile("wf_1", logs=["round {} table {}".format(RID, json.dumps(TABLE))],
+                     result={"pause": None, "toRecord": [], "tasks": [],
+                             "stoppedBecause": "done", "maxAgents": 6})
+        text = self.text()
+        self.assertIn("(table: run file log)", text)
+        self.assertIn("newest run returned final, stoppedBecause done (run file)", text)
+
+    def test_unparseable_label_demotes_to_the_generic_view(self):
+        self.journal("wf_1", [started("k1", "a1", "implement", TA),
+                              {"type": "started", "key": "k2", "agentId": "a2",
+                               "label": "scout the repo"}])
+        text = self.text()
+        self.assertNotIn("round ", text)
+        self.assertIn("agents 0/2", text)
+        self.assertIn("{} implement {}".format(RID, TA), text)
+
+    def test_two_round_ids_in_one_run_is_not_a_round(self):
+        self.journal("wf_1", [started("k1", "a1", "implement", TA),
+                              started("k2", "a2", "implement", TB, rid="other")])
+        self.assertNotIn("round ", self.text())
+
+    def test_labels_outside_the_grammar_do_not_parse(self):
+        for label in (RID + " record " + TA, RID + " implement", RID + " implement a b",
+                      None):
+            self.assertIsNone(planpane.parse_label(label))
+        self.assertEqual(planpane.parse_label(RID + " verify " + TA),
+                         (RID, "verify", TA))
+
+    def test_finished_round_older_than_an_hour_folds_to_its_header(self):
+        self.pass_one()
+        self.paused_file()
+        runs = self.poll()
+        rows = planpane.run_lines(runs, 1, 1791742130.5 + 4 * 3600)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(rows[1][0].startswith("round " + RID))
+
+    def test_fold_maps_stage_to_role_through_the_table(self):
+        agents = [{"key": "k", "stage": "implement", "task": TA, "finished": True,
+                   "result": None, "tokens": 5, "agentId": "a"},
+                  {"key": "j", "stage": "verify", "task": TA, "finished": True,
+                   "result": None, "tokens": None, "agentId": "b"}]
+        table = dict(TABLE, stages={"implement": {"role": "coder"},
+                                    "verify": {"role": "checker"}})
+        fold = planpane.round_fold(table, agents)
+        self.assertEqual(fold["byRole"], {"coder": {"agents": 1, "tokens": 5},
+                                          "checker": {"agents": 1, "tokens": 0}})
+        self.assertEqual(set(planpane.round_fold(None, agents)["byRole"]),
+                         {"implement", "verify"})
+
+    def test_tree_facts(self):
+        self.node(TA, "done", "2026-10-12")
+        self.node(TB, "live")
+        with open(os.path.join(self.plans, "proj", TA + ".md"), "a") as handle:
+            handle.write("\n## Outcome 2026-10-18\n")
+        facts = planpane.tree_facts(self.plans, [TA, TB, "gone"])
+        self.assertEqual(facts, {TA: {"status": "done", "outcome": "2026-10-18"},
+                                 TB: {"status": "live", "outcome": None}})
+        self.assertTrue(planpane.is_recorded(facts[TA]))
+        self.assertFalse(planpane.is_recorded(facts[TB]))
+
+    def test_heuristics_are_named_with_what_they_rest_on(self):
+        self.assertEqual(set(planpane.ROUND_HEURISTICS),
+                         {planpane.UNMET_CONDITIONS, planpane.RECORDED_BY_TREE})
+
+    def test_pane_view_feeds_the_stream_and_tree_to_the_round(self):
+        self.pass_one()
+        self.paused_file()
+        self.node(TA, "done", "2026-10-18")
+        events_path = planwatch.events_path(self.plans, "proj")
+        os.makedirs(os.path.dirname(events_path))
+        with open(events_path, "w") as handle:
+            handle.write("2026-10-18T10:00:00Z LANDED proj-a 5dc6d27\n")
+        stream = planpane.Stream(self.plans, "proj")
+        stream.poll()
+        view = planpane.PaneView(stream, ensure=lambda *a: "ok")
+        view.poll_runs({"row-a": SID}, now=1791742130.5 + 60, claude_dir=self.root)
+        joined = "\n".join(t[0] for t in view.run_lines)
+        self.assertIn("landed 5dc6d27 (event line 1)", joined)
+        self.assertIn("recorded; tree status done", joined)
+
+
 class RunsNoSessions(unittest.TestCase):
 
     def test_no_sessions_no_runs(self):

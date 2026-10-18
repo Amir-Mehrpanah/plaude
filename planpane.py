@@ -457,6 +457,14 @@ def runs_for_session(session_id, claude_dir=None):
     return poll_runs({session_id: session_id}, {}, claude_dir)
 
 
+def folded(run, now):
+    """Whether the run file says `completed` and the run ended over
+    `FOLD_AFTER_SECONDS` ago -- shown as its one line."""
+    ended = run.ended_at()
+    return run.state() == ("completed", "run file") and ended is not None \
+        and now - ended > FOLD_AFTER_SECONDS
+
+
 def agent_rows(run):
     """The indented lines under a run: `(text, style)` per agent in start order."""
     rows = []
@@ -494,7 +502,7 @@ def agent_rows(run):
     return rows
 
 
-def run_lines(runs, sessions=0, now=None):
+def run_lines(runs, sessions=0, now=None, events=(), facts_for=None):
     """The pane's `runs` section as `(text, style, row_key)`: a heading, then per
     run (newest first) one line and, unless the run file says `completed` and it
     ended over `FOLD_AFTER_SECONDS` ago, the run's unreadable journal lines and
@@ -505,6 +513,12 @@ def run_lines(runs, sessions=0, now=None):
     out = [("runs -- {} run(s) in {} session(s) with a plaude record "
             "(journal; tokens from transcripts unless marked)".format(
                 len(runs), sessions), "dim", None)]
+    rounds, runs = split_rounds(runs)
+    for round_id, round_runs in rounds.items():
+        block = round_rows(round_id, round_runs, events, facts_for)
+        if all(folded(run, now) for run in round_runs):
+            block = block[:1]
+        out.extend(block)
     for run in runs:
         text, source = run.state()
         if source == "run file":
@@ -520,14 +534,336 @@ def run_lines(runs, sessions=0, now=None):
         if is_number(took):
             head += "  {:.1f}s (run file)".format(took / 1000.0)
         out.append((head, style, run.row_key))
-        ended = run.ended_at()
-        if text == "completed" and source == "run file" and ended is not None \
-                and now - ended > FOLD_AFTER_SECONDS:
+        if folded(run, now):
             continue
         for row in run.bad:
             out.append(("  " + row[0], row[1], run.row_key))
         for row in agent_rows(run):
             out.append((row[0], row[1], run.row_key))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The round view (step 5): a run whose agents are labelled by the round script.
+#
+# `workflows/plaude-round.js` labels every agent `<roundId> <stage> <task>`, exactly
+# three words, and returns `{roundId, table, pause, toRecord, tasks, ...}`; its
+# `log()` of the table and that return reach disk only in the run file, at run
+# end (step 0). So live, the pane has round id, stage and task from the journal's
+# labels and nothing of the table; the table-derived parts say `table: not yet on
+# disk` until a run file carries it.
+
+# The pinned label grammar, read by splitting on whitespace -- never by matching
+# prose. A run is a round only when every `started.label` parses and they agree on
+# one round id; one label that does not demotes the run to the generic view.
+ROUND_STAGES = ("implement", "verify")
+
+# Named heuristics behind a round's shown states (rule T5); a state built from one
+# carries `inferred: <name>` on screen. A string constant cannot carry a docstring,
+# so what each rests on is said here.
+UNMET_CONDITIONS = "unmet-conditions"
+RECORDED_BY_TREE = "status-and-outcome"
+ROUND_HEURISTICS = {
+    UNMET_CONDITIONS: (
+        "a task with no agent yet and a table is `waiting` with the table conditions "
+        "unmet right now: an `after` task not recorded in the tree, a `landed` task with "
+        "no LANDED event, a lock held by a task whose agent runs (journal), the newest "
+        "run's returned pause (run file). Which one the scheduler is actually waiting "
+        "on is not on disk -- the round's `log()` lines reach disk only at run end "
+        "(step 0) -- and the budget `cap` is not a condition read here, so a task can "
+        "wait for a reason this list does not know; the line then says none is unmet."),
+    RECORDED_BY_TREE: (
+        "a node is `recorded` when its tree status is one of RECORDED_STATUSES and its "
+        "file has a `## Outcome <date>` heading (planrecord's own block). A hand-edited "
+        "status or heading reads the same; a recorded retry that left the status "
+        "unchanged is not seen."),
+}
+RECORDED_STATUSES = ("done", "trial")
+LANDING_KINDS = ("LANDED", "LAND_FAIL")
+
+
+def parse_label(label):
+    """`(roundId, stage, task)` for a label of the pinned grammar, else None."""
+    words = label.split() if isinstance(label, str) else []
+    if len(words) == 3 and words[1] in ROUND_STAGES:
+        return tuple(words)
+    return None
+
+
+def run_round_id(run):
+    """The round id every agent of `run` carries, or None when the run has no
+    agent, a label does not parse, or two ids disagree (generic view)."""
+    ids = set()
+    for agent in run.agents.values():
+        parsed = parse_label(agent["label"])
+        if parsed is None:
+            return None
+        ids.add(parsed[0])
+    return ids.pop() if len(ids) == 1 else None
+
+
+def split_rounds(runs):
+    """`({roundId: [run, ...] in the given order}, [generic run, ...])`."""
+    rounds, generic = {}, []
+    for run in runs:
+        round_id = run_round_id(run)
+        if round_id is None:
+            generic.append(run)
+        else:
+            rounds.setdefault(round_id, []).append(run)
+    return rounds, generic
+
+
+def round_agents(runs):
+    """The round's agents, one per journal key across its runs (a resume replays the
+    earlier `started` / `result`; the newest run's reading of a key wins):
+    `{key, stage, task, agentId, finished, result, tokens}`. `runs` newest first."""
+    by_key = {}
+    for run in reversed(runs):          # oldest first, so a newer run overrides
+        for key in run.order:
+            agent = run.agents[key]
+            _round, stage, task = parse_label(agent["label"])
+            reader = run.transcripts.get(agent["agentId"])
+            by_key[key] = {"key": key, "stage": stage, "task": task,
+                           "agentId": agent["agentId"], "finished": agent["finished"],
+                           "result": agent["result"],
+                           "tokens": reader.tokens if reader else None}
+    return list(by_key.values())
+
+
+def run_result(run):
+    """The `result` of a run's run file (what the script returned), or None."""
+    result = (run.run_file or {}).get("result")
+    return result if isinstance(result, dict) else None
+
+
+def round_table(runs, round_id):
+    """`(table, source)`: the table the round returned (`result.table`), else the one
+    its `round <id> table <json>` log line carries, from the newest run file that
+    has either and names this round; `(None, None)` while none is on disk."""
+    for run in runs:
+        result = run_result(run)
+        if result is not None and isinstance(result.get("table"), dict) \
+                and result.get("roundId", round_id) == round_id:
+            return result["table"], "run file"
+        logs = (run.run_file or {}).get("logs")
+        for entry in logs if isinstance(logs, list) else ():
+            words = entry.split(" ", 3) if isinstance(entry, str) else []
+            if len(words) == 4 and words[0] == "round" and words[1] == round_id \
+                    and words[2] == "table":
+                try:
+                    table = json.loads(words[3])
+                except ValueError:
+                    continue
+                if isinstance(table, dict):
+                    return table, "run file log"
+    return None, None
+
+
+def landing_events(events):
+    """`{task: (lineno, kind, rest of detail)}` -- the newest LANDED / LAND_FAIL line
+    per task, by the KIND field and the first detail word."""
+    found = {}
+    for lineno, line in events:
+        _when, kind, detail = parse_line(line)
+        if kind in LANDING_KINDS:
+            words = detail.split(" ", 1)
+            if words[0]:
+                found[words[0]] = (lineno, kind, words[1] if len(words) > 1 else "")
+    return found
+
+
+def tree_facts(plans_dir, ids):
+    """`{id: {"status", "outcome"}}` for the ids the tree has: the node's `status:` and
+    the greatest `## Outcome <date>` heading in its file (None when it has none)."""
+    plans = plantree.load(plans_dir)[0]
+    facts = {}
+    for plan_id in ids:
+        plan = plans.get(plan_id)
+        if plan is None:
+            continue
+        dates = []
+        try:
+            with open(plan["path"], encoding="utf-8") as handle:
+                for line in handle:
+                    if line.startswith("## Outcome "):
+                        dates.append(line[len("## Outcome "):].strip())
+        except (OSError, ValueError):
+            pass
+        facts[plan_id] = {"status": plan.get("status"),
+                          "outcome": max(dates) if dates else None}
+    return facts
+
+
+def is_recorded(fact):
+    return bool(fact) and fact.get("status") in RECORDED_STATUSES \
+        and fact.get("outcome") is not None
+
+
+def round_fold(table, agents, events=(), facts=None, pause=None, file_tasks=None):
+    """The round's per-task state and per-role counts, from plain inputs. This is the
+    fold `plaude-orchestrate-roles` step 6 reuses for agents and tokens per role.
+
+    `table`: the round table dict or None (not yet on disk); `agents`: `round_agents`;
+    `events`: `(lineno, line)` of the project's stream; `facts`: `tree_facts` or None;
+    `pause`: the newest run's `(why, n)` from its run file, or None; `file_tasks`: its
+    `result.tasks` or None. Returns `{tasks: [{task, parts, detail}], byRole:
+    {role: {agents, tokens}}, started, role_source}`. A task's `parts` are
+    `(text, source)`, each naming the source it was read from; two sources that
+    disagree are both shown, never reconciled."""
+    facts = facts or {}
+    landings = landing_events(events)
+    file_by_task = {}
+    for entry in file_tasks if isinstance(file_tasks, list) else ():
+        if isinstance(entry, dict) and isinstance(entry.get("plan"), str):
+            file_by_task[entry["plan"]] = entry
+    table_tasks, order = {}, []
+    for item in (table or {}).get("tasks", []):
+        if isinstance(item, dict) and isinstance(item.get("id"), str):
+            table_tasks[item["id"]] = item
+            order.append(item["id"])
+    by_task = {}
+    for agent in agents:
+        by_task.setdefault(agent["task"], []).append(agent)
+        if agent["task"] not in order:
+            order.append(agent["task"])
+
+    def running(task):
+        return any(not a["finished"] for a in by_task.get(task, ()))
+
+    tasks = []
+    for task in order:
+        mine = by_task.get(task, [])
+        parts, detail = [], []
+        for stage in ROUND_STAGES:
+            staged = [a for a in mine if a["stage"] == stage]
+            if staged:
+                open_ = [a for a in staged if not a["finished"]]
+                parts.append(("running " + stage if open_ else stage + " done",
+                              "journal"))
+                if stage == "verify" and not open_ and staged[-1]["result"] is not None:
+                    detail.append("verify => " + compact(staged[-1]["result"]))
+        landed = landings.get(task)
+        if landed:
+            parts.append(("landed " + landed[2] if landed[1] == "LANDED"
+                          else "not landed " + landed[2],
+                          "event line {}".format(landed[0])))
+        entry = file_by_task.get(task)
+        attempts = entry.get("attempts") if entry else None
+        if isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict):
+            last = attempts[-1]
+            land = last.get("land") if isinstance(last.get("land"), dict) else {}
+            parts.append(("attempts {} last verdict {} land {} {}".format(
+                len(attempts), last.get("verdict"), land.get("result"),
+                land.get("sha") or "").rstrip(), "run file"))
+        fact = facts.get(task)
+        recorded = is_recorded(fact)
+        if fact:
+            note = "tree status {}".format(fact.get("status"))
+            if fact.get("outcome"):
+                note += ", Outcome " + fact["outcome"]
+            parts.append(("recorded; " + note if recorded else note,
+                          "inferred: " + RECORDED_BY_TREE if recorded else "tree"))
+        if not mine and not landed and not recorded:
+            if table is None:
+                parts.append(("not started; table: not yet on disk", "journal"))
+            else:
+                item = table_tasks.get(task, {})
+                unmet = []
+                for after in item.get("after", []):
+                    if not is_recorded(facts.get(after)):
+                        unmet.append("after {} not recorded".format(after))
+                for need in item.get("landed", []):
+                    got = landings.get(need)
+                    if not got or got[1] != "LANDED":
+                        unmet.append("landed {} has no LANDED event".format(need))
+                for lock in item.get("locks", []):
+                    for other, other_item in table_tasks.items():
+                        if other != task and lock in other_item.get("locks", []) \
+                                and running(other):
+                            unmet.append("lock {} held by {}".format(lock, other))
+                if pause:
+                    unmet.append("run returned pause {}".format(pause[0]))
+                parts.append(("waiting: " + ("; ".join(unmet) if unmet
+                                             else "none of the listed conditions unmet"),
+                              "inferred: " + UNMET_CONDITIONS))
+        tasks.append({"task": task, "parts": parts, "detail": detail})
+    roles = {}
+    for name, spec in (table or {}).get("stages", {}).items():
+        if isinstance(spec, dict) and isinstance(spec.get("role"), str):
+            roles[name] = spec["role"]
+    by_role = {}
+    for agent in agents:
+        role = roles.get(agent["stage"], "?" if table is not None else agent["stage"])
+        slot = by_role.setdefault(role, {"agents": 0, "tokens": 0})
+        slot["agents"] += 1
+        slot["tokens"] += agent["tokens"] or 0
+    return {"tasks": tasks, "byRole": by_role, "started": len(agents),
+            "role_source": "table" if table is not None else None}
+
+
+def round_rows(round_id, runs, events=(), facts_for=None):
+    """The round's block as `(text, style, row_key)`: a header, the newest run's
+    returned pause (run file), one line per task (its verifier's result beneath), one
+    per role, then one line per run. `runs` is newest first; `facts_for(ids)` is
+    `tree_facts` bound to a plans dir, called once."""
+    table, table_source = round_table(runs, round_id)
+    agents = round_agents(runs)
+    newest = runs[0]
+    result = run_result(newest)
+    key = newest.row_key
+    pause = None
+    if result is not None and isinstance(result.get("pause"), dict):
+        pause = (result["pause"].get("why"), result["pause"].get("n"))
+    ids = [t.get("id") for t in (table or {}).get("tasks", []) if isinstance(t, dict)]
+    ids += [a["task"] for a in agents if a["task"] not in ids]
+    facts = facts_for(ids) if facts_for else None
+    fold = round_fold(table, agents, events, facts, pause,
+                      result.get("tasks") if result else None)
+    cap = None
+    for run in runs:
+        found = (run_result(run) or {}).get("maxAgents")
+        if is_number(found):
+            cap = found
+            break
+    head = "round {} -- {} task(s) {}, agents {}{} (journal)".format(
+        round_id, len(fold["tasks"]),
+        "(table: {})".format(table_source) if table else "(table: not yet on disk)",
+        fold["started"], "/{} (run file)".format(cap) if cap is not None else "")
+    live = any(r.state()[0] == "running" for r in runs)
+    out = [(head, "running" if live else "done", key)]
+    if result is not None:
+        if pause:
+            queued = [r.get("plan") for r in result.get("toRecord", [])
+                      if isinstance(r, dict)]
+            out.append(("  newest run returned pause {} n={}; to record {} (run file)"
+                        .format(pause[0], pause[1], queued), "dim", key))
+        else:
+            out.append(("  newest run returned final, stoppedBecause {} (run file)"
+                        .format(result.get("stoppedBecause")), "dim", key))
+    elif newest.run_file is None:
+        out.append(("  newest run has no run file yet: its pause, if any, is not on disk",
+                    "dim", key))
+    for item in fold["tasks"]:
+        text = "  {}  {}".format(item["task"], "  ".join(
+            "{} ({})".format(t, s) for t, s in item["parts"]))
+        style = "running" if any(t.startswith("running") for t, _s in item["parts"]) \
+            else "inferred" if any(s.startswith("inferred") for _t, s in item["parts"]) \
+            else "done"
+        out.append((text, style, key))
+        for line in item["detail"]:
+            out.append(("      " + line + " (journal)", "dim", key))
+    for role in sorted(fold["byRole"]):
+        slot = fold["byRole"][role]
+        out.append(("  role {} -- agents {} tok {} (journal; transcript){}".format(
+            role, slot["agents"], slot["tokens"],
+            "" if fold["role_source"] else "  [by stage: table not yet on disk]"),
+            "dim", key))
+    for run in runs:
+        text, source = run.state()
+        out.append(("  run {} {} ({}) agents {}/{}".format(
+            run.run_id, text, source, run.finished(), run.started()),
+            "dim", run.row_key))
     return out
 
 
@@ -617,8 +953,14 @@ class PaneView(object):
         """Re-read the runs of `sessions` (`{row key: sessionId}`) and rebuild the
         run lines. Called every pass the pane is open, never from the tree."""
         runs = poll_runs(sessions, self.run_cache, claude_dir)
-        self.run_lines = run_lines(runs, len(sessions),
-                                   time.time() if now is None else now)
+        plans_dir = self.stream.plans_dir
+        # A round's landings are read from this pane's stream and its states from the
+        # tree; each is labelled with its source in the row, never assumed to be the
+        # round's own project's.
+        self.run_lines = run_lines(
+            runs, len(sessions), time.time() if now is None else now,
+            [(n, l) for n, l in self.stream.lines()],
+            lambda ids: tree_facts(plans_dir, ids))
 
     def total(self):
         """How many display rows there are: the stream's, then the runs'."""
