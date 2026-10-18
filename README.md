@@ -83,6 +83,10 @@ It lives in `plandoctor.py`, imported only when `doctor` is the command: `plans
 tree` runs on every session start through the SessionStart hook and has no
 reason to pay for `subprocess`.
 
+## Tests
+
+Run `tests/run.sh` from any cwd; it runs the unit suite with stdin from `/dev/null` and exits with the suite's status. The pre-push gate runs the same suite. The round's behavioural tests need a JS engine (`PLAUDE_NODE`, or `node` on `PATH`); without one they are skipped and the skip prints its reason. Tests work under `tempfile.mkdtemp()` and never touch the real tree.
+
 ## What's not here
 
 The plan tree itself (`~/.claude/plans`), the log, fold state, and everything
