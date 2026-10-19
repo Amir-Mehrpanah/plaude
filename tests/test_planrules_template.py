@@ -242,14 +242,15 @@ class Template(unittest.TestCase):
         for stage in stages.values():
             self.assertTrue(stage["agentType"])
 
-    def test_round_table_with_prepush_no_is_refused_only_by_r11(self):
+    def test_round_table_with_prepush_no_has_untested_tasks(self):
         env = self.project_tree("no")
-        result = self.run_plans(env, "round", "table", "demo")
-        self.assertNotEqual(result.returncode, 0)
-        text = result.stdout + result.stderr
-        self.assertIn("no git:pre-push check", text)
-        self.assertNotIn("stage unbound", text)
-        self.assertNotIn("has no agent=", text)
+        result = self.run_plans(env, "round", "table", "demo", "--json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        table = json.loads(result.stdout)
+        self.assertTrue(table["tasks"])
+        for task in table["tasks"]:
+            self.assertIs(task["tests"], False)
+        self.assertEqual(table["baseAgents"], len(table["tasks"]))
 
     def test_every_probe_in_the_rendered_lines_is_known(self):
         got = render({"prepush": "yes", "test_cmd": "true", "gate": ["true"]})

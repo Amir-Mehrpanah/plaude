@@ -264,15 +264,15 @@ class Refusals(Table):
         self.assertEqual(self.lines("p"), [
             "round table: dependency cycle: a -> b -> c -> a"])
 
-    def test_no_tests_with_default_land(self):
+    def test_no_tests_with_default_land_is_allowed(self):
         self.parent()
         self.child("a")
         self.child("b", cwd=self.other_dir())
-        lines = self.lines("p")
-        self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith(
-            "round table: b has no git:pre-push check and the landing command is the "
-            "default plaude-land, which refuses without plaude.land.test"))
+        result = self.table("p", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        table = json.loads(result.stdout)
+        self.assertEqual([t["tests"] for t in table["tasks"]], [True, False])
+        self.assertEqual(table["baseAgents"], 3)
 
     def test_no_tests_with_declared_land_is_fine(self):
         self.parent("  - land bin/t\n")
