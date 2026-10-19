@@ -1,29 +1,33 @@
 export const meta = {
   name: 'plaude-step-loop',
-  description: 'Run the runnable children of a plan one at a time: plan, implement in a worktree, verify, record',
+  description: 'Run the runnable children of a plan one at a time: plan, implement in a worktree, verify, judge, shell',
   whenToUse: 'A plaude parent whose backlog children are each one session of work. args: {parent, maxAgents}',
   phases: [
-    { title: 'plan', detail: 'planner opens the run: gate, first runnable child' },
+    { title: 'plan', detail: 'planner judges the first runnable child' },
     { title: 'implement', detail: 'one worktree agent per step' },
     { title: 'verify', detail: 'a fresh agent re-checks the hand-off' },
-    { title: 'record', detail: 'planner records, judges onFail, gates, picks next' },
+    { title: 'judge', detail: 'planner judges the record, onFail and next; writes no status' },
+    { title: 'shell', detail: 'a cheap agent runs plans record, the status flip and the gate' },
   ],
 }
 
-// Design: plans plaude-workflows (Step 2, D3, D7, F1, F2) and plaude-workflows-loop.
-// Briefs are short on purpose: every agent reads its own node with `plans path <id>` (D1).
-// The script acts on typed fields only; it never reads meaning out of onFail.reason.
+// Design: plans plaude-workflows (Step 2, D3, D7, F1, F2) and plaude-workflows-loop
+// ("The record pass under shell ownership", R-a). Briefs are short on purpose: every agent
+// reads its own node with `plans path <id>` (D1). The script acts on typed fields only; it
+// never reads meaning out of onFail.reason.
 
-const PASS = {
+// The judge's decision. It writes no status; the shell pass runs what this names.
+const JUDGE = {
   type: 'object',
   additionalProperties: false,
-  required: ['next', 'remaining', 'held', 'gate', 'tests', 'onFail'],
+  required: ['record', 'note', 'noHold', 'onFail', 'next'],
   properties: {
-    next: { type: ['string', 'null'], description: 'id of the child now live, or null' },
-    remaining: { type: 'integer' },
-    held: { type: 'array', items: { type: 'string' }, description: 'direct children carrying last_attempt: fail' },
-    gate: { enum: ['GO', 'NO-GO'] },
-    tests: { type: 'boolean', description: 'an active same-cwd plan declares a check: on git:pre-push' },
+    record: {
+      enum: ['done', 'trial', 'live', null],
+      description: 'the flag plans record takes on a finished, passed step; null on a fail verdict or when there is nothing to record',
+    },
+    note: { type: ['string', 'null'], description: 'the note: for the node, or null' },
+    noHold: { type: 'boolean', description: 'true only for a retry: no last_attempt hold' },
     onFail: {
       anyOf: [
         { type: 'null' },
@@ -38,6 +42,22 @@ const PASS = {
         },
       ],
     },
+    next: { type: ['string', 'null'], description: 'id of the child to flip to live next, or null' },
+  },
+}
+
+// The shell pass's reading, taken from plans after its writes.
+const SHELL = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['recorded', 'error', 'gate', 'remaining', 'held', 'tests'],
+  properties: {
+    recorded: { type: 'boolean', description: 'false when plans record refused or failed; never worked around' },
+    error: { type: ['string', 'null'] },
+    gate: { enum: ['GO', 'NO-GO'] },
+    remaining: { type: 'integer' },
+    held: { type: 'array', items: { type: 'string' }, description: 'direct children carrying last_attempt: fail' },
+    tests: { type: 'boolean', description: 'an active same-cwd plan declares a check: on git:pre-push' },
   },
 }
 
@@ -46,7 +66,7 @@ const HANDOFF = {
   additionalProperties: false,
   required: ['plan', 'finished', 'commit', 'files', 'measured', 'decided', 'unverified'],
   properties: {
-    plan: { type: 'string' },
+    plan: { type: 'string', description: 'the plan node id; the script overwrites it with the id it knows' },
     finished: { type: 'boolean' },
     commit: { type: ['string', 'null'], pattern: '^[0-9a-f]{7,40}$' },
     files: { type: 'array', items: { type: 'string' } },
@@ -99,7 +119,7 @@ const VERDICT = {
   additionalProperties: false,
   required: ['plan', 'verdict', 'ran', 'disagreements'],
   properties: {
-    plan: { type: 'string' },
+    plan: { type: 'string', description: 'the plan node id; the script overwrites it with the id it knows' },
     verdict: { enum: ['pass', 'fail'] },
     ran: {
       type: 'array',
@@ -127,11 +147,13 @@ const VERDICT = {
 }
 
 const parent = args && args.parent
-const maxAgents = args && Number.isInteger(args.maxAgents) ? args.maxAgents : 4
-// The implementer and the verifier run on their own models; the planner passes keep the
-// planner agent's own.
+// Base 4N + 2: 2 to open, 4 per step (implement, verify, judge, shell).
+const maxAgents = args && Number.isInteger(args.maxAgents) ? args.maxAgents : 6
+// The implementer, the verifier and the shell pass run on their own models; the judge
+// passes keep the planner agent's own.
 const implementModel = args && typeof args.implementModel === 'string' && args.implementModel ? args.implementModel : 'sonnet'
 const verifyModel = args && typeof args.verifyModel === 'string' && args.verifyModel ? args.verifyModel : 'haiku'
+const shellModel = args && typeof args.shellModel === 'string' && args.shellModel ? args.shellModel : 'haiku'
 let agents = 0
 const steps = []
 let lastRecorded = null
@@ -153,7 +175,7 @@ const result = (stoppedBecause, extra) =>
   )
 
 // Budget is checked before every spawn: `need` is this spawn plus the rest of its unit
-// (including the recording pass).
+// (including its judge and shell passes).
 const covers = (need) => maxAgents - agents >= need
 // Counts the spawn. An agent() that throws or returns null yields null here.
 const spawn = async (prompt, opts) => {
@@ -166,18 +188,61 @@ const spawn = async (prompt, opts) => {
   }
 }
 
+// The shell pass is mechanical shell the loop owns. It judges nothing: a refusal comes back
+// as recorded: false and the script stops.
+const shellBrief = (decision, hand, verdict) => {
+  const flags = [
+    decision.record ? `--${decision.record}` : '',
+    decision.noHold ? '--no-hold' : '',
+    decision.note ? `--note ${JSON.stringify(decision.note)}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const record = hand
+    ? `Run \`plans record ${flags}\` with this JSON on stdin (a quoted heredoc): ` +
+      `${JSON.stringify({ handoff: hand, verdict })}. If it refuses or fails, do not work around it: return ` +
+      `recorded false with the refusal in error, and run nothing more. `
+    : 'There is nothing to record. '
+  const flip = decision.next ? `Then run \`plans status live ${decision.next}\`. ` : ''
+  return (
+    `You are the loop's shell; judge nothing. ${record}${flip}` +
+    `Then run \`plans gate PreToolUse:Workflow\` and read gate. Return the shell schema, read from plans after ` +
+    `your writes: recorded (true when there was nothing to record or plans record exited 0), error, gate, ` +
+    `remaining, held, tests (an active plan with the same cwd as the next child declares a check: on git:pre-push).`
+  )
+}
+
+// Folds a judge decision and its shell reading into the loop's pass.
+const fold = (decision, shell) => ({
+  next: decision.next,
+  remaining: shell.remaining,
+  held: shell.held,
+  gate: shell.gate,
+  tests: shell.tests,
+  onFail: decision.onFail,
+})
+
 if (!parent) return result('error', { error: 'args.parent is required' })
 
 phase('plan')
-if (!covers(1)) return result('cap')
-pass = await spawn(
-  `Plan ${parent}, opening a step loop. Read it with \`plans path ${parent}\`. Run \`plans gate PreToolUse:Workflow\` and ` +
-    `return gate. Flip the first runnable direct child (backlog, live or redo, in order; live first; skip any with ` +
-    `last_attempt: fail) to live. Return the pass schema read from the tree: next (that child or null), remaining, ` +
-    `held, gate, tests (an active plan with the same cwd as the child declares a check: on git:pre-push), onFail null.`,
-  { agentType: 'planner', schema: PASS, label: 'open', phase: 'plan' },
+if (!covers(2)) return result('cap')
+const openJudge = await spawn(
+  `Plan ${parent}, opening a step loop. Read it with \`plans path ${parent}\` and the tree with \`plans\`. ` +
+    `Pick the first runnable direct child (backlog, live or redo, in order; live first; skip any with ` +
+    `last_attempt: fail). Write no status. Return the judge schema: record null, note null, noHold false, ` +
+    `onFail null, next the child or null.`,
+  { agentType: 'planner', schema: JUDGE, label: 'open judge', phase: 'plan' },
 )
-if (!pass) return result('error', { error: 'opening pass returned nothing' })
+if (!openJudge) return result('error', { error: 'opening judge returned nothing' })
+phase('shell')
+const openShell = await spawn(
+  shellBrief(openJudge, null, null),
+  { agentType: 'general-purpose', model: shellModel, schema: SHELL, label: 'open shell', phase: 'shell' },
+)
+if (!openShell || !openShell.recorded) {
+  return result('error', { error: (openShell && openShell.error) || 'opening shell returned nothing' })
+}
+pass = fold(openJudge, openShell)
 
 let node = null
 let failedVerdict = null
@@ -188,7 +253,8 @@ while (true) {
     node = pass.next
     if (node === null) return result(pass.held.length > 0 ? 'held' : 'done')
   }
-  if (!covers(3)) return result('cap')
+  // 4 reserved before every implementer, first or retry: implement, verify, judge, shell.
+  if (!covers(4)) return result('cap')
 
   phase('implement')
   const retryNote = failedVerdict
@@ -203,34 +269,45 @@ while (true) {
     { agentType: 'general-purpose', isolation: 'worktree', model: implementModel, schema: HANDOFF, label: `implement ${node}`, phase: 'implement' },
   )
   if (!hand) return result('error', { error: 'implementer returned nothing', node })
+  // Agents were measured filling plan with prose: the script fixes it to the id it knows.
+  const handoff = Object.assign({}, hand, { plan: node })
 
   phase('verify')
   const verifyBrief = pass.tests
     ? `Tests are declared: run the git:pre-push command from the plan's check: entry inside the implementer's worktree at the commit, ` +
       `report it in ran, and on pass land the commit on main with git merge --ff-only (never force).`
     : `No tests are declared; the implementer already landed: check the commit on main.`
-  const verdict = await spawn(
+  const verdictRaw = await spawn(
     `Verify the hand-off for plan ${node} (read it with \`plans path ${node}\`). You did not write the code. ` +
       `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${verifyBrief} ` +
-      `Hand-off: ${JSON.stringify(hand)}`,
+      `Hand-off: ${JSON.stringify(handoff)}`,
     { agentType: 'general-purpose', model: verifyModel, schema: VERDICT, label: `verify ${node}`, phase: 'verify' },
   )
-  if (!verdict) return result('error', { error: 'verifier returned nothing', node })
+  if (!verdictRaw) return result('error', { error: 'verifier returned nothing', node })
+  const verdict = Object.assign({}, verdictRaw, { plan: node })
 
-  phase('record')
-  const rec = await spawn(
-    `Record plan ${node}. Hand-off: ${JSON.stringify(hand)}. Verdict: ${JSON.stringify(verdict)}. ` +
-      `Set status and write an Outcome block (until \`plans record\` exists, by hand; on fail the node stays live, ` +
-      `the verdict goes in its Outcome and last_attempt: fail is set, unless onFail.action is retry). ` +
-      `Make the done vs trial call and any shape call. On fail judge onFail: retry, investigate (file a draft child under ${node}), ` +
-      `skip or stop; reason at most 200 characters. On pass onFail is null. Then run \`plans gate PreToolUse:Workflow\`, ` +
-      `flip the next runnable child of ${parent} to live, and return the pass schema read from the tree after your edits.`,
-    { agentType: 'planner', schema: PASS, label: `record ${node}`, phase: 'record' },
+  phase('judge')
+  const decision = await spawn(
+    `Judge the record of plan ${node}. Read the node with \`plans path ${node}\` and the tree with \`plans\`. ` +
+      `Hand-off: ${JSON.stringify(handoff)}. Verdict: ${JSON.stringify(verdict)}. ` +
+      `You write no status and no Outcome; make any shape call yourself (on investigate, file a draft child under ${node}). ` +
+      `Return the judge schema. On a pass: record is done, trial or live (live for a finished step on a multi-step node), ` +
+      `note or null, noHold false, onFail null. On a fail: record null, onFail is retry, investigate, skip or stop ` +
+      `(reason at most 200 characters), noHold true only for retry. next is the child of ${parent} to run after this one, or null.`,
+    { agentType: 'planner', schema: JUDGE, label: `judge ${node}`, phase: 'judge' },
   )
-  if (!rec) return result('error', { error: 'recording pass returned nothing; node left as is', node })
-  pass = rec
+  if (!decision) return result('error', { error: 'judge returned nothing; node left as is', node })
+
+  phase('shell')
+  const shell = await spawn(
+    shellBrief(decision, handoff, verdict),
+    { agentType: 'general-purpose', model: shellModel, schema: SHELL, label: `shell ${node}`, phase: 'shell' },
+  )
+  if (!shell) return result('error', { error: 'shell returned nothing; node may be unrecorded', node })
+  if (!shell.recorded) return result('error', { error: shell.error || 'plans record failed', node })
+  pass = fold(decision, shell)
   lastRecorded = node
-  steps.push({ plan: node, commit: hand.commit, verdict: verdict.verdict, onFail: pass.onFail })
+  steps.push({ plan: node, commit: handoff.commit, verdict: verdict.verdict, onFail: pass.onFail })
 
   if (pass.gate === 'NO-GO') return result('no-go')
 
@@ -249,5 +326,5 @@ while (true) {
   }
 
   failedVerdict = null
-  if (!hand.finished) return result('finished-false')
+  if (!handoff.finished) return result('finished-false')
 }

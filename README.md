@@ -232,7 +232,7 @@ or on `PATH`. The defaults are not written anywhere in the tree.
 and `verify` (tasks with tests); labels are `<roundId> <stage> <task>`. Everything else
 is the orchestrator's shell: `plans round table`, `plans status live <ids>`, `plans gate
 PreToolUse:Agent </dev/null`, then start the workflow with that reading as `gate`. On
-return, record every `toRecord` entry (`plans record [--done|--trial] --note ...`; an
+return, record every `toRecord` entry (`plans record [--done|--trial|--live] --note ...`; an
 untested task has no verdict and is noted unverified). A `pause` (`gate`: NO-GO with a
 start pending; `record`: a pending task waits on a finished, unrecorded one) is answered
 by appending `answers[pause.n] = {gate: <fresh reading>, records: {<plan>: {recorded,
@@ -408,8 +408,9 @@ statuses in shell.
 project has none of its own.
 
 - `plaude-step-loop.js` runs the runnable children of a plan one at a time: plan,
-  implement in a worktree, verify, record. Its args are `{parent, maxAgents}`: the
-  parent node and the agent cap.
+  implement in a worktree, verify, then a planner judge pass and a cheap shell pass that
+  runs `plans record`, the status flip and the gate. Its args are `{parent, maxAgents}`
+  (base `4N + 2`) plus the optional `implementModel`, `verifyModel` and `shellModel`.
 - `plaude-round.js` runs a round of nodes at once, with dependencies, locks and a
   gate. Its args are the JSON of `plans round table <parent>... --json` plus
   `maxAgents` (and the orchestrator's `gate` and `answers`). It spawns only implement

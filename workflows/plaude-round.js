@@ -24,7 +24,7 @@ const HANDOFF = {
   additionalProperties: false,
   required: ['plan', 'finished', 'commit', 'files', 'measured', 'decided', 'unverified'],
   properties: {
-    plan: { type: 'string' },
+    plan: { type: 'string', description: 'the plan node id; the script overwrites it with the id it knows' },
     finished: { type: 'boolean' },
     commit: { type: ['string', 'null'], pattern: '^[0-9a-f]{7,40}$' },
     files: { type: 'array', items: { type: 'string' } },
@@ -77,7 +77,7 @@ const VERDICT = {
   additionalProperties: false,
   required: ['plan', 'verdict', 'ran', 'disagreements'],
   properties: {
-    plan: { type: 'string' },
+    plan: { type: 'string', description: 'the plan node id; the script overwrites it with the id it knows' },
     verdict: { enum: ['pass', 'fail'] },
     ran: {
       type: 'array',

@@ -78,22 +78,72 @@ class ScriptRules(unittest.TestCase):
         code = strip_comments(source())
         calls = len(re.findall(r"\bagent\(", code))
         self.assertEqual(calls, 1, "all spawns go through one counting helper")
-        spawns = re.findall(r"spawn\(\s*`", code)
+        spawns = re.findall(r"spawn\(\s*(?:`|shellBrief)", code)
         types = re.findall(r"agentType: '", code)
+        self.assertEqual(len(spawns), 6)
         self.assertEqual(len(spawns), len(types))
 
-    def test_implementer_and_verifier_models_are_args_with_defaults(self):
+    def test_phase_titles(self):
+        titles = re.findall(r"title: '([^']+)'", meta_literal(source()))
+        self.assertEqual(titles, ["plan", "implement", "verify", "judge", "shell"])
+
+    def test_models_are_args_with_defaults(self):
         code = strip_comments(source())
-        self.assertIn("args.implementModel", code)
-        self.assertRegex(code, r"const implementModel = .*: 'sonnet'")
-        self.assertIn("args.verifyModel", code)
-        self.assertRegex(code, r"const verifyModel = .*: 'haiku'")
+        for name, default in (("implementModel", "sonnet"), ("verifyModel", "haiku"),
+                              ("shellModel", "haiku")):
+            self.assertIn("args." + name, code)
+            self.assertRegex(code, r"const %s = .*: '%s'" % (name, default))
         implement = re.search(r"\{ agentType: 'general-purpose', isolation[^\n]*", code).group(0)
-        verify = re.search(r"\{ agentType: 'general-purpose', model[^\n]*", code).group(0)
+        verify = re.search(r"\{ agentType: 'general-purpose', model: verifyModel[^\n]*", code).group(0)
         self.assertIn("model: implementModel", implement)
         self.assertIn("model: verifyModel", verify)
-        for planner in re.findall(r"\{ agentType: 'planner'[^\n]*", code):
+        shells = re.findall(r"\{ agentType: 'general-purpose', model: shellModel[^\n]*", code)
+        self.assertEqual(len(shells), 2, "opening and per-step shell passes")
+        self.assertNotRegex(code, r"model:\s*['\"]", "no literal model strings")
+        planners = re.findall(r"\{ agentType: 'planner'[^\n]*", code)
+        self.assertEqual(len(planners), 2, "opening and per-step judge passes")
+        for planner in planners:
             self.assertNotIn("model", planner)
+
+    def test_budget_is_4n_plus_2(self):
+        code = strip_comments(source())
+        self.assertRegex(code, r"Number\.isInteger\(args\.maxAgents\) \? args\.maxAgents : 6")
+        self.assertIn("if (!covers(2)) return result('cap')", code)
+        self.assertIn("if (!covers(4)) return result('cap')", code)
+        self.assertNotIn("covers(3)", code)
+        # the 4 are reserved before the implementer spawn, retry or not
+        self.assertLess(code.index("covers(4)"), code.index("label: `implement"))
+
+    def test_shell_pass_runs_record_status_gate_and_stops_on_refusal(self):
+        code = strip_comments(source())
+        brief = code[code.index("const shellBrief"):code.index("const fold")]
+        for needle in ("plans record", "plans status live", "plans gate PreToolUse:Workflow",
+                       "--${decision.record}", "--no-hold", "--note"):
+            self.assertIn(needle, brief)
+        self.assertRegex(code, r"if \(!shell\.recorded\) return result\('error'")
+        shell = code[code.index("const SHELL = {"):]
+        required = re.search(r"required: \[([^\]]*)\]", shell).group(1)
+        self.assertGreater(len(re.findall(r"'", required)) // 2, 1, "more than gate required")
+        for key in ("recorded", "error", "gate", "remaining", "held", "tests"):
+            self.assertIn("'%s'" % key, required)
+
+    def test_judge_schema_fields_and_no_status_writes(self):
+        code = strip_comments(source())
+        judge = code[code.index("const JUDGE = {"):code.index("const SHELL = {")]
+        match = re.search(r"required: \[([^\]]*)\]", judge)
+        self.assertEqual(re.findall(r"'(\w+)'", match.group(1)),
+                         ["record", "note", "noHold", "onFail", "next"])
+        self.assertIn("You write no status", code)
+
+    def test_plan_is_overwritten_before_the_shell_pipes_it(self):
+        code = strip_comments(source())
+        self.assertIn("Object.assign({}, hand, { plan: node })", code)
+        self.assertIn("Object.assign({}, verdictRaw, { plan: node })", code)
+        # verifier, judge and shell are all given the overwritten copies
+        self.assertIn("JSON.stringify(handoff)", code)
+        self.assertIn("shellBrief(decision, handoff, verdict)", code)
+        self.assertNotIn("JSON.stringify(hand)", code)
+        self.assertEqual(code.count("the script overwrites it with the id it knows"), 2)
 
 
 @unittest.skipUnless(shutil.which("node"), "node not on PATH")
