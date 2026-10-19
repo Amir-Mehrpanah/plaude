@@ -17,74 +17,30 @@ import unittest
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS)
 
+import planinit  # noqa: E402
 import planprobes  # noqa: E402
 import plantree  # noqa: E402
 
 TEMPLATE = os.path.join(TOOLS, "templates", "orchestrate-rules.md")
 SIDECAR = os.path.join(TOOLS, "templates", "orchestrate-init.json")
-KEYS = ("check", "watch", "prose_only", "roles", "round")
-PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
+KEYS = plantree.LIST_KEYS
+PLACEHOLDER = planinit.PLACEHOLDER
 
 
-def fill(text, **values):
-    """`text` with each `{name}` replaced from `values`; the suggested answers
-    from the sidecar fill whatever `values` leaves out."""
-    merged = {e["name"]: e["suggest"] for e in sidecar() if "suggest" in e}
-    merged.update(values)
-    for name, value in merged.items():
-        if isinstance(value, (str, int)):
-            text = text.replace("{" + name + "}", str(value))
-    return text
+def spec():
+    return planinit.load(TEMPLATE, SIDECAR)
 
 
 def sidecar():
-    with open(SIDECAR, encoding="utf-8") as handle:
-        return json.load(handle)
-
-
-def type_problem(kind, value):
-    """A test-side stand-in for the engine's validation (step 2 owns the real
-    one): a problem string, or None."""
-    if kind.startswith("int:"):
-        _word, low, high = kind.split(":")
-        ok = isinstance(value, int) and int(low) <= value <= int(high)
-    elif kind == "model":
-        ok = isinstance(value, str) and re.match(r"^[A-Za-z0-9][A-Za-z0-9._\[\]-]*$", value)
-    elif kind == "command":
-        ok = isinstance(value, str) and value.split()
-    elif kind in ("kinds", "commands"):
-        ok = isinstance(value, list) and all(
-            isinstance(v, str) and (re.match(r"^[A-Z][A-Z0-9_]*$", v) if kind == "kinds"
-                                    else v.split()) for v in value)
-    else:
-        ok = kind == "yesno" and value in ("yes", "no")
-    return None if ok else "{} is not a {}".format(value, kind)
-
-
-def quote(item):
-    return "'" + item.replace("'", "''") + "'"
+    return spec()["entries"]
 
 
 def render(answers):
-    """The template's lists with the suggested answers filled in, `answers`
-    overriding, and each list answer's repeatable lines added."""
-    entries = sidecar()
-    values = {e["name"]: e["suggest"] for e in entries if "suggest" in e}
-    values.update(answers)
-    fields = plantree.parse_frontmatter(TEMPLATE)
-    out = {k: [fill(v, **values) for v in fields.get(k, [])] for k in KEYS}
-    for entry in entries:
-        for line in entry.get("lines", []):
-            if entry["type"] == "yesno":
-                items = [None] if values[entry["name"]] == "yes" else []
-            else:
-                items = values[entry["name"]]
-            for item in items:
-                text = line["line"]
-                if item is not None:
-                    text = text.replace("{" + entry["name"] + "}", item)
-                out[line["key"]].append(fill(text, **values))
-    return out
+    return planinit.render(spec(), answers, TOOLS)
+
+
+def quote(item):
+    return planinit.quote(item)
 
 
 class Template(unittest.TestCase):
@@ -121,7 +77,7 @@ class Template(unittest.TestCase):
     def test_every_suggest_passes_its_own_type(self):
         for entry in sidecar():
             if "suggest" in entry:
-                self.assertIsNone(type_problem(entry["type"], entry["suggest"]), entry)
+                self.assertIsNone(planinit.validate_answer(entry, entry["suggest"], TOOLS), entry)
         suggested = {e["name"] for e in sidecar() if "suggest" in e}
         self.assertNotIn("test_cmd", suggested)
         self.assertNotIn("prepush", suggested)
@@ -140,15 +96,15 @@ class Template(unittest.TestCase):
                          ["git:pre-push true"])
 
     def test_repeatable_lines_expand_per_item(self):
-        got = render({"prepush": "no", "gate": ["heat-probe", "disk-probe"],
+        got = render({"prepush": "no", "test_cmd": "true", "gate": ["true", "false"],
                       "wake": ["CI_FAIL"], "quiet": ["A", "B"]})
-        self.assertEqual(len([c for c in got["check"] if "heat-probe" in c]), 2)
-        self.assertEqual(len([c for c in got["check"] if "disk-probe" in c]), 2)
+        self.assertEqual(len([c for c in got["check"] if c.endswith("-- true")]), 2)
+        self.assertEqual(len([c for c in got["check"] if c.endswith("-- false")]), 2)
         self.assertIn("wake CI_FAIL", got["watch"])
         self.assertEqual(got["watch"][-2:], ["quiet A", "quiet B"])
 
     def test_suggested_roles_and_stages_come_from_the_template(self):
-        got = render({"prepush": "no"})
+        got = render({"prepush": "no", "test_cmd": "true"})
         self.assertEqual(got["round"], ["stage implement implementer",
                                         "stage verify verifier"])
         self.assertEqual(len(got["roles"]), 3)
@@ -262,7 +218,9 @@ class Template(unittest.TestCase):
 
     def test_filled_template_has_only_unrouted_drift(self):
         path = os.path.join(self.plans, "orchestrate-rules.md")
-        text = fill(self.raw()).replace("status: draft", "status: live")
+        suggested = {e["name"]: str(e["suggest"]) for e in sidecar()
+                     if "suggest" in e and not isinstance(e["suggest"], list)}
+        text = planinit.fill(self.raw(), suggested).replace("status: draft", "status: live")
         text = text.replace("cwd: .", "cwd: " + self.project)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)
