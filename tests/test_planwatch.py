@@ -475,6 +475,36 @@ class Running(Watch):
         os.chmod(path, 0o755)
         self.commit_wakes_wait(env={"PATH": shim + os.pathsep + os.environ.get("PATH", "")})
 
+    def test_commit_right_after_watch_start_is_reported(self):
+        # Deterministic: a git that takes 1.5 s, and a commit the moment WATCH_START
+        # appears, before any loop sample could have run. The baseline used to be
+        # taken after WATCH_START, so this commit became the baseline and no
+        # MAIN_MOVED followed `plans wait --after <WATCH_START line>`.
+        shim = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, shim, True)
+        with open(os.path.join(shim, "git"), "w") as handle:
+            handle.write('#!/bin/sh\nsleep 1.5\nexec {} "$@"\n'.format(shutil.which("git")))
+        os.chmod(os.path.join(shim, "git"), 0o755)
+        env = {"PATH": shim + os.pathsep + os.environ.get("PATH", "")}
+        result = self.run_plans("watch", "--ensure", "--interval", "0.1", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.until(lambda: "WATCH_START" in self.kinds(), patience=30.0))
+        before = len(self.events())
+        self.assertEqual(self.kinds()[before - 1], "WATCH_START")
+        old = self.head()
+        self.commit("right after start")
+        new = self.head()
+        proc = subprocess.run(
+            [sys.executable, os.path.join(TOOLS, "plantree.py"), "--plans-dir", self.plans,
+             "wait", "--after", str(before), "--timeout", "20"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+            env=base.clean_environ())
+        out = proc.stdout.decode()
+        self.assertEqual(proc.returncode, 0, "out={!r} err={!r} events={!r}".format(
+            out, proc.stderr.decode(), self.events()))
+        self.assertRegex(out, r"MAIN_MOVED \S+ {} -> {} right after start\n$".format(
+            old[:7], new[:7]))
+
     def test_move_while_stopped_is_reported_on_restart(self):
         self.ensure()
         self.assertTrue(self.until(lambda: os.path.exists(

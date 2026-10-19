@@ -145,7 +145,9 @@ watch samples every 15 s: `MAIN_MOVED` when a checked-out HEAD in an active
 plan's `cwd:` moves, and, for each `gate <event>` item, `GATE_CHANGE <event>
 GO|NO-GO <reasons>` when `plans gate <event>` (run with empty stdin, so a probe
 sees an ordinary spawn, not an exempt one) changes its verdict. A watch's first
-sample emits, so a waiter learns the current state. It stops an hour after the
+sample emits, so a waiter learns the current state. A first-ever watch takes its
+`MAIN_MOVED` baseline before it writes `WATCH_START`, so any commit after that
+line is reported; a restart keeps the stored baseline. It stops an hour after the
 last `--ensure` or `wait`.
 
 The orchestrator loop:

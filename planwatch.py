@@ -427,10 +427,12 @@ def active_cwds(plans):
     return out
 
 
-def sample_main(plans, events, state):
+def sample_main(plans, events, state, baseline_only=False):
     """Append one MAIN_MOVED per git toplevel whose checked-out HEAD differs from
     the baseline in `state`, and update it. A first sighting only baselines.
-    Returns whether `state` changed."""
+    With `baseline_only` nothing is reported and only first sightings are
+    recorded: `run` takes it before WATCH_START, so a commit after that line is
+    never a first sighting. Returns whether `state` changed."""
     seen = state.setdefault("main", {})
     changed = False
     tops = []
@@ -443,7 +445,7 @@ def sample_main(plans, events, state):
         if head is None:
             continue
         old = seen.get(top)
-        if old == head:
+        if old == head or (baseline_only and old is not None):
             continue
         if old is not None:
             subject = git(top, "log", "-1", "--format=%s", head) or ""
@@ -535,6 +537,18 @@ def run(plans_dir, project, interval, lifetime, timeout=GATE_TIMEOUT):
             return True
 
     why = None
+    # Baseline BEFORE announcing the start: a waiter takes the WATCH_START line as
+    # its --after, and a commit between that line and a first sample that only
+    # baselined would be lost. Gates need none: a gate's first sample is always
+    # emitted. A restart keeps its stored baseline, so a move while stopped is
+    # still reported by the first loop sample.
+    try:
+        state = read_state(state_file)
+        if sample_main(plantree.load(plans_dir)[0], events, state, baseline_only=True):
+            write_state(state_file, state)
+    except Exception as error:
+        sys.stderr.write("watch baseline failed: {!r}\n".format(error))
+        sys.stderr.flush()
     append(events, format_line(time.gmtime(), "WATCH_START", str(pid)))
     try:
         while why is None:
