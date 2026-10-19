@@ -6,9 +6,12 @@ Each test builds a throwaway tree under `tempfile.mkdtemp()` (see `Tree` in
 interpreter running the tests.
 """
 
+import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -420,26 +423,57 @@ class Running(Watch):
         self.assertNotIn("WATCH_STOP", self.kinds())
         self.assertTrue(planwatch.lock_held(self.lock()))
 
-    def test_commit_yields_one_main_moved_and_wakes_wait(self):
-        self.ensure()
+    def baselined(self):
+        """Whether the watch has sampled once: its first sample only baselines
+        HEAD, and a commit made before it is never reported."""
+        try:
+            with open(os.path.join(self.plans, ".plaude", "watch.json"), "rb") as handle:
+                return bool(json.loads(handle.read().decode()).get("main"))
+        except (IOError, ValueError):
+            return False
+
+    def commit_wakes_wait(self, env=None):
+        result = self.run_plans("watch", "--ensure", "--interval", "0.1", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.until(lambda: "WATCH_START" in self.kinds()))
-        time.sleep(0.5)  # the baseline is taken on the first sample
+        # Not a sleep: under load the first sample took longer than any fixed pause,
+        # the commit landed before the baseline, and no MAIN_MOVED ever came.
+        self.assertTrue(self.until(self.baselined, patience=30.0), "the watch never baselined")
         before = len(self.events())
         proc = subprocess.Popen(
             [sys.executable, os.path.join(TOOLS, "plantree.py"), "--plans-dir", self.plans,
              "wait", "--after", str(before), "--timeout", "10"],
-            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, env=base.clean_environ())
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+            env=base.clean_environ())
         self.addCleanup(proc.kill)
         old = self.head()
         self.commit("second thing")
-        out = proc.communicate(timeout=15)[0].decode()
-        self.assertEqual(proc.returncode, 0)
+        out, err = proc.communicate(timeout=15)
+        out = out.decode()
+        self.assertEqual(proc.returncode, 0, "out={!r} err={!r} events={!r}".format(
+            out, err.decode(), self.events()))
         new = self.head()
         top = os.path.realpath(self.project)
         self.assertRegex(out, r"^{} \S+ MAIN_MOVED {} {} -> {} second thing\n$".format(
             before + 1, top, old[:7], new[:7]))
         time.sleep(0.5)
         self.assertEqual(self.kinds().count("MAIN_MOVED"), 1)
+
+    def test_commit_yields_one_main_moved_and_wakes_wait(self):
+        self.commit_wakes_wait()
+
+    def test_commit_after_a_slow_first_sample_still_wakes_wait(self):
+        # A git that takes 1.5 s makes the first sample slower than the pause the
+        # test used to rely on; this failed every time before the test waited for
+        # the baseline.
+        shim = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, shim, True)
+        real = shutil.which("git")
+        path = os.path.join(shim, "git")
+        with open(path, "w") as handle:
+            handle.write('#!/bin/sh\nsleep 1.5\nexec {} "$@"\n'.format(real))
+        os.chmod(path, 0o755)
+        self.commit_wakes_wait(env={"PATH": shim + os.pathsep + os.environ.get("PATH", "")})
 
     def test_move_while_stopped_is_reported_on_restart(self):
         self.ensure()
