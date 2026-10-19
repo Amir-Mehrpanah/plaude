@@ -1,9 +1,14 @@
 """The pure core of `plans init`: load the orchestration template and its sidecar,
 validate answers, render the lines, and merge them into a project's root.
 
-Nothing here prompts, runs git, or writes a file. The caller reads a root's text,
-gets `merge`'s new text back, and decides whether to write it. Init adds lines to a
-root that exists: it creates no node and writes no status.
+The first half prompts nothing, runs no git and writes no file: the caller reads a
+root's text, gets `merge`'s new text back, and decides whether to write it. Init adds
+lines to a root that exists: it creates no node and writes no status.
+
+The second half (from `ignore_state`) is the side effects: the `.gitignore` offer
+(D4), the repo's `plaude.land.*` git config, then route and check. It never prompts
+either: a confirmation arrives as a callable, an answer as a value. It writes no
+permission rule (I9), no project fence (I8) and no plan-tree status.
 
 Init knows the vocabulary of *keys* (it must, to merge them: `plantree.LIST_KEYS`)
 and of answer *types*, and no values. Every rule, probe, role, model and check line,
@@ -27,7 +32,9 @@ Heuristics, named as such (there is no authoritative source for a line's identit
     `prose_only:` line's its reason.
 """
 
+import contextlib
 import difflib
+import io
 import json
 import os
 import re
@@ -342,3 +349,178 @@ def diff(old, new, name="root"):
     """A unified diff of `old` to `new`; empty when they are equal."""
     return "".join(difflib.unified_diff(
         old.splitlines(True), new.splitlines(True), "a/" + name, "b/" + name))
+
+
+# ---- side effects -------------------------------------------------------------
+
+WORKTREES = ".claude/worktrees/"
+LAND_KEYS = ("test", "target", "remote")
+# The conventional value of the two keys that have one, offered and never applied
+# without an answer; the test command has no default, it is asked.
+LAND_SUGGEST = {"target": "main", "remote": "origin"}
+
+
+def git(cwd, args):
+    """`(code, stdout, stderr)` of git in `cwd` with every GIT_* variable stripped,
+    through `planprobes.clean_git_run`, so a caller's GIT_DIR never redirects it."""
+    import planprobes
+    return planprobes.clean_git_run(args, cwd)
+
+
+def toplevel(cwd):
+    """The repo's top directory, or None when `cwd` is not in a git repo."""
+    code, out, err = git(cwd, ["rev-parse", "--show-toplevel"])
+    return out.strip() if code == 0 and out.strip() else None
+
+
+def ignore_state(cwd):
+    """`(ignored, text)`: `plans probe ignored .claude/worktrees` run in `cwd`
+    (the probe reads the process's cwd, so it is entered and left again) and
+    what it said. Not a git repo is ignored, as the probe says."""
+    import planprobes
+    here = os.getcwd()
+    buffer = io.StringIO()
+    os.chdir(cwd)
+    try:
+        with contextlib.redirect_stdout(buffer):
+            code = planprobes.ignored([WORKTREES.rstrip("/")])
+    finally:
+        os.chdir(here)
+    return code == 0, buffer.getvalue().strip()
+
+
+def offer_gitignore(cwd, confirm):
+    """D4: `{"state", "path", "line", "message"}`. `state` is `ignored` (nothing
+    asked, nothing written), `no-repo`, `written` or `declined`. When the probe
+    says not ignored, `confirm(line, path)` is called once and the line is
+    appended to the repo top's `.gitignore` (created if missing) only on a true
+    return; other lines are never rewritten. A written line that the probe still
+    reads as not ignored raises InitError (not reached by any case measured)."""
+    top = toplevel(cwd)
+    if top is None:
+        return {"state": "no-repo", "path": None, "line": WORKTREES,
+                "message": "not a git repo: nothing to ignore"}
+    path = os.path.join(top, ".gitignore")
+    ignored, text = ignore_state(cwd)
+    if ignored:
+        return {"state": "ignored", "path": path, "line": WORKTREES,
+                "message": WORKTREES + " is already git-ignored"}
+    if not confirm(WORKTREES, path):
+        return {"state": "declined", "path": path, "line": WORKTREES,
+                "message": "not written; spawns stay NO-GO until {} is in {}".format(
+                    WORKTREES, path)}
+    old = ""
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
+            old = handle.read()
+    lead = "" if not old or old.endswith("\n") else "\n"
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(lead + WORKTREES + "\n")
+    ignored, text = ignore_state(cwd)
+    if not ignored:
+        raise InitError("wrote {} to {} but it is still not ignored: {}".format(
+            WORKTREES, path, text))
+    return {"state": "written", "path": path, "line": WORKTREES,
+            "message": "added {} to {}".format(WORKTREES, path)}
+
+
+def land_config(cwd):
+    """`{test, target, remote: value or None}` from the repo's local config."""
+    found = {}
+    for key in LAND_KEYS:
+        code, out, err = git(cwd, ["config", "--local", "--get", "plaude.land." + key])
+        found[key] = out.strip() if code == 0 and out.strip() else None
+    return found
+
+
+def prepush_command(plans, cwd):
+    """The command of a `git:pre-push` check on a plan whose `cwd:` is `cwd`, the
+    first in tree order, or None. Suggested for `plaude.land.test`, never applied.
+    A heuristic: the whole text after the event is taken as the command."""
+    import planrules
+    want = resolve(cwd)
+    for plan in planrules.tree_order(plans):
+        here = planrules.plan_dir(plan)
+        if not here or resolve(here) != want:
+            continue
+        for value in plan.get("check", []):
+            event, command = planrules.parse_check(value)
+            if event == "git:pre-push" and command:
+                return command
+    return None
+
+
+def land_questions(plans, cwd):
+    """One `{"key", "current", "suggest"}` per `plaude.land.*` key, for step 4 to
+    ask. `current` is the set value (shown and kept unless a new one is typed) or
+    None; `suggest` is what to offer when it is None: the pre-push command for
+    `test` when there is one, `main` / `origin` for the others."""
+    current = land_config(cwd)
+    suggest = {"test": prepush_command(plans, cwd) if plans else None}
+    suggest.update(LAND_SUGGEST)
+    return [{"key": key, "current": current[key], "suggest": suggest[key]}
+            for key in LAND_KEYS]
+
+
+def land_problems(answers, current, cwd):
+    """Every reason `answers` (`{key: value}`) cannot be written, as strings. The
+    test command is asked, never guessed: with none set and none answered it is a
+    problem, and an answer must resolve to an executable (`planrules.resolves`)."""
+    import planrules
+    problems = ["no such key: plaude.land." + k
+                for k in sorted(set(answers) - set(LAND_KEYS))]
+    for key in LAND_KEYS:
+        value = answers.get(key)
+        if value is None:
+            if current.get(key) is None:
+                problems.append("plaude.land.{} is not set and no value was given".format(key))
+        elif not isinstance(value, str) or not value.strip():
+            problems.append("plaude.land.{}: {!r} is empty".format(key, value))
+        elif key == "test":
+            word = planrules.first_word(value)
+            if not planrules.resolves(word, cwd):
+                problems.append(
+                    "plaude.land.test: {} does not resolve to an executable".format(word))
+        elif len(value.split()) != 1:
+            problems.append("plaude.land.{}: {!r} is not one word".format(key, value))
+    return problems
+
+
+def apply_land_config(cwd, answers):
+    """Write `plaude.land.*` with `git config --local` in `cwd`'s repo and return
+    `[(key, value, action)]`, `action` being `set`, `changed` or `kept`. A key with
+    no answer keeps its current value; every key must end up with one, so an unset
+    key with no answer is refused. All answers are validated before any is written
+    (InitError naming each problem), so a refusal leaves the config untouched."""
+    if toplevel(cwd) is None:
+        raise InitError("not a git repo: {}".format(cwd))
+    current = land_config(cwd)
+    problems = land_problems(answers, current, cwd)
+    if problems:
+        raise InitError("; ".join(problems))
+    done = []
+    for key in LAND_KEYS:
+        value = answers.get(key)
+        value = value.strip() if value is not None else None
+        if value is None or value == current[key]:
+            done.append((key, current[key], "kept"))
+            continue
+        code, out, err = git(cwd, ["config", "--local", "plaude.land." + key, value])
+        if code != 0:
+            raise InitError("git config plaude.land.{} failed: {}".format(
+                key, err.strip() or "exit {}".format(code)))
+        done.append((key, value, "set" if current[key] is None else "changed"))
+    return done
+
+
+def finish(plans_dir):
+    """Route, then check, on the tree as it is now: `(route_code, check_code,
+    problems)`. Route prints as `plans route` does. The caller prints `problems`
+    (or `plan tree is consistent`), exits with `check_code` as `plans check` does,
+    and reports a nonzero `route_code` itself."""
+    import planrules
+    plans, progress, unmarked = plantree.load(plans_dir)
+    route_code = planrules.route(plans, plans_dir)
+    plans, progress, unmarked = plantree.load(plans_dir)
+    problems = plantree.check(plans, progress, unmarked, [])
+    return route_code, 1 if problems else 0, problems
