@@ -939,6 +939,45 @@ class HookEnvironment(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8"))
         self.assertEqual(state(), before)
 
+    def test_route_and_the_init_tests_leave_the_pushing_repos_hook_intact(self):
+        """The hook that vanished on 2026-10-19: under GIT_DIR naming a repo whose
+        pre-push is route's own, an in-process route of a tree declaring no
+        git:pre-push (planinit.finish does this) must not delete it, and neither
+        may the test module that routes."""
+        import planrules
+        root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        pusher = os.path.join(root, "pusher")
+        scratch = os.path.join(root, "scratch")
+        for path in (pusher, scratch):
+            self.assertEqual(subprocess.run(
+                ["git", "init", "-q", path], env=clean_environ(), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode, 0)
+        hook = os.path.join(pusher, ".git", "hooks", "pre-push")
+        with open(hook, "w") as handle:
+            handle.write("#!/bin/sh\n" + planrules.OWN_MARKER + "\nexit 0\n")
+        os.chmod(hook, 0o755)
+        with open(hook) as handle:
+            before = handle.read()
+        leaky = dict(clean_environ(), GIT_DIR=os.path.join(pusher, ".git"),
+                     GIT_WORK_TREE=pusher)
+        probe = ("import sys; sys.path.insert(0, %r); import planrules; "
+                 "sys.exit(0 if planrules.route_git(%r, 'git:pre-push', False, %r) else 1)"
+                 % (TOOLS, scratch, root))
+        result = subprocess.run([sys.executable, "-c", probe], env=leaky,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8"))
+        with open(hook) as handle:
+            self.assertEqual(handle.read(), before)
+        result = subprocess.run(
+            [sys.executable, "-m", "unittest", "-q", "test_planinit_effects"],
+            cwd=os.path.dirname(os.path.abspath(__file__)), env=leaky,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8"))
+        with open(hook) as handle:
+            self.assertEqual(handle.read(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

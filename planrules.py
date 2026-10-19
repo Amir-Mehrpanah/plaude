@@ -413,15 +413,14 @@ def load_settings(path):
 def git_hooks_dir(cwd):
     """The directory git runs `cwd`'s hooks from, as git itself answers it -- which
     is what follows a worktree to its common directory -- or None outside a
-    repository."""
-    try:
-        result = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-path", "hooks"],
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except OSError:
+    repository. The GIT_* variables are stripped: a pre-push hook's own GIT_DIR
+    would otherwise resolve `cwd` to the repository that is pushing, and route
+    would then rewrite or delete that repository's hook."""
+    import planprobes
+    code, out, _ = planprobes.clean_git_run(["rev-parse", "--git-path", "hooks"], cwd)
+    if code != 0:
         return None
-    if result.returncode != 0:
-        return None
-    return os.path.join(cwd, result.stdout.decode("utf-8", errors="replace").strip())
+    return os.path.join(cwd, out.strip())
 
 
 def own_hook_file(path):
