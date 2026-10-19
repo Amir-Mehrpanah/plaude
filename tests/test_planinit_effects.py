@@ -229,6 +229,23 @@ class LandConfig(Base):
         asked = dict((q["key"], q) for q in planinit.land_questions(plans, self.repo))
         self.assertEqual(asked["remote"]["current"], "up")
 
+    def test_questions_follow_an_edited_sidecar(self):
+        spec = planinit.default_spec()
+        spec["entries"] = [e for e in spec["entries"]
+                           if e.get("config") != "plaude.land.target"]
+        spec["entries"].append({"name": "land_mirror", "type": "word", "suggest": "backup",
+                                "config": "plaude.land.mirror", "question": "q"})
+        asked = planinit.land_questions(None, self.repo, spec)
+        self.assertEqual([(q["key"], q["suggest"]) for q in asked],
+                         [("test", None), ("remote", "origin"), ("mirror", "backup")])
+        planinit.apply_land_config(
+            self.repo, {"test": "true", "remote": "o", "mirror": "m"}, spec)
+        self.assertEqual(run_git(self.repo, "config", "--local", "--get",
+                                 "plaude.land.mirror").stdout.strip(), "m")
+        with self.assertRaises(planinit.InitError):
+            planinit.apply_land_config(self.repo, {"test": "true", "remote": "o",
+                                                   "mirror": "m", "target": "main"}, spec)
+
     def test_no_prepush_check_suggests_no_test(self):
         with open(os.path.join(self.plans, "demo.md"), "w") as handle:
             handle.write(ROOT.format(cwd=self.repo, extra=""))

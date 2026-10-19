@@ -22,5 +22,17 @@
    "lines": [{"key": "watch", "line": "wake {wake}"}]},
   {"name": "quiet", "type": "kinds", "suggest": [],
    "question": "Further event kinds to keep quiet, one per line",
-   "lines": [{"key": "watch", "line": "quiet {quiet}"}]}
+   "lines": [{"key": "watch", "line": "quiet {quiet}"}]},
+  {"name": "land_test", "type": "command", "config": "plaude.land.test",
+   "question": "Command plaude-land runs before every land (plaude.land.test)"},
+  {"name": "land_target", "type": "word", "suggest": "main", "config": "plaude.land.target",
+   "question": "Branch plaude-land lands on (plaude.land.target)"},
+  {"name": "land_remote", "type": "word", "suggest": "origin", "config": "plaude.land.remote",
+   "question": "Remote plaude-land pushes to (plaude.land.remote)"},
+  {"allow": "Bash(plans record:*)"},
+  {"allow": "Bash(plans event:*)"},
+  {"allow": "Bash(plans gate:*)"},
+  {"allow": "Bash(plans status:*)"},
+  {"allow": "Bash(plans round:*)"},
+  {"allow": "Workflow"}
 ]

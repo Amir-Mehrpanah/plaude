@@ -344,6 +344,33 @@ construction and have no line: a single watch (the `watch.lock` flock), gating
 starts only (checks hang on spawn events), and plan files only through the planner
 (`hooks/planner-owns-plans.py`).
 
+## Setting up an orchestrated project
+
+`plans init [--project NAME] [--cwd DIR] [--root ID] [--answer KEY=VALUE ...] [--print |
+--write] [--yes]` sets a project up once instead of by hand. It asks the questions in
+`templates/orchestrate-init.json` (quota threshold, hold seconds, the implementer and
+verifier models, the test command, whether to add a `git:pre-push` check, extra gate
+commands and event kinds), each with its suggestion as the default, and also the
+`plaude.land.*` config keys. It adds the rendered lines of `templates/orchestrate-rules.md`
+to the project's root, the one whose `cwd:` is `--cwd` (asked, or `--root`, when several
+match), and nothing else in the tree: it creates no node and writes no status. It then
+offers the `.claude/worktrees/` line for the project's `.gitignore`, sets
+`plaude.land.*` in the repo, runs `plans route` and `plans check`, and shows what
+`plans gate PreToolUse:Agent` says now. It writes no permission rule and no project
+fence; it prints the allow rules a round needs and says when `env.PLANS_DIR` is missing.
+
+Without a terminal on stdin the default is `--print`: nothing is written, and the output
+(the diff against the root and the side effects) is what an agent hands to the planner.
+`--write` needs a terminal, shows the same and asks before each write (`--yes` answers
+them all, and still needs one). `--answer` skips a question; a list question repeats its
+key, and `--answer gate=` is the empty list. `prepush` and the test command have no
+suggestion and must be answered.
+
+Init only adds. Run it again and every line already there is skipped. A line that would
+change one the root has (another threshold, a role redeclared, a second `git:pre-push`
+with another command) is a conflict: every conflict is listed and nothing at all is
+written, so the existing line is changed through the planner first.
+
 ## Round task table
 
 `plans round table <parent>... [--json] [--round-id ID] [--plans-dir DIR]` computes what a

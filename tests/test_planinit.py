@@ -101,6 +101,12 @@ class Types(unittest.TestCase):
     def test_unknown_type_is_a_problem(self):
         self.assertIn("unknown type", planinit.validate_answer(entry("blob"), 1))
 
+    def test_word(self):
+        word = entry("word")
+        self.assertIsNone(planinit.validate_answer(word, "main"))
+        for bad in ("a b", "", " ", 3):
+            self.assertIn("not a valid word", planinit.validate_answer(word, bad))
+
 
 class Load(unittest.TestCase):
 
@@ -123,17 +129,71 @@ class Load(unittest.TestCase):
         with open(SIDECAR) as handle:
             good = json.load(handle)
         cases = {
-            "without a sidecar entry": [e for e in good if e["name"] != "quota_max"],
+            "without a sidecar entry": [e for e in good if e.get("name") != "quota_max"],
             "nothing uses": good + [entry("yesno", "orphan")],
-            "unknown type": good[:-1] + [dict(good[-1], type="blob")],
+            "unknown type": [dict(good[0], type="blob")] + good[1:],
             "repeated": good + [good[0]],
-            "suggest of": [dict(e, suggest=500) if e["name"] == "quota_max" else e
+            "suggest of": [dict(e, suggest=500) if e.get("name") == "quota_max" else e
                            for e in good],
         }
         for needle, entries in cases.items():
             with self.assertRaises(planinit.InitError, msg=needle) as caught:
                 planinit.load(TEMPLATE, self.write(entries))
             self.assertIn(needle.split()[0] if needle != "without a sidecar entry" else "placeholder", str(caught.exception), needle)
+
+
+def config_entry(**fields):
+    base = {"name": "land_x", "type": "word", "question": "q", "config": "plaude.land.x"}
+    base.update(fields)
+    return base
+
+
+class ConfigEntries(unittest.TestCase):
+    """The sidecar's `config:` and `allow:` entry kinds (step 4's fix: the suggested
+    defaults of `plaude.land.*` are data)."""
+
+    def spec(self, *extra):
+        spec = planinit.load(TEMPLATE, SIDECAR)
+        spec["entries"] = list(spec["entries"]) + list(extra)
+        return spec
+
+    def test_a_config_entry_needs_no_placeholder_and_no_lines(self):
+        self.assertEqual(planinit.spec_problems(self.spec(config_entry())), [])
+
+    def test_the_shipped_config_entries_carry_the_suggestions(self):
+        got = dict((e["config"], e.get("suggest"))
+                   for e in planinit.land_entries(planinit.load(TEMPLATE, SIDECAR)))
+        self.assertEqual(got, {"plaude.land.test": None, "plaude.land.target": "main",
+                               "plaude.land.remote": "origin"})
+        self.assertFalse(hasattr(planinit, "LAND_SUGGEST"))
+
+    def test_malformed_config_entries_are_refused(self):
+        cases = {
+            "plaude.land.<key>": config_entry(config="core.editor"),
+            "plaude.land.<key> ": config_entry(config=3),
+            "command or word": config_entry(type="yesno"),
+            "no lines": config_entry(lines=[{"key": "watch", "line": "wake A"}]),
+            "without question": config_entry(question=""),
+            "suggest of": config_entry(suggest="two words"),
+        }
+        for needle, bad in cases.items():
+            problems = planinit.spec_problems(self.spec(bad))
+            self.assertTrue(any(needle.strip() in p for p in problems), (needle, problems))
+        twice = self.spec(config_entry(), config_entry(name="land_y"))
+        self.assertTrue(any("config key repeated" in p
+                            for p in planinit.spec_problems(twice)))
+
+    def test_malformed_allow_entries_are_refused(self):
+        for bad in ({"allow": ""}, {"allow": 3}, {"allow": "Workflow", "name": "x"}):
+            self.assertTrue(planinit.spec_problems(self.spec(bad)), bad)
+        self.assertEqual(planinit.spec_problems(self.spec({"allow": "Bash(x:*)"})), [])
+
+    def test_render_ignores_config_and_allow_entries(self):
+        spec = self.spec(config_entry(), {"allow": "Workflow"})
+        out = planinit.render(spec, {"prepush": "no", "test_cmd": "true"})
+        self.assertTrue(out["check"])
+        with self.assertRaises(planinit.InitError):
+            planinit.render(spec, {"prepush": "no", "test_cmd": "true", "land_x": "a"})
 
 
 class Render(unittest.TestCase):
@@ -342,6 +402,17 @@ class Merge(unittest.TestCase):
         self.assertIn("--max 80", kinds[0][2])
         self.assertEqual(new, first)
         self.assertEqual(added, [])
+
+    def test_a_second_pre_push_with_another_command_is_a_conflict(self):
+        lines = {"check": ["git:pre-push make test"]}
+        new, added, _s, conflicts = self.merge(lines=lines)
+        self.assertEqual(conflicts, [("check", "git:pre-push make test",
+                                      "git:pre-push tests/run.sh")])
+        self.assertEqual((new, added), (self.text, []))
+        again = {"check": ["git:pre-push tests/run.sh"]}
+        _n, added, skipped, conflicts = self.merge(lines=again)
+        self.assertEqual((added, conflicts), ([], []))
+        self.assertEqual(len(skipped), 1)
 
     def test_conflict_role_redeclared_with_other_fields(self):
         first = self.merge()[0]

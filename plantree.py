@@ -510,6 +510,9 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "round":
         import planround
         return planround.main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "init":
+        import planinit
+        return planinit.main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
                         choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch", "roles",

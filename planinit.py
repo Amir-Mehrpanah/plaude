@@ -15,12 +15,17 @@ and of answer *types*, and no values. Every rule, probe, role, model and check l
 every question and every suggested answer comes from `templates/orchestrate-rules.md`
 and `templates/orchestrate-init.json`.
 
-Sidecar entry: `{"name", "question", "type", "suggest"?, "lines"?}`. `type` is
+Sidecar entry kinds. A question: `{"name", "question", "type", "suggest"?, "lines"?}`. `type` is
 `int:<min>:<max>`, `model`, `command`, `kinds`, `commands` or `yesno`. `lines` are
 the repeatable lines, `{"key", "line"}`, written once per item of a list answer, once
 for a `yes`, never for a `no`, and once for any other answer. An entry is used when
 its name is a placeholder in the template's lines or when it carries `lines`; a list
 entry's lines name it as their placeholder (`{gate}`).
+A config entry: `{"config": "plaude.land.<key>", "name", "question", "type",
+"suggest"?}`, `type` being `command` or `word`: a git config key init asks about and
+sets, with no placeholder and no `lines`. An allow entry: `{"allow": "<permission
+rule>"}`: advice only, printed when the rule is not already in a settings file and
+never written.
 
 Heuristics, named as such (there is no authoritative source for a line's identity):
   * a `check:` line's identity is its event plus the heads of its ` -- `-separated
@@ -28,6 +33,8 @@ Heuristics, named as such (there is no authoritative source for a line's identit
     all digits. Same identity with other text (another `--max`) is a conflict.
   * a `round:` line's identity is its words but the last when it has three or more
     words (`stage implement`), else its first word.
+  * the exception is `git:pre-push`: a root has one, so its identity is the event
+    alone, and a second with another command is a conflict.
   * a `roles:` line's identity is its first word, a `watch:` line's its argument, a
     `prose_only:` line's its reason.
 """
@@ -38,6 +45,7 @@ import io
 import json
 import os
 import re
+import sys
 
 import plantree
 
@@ -46,8 +54,13 @@ INT_TYPE = re.compile(r"^int:(-?\d+):(-?\d+)$")
 MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\[\]-]*$")
 KIND = re.compile(r"^[A-Z][A-Z0-9_]*$")
 LIST_TYPES = ("kinds", "commands")
-TYPES = ("model", "command", "yesno") + LIST_TYPES
+TYPES = ("model", "command", "yesno", "word") + LIST_TYPES
 FENCE = "---"
+LAND_PREFIX = "plaude.land."
+CONFIG_KEY = re.compile(r"^plaude\.land\.[a-z][a-z0-9-]*$")
+TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_TEMPLATE = os.path.join(TOOLS_DIR, "templates", "orchestrate-rules.md")
+DEFAULT_SIDECAR = os.path.join(TOOLS_DIR, "templates", "orchestrate-init.json")
 
 
 class InitError(ValueError):
@@ -72,36 +85,69 @@ def load(template_path, sidecar_path):
     return spec
 
 
+def kind_of(entry):
+    """`config`, `allow` or `question`: what a sidecar entry is."""
+    return "config" if "config" in entry else "allow" if "allow" in entry else "question"
+
+
+def entries_of(spec, kind):
+    return [e for e in spec["entries"] if kind_of(e) == kind]
+
+
+def default_spec():
+    return load(DEFAULT_TEMPLATE, DEFAULT_SIDECAR)
+
+
 def spec_problems(spec):
     """Every disagreement between the template and the sidecar, as strings."""
     problems = []
-    names = [e.get("name") for e in spec["entries"]]
+    names = [e.get("name") for e in spec["entries"] if "allow" not in e]
     for entry in spec["entries"]:
+        kind = kind_of(entry)
+        if kind == "allow":
+            rule = entry.get("allow")
+            if not isinstance(rule, str) or not rule.strip() or len(entry) != 1:
+                problems.append("malformed allow entry: {}".format(entry))
+            continue
         for field in ("name", "question", "type"):
             if not entry.get(field):
                 problems.append("sidecar entry without {}: {}".format(field, entry))
-        kind = entry.get("type", "")
-        if not (INT_TYPE.match(kind) or kind in TYPES):
-            problems.append("{}: unknown type {}".format(entry.get("name"), kind))
+        kind_type = entry.get("type", "")
+        if not (INT_TYPE.match(kind_type) or kind_type in TYPES):
+            problems.append("{}: unknown type {}".format(entry.get("name"), kind_type))
+        if kind == "config":
+            if not (isinstance(entry["config"], str) and CONFIG_KEY.match(entry["config"])):
+                problems.append("{}: config must be a plaude.land.<key> git key, got {!r}"
+                                .format(entry.get("name"), entry["config"]))
+            if kind_type not in ("command", "word"):
+                problems.append("{}: a config entry's type is command or word".format(
+                    entry.get("name")))
+            if entry.get("lines"):
+                problems.append("{}: a config entry has no lines".format(entry.get("name")))
         for line in entry.get("lines", []):
             if line.get("key") not in plantree.LIST_KEYS or not line.get("line"):
                 problems.append("{}: malformed line {}".format(entry.get("name"), line))
     for name in sorted(set(n for n in names if names.count(n) > 1)):
         problems.append("sidecar name repeated: " + name)
+    keys = [e["config"] for e in entries_of(spec, "config") if isinstance(e["config"], str)]
+    for key in sorted(set(k for k in keys if keys.count(k) > 1)):
+        problems.append("config key repeated: " + key)
     used = set()
     for items in spec["fields"].values():
         for item in items:
             used.update(PLACEHOLDER.findall(item))
-    for entry in spec["entries"]:
+    for entry in entries_of(spec, "question"):
         for line in entry.get("lines", []):
             used.update(PLACEHOLDER.findall(line.get("line", "")))
-    for name in sorted(used - set(names)):
+    asked = set(e.get("name") for e in entries_of(spec, "question"))
+    for name in sorted(used - asked):
         problems.append("placeholder without a sidecar entry: " + name)
-    for entry in spec["entries"]:
+    for entry in entries_of(spec, "question"):
         if entry.get("name") not in used and not entry.get("lines"):
             problems.append("sidecar entry nothing uses: {}".format(entry.get("name")))
-        if "suggest" in entry and (INT_TYPE.match(entry.get("type", ""))
-                                   or entry.get("type") in TYPES):
+    for entry in spec["entries"]:
+        if kind_of(entry) != "allow" and "suggest" in entry and (
+                INT_TYPE.match(entry.get("type", "")) or entry.get("type") in TYPES):
             problem = validate_answer(entry, entry["suggest"])
             if problem:
                 problems.append("suggest of {}: {}".format(entry.get("name"), problem))
@@ -133,6 +179,8 @@ def validate_answer(entry, value, cwd=None):
         if not planrules.resolves(word, cwd):
             return "{}: {} does not resolve to an executable".format(name, word)
         return None
+    if kind == "word":
+        return None if isinstance(value, str) and len(value.split()) == 1 else bad
     if kind == "yesno":
         return None if value in ("yes", "no") else bad
     if kind in LIST_TYPES:
@@ -166,7 +214,7 @@ def render(spec, answers, cwd=None):
     filled in, then each entry's repeatable lines expanded in sidecar order and
     answer order. An unanswered placeholder takes its `suggest`; one with none
     raises InitError naming it, as does an invalid or unknown answer."""
-    entries = spec["entries"]
+    entries = entries_of(spec, "question")
     known = set(e["name"] for e in entries)
     for name in sorted(set(answers) - known):
         raise InitError("no such question: " + name)
@@ -246,6 +294,8 @@ def identity(key, line):
     words = line.split()
     if key == "check":
         event, command = planrules.parse_check(line)
+        if event == "git:pre-push":
+            return event
         return event + " " + " | ".join(head(p) for p in command.split(" -- "))
     if key == "watch":
         return planwatch.parse_item(line)[1]
@@ -354,10 +404,6 @@ def diff(old, new, name="root"):
 # ---- side effects -------------------------------------------------------------
 
 WORKTREES = ".claude/worktrees/"
-LAND_KEYS = ("test", "target", "remote")
-# The conventional value of the two keys that have one, offered and never applied
-# without an answer; the test command has no default, it is asked.
-LAND_SUGGEST = {"target": "main", "remote": "origin"}
 
 
 def git(cwd, args):
@@ -424,12 +470,22 @@ def offer_gitignore(cwd, confirm):
             "message": "added {} to {}".format(WORKTREES, path)}
 
 
-def land_config(cwd):
-    """`{test, target, remote: value or None}` from the repo's local config."""
+def land_entries(spec=None):
+    """The sidecar's config entries, in sidecar order: which `plaude.land.*` keys
+    init asks about, and in what order, is data."""
+    return entries_of(spec or default_spec(), "config")
+
+
+def land_key(entry):
+    return entry["config"][len(LAND_PREFIX):]
+
+
+def land_config(cwd, spec=None):
+    """`{key: value or None}` from the repo's local config, for each config entry."""
     found = {}
-    for key in LAND_KEYS:
-        code, out, err = git(cwd, ["config", "--local", "--get", "plaude.land." + key])
-        found[key] = out.strip() if code == 0 and out.strip() else None
+    for entry in land_entries(spec):
+        code, out, err = git(cwd, ["config", "--local", "--get", entry["config"]])
+        found[land_key(entry)] = out.strip() if code == 0 and out.strip() else None
     return found
 
 
@@ -450,65 +506,74 @@ def prepush_command(plans, cwd):
     return None
 
 
-def land_questions(plans, cwd):
-    """One `{"key", "current", "suggest"}` per `plaude.land.*` key, for step 4 to
-    ask. `current` is the set value (shown and kept unless a new one is typed) or
-    None; `suggest` is what to offer when it is None: the pre-push command for
-    `test` when there is one, `main` / `origin` for the others."""
-    current = land_config(cwd)
-    suggest = {"test": prepush_command(plans, cwd) if plans else None}
-    suggest.update(LAND_SUGGEST)
-    return [{"key": key, "current": current[key], "suggest": suggest[key]}
-            for key in LAND_KEYS]
+def land_questions(plans, cwd, spec=None):
+    """One `{"key", "entry", "current", "suggest"}` per config entry, in sidecar
+    order, for the CLI to ask. `current` is the set value (shown and kept unless a
+    new one is typed) or None; `suggest` is the entry's own `suggest`, and for a
+    `command` entry with none the command of a `git:pre-push` check read from the
+    tree, which is a computed suggestion, not a literal."""
+    spec = spec or default_spec()
+    current = land_config(cwd, spec)
+    out = []
+    for entry in land_entries(spec):
+        suggest = entry.get("suggest")
+        if suggest is None and entry["type"] == "command" and plans:
+            suggest = prepush_command(plans, cwd)
+        out.append({"key": land_key(entry), "entry": entry,
+                    "current": current[land_key(entry)], "suggest": suggest})
+    return out
 
 
-def land_problems(answers, current, cwd):
-    """Every reason `answers` (`{key: value}`) cannot be written, as strings. The
-    test command is asked, never guessed: with none set and none answered it is a
-    problem, and an answer must resolve to an executable (`planrules.resolves`)."""
-    import planrules
-    problems = ["no such key: plaude.land." + k
-                for k in sorted(set(answers) - set(LAND_KEYS))]
-    for key in LAND_KEYS:
+def land_problems(answers, current, cwd, spec=None):
+    """Every reason `answers` (`{key: value}`) cannot be written, as strings. A
+    key with none set and none answered is a problem (the test command is asked,
+    never guessed), and each answer must pass its entry's type: a `command` must
+    resolve to an executable, a `word` is one word."""
+    entries = dict((land_key(e), e) for e in land_entries(spec))
+    problems = ["no such key: " + LAND_PREFIX + k for k in sorted(set(answers) - set(entries))]
+    for key, entry in entries.items():
         value = answers.get(key)
+        full = entry["config"]
         if value is None:
             if current.get(key) is None:
-                problems.append("plaude.land.{} is not set and no value was given".format(key))
+                problems.append("{} is not set and no value was given".format(full))
         elif not isinstance(value, str) or not value.strip():
-            problems.append("plaude.land.{}: {!r} is empty".format(key, value))
-        elif key == "test":
-            word = planrules.first_word(value)
-            if not planrules.resolves(word, cwd):
-                problems.append(
-                    "plaude.land.test: {} does not resolve to an executable".format(word))
+            problems.append("{}: {!r} is empty".format(full, value))
+        elif entry["type"] == "command":
+            problem = validate_answer(entry, value, cwd)
+            if problem:
+                problems.append(problem.replace(entry["name"] + ":", full + ":", 1))
         elif len(value.split()) != 1:
-            problems.append("plaude.land.{}: {!r} is not one word".format(key, value))
+            problems.append("{}: {!r} is not one word".format(full, value))
     return problems
 
 
-def apply_land_config(cwd, answers):
-    """Write `plaude.land.*` with `git config --local` in `cwd`'s repo and return
-    `[(key, value, action)]`, `action` being `set`, `changed` or `kept`. A key with
-    no answer keeps its current value; every key must end up with one, so an unset
-    key with no answer is refused. All answers are validated before any is written
-    (InitError naming each problem), so a refusal leaves the config untouched."""
+def apply_land_config(cwd, answers, spec=None):
+    """Write the config entries' keys with `git config --local` in `cwd`'s repo and
+    return `[(key, value, action)]`, `action` being `set`, `changed` or `kept`. A
+    key with no answer keeps its current value; every key must end up with one, so
+    an unset key with no answer is refused. All answers are validated before any is
+    written (InitError naming each problem), so a refusal leaves the config
+    untouched."""
     if toplevel(cwd) is None:
         raise InitError("not a git repo: {}".format(cwd))
-    current = land_config(cwd)
-    problems = land_problems(answers, current, cwd)
+    spec = spec or default_spec()
+    current = land_config(cwd, spec)
+    problems = land_problems(answers, current, cwd, spec)
     if problems:
         raise InitError("; ".join(problems))
     done = []
-    for key in LAND_KEYS:
+    for entry in land_entries(spec):
+        key = land_key(entry)
         value = answers.get(key)
         value = value.strip() if value is not None else None
         if value is None or value == current[key]:
             done.append((key, current[key], "kept"))
             continue
-        code, out, err = git(cwd, ["config", "--local", "plaude.land." + key, value])
+        code, out, err = git(cwd, ["config", "--local", entry["config"], value])
         if code != 0:
-            raise InitError("git config plaude.land.{} failed: {}".format(
-                key, err.strip() or "exit {}".format(code)))
+            raise InitError("git config {} failed: {}".format(
+                entry["config"], err.strip() or "exit {}".format(code)))
         done.append((key, value, "set" if current[key] is None else "changed"))
     return done
 
@@ -524,3 +589,375 @@ def finish(plans_dir):
     plans, progress, unmarked = plantree.load(plans_dir)
     problems = plantree.check(plans, progress, unmarked, [])
     return route_code, 1 if problems else 0, problems
+
+
+# ---- the CLI ------------------------------------------------------------------
+#
+# `plans init`: the dialog, `--answer`, `--print` / `--write`. Everything it asks or
+# suggests is read from the sidecar; the code knows entry kinds and answer types.
+# Per I1, `--write` runs only with a TTY on stdin and confirms each write; without a
+# TTY the default is `--print`, which writes nothing and prints what it would do.
+# Any merge conflict refuses the whole run: nothing is written, every conflict listed.
+
+GATE_STATUSES = ("live", "trial", "redo")
+
+
+class Refused(InitError):
+    """A refusal of the CLI itself, exit 2, nothing written."""
+
+
+def parse_args(argv):
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog="plans init",
+        description="Add a project's gates, roles, landing contract and default rules "
+                    "to its root, set plaude.land.*, then route and check.")
+    parser.add_argument("--project", help="the project (default: the tree's only project)")
+    parser.add_argument("--cwd", help="the project's directory (default: the current one)")
+    parser.add_argument("--root", help="the root plan id, when several match --cwd")
+    parser.add_argument("--answer", action="append", default=[], metavar="KEY=VALUE",
+                        help="answer a question without asking; repeat a list answer's key")
+    parser.add_argument("--print", action="store_true", dest="show",
+                        help="write nothing: print the diff and the side effects "
+                             "(the default without a TTY)")
+    parser.add_argument("--write", action="store_true",
+                        help="show the same, then write after each confirmation "
+                             "(needs a TTY on stdin)")
+    parser.add_argument("--yes", action="store_true",
+                        help="answer yes to every confirmation (still needs a TTY)")
+    parser.add_argument("--plans-dir", default=None)
+    return parser.parse_args(argv)
+
+
+def say(text=""):
+    sys.stdout.write(text + "\n")
+    sys.stdout.flush()
+
+
+def read_line(prompt):
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    line = sys.stdin.readline()
+    if not line:
+        raise Refused("input ended before every question was answered; nothing written")
+    return line.strip()
+
+
+def confirm(question, yes):
+    if yes:
+        say("{} yes (--yes)".format(question))
+        return True
+    return read_line("{} [y/N] ".format(question)).lower() in ("y", "yes")
+
+
+def parse_answers(spec, pairs, cwd):
+    """`({question name: value}, {config name: value})` from `--answer` pairs, each
+    validated as the dialog would. A list question's key may repeat; an empty value
+    adds nothing, so `--answer gate=` is the empty list."""
+    questions = dict((e["name"], e) for e in entries_of(spec, "question"))
+    configs = dict((e["name"], e) for e in entries_of(spec, "config"))
+    answers, config_answers = {}, {}
+    for pair in pairs:
+        name, separator, value = pair.partition("=")
+        if not separator:
+            raise Refused("--answer takes KEY=VALUE, got {!r}".format(pair))
+        entry = questions.get(name) or configs.get(name)
+        if entry is None:
+            raise Refused("no such question: " + name)
+        if entry["type"] in LIST_TYPES:
+            answers.setdefault(name, [])
+            if value.strip():
+                answers[name].append(value)
+            continue
+        problem = validate_answer(entry, value, cwd)
+        if problem:
+            raise Refused(problem)
+        (config_answers if name in configs else answers)[name] = value
+    for name, value in answers.items():
+        problem = validate_answer(questions[name], value, cwd)
+        if problem:
+            raise Refused(problem)
+    return answers, config_answers
+
+
+def ask_question(entry, cwd):
+    """One question from the dialog. Enter takes the suggestion; with none the
+    question is asked again. A list is read one per line until an empty one."""
+    name, kind = entry["name"], entry["type"]
+    suggest = entry.get("suggest")
+    say(entry["question"])
+    if kind in LIST_TYPES:
+        items = []
+        while True:
+            line = read_line("  {} (empty line ends): ".format(name))
+            if not line:
+                return items
+            problem = validate_answer(entry, items + [line], cwd)
+            if problem:
+                say("  " + problem)
+            else:
+                items.append(line)
+    hint = " [{}]".format(suggest) if suggest is not None else ""
+    if kind == "yesno":
+        hint = " [yes/no]"
+    while True:
+        line = read_line("  {}{}: ".format(name, hint))
+        if kind == "yesno":
+            line = {"y": "yes", "n": "no"}.get(line.lower(), line.lower())
+        if not line and suggest is not None:
+            return suggest
+        problem = validate_answer(entry, line, cwd) if line else "an answer is required"
+        if problem:
+            say("  " + problem)
+        else:
+            return line
+
+
+def ask_config(question, suggest, cwd):
+    """A config entry's value, or None to keep the current one. Enter keeps a set
+    value and takes the suggestion for an unset one."""
+    entry, current = question["entry"], question["current"]
+    shown = ("set: {}, Enter keeps".format(current) if current is not None
+             else "suggested: {}".format(suggest) if suggest is not None else "no default")
+    say(entry["question"])
+    while True:
+        line = read_line("  {} [{}]: ".format(entry["name"], shown))
+        value = line or (None if current is not None else suggest)
+        if value is None and current is not None:
+            return None
+        problem = validate_answer(entry, value, cwd) if value else "an answer is required"
+        if problem:
+            say("  " + problem)
+        else:
+            return value
+
+
+def choose_root(plans, project, cwd, roots, named, interactive):
+    if named:
+        for root in roots:
+            if root["plan"] == named:
+                return root
+        raise Refused("--root {}: not a root of {} whose cwd: is {} ({})".format(
+            named, project, cwd, ", ".join(r["plan"] for r in roots) or "none"))
+    if not roots:
+        mine = ["{} (cwd: {})".format(r["plan"], r.get("cwd") or "none")
+                for r in plantree.roots_of(plans) if r.get("project") == project]
+        raise Refused(
+            "no root of project {} has cwd: {}. Its roots: {}. A root needs a `cwd:` "
+            "naming the project's directory; init does not add one.".format(
+                project, cwd, "; ".join(mine) or "none"))
+    if len(roots) == 1:
+        return roots[0]
+    names = [r["plan"] for r in roots]
+    if not interactive:
+        raise Refused("{} roots of {} have cwd: {} ({}); pass --root ID".format(
+            len(roots), project, cwd, ", ".join(names)))
+    say("Several roots have cwd: {}.".format(cwd))
+    for index, root in enumerate(roots, 1):
+        say("  {}. {} ({})".format(index, root["plan"], root.get("status")))
+    while True:
+        line = read_line("Root (no suggestion): ")
+        for index, root in enumerate(roots, 1):
+            if line in (str(index), root["plan"]):
+                return root
+        say("  not one of: " + ", ".join(names))
+
+
+def settings_allow(*paths):
+    """Every `permissions.allow` rule in the settings files that exist and read."""
+    found = set()
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                allow = json.load(handle).get("permissions", {}).get("allow", [])
+        except (OSError, ValueError, AttributeError):
+            continue
+        found.update(r for r in allow if isinstance(r, str))
+    return found
+
+
+def has_fence(cwd):
+    try:
+        with open(os.path.join(cwd, ".claude", "settings.json"), encoding="utf-8") as handle:
+            return "PLANS_DIR" in (json.load(handle).get("env") or {})
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def gate_state(plans_dir, cwd):
+    """`plans gate PreToolUse:Agent </dev/null`, as a spawn would see it:
+    `(code, text)`."""
+    import subprocess
+    command = [sys.executable, os.path.join(TOOLS_DIR, "plantree.py"), "gate",
+               "PreToolUse:Agent", "--plans-dir", plans_dir, "--cwd", cwd]
+    try:
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, universal_newlines=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return None, "the gate did not answer within 120s"
+    return done.returncode, done.stdout.strip()
+
+
+def has_pre_push(text):
+    """Whether the root's frontmatter in `text` has a `git:pre-push` check."""
+    lines = text.splitlines(True)
+    close = next((i for i in range(1, len(lines)) if lines[i].strip() == FENCE), len(lines))
+    return any(item.split()[:1] == ["git:pre-push"]
+               for item in block_of(lines[1:close], "check")[0])
+
+
+def write_text(path, text):
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(text)
+
+
+def gather(spec, plans, cwd, answers, config_answers, tty):
+    """The `plaude.land.*` values to set, `{key: value}`: an `--answer`, else the
+    dialog's, else (without a TTY) the suggestion for a key not yet set. An unset
+    `command` key suggests the answer to the spec's first `command` question (the
+    test command just given) before the tree's own `git:pre-push` command."""
+    land = {}
+    given = next((answers[e["name"]] for e in entries_of(spec, "question")
+                  if e["type"] == "command" and e["name"] in answers), None)
+    for question in land_questions(plans, cwd, spec):
+        entry, key, current = question["entry"], question["key"], question["current"]
+        if entry["name"] in config_answers:
+            land[key] = config_answers[entry["name"]]
+            continue
+        suggest = question["suggest"]
+        if current is None and entry["type"] == "command" and given:
+            suggest = given
+        if tty:
+            value = ask_config(question, suggest, cwd)
+            if value is not None:
+                land[key] = value
+        elif current is None and suggest is not None:
+            land[key] = suggest
+    return land
+
+
+def run(args):
+    import planwatch
+    tty = sys.stdin is not None and sys.stdin.isatty()
+    if args.show and args.write:
+        raise Refused("--print and --write are exclusive")
+    if args.write and not tty:
+        raise Refused(
+            "plans init --write needs a terminal on stdin: a plan tree is written by a "
+            "person at one or by the planner. Run --print and hand its output to the planner.")
+    write = args.write or (tty and not args.show)
+    plans_dir = args.plans_dir or plantree.default_plans_dir()
+    if not os.path.isdir(plans_dir):
+        raise Refused("no plans directory: {}".format(plans_dir))
+    plans = plantree.load(plans_dir)[0]
+    project = planwatch.project_of(plans, args.project)
+    if not project:
+        raise Refused("pass --project: the tree has no single project")
+    cwd = resolve(args.cwd or os.getcwd())
+    if not os.path.isdir(cwd):
+        raise Refused("no such directory: {}".format(cwd))
+    spec = default_spec()
+    answers, config_answers = parse_answers(spec, args.answer, cwd)
+    root = choose_root(plans, project, cwd, roots_for(plans, project, cwd), args.root, tty)
+
+    for entry in entries_of(spec, "question"):
+        if entry["name"] not in answers and tty:
+            answers[entry["name"]] = ask_question(entry, cwd)
+    rendered = render(spec, answers, cwd)
+    land = gather(spec, plans, cwd, answers, config_answers, tty)
+    current = land_config(cwd, spec)
+    problems = land_problems(land, current, cwd, spec)
+    if problems:
+        raise Refused("; ".join(problems))
+
+    path = root["path"]
+    with open(path, encoding="utf-8", newline="") as handle:
+        old = handle.read()
+    new, added, skipped, conflicts = merge(old, rendered)
+    say("project {}, root {} ({}), cwd {}".format(project, root["plan"], root.get("status"), cwd))
+    if conflicts:
+        say("REFUSED: {} line(s) conflict with the root's own; nothing is written.".format(
+            len(conflicts)))
+        for key, line, existing in conflicts:
+            say("  {}: {}\n    conflicts with: {}".format(key, line, existing))
+        say("Change an existing line through the planner, then run init again.")
+        return 1
+    if root.get("status") not in GATE_STATUSES:
+        say("Root status is {}: every gate init adds stays off until it is live, trial or "
+            "redo. Init does not change it.".format(root.get("status")))
+    if not has_pre_push(new):
+        say("This root has no git:pre-push check: its round tasks run implement-only and "
+            "are recorded unverified (round R11), unless another live plan with this cwd "
+            "declares one.")
+    say("\nroot file {}: {} line(s) to add, {} already there".format(
+        path, len(added), len(skipped)))
+    patch = diff(old, new, os.path.basename(path))
+    if patch:
+        sys.stdout.write(patch if patch.endswith("\n") else patch + "\n")
+    else:
+        say("  no change")
+
+    say("\nside effects:")
+    if toplevel(cwd) is None:
+        say("  .gitignore: {} is not a git repo, nothing to ignore".format(cwd))
+    elif ignore_state(cwd)[0]:
+        say("  .gitignore: {} is already git-ignored".format(WORKTREES))
+    else:
+        say("  .gitignore: would ask to add {} (spawns stay NO-GO until it is ignored)".format(
+            WORKTREES))
+    changing = [e for e in land_entries(spec)
+                if land.get(land_key(e)) not in (None, current[land_key(e)])]
+    for entry in land_entries(spec):
+        key = land_key(entry)
+        value = land.get(key)
+        if entry in changing:
+            action = ("set to {}" if current[key] is None else "changed to {}").format(value)
+        else:
+            action = "kept {}".format(current[key])
+        say("  {}: {}".format(entry["config"], action))
+    say("  then: plans route, plans check")
+    allowed = settings_allow(os.path.join(plantree.claude_dir(), "settings.json"),
+                             os.path.join(cwd, ".claude", "settings.json"),
+                             os.path.join(cwd, ".claude", "settings.local.json"))
+    missing = [e["allow"] for e in entries_of(spec, "allow") if e["allow"] not in allowed]
+    if not has_fence(cwd):
+        say("  no project fence: {}/.claude/settings.json has no env.PLANS_DIR "
+            "(plaude-project-fence); init does not write it".format(cwd))
+    if missing:
+        say("  advice, not written (permissions.allow in the user settings; the syntax of "
+            "Workflow is unconfirmed, plaude-workflows D6): " + ", ".join(missing))
+    if not write:
+        say("\n--print: nothing written.")
+        return 0
+
+    say("")
+    if added and confirm("Write {} line(s) to {}?".format(len(added), path), args.yes):
+        write_text(path, new)
+        say("wrote " + path)
+    elif added:
+        say("root file not written")
+    result = offer_gitignore(cwd, lambda line, where: confirm(
+        "Add {} to {}?".format(line, where), args.yes))
+    say(result["message"])
+    if changing:
+        if confirm("Write {} to the repo's git config?".format(
+                ", ".join(e["config"] for e in changing)), args.yes):
+            for key, value, action in apply_land_config(cwd, land, spec):
+                say("  plaude.land.{}: {} {}".format(key, action, value))
+        else:
+            say("git config not written; plaude-land refuses without plaude.land.test")
+    route_code, check_code, found = finish(plans_dir)
+    say("\n".join(found) if found else "plan tree is consistent")
+    code, text = gate_state(plans_dir, cwd)
+    say("\nGATES a spawn would see now (plans gate PreToolUse:Agent, exit {}):".format(code))
+    say(text or "  (no output)")
+    return check_code or (1 if route_code else 0)
+
+
+def main(argv):
+    args = parse_args(argv)
+    try:
+        return run(args)
+    except InitError as error:
+        sys.stderr.write("plans init: {}\n".format(error))
+        return 2

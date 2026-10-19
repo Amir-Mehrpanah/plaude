@@ -32,7 +32,8 @@ def spec():
 
 
 def sidecar():
-    return spec()["entries"]
+    """The question entries; config and allow entries have their own tests."""
+    return planinit.entries_of(spec(), "question")
 
 
 def render(answers):
