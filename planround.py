@@ -608,11 +608,6 @@ def table(plans, parents, round_id=None):
                             "table nor done".format(name, target))
         edges[name] = [t for t in after + landed if t in ids and t != name]
         tests = has_tests(plans, cwd)
-        if not tests and land == DEFAULT_LAND:
-            refusals.append("round table: {} has no {} check and the landing command is "
-                            "the default {}, which refuses without plaude.land.test; "
-                            "declare the check or name a land command".format(
-                                name, TESTS_EVENT, DEFAULT_LAND))
         rows.append({"id": name, "cwd": cwd, "after": after, "landed": landed,
                      "locks": own_items(plan, "lock"), "tests": tests})
     for loop in cycles(edges):

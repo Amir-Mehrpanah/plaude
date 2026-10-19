@@ -359,8 +359,9 @@ reported as an unknown round stage). `roundId` is `<project>-<UTC time>`, or the
 `--round-id` word. `--batch` is gone and refused. Exit 2, one
 line each, for: a parent unknown or in another project; a stage unbound, bound to an
 unknown role, or to a role with no `agent=`; an `after` / `landed` target neither in the
-table nor `done`; a dependency cycle within the table; a task with no `tests` while the
-landing command is the default `plaude-land`, which refuses without `plaude.land.test`.
+table nor `done`; a dependency cycle within the table. A task with no `tests` is not
+refused: it is implement-only (`tests: false`, counted once in `baseAgents`) and lands
+unverified; `plaude-land` itself refuses at land time without `plaude.land.test`.
 
 ## Round shell commands
 
