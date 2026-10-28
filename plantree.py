@@ -547,15 +547,27 @@ def refuse(message):
 def main():
     # Before argparse: probe wrappers take a trailing `-- <command>` that
     # `parse_known_args` would mangle.
-    if len(sys.argv) > 1 and sys.argv[1] == "probe":
-        import planprobes
-        return planprobes.main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "round":
-        import planround
-        return planround.main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "init":
+    # Global options may precede the word (`plans --plans-dir D round table ...`): find the first
+    # non-option argument, and hand the options to the subcommand after it.
+    argv = sys.argv[1:]
+    first = 0
+    while first < len(argv) and argv[first].startswith("-"):
+        first += 2 if argv[first] in ("--plans-dir", "--project", "--cwd", "--color", "--timeout", "--after", "--note") else 1
+    word = argv[first] if first < len(argv) else None
+    if word in ("probe", "round", "init"):
+        opts, rest = argv[:first], argv[first + 1:]
+        if word == "probe":
+            # probes read the tree from PLANS_DIR and take a trailing `-- <command>`
+            import planprobes
+            if "--plans-dir" in opts and opts.index("--plans-dir") + 1 < len(opts):
+                os.environ["PLANS_DIR"] = opts[opts.index("--plans-dir") + 1]
+            return planprobes.main(rest)
+        if word == "round":
+            import planround
+            # only `round table` reads a plans dir; `round lint` takes a script path alone
+            return planround.main(rest + (opts if rest[:1] == ["table"] else []))
         import planinit
-        return planinit.main(sys.argv[2:])
+        return planinit.main(rest + opts)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
                         choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch", "roles",

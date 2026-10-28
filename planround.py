@@ -578,8 +578,11 @@ def table(plans, parents, round_id=None):
     roles = planroles.roles(plans, project)
     bound = stage_roles(plans, project)
     stages = {}
+    # A tree that declares no roles and binds no stage has no round to run: stages is null (the
+    # round script refuses a null stages), and the table still serves the step loop's reading.
+    unroled = not roles and not bound
     needs_verify = any(has_tests(plans, planroles.cwd_of(plan)) for plan in tasks)
-    for stage in STAGES:
+    for stage in ([] if unroled else STAGES):
         role = bound.get(stage)
         if role is None:
             if stage == "verify" and not needs_verify:
@@ -616,7 +619,7 @@ def table(plans, parents, round_id=None):
         return None, refusals
     return {"project": project, "parents": list(parents), "tasks": rows,
             "held": [p["plan"] for p in held], "drafts": [p["plan"] for p in drafts],
-            "stages": stages, "land": land, "afterLand": after_land,
+            "stages": None if unroled else stages, "land": land, "afterLand": after_land,
             "roundId": round_id or default_round_id(project),
             "baseAgents": len(rows) + sum(1 for row in rows if row["tests"])}, []
 
@@ -636,7 +639,7 @@ def render(body):
             row["id"], "yes" if row["tests"] else "no", ",".join(row["after"]) or "-",
             ",".join(row["landed"]) or "-", ",".join(row["locks"]) or "-"))
     for stage in STAGES:
-        info = body["stages"].get(stage)
+        info = (body["stages"] or {}).get(stage)
         if info is None:
             continue
         lines.append("  stage {}: role {} agent={} model={} effort={}".format(
