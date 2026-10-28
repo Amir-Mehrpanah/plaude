@@ -135,6 +135,12 @@ class ScriptRules(unittest.TestCase):
                          ["record", "note", "noHold", "onFail", "next"])
         self.assertIn("You write no status", code)
 
+    def test_lands_through_plaude_land_never_merge(self):
+        code = strip_comments(source())
+        self.assertNotIn("merge --ff-only", code)
+        self.assertIn("plaude-land", code)
+        self.assertIn("plaude-ff", code)
+
     def test_plan_is_overwritten_before_the_shell_pipes_it(self):
         code = strip_comments(source())
         self.assertIn("Object.assign({}, hand, { plan: node })", code)

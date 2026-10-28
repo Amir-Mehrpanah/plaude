@@ -79,6 +79,7 @@ const VERDICT = {
   properties: {
     plan: { type: 'string', description: 'the plan node id; the script overwrites it with the id it knows' },
     verdict: { enum: ['pass', 'fail'] },
+    landed: { type: ['string', 'null'], pattern: '^[0-9a-f]{7,40}$', description: 'the sha plaude-land printed after LANDED, or null when nothing was landed' },
     ran: {
       type: 'array',
       items: {

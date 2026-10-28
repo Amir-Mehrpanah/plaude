@@ -121,6 +121,7 @@ const VERDICT = {
   properties: {
     plan: { type: 'string', description: 'the plan node id; the script overwrites it with the id it knows' },
     verdict: { enum: ['pass', 'fail'] },
+    landed: { type: ['string', 'null'], pattern: '^[0-9a-f]{7,40}$', description: 'the sha plaude-land printed after LANDED, or null when nothing was landed' },
     ran: {
       type: 'array',
       items: {
@@ -262,7 +263,8 @@ while (true) {
     : ''
   const landing = pass.tests
     ? 'Do not land on main; the verifier lands.'
-    : 'This repo declares no tests: after committing, fast-forward main to your commit (git merge --ff-only), never force.'
+    : 'This repo declares no tests: after committing, run `plaude-land </dev/null` from your worktree, then `plaude-ff </dev/null`, ' +
+      'and put the sha after LANDED in commit (plaude-land rebases, so it is not your commit sha). Never run git merge or commit in the main checkout.'
   const hand = await spawn(
     `Implement plan ${node}. Read it with \`plans path ${node}\`. Work in your worktree; commit with a ` +
       `\`plan: ${node}\` trailer. ${landing}${retryNote} Return the hand-off schema; put in measured only what you ran.`,
@@ -275,8 +277,9 @@ while (true) {
   phase('verify')
   const verifyBrief = pass.tests
     ? `Tests are declared: run the git:pre-push command from the plan's check: entry inside the implementer's worktree at the commit, ` +
-      `report it in ran, and on pass land the commit on main with git merge --ff-only (never force).`
-    : `No tests are declared; the implementer already landed: check the commit on main.`
+      `report it in ran. On pass run \`plaude-land </dev/null\` from that worktree, then \`plaude-ff </dev/null\`, and return the sha after LANDED in landed ` +
+      `(null if not landed). Never run git merge or commit in the main checkout.`
+    : `No tests are declared; the implementer already landed: check its commit on origin/main. Return landed null.`
   const verdictRaw = await spawn(
     `Verify the hand-off for plan ${node} (read it with \`plans path ${node}\`). You did not write the code. ` +
       `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${verifyBrief} ` +
@@ -284,7 +287,12 @@ while (true) {
     { agentType: 'general-purpose', model: verifyModel, schema: VERDICT, label: `verify ${node}`, phase: 'verify' },
   )
   if (!verdictRaw) return result('error', { error: 'verifier returned nothing', node })
+  // plaude-land rebases, so the verifier's landed sha replaces the hand-off's commit; plans record
+  // closes the verdict object, so landed does not travel in it.
+  const { landed } = verdictRaw
   const verdict = Object.assign({}, verdictRaw, { plan: node })
+  delete verdict.landed
+  if (landed) handoff.commit = landed
 
   phase('judge')
   const decision = await spawn(
