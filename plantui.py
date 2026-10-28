@@ -198,7 +198,16 @@ SEED_SESSION = (
     "Read {path} -- that plan is this session's context. Report where it stands "
     "and what comes next, then wait for my instruction."
 )
-SEED_MODIFY = "Use the planner agent to update the plan at {path}."
+# A node with `workflow:` asks for that saved workflow instead of waiting. The agent
+# count is stated up front -- R-a's base of 4N + 2 for N runnable children -- and the
+# same number goes to the script as `maxAgents`, which enforces it.
+SEED_SESSION_WORKFLOW = (
+    "Read {path} -- that plan is this session's context. Report where it stands, "
+    "then start the saved workflow `{workflow}` with the Workflow tool and args "
+    "{args}. It has {steps} runnable steps: {max_agents} agents base (4N + 2, "
+    "N = {steps}); the script caps itself at maxAgents."
+)
+SEED_MODIFY ="Use the planner agent to update the plan at {path}."
 # A draft is a stub whose scope its parent already fixed, so writing it out is a
 # different instruction from editing a plan that already says something.
 SEED_WRITE = (
@@ -4687,6 +4696,20 @@ def seed_text(plan, seed, **fields):
     return seed.format(**values)
 
 
+def workflow_seed(plan, plans):
+    """`(seed, fields)` for a plaude session on `plan`: the workflow seed when the
+    node names a `workflow:`, else the plain one. N is `plantree.runnable_children`,
+    the rule `plans check` uses."""
+    name = plan.get("workflow")
+    if not name:
+        return SEED_SESSION, {}
+    steps = len(plantree.runnable_children(plans, plan["plan"]))
+    max_agents = 4 * steps + 2
+    args = json.dumps({"parent": plan["plan"], "maxAgents": max_agents})
+    return SEED_SESSION_WORKFLOW, {"workflow": name, "steps": steps,
+                                   "max_agents": max_agents, "args": args}
+
+
 def session_label(name):
     """The display name a claude is given: its tmux session without the reserved
     prefix, so `tmux ls`, plaude's rows and Claude Code's own start page all call
@@ -5519,13 +5542,14 @@ def loop(stdscr, args):
                 else:
                     model, confirmed = choose_model(stdscr, fallback)
                     if confirmed:
+                        seed, extra = workflow_seed(under, plans)
                         started, problem = (
                             start_session(under, SEED_FROM_PROGRESS, model,
                                           default_cwd, plans,
                                           progress=report["path"],
                                           path=owner["path"])
                             if report else
-                            start_session(under, SEED_SESSION, model, default_cwd, plans))
+                            start_session(under, seed, model, default_cwd, plans, **extra))
                         message = problem or (
                             "started {} on {}".format(name, report["file"]) if report
                             else "started " + name)

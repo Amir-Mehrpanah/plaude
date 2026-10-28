@@ -435,6 +435,14 @@ def prune(plans, keep):
 RUNNABLE_STATUSES = ("backlog", "live", "redo")
 
 
+def runnable_children(plans, plan_id):
+    """The direct children of `plan_id` a workflow would run: backlog, live or redo
+    and not held by `last_attempt: fail`. One rule for `plans check` and the seed."""
+    return [child for child in children_of(plans).get(plan_id, [])
+            if child.get("status") in RUNNABLE_STATUSES
+            and child.get("last_attempt") != "fail"]
+
+
 def workflow_problems(plans):
     """Drift lines for the `workflow: <name>` key: the name must be a bare name that
     resolves to `<name>.js` under `<cwd>/.claude/workflows/` or
@@ -442,7 +450,6 @@ def workflow_problems(plans):
     child that is backlog, live or redo and not held by `last_attempt: fail`),
     since the workflow runs that parent's children."""
     out = []
-    children = children_of(plans)
     for plan in sorted(plans.values(), key=lambda p: p["plan"]):
         if "workflow" not in plan:
             continue
@@ -456,9 +463,7 @@ def workflow_problems(plans):
                     os.path.expanduser(plan["cwd"]), ".claude", "workflows"))
             if not any(os.path.isfile(os.path.join(home, name + ".js")) for home in homes):
                 out.append("  unresolved workflow: {} -> {}".format(plan["file"], name))
-        if not any(child.get("status") in RUNNABLE_STATUSES
-                   and child.get("last_attempt") != "fail"
-                   for child in children.get(plan["plan"], [])):
+        if not runnable_children(plans, plan["plan"]):
             out.append("  workflow on a node with no runnable children: {}".format(plan["file"]))
     return out
 

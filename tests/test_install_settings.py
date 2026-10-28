@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RULES = ["Bash(plaude-land:*)", "Bash(plaude-ff:*)"]
+RULES = ["Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)"]
 
 
 class InstallSettings(unittest.TestCase):
@@ -68,7 +68,8 @@ class InstallSettings(unittest.TestCase):
         data = json.loads(text)
         self.assertEqual(list(data)[:3], ["zeta", "permissions", "alpha"])
         self.assertEqual(data["permissions"]["allow"],
-                         ["Bash(zz:*)", "Bash(aa:*)", "Bash(plaude-ff:*)", "Bash(plaude-land:*)"])
+                         ["Bash(zz:*)", "Bash(aa:*)", "Bash(plaude-ff:*)", "Bash(plaude-land:*)",
+                          "Workflow(plaude-step-loop)"])
         self.assertEqual(data["permissions"]["deny"], ["Bash(rm:*)"])
         with open(self.path + ".before-plaude-install", encoding="utf-8") as handle:
             self.assertEqual(handle.read(), original)
