@@ -409,8 +409,9 @@ project has none of its own.
 
 - `plaude-step-loop.js` runs the runnable children of a plan one at a time: plan,
   implement in a worktree, verify, then a planner judge pass and a cheap shell pass that
-  runs `plans record`, the status flip and the gate. Its args are `{parent, maxAgents}`
-  (base `4N + 2`) plus the optional `implementModel`, `verifyModel` and `shellModel`.
+  runs `plans record`, the status flip and the gate. Its args are `parent` (required),
+  `maxAgents` (default 6; base `4N + 2`), `implementModel` (default `sonnet`),
+  `verifyModel` (default `haiku`) and `shellModel` (default `haiku`).
 - `plaude-round.js` runs a round of nodes at once, with dependencies, locks and a
   gate. Its args are the JSON of `plans round table <parent>... --json` plus
   `maxAgents` (and the orchestrator's `gate` and `answers`). It spawns only implement
