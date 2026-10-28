@@ -205,7 +205,8 @@ SEED_SESSION_WORKFLOW = (
     "Read {path} -- that plan is this session's context. Report where it stands, "
     "then start the saved workflow `{workflow}` with the Workflow tool and args "
     "{args}. It has {steps} runnable steps: {max_agents} agents base (4N + 2, "
-    "N = {steps}); the script caps itself at maxAgents."
+    "N = {steps}); the script caps itself at maxAgents. plansDir is the plans tree "
+    "that holds the plan: pass the args exactly as given."
 )
 SEED_MODIFY ="Use the planner agent to update the plan at {path}."
 # A draft is a stub whose scope its parent already fixed, so writing it out is a
@@ -4696,16 +4697,21 @@ def seed_text(plan, seed, **fields):
     return seed.format(**values)
 
 
-def workflow_seed(plan, plans):
+def workflow_seed(plan, plans, plans_dir=None):
     """`(seed, fields)` for a plaude session on `plan`: the workflow seed when the
     node names a `workflow:`, else the plain one. N is `plantree.runnable_children`,
-    the rule `plans check` uses."""
+    the rule `plans check` uses. `plansDir` is the tree this process reads `plan`
+    from (`plans_dir`, else the one this process is pointed at): the launching
+    session's own PLANS_DIR may be another tree, and the workflow's agents would
+    read and record there."""
     name = plan.get("workflow")
     if not name:
         return SEED_SESSION, {}
     steps = len(plantree.runnable_children(plans, plan["plan"]))
     max_agents = 4 * steps + 2
-    args = json.dumps({"parent": plan["plan"], "maxAgents": max_agents})
+    tree = os.path.abspath(plans_dir or _PLANS_DIR)
+    args = json.dumps({"parent": plan["plan"], "maxAgents": max_agents,
+                       "plansDir": tree})
     return SEED_SESSION_WORKFLOW, {"workflow": name, "steps": steps,
                                    "max_agents": max_agents, "args": args}
 
@@ -5542,7 +5548,7 @@ def loop(stdscr, args):
                 else:
                     model, confirmed = choose_model(stdscr, fallback)
                     if confirmed:
-                        seed, extra = workflow_seed(under, plans)
+                        seed, extra = workflow_seed(under, plans, _PLANS_DIR)
                         started, problem = (
                             start_session(under, SEED_FROM_PROGRESS, model,
                                           default_cwd, plans,

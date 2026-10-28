@@ -93,7 +93,7 @@ class ScriptRules(unittest.TestCase):
                               ("shellModel", "haiku")):
             self.assertIn("args." + name, code)
             self.assertRegex(code, r"const %s = .*: '%s'" % (name, default))
-        implement = re.search(r"\{ agentType: 'general-purpose', isolation[^\n]*", code).group(0)
+        implement = re.search(r"\{ agentType: 'general-purpose', model: implementModel[^\n]*", code).group(0)
         verify = re.search(r"\{ agentType: 'general-purpose', model: verifyModel[^\n]*", code).group(0)
         self.assertIn("model: implementModel", implement)
         self.assertIn("model: verifyModel", verify)
@@ -117,7 +117,7 @@ class ScriptRules(unittest.TestCase):
     def test_shell_pass_runs_record_status_gate_and_stops_on_refusal(self):
         code = strip_comments(source())
         brief = code[code.index("const shellBrief"):code.index("const fold")]
-        for needle in ("plans record", "plans status live", "plans gate PreToolUse:Workflow",
+        for needle in ("${PLANS} record", "${PLANS} status live", "${PLANS} gate PreToolUse:Workflow",
                        "--${decision.record}", "--no-hold", "--note"):
             self.assertIn(needle, brief)
         self.assertRegex(code, r"if \(!shell\.recorded\) return result\('error'")

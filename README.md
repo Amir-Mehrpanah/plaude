@@ -410,12 +410,23 @@ project has none of its own.
 - `plaude-step-loop.js` runs the runnable children of a plan one at a time: plan,
   implement in a worktree, verify, then a planner judge pass and a cheap shell pass that
   runs `plans record`, the status flip and the gate. Its args are `parent` (required),
-  `maxAgents` (default 6; base `4N + 2`), `implementModel` (default `sonnet`),
+  `maxAgents` (default 6; base `4N + 2`), `plansDir` (the absolute path of the plans tree
+  holding `parent`; every `plans` command in every brief gets `--plans-dir <plansDir>`, and the
+  opening pass stops with an error if `parent` does not resolve there; pass it whenever the
+  launching session's own `PLANS_DIR` is another tree), `implementModel` (default `sonnet`),
   `verifyModel` (default `haiku`) and `shellModel` (default `haiku`).
 - `plaude-round.js` runs a round of nodes at once, with dependencies, locks and a
   gate. Its args are the JSON of `plans round table <parent>... --json` plus
-  `maxAgents` (and the orchestrator's `gate` and `answers`). It spawns only implement
-  and verify agents; see Rounds.
+  `maxAgents` (and the orchestrator's `gate`, `answers` and `plansDir`, with the same meaning as
+  the step loop's: a task that does not resolve there stops the round with `unresolved`). It
+  spawns only implement and verify agents; see Rounds.
+
+Neither script uses `isolation: 'worktree'`, which makes the worktree in the launching
+session's repo. Each implementer makes its own worktree in the node's `cwd:` repo, at
+`<toplevel>/.claude/worktrees/plaude-<id>-<short>` on branch `plaude/<id>-<short>`, lands from it
+and removes it after a landing; on failure it stays and its path is returned for the verifier.
+Every brief begins with one constant preamble telling the agent that the launching session's
+latest user message, which workflow subagents are relayed, is not addressed to it.
 
 ## Round script lint
 

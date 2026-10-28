@@ -41,14 +41,15 @@ class WorkflowSeed(unittest.TestCase):
         self.plan("c", "done", parent="r")
         self.plan("d", parent="r", last_attempt="fail")
         plans = self.plans()
-        seed, fields = plantui.workflow_seed(plans["r"], plans)
+        seed, fields = plantui.workflow_seed(plans["r"], plans, self.dir)
         self.assertEqual(fields["steps"], 2)
         self.assertEqual(fields["max_agents"], 10)
-        self.assertEqual(json.loads(fields["args"]), {"parent": "r", "maxAgents": 10})
+        self.assertEqual(json.loads(fields["args"]), {"parent": "r", "maxAgents": 10,
+                          "plansDir": os.path.abspath(self.dir)})
         text = plantui.claude_argv(plans["r"], seed, None, **fields)[-1]
         self.assertIn("`plaude-step-loop`", text)
         self.assertIn("10 agents base (4N + 2, N = 2)", text)
-        self.assertIn('{"parent": "r", "maxAgents": 10}', text)
+        self.assertIn('{"parent": "r", "maxAgents": 10, "plansDir": "%s"}' % os.path.abspath(self.dir), text)
 
     def test_no_workflow_key_keeps_plain_seed(self):
         self.plan("r", "live")

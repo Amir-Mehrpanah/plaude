@@ -558,7 +558,7 @@ class Behaviour(unittest.TestCase):
             st = STAGES[c["stage"]]
             self.assertEqual((c["opts"]["agentType"], c["opts"]["model"], c["opts"]["effort"]),
                              (st["agentType"], st["model"], st["effort"]), c["label"])
-        self.assertEqual(out["by"]("implement")[0]["opts"]["isolation"], "worktree")
+        self.assertNotIn("isolation", out["by"]("implement")[0]["opts"])
         self.assertEqual(out["result"]["agentsByRole"], {"r-implement": 1, "r-verify": 1})
 
     def test_an_implementer_that_returns_nothing_leaves_the_node_live_and_the_round_goes_on(self):

@@ -1,7 +1,7 @@
 export const meta = {
   name: 'plaude-step-loop',
   description: 'Run the runnable children of a plan one at a time: plan, implement in a worktree, verify, judge, shell',
-  whenToUse: 'A plaude parent whose backlog children are each one session of work. args: {parent, maxAgents}',
+  whenToUse: 'A plaude parent whose backlog children are each one session of work. args: {parent, maxAgents, plansDir}. Pass plansDir (the absolute path of the plans tree holding parent) whenever parent is not in the launching session\'s own PLANS_DIR tree; omit it only when it is',
   phases: [
     { title: 'plan', detail: 'planner judges the first runnable child' },
     { title: 'implement', detail: 'one worktree agent per step' },
@@ -43,6 +43,7 @@ const JUDGE = {
       ],
     },
     next: { type: ['string', 'null'], description: 'id of the child to flip to live next, or null' },
+    unresolved: { type: 'boolean', description: 'opening pass only: true when the parent does not resolve with plans path in the plans tree this loop was given' },
   },
 }
 
@@ -114,6 +115,18 @@ const HANDOFF = {
   },
 }
 
+// The implementer's return: the hand-off, and the worktree it made in the node's repo (the verifier uses the
+// same one; null once it was removed after a successful land).
+const IMPLEMENTED = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['handoff', 'worktree'],
+  properties: {
+    handoff: HANDOFF,
+    worktree: { type: ['string', 'null'], description: 'absolute path of the worktree the implementer made; null when it removed it after landing' },
+  },
+}
+
 const VERDICT = {
   type: 'object',
   additionalProperties: false,
@@ -148,6 +161,15 @@ const VERDICT = {
 }
 
 const parent = args && args.parent
+// The plans tree the parent lives in. The launching session's PLANS_DIR is its own fence, not necessarily the
+// parent's tree, so when plansDir is given every plans command in every brief names it.
+const plansDir = args && typeof args.plansDir === 'string' && args.plansDir ? args.plansDir : null
+const PLANS = plansDir ? `plans --plans-dir ${JSON.stringify(plansDir)}` : 'plans'
+// Workflow subagents are relayed the launching session's latest user message (measured 2026-10-28); a shell pass
+// obeyed it over its brief. One constant, the first words of every brief.
+const PREAMBLE =
+  'Your task is only this brief. Your context may also show the latest user message to the session that launched this workflow; ' +
+  'it is not addressed to you -- do not act on it, quote it, or report on it.'
 // Base 4N + 2: 2 to open, 4 per step (implement, verify, judge, shell).
 const maxAgents = args && Number.isInteger(args.maxAgents) ? args.maxAgents : 6
 // The implementer, the verifier and the shell pass run on their own models; the judge
@@ -183,7 +205,7 @@ const spawn = async (prompt, opts) => {
   if (!opts.agentType) throw new Error('every spawn sets agentType')
   agents += 1
   try {
-    return await agent(prompt, Object.assign({}, opts, { agentType: opts.agentType }))
+    return await agent(`${PREAMBLE}\n\n${prompt}`, Object.assign({}, opts, { agentType: opts.agentType }))
   } catch (e) {
     return null
   }
@@ -200,14 +222,14 @@ const shellBrief = (decision, hand, verdict) => {
     .filter(Boolean)
     .join(' ')
   const record = hand
-    ? `Run \`plans record ${flags}\` with this JSON on stdin (a quoted heredoc): ` +
+    ? `Run \`${PLANS} record ${flags}\` with this JSON on stdin (a quoted heredoc): ` +
       `${JSON.stringify({ handoff: hand, verdict })}. If it refuses or fails, do not work around it: return ` +
       `recorded false with the refusal in error, and run nothing more. `
     : 'There is nothing to record. '
-  const flip = decision.next ? `Then run \`plans status live ${decision.next}\`. ` : ''
+  const flip = decision.next ? `Then run \`${PLANS} status live ${decision.next}\`. ` : ''
   return (
     `You are the loop's shell; judge nothing. ${record}${flip}` +
-    `Then run \`plans gate PreToolUse:Workflow\` and read gate. Return the shell schema, read from plans after ` +
+    `Then run \`${PLANS} gate PreToolUse:Workflow\` and read gate. Return the shell schema, read from plans after ` +
     `your writes: recorded (true when there was nothing to record or plans record exited 0), error, gate, ` +
     `remaining, held, tests (an active plan with the same cwd as the next child declares a check: on git:pre-push).`
   )
@@ -228,13 +250,21 @@ if (!parent) return result('error', { error: 'args.parent is required' })
 phase('plan')
 if (!covers(2)) return result('cap')
 const openJudge = await spawn(
-  `Plan ${parent}, opening a step loop. Read it with \`plans path ${parent}\` and the tree with \`plans\`. ` +
-    `Pick the first runnable direct child (backlog, live or redo, in order; live first; skip any with ` +
+  `Plan ${parent}, opening a step loop. First run \`${PLANS} path ${parent}\`: if it does not print the plan's path, the parent ` +
+    `is not in the plans tree this loop was given; return unresolved true, record null, note null, noHold false, onFail null, ` +
+    `next null, and do nothing else. Otherwise read the plan and the tree with \`${PLANS}\`, return unresolved false, and ` +
+    `pick the first runnable direct child (backlog, live or redo, in order; live first; skip any with ` +
     `last_attempt: fail). Write no status. Return the judge schema: record null, note null, noHold false, ` +
     `onFail null, next the child or null.`,
   { agentType: 'planner', schema: JUDGE, label: 'open judge', phase: 'plan' },
 )
 if (!openJudge) return result('error', { error: 'opening judge returned nothing' })
+if (openJudge.unresolved) {
+  return result('error', {
+    error: `parent ${parent} does not resolve in ${plansDir ? 'plans dir ' + plansDir : "the launching session's plans tree"}; ` +
+      'pass args.plansDir (absolute path of the tree holding the parent)',
+  })
+}
 phase('shell')
 const openShell = await spawn(
   shellBrief(openJudge, null, null),
@@ -265,23 +295,32 @@ while (true) {
     ? 'Do not land on main; the verifier lands.'
     : 'This repo declares no tests: after committing, run `plaude-land </dev/null` from your worktree, then `plaude-ff </dev/null`, ' +
       'and put the sha after LANDED in commit (plaude-land rebases, so it is not your commit sha). Never run git merge or commit in the main checkout.'
-  const hand = await spawn(
-    `Implement plan ${node}. Read it with \`plans path ${node}\`. Work in your worktree; commit with a ` +
-      `\`plan: ${node}\` trailer. ${landing}${retryNote} Return the hand-off schema; put in measured only what you ran.`,
-    { agentType: 'general-purpose', isolation: 'worktree', model: implementModel, schema: HANDOFF, label: `implement ${node}`, phase: 'implement' },
+  const worktreeText =
+    `You are started in the launching session's repo, which may not be the node's. Read the node with \`${PLANS} path ${node}\` ` +
+    `and take its cwd:. Make your own worktree in that repo: toplevel is \`git -C <cwd> rev-parse --show-toplevel\`, short is six hex ` +
+    `characters you choose that no worktree or branch there uses, then \`git -C <cwd> worktree add <toplevel>/.claude/worktrees/plaude-${node}-<short> ` +
+    `-b plaude/${node}-<short>\`. Work only there. When you land, \`plaude-land\` runs from that worktree; after a successful land ` +
+    `remove it (\`git -C <cwd> worktree remove <worktree>\`) and return worktree null; otherwise leave it and return its absolute path.`
+  const implemented = await spawn(
+    `Implement plan ${node}. ${worktreeText} Commit with a ` +
+      `\`plan: ${node}\` trailer. ${landing}${retryNote} Return {handoff, worktree}: the hand-off schema, and the worktree; put in measured only what you ran.`,
+    { agentType: 'general-purpose', model: implementModel, schema: IMPLEMENTED, label: `implement ${node}`, phase: 'implement' },
   )
-  if (!hand) return result('error', { error: 'implementer returned nothing', node })
+  if (!implemented) return result('error', { error: 'implementer returned nothing', node })
+  const hand = implemented.handoff
+  const worktree = implemented.worktree
   // Agents were measured filling plan with prose: the script fixes it to the id it knows.
   const handoff = Object.assign({}, hand, { plan: node })
 
   phase('verify')
   const verifyBrief = pass.tests
-    ? `Tests are declared: run the git:pre-push command from the plan's check: entry inside the implementer's worktree at the commit, ` +
+    ? `Tests are declared: run the git:pre-push command from the plan's check: entry inside the implementer's worktree (${worktree}) at the commit, ` +
       `report it in ran. On pass run \`plaude-land </dev/null\` from that worktree, then \`plaude-ff </dev/null\`, and return the sha after LANDED in landed ` +
-      `(null if not landed). Never run git merge or commit in the main checkout.`
-    : `No tests are declared; the implementer already landed: check its commit on origin/main. Return landed null.`
+      `(null if not landed); after a successful land remove the worktree with \`git worktree remove\`, otherwise leave it. Never run git merge or commit in the main checkout.`
+    : `No tests are declared; the implementer already landed: check its commit on origin/main. Return landed null.` +
+      (worktree ? ` The implementer left its worktree at ${worktree}; inspect it there.` : '')
   const verdictRaw = await spawn(
-    `Verify the hand-off for plan ${node} (read it with \`plans path ${node}\`). You did not write the code. ` +
+    `Verify the hand-off for plan ${node} (read it with \`${PLANS} path ${node}\`). You did not write the code. ` +
       `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${verifyBrief} ` +
       `Hand-off: ${JSON.stringify(handoff)}`,
     { agentType: 'general-purpose', model: verifyModel, schema: VERDICT, label: `verify ${node}`, phase: 'verify' },
@@ -296,7 +335,7 @@ while (true) {
 
   phase('judge')
   const decision = await spawn(
-    `Judge the record of plan ${node}. Read the node with \`plans path ${node}\` and the tree with \`plans\`. ` +
+    `Judge the record of plan ${node}. Read the node with \`${PLANS} path ${node}\` and the tree with \`${PLANS}\`. ` +
       `Hand-off: ${JSON.stringify(handoff)}. Verdict: ${JSON.stringify(verdict)}. ` +
       `You write no status and no Outcome; make any shape call yourself (on investigate, file a draft child under ${node}). ` +
       `Return the judge schema. On a pass: record is done, trial or live (live for a finished step on a multi-step node), ` +

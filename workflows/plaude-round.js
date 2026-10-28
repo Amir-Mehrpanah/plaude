@@ -1,7 +1,7 @@
 export const meta = {
   name: 'plaude-round',
   description: 'Run a round of plaude nodes at once from a task table: dependencies, locks, implementers and verifiers only; pauses for the orchestrator on NO-GO or a waiting dependent',
-  whenToUse: 'The JSON of `plans round table <parent>... --json` plus maxAgents, gate and answers as args. The orchestrator reads the gate, waits, records and sets statuses in shell (README, Rounds); this script spawns only implement and verify agents',
+  whenToUse: 'The JSON of `plans round table <parent>... --json` plus maxAgents, gate, answers and plansDir as args. Pass plansDir (the absolute path of the plans tree holding the tasks, the one the table was made from) whenever the parent is not in the launching session\'s own PLANS_DIR tree; omit it only when it is. The orchestrator reads the gate, waits, records and sets statuses in shell (README, Rounds); this script spawns only implement and verify agents',
   phases: [
     { title: 'run', detail: 'implement each task, and verify those with tests, as dependencies, locks and the gate allow' },
   ],
@@ -125,8 +125,13 @@ const LAND = {
 const IMPLEMENTED = {
   type: 'object',
   additionalProperties: false,
-  required: ['handoff', 'land'],
-  properties: { handoff: HANDOFF, land: LAND },
+  required: ['handoff', 'land', 'worktree', 'unresolved'],
+  properties: {
+    handoff: HANDOFF,
+    land: LAND,
+    worktree: { type: ['string', 'null'], description: 'absolute path of the worktree the implementer made in the task\'s repo; null when it removed it after landing or made none' },
+    unresolved: { type: 'boolean', description: 'true when plans path did not resolve the task in the plans tree this round was given; then handoff and land are placeholders (finished false, land none)' },
+  },
 }
 
 // The verifier's return, for a task with tests only.
@@ -177,6 +182,7 @@ const badArgs = (a) => {
   if (!isText(a.afterLand)) return 'args.afterLand is not a command'
   if (a.gate !== undefined && !isGate(a.gate)) return 'args.gate is not GO or NO-GO'
   if (a.answers !== undefined && !Array.isArray(a.answers)) return 'args.answers is not a list'
+  if (a.plansDir !== undefined && !isText(a.plansDir)) return 'args.plansDir is not a path'
   if (!a.stages || typeof a.stages !== 'object') return 'args.stages is missing'
   const ids = new Set()
   let tested = false
@@ -211,6 +217,15 @@ const maxAgents = problem ? 0 : Number.isInteger(args.maxAgents) ? args.maxAgent
 const land = problem ? '' : args.land
 const afterLand = problem ? '' : args.afterLand
 const answers = problem ? [] : args.answers || []
+// The plans tree the tasks live in. The launching session's PLANS_DIR is its own fence, not necessarily theirs, so
+// when plansDir is given every plans command in every brief names it.
+const plansDir = problem ? null : typeof args.plansDir === 'string' && args.plansDir ? args.plansDir : null
+const PLANS = plansDir ? `plans --plans-dir ${JSON.stringify(plansDir)}` : 'plans'
+// Workflow subagents are relayed the launching session's latest user message (measured 2026-10-28); one constant,
+// the first words of every brief. A constant, so the resume cache key (the prompt text) stays stable.
+const PREAMBLE =
+  'Your task is only this brief. Your context may also show the latest user message to the session that launched this workflow; ' +
+  'it is not addressed to you -- do not act on it, quote it, or report on it.'
 
 // The table this round runs on, returned as it came: the orchestrator joins runs to it.
 const table = problem
@@ -226,6 +241,7 @@ const table = problem
       afterLand: args.afterLand,
       roundId: args.roundId,
       baseAgents: args.baseAgents,
+      plansDir: args.plansDir,
     }
 
 // One entry per task; `attempts` is the round's account of it.
@@ -244,6 +260,7 @@ const tasks = problem
       prereq: null,
       error: null,
       hand: null,
+      worktree: null,
       verdictFull: null,
       failed: null,
     }))
@@ -315,7 +332,7 @@ const spawn = async (stage, prompt, extra) => {
   if (st.model) opts.model = st.model
   if (st.effort) opts.effort = st.effort
   try {
-    return await agent(prompt, Object.assign({}, opts, { agentType: st.agentType }))
+    return await agent(`${PREAMBLE}\n\n${prompt}`, Object.assign({}, opts, { agentType: st.agentType }))
   } catch (e) {
     return null
   }
@@ -359,25 +376,33 @@ const implementBrief = (t) => {
   const landing = t.tests
     ? 'Do not land; the verifier lands. Return land {result: none, sha: null, why: ""}.'
     : `This repo declares no tests: after committing, run \`${land}\` from your worktree. If its last line is ` +
-      `\`LANDED <sha> -> ...\`, run \`${afterLand}\`, then \`plans event LANDED ${t.id} <sha>\`; if it is ` +
-      `\`LAND-FAIL <why>\`, run \`plans event LAND_FAIL ${t.id} <why>\`. Return land from that last line: ` +
+      `\`LANDED <sha> -> ...\`, run \`${afterLand}\`, then \`${PLANS} event LANDED ${t.id} <sha>\`; if it is ` +
+      `\`LAND-FAIL <why>\`, run \`${PLANS} event LAND_FAIL ${t.id} <why>\`. Return land from that last line: ` +
       `{result: LANDED, sha, why: ""} or {result: LAND_FAIL, sha: null, why}. Nothing verifies this task after you: ` +
       `put in measured only what you ran.`
   const retry = t.failed ? ` This is a retry; the previous attempt's failed verdict: ${JSON.stringify(t.failed)}.` : ''
   return (
-    `Implement plan ${t.id}. Read it with \`plans path ${t.id}\`. Work in your worktree (repo ${t.cwd}); ` +
-    `commit with a \`plan: ${t.id}\` trailer. ${landing}${retry} Return {handoff, land}: the hand-off schema, and land. ` +
-    `Put in measured only what you ran.`
+    `Implement plan ${t.id}. First run \`${PLANS} path ${t.id}\`: if it does not print the plan's path, the task is not in ` +
+    `the plans tree this round was given; do nothing else and return unresolved true, handoff {plan: ${t.id}, finished: false, ` +
+    `commit: null, files: [], measured: [], decided: [], unverified: []}, land {result: none, sha: null, why: ""}, worktree null. ` +
+    `Otherwise unresolved is false. You are started in the launching session's repo, which may not be the task's: make your own ` +
+    `worktree in the repo ${t.cwd}: toplevel is \`git -C ${t.cwd} rev-parse --show-toplevel\`, short is six hex characters you choose ` +
+    `that no worktree or branch there uses, then \`git -C ${t.cwd} worktree add <toplevel>/.claude/worktrees/plaude-${t.id}-<short> ` +
+    `-b plaude/${t.id}-<short>\`. Work only there. When you land, \`${land}\` runs from that worktree; after a successful land ` +
+    `remove it (\`git -C ${t.cwd} worktree remove <worktree>\`) and return worktree null; otherwise leave it and return its absolute path. ` +
+    `Commit with a \`plan: ${t.id}\` trailer. ${landing}${retry} Return {handoff, land, worktree, unresolved}: the hand-off ` +
+    `schema, land, the worktree and unresolved. Put in measured only what you ran.`
   )
 }
 
 const verifyBrief = (t) =>
-  `Verify the hand-off for plan ${t.id} (read it with \`plans path ${t.id}\`). You did not write the code. ` +
+  `Verify the hand-off for plan ${t.id} (read it with \`${PLANS} path ${t.id}\`). You did not write the code. ` +
   `Compare files to \`git show --name-only <commit>\` and re-run each measured command. Tests are declared: run the ` +
-  `git:pre-push command from the plan's check: entry inside the implementer's worktree at the commit (find it with ` +
-  `\`git worktree list\`), report it in ran. On pass run \`${land}\` there and, on LANDED, \`${afterLand}\`. ` +
-  `Then run \`plans event LANDED ${t.id} <sha>\` or \`plans event LAND_FAIL ${t.id} <why>\`, then ` +
-  `\`plans gate PreToolUse:Agent </dev/null\`. Return verdict (the verdict schema), land {result: LANDED, LAND_FAIL or ` +
+  `git:pre-push command from the plan's check: entry inside the implementer's worktree (${t.worktree}) at the commit, ` +
+  `report it in ran. On pass run \`${land}\` there and, on LANDED, \`${afterLand}\`, then remove the worktree with ` +
+  `\`git worktree remove\`; on a failure leave it. ` +
+  `Then run \`${PLANS} event LANDED ${t.id} <sha>\` or \`${PLANS} event LAND_FAIL ${t.id} <why>\`, then ` +
+  `\`${PLANS} gate PreToolUse:Agent </dev/null\`. Return verdict (the verdict schema), land {result: LANDED, LAND_FAIL or ` +
   `none, sha, why} and gate. Hand-off: ${JSON.stringify(t.hand)}`
 
 // A task that produced nothing recordable stays live in the tree: it is resolved for its dependents with no
@@ -405,12 +430,17 @@ const fixPlan = (t, which, obj) => {
 const runTask = async (t) => {
   const owes = t.tests ? 1 : 0
   const out = await spawn('implement', implementBrief(t), {
-    isolation: 'worktree',
     schema: IMPLEMENTED,
     label: `${roundId} implement ${t.id}`,
     phase: 'run',
   })
   if (!out) return unfinished(t, 'implementer returned nothing', owes)
+  if (out.unresolved) {
+    // The tree this round was given does not hold the task: nothing more starts, and the result is an error.
+    halt = halt || 'unresolved'
+    return unfinished(t, `plan ${t.id} does not resolve in ${plansDir ? 'plans dir ' + plansDir : "the launching session's plans tree"}; pass args.plansDir`, owes)
+  }
+  t.worktree = out.worktree
   t.hand = fixPlan(t, 'handoff', out.handoff)
   let land = out.land
   let verdict = null
