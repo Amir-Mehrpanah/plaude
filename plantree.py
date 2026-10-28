@@ -23,6 +23,8 @@ Frontmatter (between `---` fences, at the top of the file):
     cwd:          directory `plans tui` starts a session for this plan in
     last_attempt: `fail` holds the node out of a step loop until a planner or the
                   user deletes the key; `plans record` sets and removes it
+    workflow:     the saved workflow (`<name>.js` in `<cwd>/.claude/workflows/` or
+                  `~/.claude/workflows/`) that runs this node's runnable children
 
 Two keys hold a list rather than one value, written as a YAML block list -- a
 bare `key:` line, then one indented `- item` line per entry:
@@ -102,7 +104,7 @@ STATUS_STYLE = {
 }
 UNKNOWN_STYLE = ("?", "35")
 KEYS = ("plan", "project", "parent", "progress_for", "status", "order", "title", "note",
-        "continues", "cwd", "last_attempt")
+        "continues", "cwd", "last_attempt", "workflow")
 # The keys whose value is a list of strings rather than one string. Disjoint from
 # `KEYS` on purpose: everything that reads a plan by a `KEYS` name keeps getting a
 # string, and only `planrules` -- which asks for these by name -- ever meets a list.
@@ -430,6 +432,37 @@ def prune(plans, keep):
     return {name: plan for name, plan in plans.items() if name in kept}
 
 
+RUNNABLE_STATUSES = ("backlog", "live", "redo")
+
+
+def workflow_problems(plans):
+    """Drift lines for the `workflow: <name>` key: the name must be a bare name that
+    resolves to `<name>.js` under `<cwd>/.claude/workflows/` or
+    `<claude dir>/workflows/`, and the node must have a runnable child (a direct
+    child that is backlog, live or redo and not held by `last_attempt: fail`),
+    since the workflow runs that parent's children."""
+    out = []
+    children = children_of(plans)
+    for plan in sorted(plans.values(), key=lambda p: p["plan"]):
+        if "workflow" not in plan:
+            continue
+        name = plan["workflow"]
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", name):
+            out.append("  unknown workflow: {} -> {!r}".format(plan["file"], name))
+        else:
+            homes = [os.path.join(claude_dir(), "workflows")]
+            if plan.get("cwd"):
+                homes.insert(0, os.path.join(
+                    os.path.expanduser(plan["cwd"]), ".claude", "workflows"))
+            if not any(os.path.isfile(os.path.join(home, name + ".js")) for home in homes):
+                out.append("  unresolved workflow: {} -> {}".format(plan["file"], name))
+        if not any(child.get("status") in RUNNABLE_STATUSES
+                   and child.get("last_attempt") != "fail"
+                   for child in children.get(plan["plan"], [])):
+            out.append("  workflow on a node with no runnable children: {}".format(plan["file"]))
+    return out
+
+
 def check(plans, progress, unmarked, out):
     ids = set(plans)
     for plan in sorted(plans.values(), key=lambda p: p["plan"]):
@@ -475,6 +508,7 @@ def check(plans, progress, unmarked, out):
     for name in sorted(ids - seen):
         out.append("  unreachable (parent cycle?): {}".format(plans[name]["file"]))
     out.extend(root_status_problems(plans))
+    out.extend(workflow_problems(plans))
     # Rules are validated in their own module, loaded only when some plan carries
     # one, so a tree without rules -- every tree until it opts in -- reads exactly
     # as it did and pays nothing for the feature.
