@@ -288,8 +288,9 @@ class Gate(Tree):
     def gate(self, event, *args, **kwargs):
         return self.run_plans("gate", event, *args, **kwargs)
 
-    def assertSilentPass(self, result):
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+    def assertBareGo(self, result):
+        """Nothing matched or only silent rules: exit 0 and the one verdict line."""
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "GATES GO\n", ""))
 
     def test_pass_and_fail(self):
         self.check_script("ok.sh", "exit 0")
@@ -332,7 +333,7 @@ class Gate(Tree):
         for status in ("done", "backlog", "stale", "draft"):
             self.write(status, "check:\n  - Stop touch ran-" + status)
             self.set_status(status, status)
-        self.assertSilentPass(self.gate("Stop"))
+        self.assertBareGo(self.gate("Stop"))
         self.assertEqual([n for n in os.listdir(self.project) if n.startswith("ran")], [])
         for status in ("live", "trial", "redo"):
             self.write(status, "check:\n  - Stop true")
@@ -342,7 +343,7 @@ class Gate(Tree):
 
     def test_event_matches_exactly(self):
         self.write("a", "check:\n  - PreToolUse:Agent false\n  - PostToolUse:Bash false")
-        self.assertSilentPass(self.gate("PreToolUse:Bash"))
+        self.assertBareGo(self.gate("PreToolUse:Bash"))
 
     def test_timeout_is_no_go(self):
         self.write("a", "check:\n  - Stop echo started; sleep 30")
@@ -389,9 +390,14 @@ class Gate(Tree):
         result = self.gate("Stop")
         self.assertEqual(result.stderr, "NO-GO a exit 1\nGATES NO-GO: exit 1\n")
 
+    def test_no_matching_checks_end_in_an_explicit_go(self):
+        self.write("a", "check:\n  - manual false")
+        result = self.gate("Stop")
+        self.assertEqual((result.returncode, result.stdout.splitlines()[-1]), (0, "GATES GO"))
+
     def test_no_matching_checks(self):
         self.write("a", "check:\n  - manual false")
-        self.assertSilentPass(self.gate("Stop"))
+        self.assertBareGo(self.gate("Stop"))
 
     def test_rule_free_tree_passes_every_event(self):
         self.write("a", "note: no rules here")
@@ -399,8 +405,8 @@ class Gate(Tree):
         for event in ("PreToolUse:Bash", "PostToolUse:Edit", "PreToolUse:Agent", "Stop",
                       "SubagentStop", "git:pre-push", "manual"):
             with self.subTest(event=event):
-                self.assertSilentPass(self.gate(event))
-                self.assertSilentPass(self.gate(event, "--cwd", self.project))
+                self.assertBareGo(self.gate(event))
+                self.assertBareGo(self.gate(event, "--cwd", self.project))
 
     def test_cwd_narrows_to_one_directory(self):
         other = os.path.join(self.root, "other")

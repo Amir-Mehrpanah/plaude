@@ -264,6 +264,18 @@ class Refusals(Record):
         handoff["unverified"][0]["basis"] = "guessed"
         self.refuses_nothing_written(payload(handoff), "basis")
 
+    def test_verdict_landed_null_is_accepted(self):
+        result = self.record(HANDOFF, dict(VERDICT, landed=None), "--live")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_verdict_landed_sha_is_accepted(self):
+        result = self.record(HANDOFF, dict(VERDICT, landed="def5678"), "--live")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_verdict_landed_must_be_a_sha_or_null(self):
+        for landed in ("nothing", 7):
+            self.refuses_nothing_written(payload(HANDOFF, dict(VERDICT, landed=landed)), "landed")
+
     def test_verdict_shape_and_plan(self):
         self.refuses_nothing_written(payload(HANDOFF, dict(VERDICT, verdict="maybe")), "verdict")
         self.refuses_nothing_written(payload(HANDOFF, dict(VERDICT, plan="b")), "verdict.plan")

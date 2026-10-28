@@ -448,7 +448,9 @@ def workflow_problems(plans):
     resolves to `<name>.js` under `<cwd>/.claude/workflows/` or
     `<claude dir>/workflows/`, and the node must have a runnable child (a direct
     child that is backlog, live or redo and not held by `last_attempt: fail`),
-    since the workflow runs that parent's children."""
+    since the workflow runs that parent's children. A node whose children are all
+    `done` is the finished state of a loop, not drift; a node with no children, or
+    whose remainder is held or not done, is still reported."""
     out = []
     for plan in sorted(plans.values(), key=lambda p: p["plan"]):
         if "workflow" not in plan:
@@ -463,7 +465,9 @@ def workflow_problems(plans):
                     os.path.expanduser(plan["cwd"]), ".claude", "workflows"))
             if not any(os.path.isfile(os.path.join(home, name + ".js")) for home in homes):
                 out.append("  unresolved workflow: {} -> {}".format(plan["file"], name))
-        if not runnable_children(plans, plan["plan"]):
+        kids = children_of(plans).get(plan["plan"], [])
+        if not runnable_children(plans, plan["plan"]) and not (
+                kids and all(kid.get("status") == "done" for kid in kids)):
             out.append("  workflow on a node with no runnable children: {}".format(plan["file"]))
     return out
 

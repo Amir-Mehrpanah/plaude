@@ -409,7 +409,11 @@ project has none of its own.
 
 - `plaude-step-loop.js` runs the runnable children of a plan one at a time: plan,
   implement in a worktree, verify, then a planner judge pass and a cheap shell pass that
-  runs `plans record`, the status flip and the gate. Its args are `parent` (required),
+  runs `plans record`, the status flip, the gate (read from `plans gate`'s last line,
+  `GATES GO` or `GATES NO-GO: ...`, and its exit code) and `plans round table <parent> --json`
+  for remaining, held and tests. `plans check` reports a `workflow:` node with no runnable
+  child, but not one whose children are all done (a finished loop); no children, or a
+  held remainder, is still reported. Its args are `parent` (required),
   `maxAgents` (default 6; base `4N + 2`), `plansDir` (the absolute path of the plans tree
   holding `parent`; every `plans` command in every brief gets `--plans-dir <plansDir>`, and the
   opening pass stops with an error if `parent` does not resolve there; pass it whenever the

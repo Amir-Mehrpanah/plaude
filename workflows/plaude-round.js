@@ -402,7 +402,8 @@ const verifyBrief = (t) =>
   `report it in ran. On pass run \`${land}\` there and, on LANDED, \`${afterLand}\`, then remove the worktree with ` +
   `\`git worktree remove\`; on a failure leave it. ` +
   `Then run \`${PLANS} event LANDED ${t.id} <sha>\` or \`${PLANS} event LAND_FAIL ${t.id} <why>\`, then ` +
-  `\`${PLANS} gate PreToolUse:Agent </dev/null\`. Return verdict (the verdict schema), land {result: LANDED, LAND_FAIL or ` +
+  `\`${PLANS} gate PreToolUse:Agent </dev/null\` and take gate from its last output line and its exit code, not from the ` +
+  `absence of output: \`GATES GO\` with exit 0 is GO; any other last line, with exit 2, is the other value (the line names the reasons). Return verdict (the verdict schema), land {result: LANDED, LAND_FAIL or ` +
   `none, sha, why} and gate. Hand-off: ${JSON.stringify(t.hand)}`
 
 // A task that produced nothing recordable stays live in the tree: it is resolved for its dependents with no

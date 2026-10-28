@@ -211,8 +211,8 @@ const spawn = async (prompt, opts) => {
   }
 }
 
-// The shell pass is mechanical shell the loop owns. It judges nothing: a refusal comes back
-// as recorded: false and the script stops.
+// The shell pass is mechanical shell the loop owns. It judges nothing and re-verifies nothing: the verifier and the
+// judge already checked every claim in what it is handed. Its one failure is a command's own non-zero exit.
 const shellBrief = (decision, hand, verdict) => {
   const flags = [
     decision.record ? `--${decision.record}` : '',
@@ -222,16 +222,23 @@ const shellBrief = (decision, hand, verdict) => {
     .filter(Boolean)
     .join(' ')
   const record = hand
-    ? `Run \`${PLANS} record ${flags}\` with this JSON on stdin (a quoted heredoc): ` +
-      `${JSON.stringify({ handoff: hand, verdict })}. If it refuses or fails, do not work around it: return ` +
-      `recorded false with the refusal in error, and run nothing more. `
+    ? `Run exactly \`${PLANS} record ${flags}\` with this JSON on stdin (a quoted heredoc): ` +
+      `${JSON.stringify({ handoff: hand, verdict })}. The verifier and the judge have already verified every claim in it ` +
+      `(the land, the ff, the commit): do not check, re-run or second-guess any of it, and do not refuse because you did not ` +
+      `observe it yourself. The only failure is that record command itself exiting non-zero: then return recorded false with ` +
+      `its output in error, do not work around it, and run nothing more. `
     : 'There is nothing to record. '
-  const flip = decision.next ? `Then run \`${PLANS} status live ${decision.next}\`. ` : ''
+  const flip = decision.next ? `Then run exactly \`${PLANS} status live ${decision.next}\`. ` : ''
+  const next = decision.next
+    ? `tests is the \`tests\` of the table row whose id is ${decision.next}`
+    : 'tests is false (there is no next child)'
   return (
-    `You are the loop's shell; judge nothing. ${record}${flip}` +
-    `Then run \`${PLANS} gate PreToolUse:Workflow\` and read gate. Return the shell schema, read from plans after ` +
-    `your writes: recorded (true when there was nothing to record or plans record exited 0), error, gate, ` +
-    `remaining, held, tests (an active plan with the same cwd as the next child declares a check: on git:pre-push).`
+    `You are the loop's shell; run the commands below verbatim and judge nothing. ${record}${flip}` +
+    `Then run \`${PLANS} gate PreToolUse:Workflow </dev/null\`. Read gate from its last output line and its exit code, ` +
+    `never from the absence of output: \`GATES GO\` with exit 0 is GO, \`GATES NO-GO: ...\` with exit 2 is NO-GO. ` +
+    `Then run \`${PLANS} round table ${parent} --json </dev/null\` and read it as data: remaining is the length of its tasks ` +
+    `array, held is its held array, ${next}. Return the shell schema: recorded (true when there was nothing to record or ` +
+    `plans record exited 0), error, gate, remaining, held, tests.`
   )
 }
 
@@ -326,11 +333,10 @@ while (true) {
     { agentType: 'general-purpose', model: verifyModel, schema: VERDICT, label: `verify ${node}`, phase: 'verify' },
   )
   if (!verdictRaw) return result('error', { error: 'verifier returned nothing', node })
-  // plaude-land rebases, so the verifier's landed sha replaces the hand-off's commit; plans record
-  // closes the verdict object, so landed does not travel in it.
+  // plaude-land rebases, so the verifier's landed sha replaces the hand-off's commit; the verdict keeps
+  // landed (string or null), which plans record accepts.
   const { landed } = verdictRaw
   const verdict = Object.assign({}, verdictRaw, { plan: node })
-  delete verdict.landed
   if (landed) handoff.commit = landed
 
   phase('judge')

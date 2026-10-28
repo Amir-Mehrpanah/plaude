@@ -127,6 +127,18 @@ class ScriptRules(unittest.TestCase):
         for key in ("recorded", "error", "gate", "remaining", "held", "tests"):
             self.assertIn("'%s'" % key, required)
 
+    def test_shell_brief_cannot_judge_and_reads_precise_sources(self):
+        code = strip_comments(source())
+        brief = code[code.index("const shellBrief"):code.index("const fold")]
+        for needle in ("already verified every claim", "do not check, re-run or second-guess",
+                       "only failure is", "exiting non-zero", "Run exactly", "last output line",
+                       "GATES GO", "GATES NO-GO", "exit 2", "${PLANS} round table ${parent} --json"):
+            self.assertIn(needle, brief)
+
+    def test_verdict_keeps_landed_for_record(self):
+        code = strip_comments(source())
+        self.assertNotIn("delete verdict.landed", code)
+
     def test_judge_schema_fields_and_no_status_writes(self):
         code = strip_comments(source())
         judge = code[code.index("const JUDGE = {"):code.index("const SHELL = {")]

@@ -89,6 +89,27 @@ class WorkflowKey(unittest.TestCase):
         (line,) = self.problems()
         self.assertIn("no runnable children", line)
 
+    def test_all_children_done_is_a_finished_loop(self):
+        self.touch(self.config, "workflows", "wf.js")
+        self.parent()
+        self.plan("a", "done", parent="r")
+        self.plan("b", "done", parent="r")
+        self.assertEqual(self.problems(), [])
+
+    def test_no_children_is_still_reported(self):
+        self.touch(self.config, "workflows", "wf.js")
+        self.parent()
+        (line,) = self.problems()
+        self.assertIn("no runnable children", line)
+
+    def test_held_remainder_is_still_reported(self):
+        self.touch(self.config, "workflows", "wf.js")
+        self.parent()
+        self.plan("a", "done", parent="r")
+        self.plan("b", "live", parent="r", last_attempt="fail")
+        (line,) = self.problems()
+        self.assertIn("no runnable children", line)
+
     def test_redo_child_is_runnable(self):
         self.touch(self.config, "workflows", "wf.js")
         self.parent()

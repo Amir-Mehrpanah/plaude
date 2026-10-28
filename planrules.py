@@ -235,26 +235,25 @@ def gate(plans, event, cwd, timeout, stdin_bytes, plans_dir=None):
     `GO <plan> <command>` goes to stdout; `NO-GO <plan> <command>`, followed by
     up to `OUTPUT_LINES` lines of why, goes to stderr, which is what Claude Code
     shows on a blocking exit. The last line is the verdict in one: `GATES GO` on
-    stdout when something matched and nothing failed, `GATES NO-GO: <r1>; <r2>` on
+    stdout when nothing failed (also when nothing matched), `GATES NO-GO: <r1>; <r2>` on
     stderr otherwise, each reason a failing check's first output line (or
     `<command>: <line>` when the gate wrote that line itself, bare `<command>`
     when the check was silent). 2 when anything was NO-GO, else 0 -- including
-    when nothing matched, which prints no verdict, so a tree without rules stays
-    exactly as it was.
+    when nothing matched, which prints `GATES GO` alone: a reader takes the verdict
+    from the last line and the exit code, never from silence. On a hook that line is
+    harmless stdout on exit 0.
 
     With `plans_dir`, each check's environment is the gate's own plus
     `PLANS_DIR=<that tree>`, so a probe reads the tree the gate read."""
     env = None
     if plans_dir:
         env = dict(os.environ, PLANS_DIR=os.path.abspath(plans_dir))
-    matched = False
     reasons = []
     for plan, here in selected(plans, cwd):
         for value in plan.get("check", []):
             check_event, command = parse_check(value)
             if check_event != event:
                 continue
-            matched = True
             ok, lines, own = run_check(command, here, timeout, stdin_bytes, env)
             if ok:
                 sys.stdout.write("GO {} {}\n".format(plan["plan"], command))
@@ -274,9 +273,8 @@ def gate(plans, event, cwd, timeout, stdin_bytes, plans_dir=None):
         sys.stderr.write("GATES NO-GO: {}\n".format("; ".join(reasons)))
         sys.stderr.flush()
         return 2
-    if matched:
-        sys.stdout.write("GATES GO\n")
-        sys.stdout.flush()
+    sys.stdout.write("GATES GO\n")
+    sys.stdout.flush()
     return 0
 
 

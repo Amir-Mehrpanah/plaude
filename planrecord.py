@@ -97,9 +97,10 @@ def verdict_errors(verdict):
     errors = []
     kinds = {"plan": is_text, "verdict": lambda v: v in ("pass", "fail"),
              "ran": lambda v: isinstance(v, list),
-             "disagreements": lambda v: isinstance(v, list)}
+             "disagreements": lambda v: isinstance(v, list),
+             "landed": lambda v: v is None or (is_text(v) and COMMIT.match(v) is not None)}
     if not check_object(verdict, "verdict", ("plan", "verdict", "ran", "disagreements"),
-                        (), kinds, errors):
+                        ("landed",), kinds, errors):
         return errors
     if isinstance(verdict.get("ran"), list):
         check_items(verdict["ran"], "verdict.ran", ("command", "exit", "output"), (),
