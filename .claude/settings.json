@@ -14,6 +14,68 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME\"/.local/bin/plans gate PreToolUse:Agent --plans-dir \"$HOME\"/.claude/plans/plaude --cwd \"$HOME\"/.claude/tools",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "Workflow",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME\"/.local/bin/plans gate PreToolUse:Workflow --plans-dir \"$HOME\"/.claude/plans/plaude --cwd \"$HOME\"/.claude/tools",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME\"/.local/bin/plans gate PreToolUse:Edit --plans-dir \"$HOME\"/.claude/plans/plaude --cwd \"$HOME\"/.claude/tools",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME\"/.local/bin/plans gate PreToolUse:Write --plans-dir \"$HOME\"/.claude/plans/plaude --cwd \"$HOME\"/.claude/tools",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME\"/.local/bin/plans gate PreToolUse:MultiEdit --plans-dir \"$HOME\"/.claude/plans/plaude --cwd \"$HOME\"/.claude/tools",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME\"/.local/bin/plans gate PreToolUse:NotebookEdit --plans-dir \"$HOME\"/.claude/plans/plaude --cwd \"$HOME\"/.claude/tools",
+            "timeout": 60
+          }
+        ]
+      }
     ]
   }
 }
