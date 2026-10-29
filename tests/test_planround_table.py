@@ -117,7 +117,7 @@ class Output(Table):
         want = {
             "project": "t", "parents": ["p"], "roundId": "r1", "baseAgents": 6,
             "land": "plaude-land", "afterLand": "plaude-ff",
-            "held": [], "drafts": [],
+            "held": [], "drafts": [], "events": [],
             "tasks": [
                 {"id": "a", "cwd": self.project, "after": [], "landed": [],
                  "locks": [], "tests": True},
@@ -132,6 +132,14 @@ class Output(Table):
                            "effort": "medium"}}}
         self.assertEqual(json.loads(result.stdout), want)
         self.assertEqual(result.stdout, json.dumps(want, sort_keys=True) + "\n")
+
+    def test_events_lists_the_declared_watch_kinds_without_built_ins(self):
+        self.three()
+        self.write("p", "roles:\n  - impl agent=general-purpose\nround:\n  - stage implement impl\n"
+                        "  - stage verify impl\nwatch:\n  - quiet LANDED\n  - wake LAND_FAIL")
+        result = self.table("p", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["events"], ["LANDED", "LAND_FAIL"])
 
     def test_text_states_the_count(self):
         self.three()

@@ -29,6 +29,7 @@ import sys
 import planrules
 import planroles
 import plantree
+import planwatch
 
 
 DEPENDENCY_VERBS = ("after", "landed")
@@ -619,9 +620,18 @@ def table(plans, parents, round_id=None):
         return None, refusals
     return {"project": project, "parents": list(parents), "tasks": rows,
             "held": [p["plan"] for p in held], "drafts": [p["plan"] for p in drafts],
-            "stages": None if unroled else stages, "land": land, "afterLand": after_land,
+            "stages": None if unroled else stages, "events": declared_events(plans),
+            "land": land, "afterLand": after_land,
             "roundId": round_id or default_round_id(project),
             "baseAgents": len(rows) + sum(1 for row in rows if row["tests"])}, []
+
+
+def declared_events(plans):
+    """The event kinds `plans event` accepts in this tree: its `watch:` declarations
+    (`wake` / `quiet`), read by the same function `plans event` checks against, minus
+    the built-ins only the watch may write. A brief names `plans event <KIND>` only for these."""
+    builtin = dict(planwatch.BUILTIN)
+    return sorted(kind for kind in planwatch.kinds(plans) if kind not in builtin)
 
 
 def default_round_id(project):

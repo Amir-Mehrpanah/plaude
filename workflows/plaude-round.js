@@ -183,6 +183,7 @@ const badArgs = (a) => {
   if (a.gate !== undefined && !isGate(a.gate)) return 'args.gate is not GO or NO-GO'
   if (a.answers !== undefined && !Array.isArray(a.answers)) return 'args.answers is not a list'
   if (a.plansDir !== undefined && !isText(a.plansDir)) return 'args.plansDir is not a path'
+  if (a.events !== undefined && !textList(a.events)) return 'args.events is not a list of event kinds'
   if (!a.stages || typeof a.stages !== 'object') return 'args.stages is missing'
   const ids = new Set()
   let tested = false
@@ -221,6 +222,11 @@ const answers = problem ? [] : args.answers || []
 // when plansDir is given every plans command in every brief names it.
 const plansDir = problem ? null : typeof args.plansDir === 'string' && args.plansDir ? args.plansDir : null
 const PLANS = plansDir ? `plans --plans-dir ${JSON.stringify(plansDir)}` : 'plans'
+// The event kinds the tree declares in `watch:` (the table's `events`); `plans event` refuses any other, so a brief
+// names `plans event <KIND>` only for a declared kind. A tree with no declarations gets none, and the round lands
+// and reports the same.
+const events = problem ? [] : args.events || []
+const eventCmd = (kind, detail) => (events.indexOf(kind) >= 0 ? `\`${PLANS} event ${kind} ${detail}\`` : null)
 // Workflow subagents are relayed the launching session's latest user message (measured 2026-10-28); one constant,
 // the first words of every brief. A constant, so the resume cache key (the prompt text) stays stable.
 const PREAMBLE =
@@ -237,6 +243,7 @@ const table = problem
       held: args.held,
       drafts: args.drafts,
       stages: args.stages,
+      events: args.events,
       land: args.land,
       afterLand: args.afterLand,
       roundId: args.roundId,
@@ -372,12 +379,20 @@ const affordable = (t) => covers(unit(t) + reserve)
 // The briefs hold only the task id, the stage's fixed text, the table's own fields and, for a judged retry, the
 // failed verdict a verifier returned. Never a gate reading, a time, a pause number or a race outcome: the resume
 // cache key is the prompt text, so such a value would re-run every agent after it.
+const onLanded = (t, lead) => {
+  const c = eventCmd('LANDED', `${t.id} <sha>`)
+  return c ? lead + c : ''
+}
+const onFailed = (t, lead) => {
+  const c = eventCmd('LAND_FAIL', `${t.id} <why>`)
+  return c ? lead + c : ''
+}
 const implementBrief = (t) => {
   const landing = t.tests
     ? 'Do not land; the verifier lands. Return land {result: none, sha: null, why: ""}.'
     : `This repo declares no tests: after committing, run \`${land}\` from your worktree. If its last line is ` +
-      `\`LANDED <sha> -> ...\`, run \`${afterLand}\`, then \`${PLANS} event LANDED ${t.id} <sha>\`; if it is ` +
-      `\`LAND-FAIL <why>\`, run \`${PLANS} event LAND_FAIL ${t.id} <why>\`. Return land from that last line: ` +
+      `\`LANDED <sha> -> ...\`, run \`${afterLand}\`${onLanded(t, ', then ')}; if it is ` +
+      `\`LAND-FAIL <why>\`${onFailed(t, ', run ') || ', stop there'}. Return land from that last line: ` +
       `{result: LANDED, sha, why: ""} or {result: LAND_FAIL, sha: null, why}. Nothing verifies this task after you: ` +
       `put in measured only what you ran.`
   const retry = t.failed ? ` This is a retry; the previous attempt's failed verdict: ${JSON.stringify(t.failed)}.` : ''
@@ -395,13 +410,19 @@ const implementBrief = (t) => {
   )
 }
 
+// Only the declared kinds: after landing, the one that matches what the land command printed.
+const verifyEvents = (t) => {
+  const cmds = [eventCmd('LANDED', `${t.id} <sha>`), eventCmd('LAND_FAIL', `${t.id} <why>`)].filter((c) => c)
+  return cmds.length ? `Then run ${cmds.join(' or ')}. ` : ''
+}
+
 const verifyBrief = (t) =>
   `Verify the hand-off for plan ${t.id} (read it with \`${PLANS} path ${t.id}\`). You did not write the code. ` +
   `Compare files to \`git show --name-only <commit>\` and re-run each measured command. Tests are declared: run the ` +
   `git:pre-push command from the plan's check: entry inside the implementer's worktree (${t.worktree}) at the commit, ` +
   `report it in ran. On pass run \`${land}\` there and, on LANDED, \`${afterLand}\`, then remove the worktree with ` +
   `\`git worktree remove\`; on a failure leave it. ` +
-  `Then run \`${PLANS} event LANDED ${t.id} <sha>\` or \`${PLANS} event LAND_FAIL ${t.id} <why>\`, then ` +
+  `${verifyEvents(t)}Then run ` +
   `\`${PLANS} gate PreToolUse:Agent </dev/null\` and take gate from its last output line and its exit code, not from the ` +
   `absence of output: \`GATES GO\` with exit 0 is GO; any other last line, with exit 2, is the other value (the line names the reasons). Return verdict (the verdict schema), land {result: LANDED, LAND_FAIL or ` +
   `none, sha, why} and gate. Hand-off: ${JSON.stringify(t.hand)}`

@@ -128,18 +128,46 @@ class BriefCommands(base.Tree):
             self.assertTrue({"record", "status", "gate", "round", "path"} <= kinds, kinds)
             self.assertEqual(any("--plans-dir" in c for c in commands), bool(extra))
 
+    def round_args(self, extra):
+        stages = {s: {"role": "r", "agentType": "t", "model": "m", "effort": "low"}
+                  for s in ("implement", "verify")}
+        table = json.loads(self.execute("plans round table par --json").stdout)
+        args = {"project": "t", "parents": ["par"], "held": [], "drafts": [], "stages": stages,
+                "events": table["events"], "land": "plaude-land", "afterLand": "plaude-ff", "roundId": "t-1",
+                "baseAgents": 2,
+                "tasks": [{"id": "a", "cwd": self.project, "after": [], "landed": [], "locks": [], "tests": True}]}
+        args.update(extra)
+        return args
+
     def test_round_commands_run_with_and_without_plans_dir(self):
         for extra in ({}, {"plansDir": self.plans}):
-            stages = {s: {"role": "r", "agentType": "t", "model": "m", "effort": "low"}
-                      for s in ("implement", "verify")}
-            args = {"project": "t", "parents": ["par"], "held": [], "drafts": [], "stages": stages,
-                    "land": "plaude-land", "afterLand": "plaude-ff", "roundId": "t-1", "baseAgents": 2,
-                    "tasks": [{"id": "a", "cwd": self.project, "after": [], "landed": [], "locks": [], "tests": True}]}
-            args.update(extra)
-            scenario = {"round": True}
-            prompts = self.briefs(iso.ROUND, args, **scenario)
+            prompts = self.briefs(iso.ROUND, self.round_args(extra), round=True)
             kinds = self.run_all(self.commands(prompts))
             self.assertTrue({"path", "gate", "event"} <= kinds, kinds)
+
+    def test_a_tree_without_watch_declarations_gets_no_event_commands(self):
+        self.write("par", "")  # no watch:, so `plans event LANDED` would exit 2
+        self.assertEqual(self.execute("plans event LANDED a abc1234").returncode, 2)
+        table = json.loads(self.execute("plans round table par --json").stdout)
+        self.assertEqual(table["events"], [])
+        for extra in ({}, {"plansDir": self.plans}):
+            for tests in (True, False):
+                args = self.round_args(extra)
+                args["tasks"][0]["tests"] = tests
+                prompts = self.briefs(iso.ROUND, args, round=True)
+                for prompt in prompts:
+                    self.assertNotIn(" event ", prompt)
+                kinds = self.run_all(self.commands(prompts))
+                self.assertTrue({"path"} <= kinds and "event" not in kinds, kinds)
+
+    def test_only_the_declared_kinds_are_emitted(self):
+        self.write("par", "watch:\n  - quiet LANDED")
+        args = self.round_args({})
+        self.assertEqual(args["events"], ["LANDED"])
+        prompts = self.briefs(iso.ROUND, args, round=True)
+        self.assertTrue(any("event LANDED" in p for p in prompts))
+        self.assertFalse(any("LAND_FAIL " in p and "event LAND_FAIL" in p for p in prompts))
+        self.run_all(self.commands(prompts))
 
     def test_global_option_before_the_subcommand(self):
         for sub in (["round", "table", "par", "--json"], ["probe", "quota"], ["init", "--help"]):

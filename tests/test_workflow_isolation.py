@@ -110,6 +110,7 @@ class Behaviour(unittest.TestCase):
     def round_args(self, **extra):
         stages = {s: {"role": "r", "agentType": "t", "model": "m", "effort": "low"} for s in ("implement", "verify")}
         args = {"project": "p", "parents": ["par"], "held": [], "drafts": [], "stages": stages,
+                "events": ["LANDED", "LAND_FAIL"],
                 "land": "plaude-land", "afterLand": "plaude-ff", "roundId": "p-1", "baseAgents": 2,
                 "tasks": [{"id": "a", "cwd": "/repo", "after": [], "landed": [], "locks": [], "tests": True}]}
         args.update(extra)

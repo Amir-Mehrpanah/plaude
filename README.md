@@ -228,7 +228,12 @@ a `land` / `after_land` declared on two nodes of one project, and a `land` /
 or on `PATH`. The defaults are not written anywhere in the tree.
 
 `workflows/plaude-round.js` runs a round: args are `plans round table <parent>...
---json` plus `maxAgents`, `gate` and `answers`. It spawns only `implement` (every task)
+--json` plus `maxAgents`, `gate`, `answers` and, for a tree other than the session's
+own, `plansDir` (the absolute path; every `plans` command in every brief then names it).
+The table's `events` lists the kinds the tree declares in `watch:` (`plans event`
+refuses any other kind, deliberately); a brief runs `plans event LANDED` /
+`plans event LAND_FAIL` only when the kind is listed, so a tree with no `watch:`
+declarations lands and reports the same, just without those watcher events. It spawns only `implement` (every task)
 and `verify` (tasks with tests); labels are `<roundId> <stage> <task>`. Everything else
 is the orchestrator's shell: `plans round table`, `plans status live <ids>`, `plans gate
 PreToolUse:Agent </dev/null`, then start the workflow with that reading as `gate`. On

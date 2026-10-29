@@ -238,7 +238,7 @@ def task(name, after=(), landed=(), locks=(), tests=True):
 
 def table(tasks, max_agents=None, **over):
     body = {"project": "p", "parents": ["par"], "tasks": tasks, "held": [], "drafts": [],
-            "stages": STAGES, "land": "plaude-land", "afterLand": "plaude-ff", "roundId": "p-1",
+            "events": [], "stages": STAGES, "land": "plaude-land", "afterLand": "plaude-ff", "roundId": "p-1",
             "baseAgents": len(tasks) + sum(1 for t in tasks if t["tests"])}
     if max_agents is not None:
         body["maxAgents"] = max_agents
@@ -289,7 +289,7 @@ class Behaviour(unittest.TestCase):
                  table([task("a")], stages={}), table([task("a")], stages={"implement": STAGES["implement"]}),
                  table([task("a")], max_agents=0), table([task("a")], land=""),
                  table([task("a")], baseAgents="x"), table([task("a")], gate="MAYBE"),
-                 table([task("a")], answers={}), table([task("a")], answers=[{"gate": "GO"}]),
+                 table([task("a")], answers={}), table([task("a")], events="LANDED"), table([task("a")], answers=[{"gate": "GO"}]),
                  table([task("a")], answers=[{"gate": "GO", "records": {"a": {"recorded": 1}}}]),
                  table([task("a")], answers=[{"gate": "GO", "records": {"a": {"recorded": True,
                                                                               "onFail": {"action": "fix"}}}}])]
@@ -417,7 +417,11 @@ class Behaviour(unittest.TestCase):
         self.assertLess(c_impl["start"], min(a[1], b[1]), "an unlocked task is not held back")
 
     def test_an_untested_task_spawns_one_agent_and_returns_no_verdict(self):
-        out = self.run_round(table([task("a", tests=False)], land="my-land", afterLand="my-ff"))
+        bare = self.run_round(table([task("a", tests=False)], land="my-land", afterLand="my-ff"))
+        self.assertNotIn("plans event", bare["calls"][0]["prompt"])
+        self.assertEqual(bare["result"]["toRecord"][0]["land"]["result"], "LANDED")
+        out = self.run_round(table([task("a", tests=False)], land="my-land", afterLand="my-ff",
+                                   events=["LANDED", "LAND_FAIL"]))
         self.assertEqual(out["labels"], ["p-1 implement a"])
         (entry,) = out["result"]["toRecord"]
         self.assertEqual((entry["plan"], entry["verdict"], entry["land"]["result"]), ("a", None, "LANDED"))
@@ -427,6 +431,9 @@ class Behaviour(unittest.TestCase):
         for word in ("my-land", "my-ff", "plans event LANDED a", "plans event LAND_FAIL a", "LAND-FAIL"):
             self.assertIn(word, prompt)
         tested = self.run_round(table([task("a")]))
+        self.assertNotIn("plans event", tested["by"]("verify")[0]["prompt"])
+        tested = self.run_round(table([task("a")], events=["LANDED", "LAND_FAIL"]))
+        self.assertIn("plans event LANDED a", tested["by"]("verify")[0]["prompt"])
         self.assertIn("verifier lands", tested["by"]("implement")[0]["prompt"])
         self.assertIn("plaude-land", tested["by"]("verify")[0]["prompt"])
         self.assertEqual(tested["result"]["toRecord"][0]["verdict"]["verdict"], "pass")
