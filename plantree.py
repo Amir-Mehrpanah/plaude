@@ -276,7 +276,8 @@ def set_field(path, key, value):
             break
     else:
         raise ValueError("unterminated frontmatter: " + path)
-    with open(path, "w", encoding="utf-8") as handle:
+    import planlock
+    with planlock.writable(path), open(path, "w", encoding="utf-8") as handle:
         handle.writelines(lines)
 
 
@@ -571,7 +572,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
                         choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch", "roles",
-                                 "record", "status"))
+                                 "record", "status", "lock"))
     parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`; KIND, for `event`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
@@ -600,6 +601,7 @@ def main():
     parser.add_argument("--ensure", action="store_true", help="`watch`: start the watch unless one runs")
     parser.add_argument("--run", action="store_true", help="`watch`: be the watch (holds the lock)")
     parser.add_argument("--stop", action="store_true", help="`watch`: stop the running watch")
+    parser.add_argument("--off", action="store_true", help="`lock`: take the guard off the tree")
     parser.add_argument("--interval", type=float, help="`watch`: seconds between samples (default 15)")
     parser.add_argument("--lifetime", type=float,
                         help="`watch`: stop this many seconds after the last --ensure (default 3600)")
@@ -716,8 +718,29 @@ def main():
         import planrules
         return planrules.route(plans, args.plans_dir)
 
+    if args.command == "lock":
+        # Only a tree as a whole is guarded, never the directory of all trees.
+        import planlock
+        tree = project_dir(args.plans_dir, args.project) if args.project else args.plans_dir
+        if os.path.realpath(tree) == os.path.realpath(PLANS_DIR):
+            sys.exit("plans lock guards one project's tree: run it in a fenced project or "
+                     "pass --project")
+        if args.off:
+            planlock.unguard(tree)
+            print("unguarded {} -- writable by anyone again".format(tree))
+        else:
+            planlock.lock(tree)
+            print("guarded {} -- read-only except for the planner and plans' own writers".format(
+                tree))
+        return 0
+
     if args.command == "check":
+        import planlock
         problems = check(plans, progress, unmarked, [])
+        for tree in [args.plans_dir] + [os.path.join(args.plans_dir, name) for name in
+                                        sorted(os.listdir(args.plans_dir))]:
+            if os.path.isdir(tree):
+                problems += planlock.problems(tree)
         print("\n".join(problems) if problems else "plan tree is consistent")
         # Exit 1 on drift so a script or gate can ask "is the tree consistent". The
         # default tree command prints the same drift and still exits 0.

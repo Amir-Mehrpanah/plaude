@@ -54,6 +54,7 @@ TMUX_CONF_TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                   "plaude.tmux.conf")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import planlock
 import plantree
 import planpane
 import planwatch
@@ -1566,6 +1567,9 @@ def delete_instance(name):
     target = os.path.join(trash_dir, "{}-{}".format(int(time.time()), name))
     try:
         os.makedirs(trash_dir, exist_ok=True)
+        # a guarded tree's directory has no write bit, and moving a directory
+        # rewrites its `..`; the guard means nothing once the tree is in the trash
+        planlock.unguard(path)
         os.rename(path, target)
     except OSError as problem:
         sys.exit("could not move {}: {}".format(path, problem))
@@ -4660,7 +4664,8 @@ def trash(plan, plans_dir):
     destination = os.path.join(plans_dir, TRASH_DIR)
     os.makedirs(destination, exist_ok=True)
     target = os.path.join(destination, "{}-{}".format(int(time.time()), plan["file"]))
-    os.rename(plan["path"], target)
+    with planlock.writable(plan["path"]):
+        os.rename(plan["path"], target)
     return target
 
 
@@ -4671,7 +4676,8 @@ def untrash(entries):
         if os.path.exists(original) or not os.path.exists(target):
             blocked += 1
             continue
-        os.rename(target, original)
+        with planlock.writable(original):
+            os.rename(target, original)
         restored += 1
     return restored, blocked
 
@@ -5518,7 +5524,8 @@ def loop(stdscr, args):
             if node["plan"] in states:
                 message = held_by_session(node)
             else:
-                run_detached(stdscr, EDITOR + [node["path"]])
+                with planlock.writable(node["path"]):
+                    run_detached(stdscr, EDITOR + [node["path"]])
                 reload_now = True
         elif key in (ord("f"), 6) and (plan or report):
             # The only write plaude makes to a plan file itself, and one key of

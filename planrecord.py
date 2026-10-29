@@ -273,7 +273,8 @@ def record(plans, data, done, trial, no_hold, today=None, note=None, live=False)
         updates["last_attempt"] = None
     date = today or datetime.date.today().isoformat()
     text = rewrite(text, updates).rstrip("\n") + "\n" + render(handoff, verdict, date)
-    with open(plan["path"], "w", encoding="utf-8") as handle:
+    import planlock
+    with planlock.writable(plan["path"]), open(plan["path"], "w", encoding="utf-8") as handle:
         handle.write(text)
     held = " (held)" if updates.get("last_attempt") else ""
     return "recorded {}: status {}{}".format(plan["plan"], status, held)

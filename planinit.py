@@ -807,7 +807,8 @@ def has_pre_push(text):
 
 
 def write_text(path, text):
-    with open(path, "w", encoding="utf-8", newline="") as handle:
+    import planlock
+    with planlock.writable(path), open(path, "w", encoding="utf-8", newline="") as handle:
         handle.write(text)
 
 

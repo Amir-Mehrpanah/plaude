@@ -108,8 +108,8 @@ else
 fi
 
 # Four entries, each only if it is not already what it should be: `statusLine`,
-# one PreToolUse hook -- the guard that keeps plan-tree edits with the planner
-# agent -- and the two `permissions.allow` rules `Bash(plaude-land:*)` and
+# one hook on PreToolUse, PostToolUse and PostToolUseFailure -- the guard that keeps
+# plan-tree edits with the planner agent -- and the two `permissions.allow` rules `Bash(plaude-land:*)` and
 # `Bash(plaude-ff:*)` (plus `Workflow(plaude-step-loop)`, the one saved workflow plaude seeds, documented at code.claude.com/docs/en/workflows.md), appended after whatever the user already allows. Everything else in this file is the user's -- model, permissions,
 # autoMode, their own hooks -- and a rewrite that "helpfully" normalised any of it
 # would be a bug that ate settings. The hook is recognised by its script's name,
@@ -155,17 +155,19 @@ else:
     changed = True
 
 script = os.path.basename(hook.split()[-1])
-pre = settings.setdefault("hooks", collections.OrderedDict()).setdefault("PreToolUse", [])
-if any(script in (entry.get("command") or "")
-       for group in pre for entry in group.get("hooks", [])):
-    say("already", "the planner hook")
-else:
-    pre.append(collections.OrderedDict((
-        ("matcher", "Edit|Write|NotebookEdit|MultiEdit|Bash"),
-        ("hooks", [collections.OrderedDict((("type", "command"), ("command", hook),
-                                            ("timeout", 10)))]))))
-    say("added", "the planner hook")
-    changed = True
+# PreToolUse refuses and holds a guarded tree open; the two Post events release it
+for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+    groups = settings.setdefault("hooks", collections.OrderedDict()).setdefault(event, [])
+    if any(script in (entry.get("command") or "")
+           for group in groups for entry in group.get("hooks", [])):
+        say("already", "the planner hook on " + event)
+    else:
+        groups.append(collections.OrderedDict((
+            ("matcher", "Edit|Write|NotebookEdit|MultiEdit|Bash"),
+            ("hooks", [collections.OrderedDict((("type", "command"), ("command", hook),
+                                                ("timeout", 10)))]))))
+        say("added", "the planner hook on " + event)
+        changed = True
 
 allow = settings.setdefault("permissions", collections.OrderedDict()).setdefault("allow", [])
 for rule in ("Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)"):

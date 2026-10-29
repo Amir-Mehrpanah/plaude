@@ -15,15 +15,29 @@ Edit/Write/NotebookEdit/MultiEdit are decided on their real `file_path`. Bash is
 not examined at all: a command's text cannot be read precisely, and a heuristic
 over it blocked legitimate commands (an `ask` that auto mode does not override
 stalls an unattended agent). Every Bash call passes: no output, exit 0.
+
+A tree guarded by `plans lock` is read-only on disk, so a non-planner's Bash write
+fails in the OS instead (see planlock.py). The writers this hook lets through hold
+the tree open for their one call: PreToolUse holds, PostToolUse and
+PostToolUseFailure release, keyed by the call's tool_use_id. The planner's Bash
+calls hold its own project's tree -- the `PLANS_DIR` its session is fenced to; an
+unfenced session's planner writes plans with the file tools. With `PLANS_DIR` set,
+a planner's file-tool write into another project's tree is refused: each project's
+planner writes its own tree only.
 """
 import json
 import os
 import re
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import planlock  # noqa: E402
+
 PLANS = os.path.realpath(os.path.expanduser("~/.claude/plans"))
 REASON = ("The planner agent owns the plan tree: creating, changing, moving and "
           "deleting plans all go through it. Hand it the facts and let it edit.")
+OTHER_PROJECT = ("This session is fenced to the plan tree {}; each project's planner "
+                 "writes its own tree only.")
 FILE_TOOLS = ("Edit", "Write", "NotebookEdit", "MultiEdit")
 
 
@@ -35,18 +49,39 @@ def in_a_tree(path):
     return os.sep in os.path.relpath(real, PLANS)
 
 
-def decide(event):
-    if event.get("agent_type") == "planner":
+def fenced_tree():
+    named = os.environ.get("PLANS_DIR")
+    if not named:
         return None
+    real = os.path.realpath(os.path.expanduser(os.path.expandvars(named)))
+    return real if in_a_tree(os.path.join(real, "x")) else None
+
+
+def target(event):
+    """`(refusal, tree)`: the refusal reason or None, and the tree this call may hold
+    open for writing, or None."""
     tool, args = event.get("tool_name"), event.get("tool_input") or {}
-    if tool in FILE_TOOLS:
-        path = args.get("file_path") or args.get("notebook_path") or ""
-        if not path or not in_a_tree(path):
-            return None
-        if tool == "Write" and re.search(r"^progress_for:", args.get("content", ""), re.M):
-            return None
-        return "deny"
-    return None
+    planner = event.get("agent_type") == "planner"
+    if tool == "Bash":
+        return None, (fenced_tree() if planner else None)
+    if tool not in FILE_TOOLS:
+        return None, None
+    path = args.get("file_path") or args.get("notebook_path") or ""
+    if not path or not in_a_tree(path):
+        return None, None
+    tree = planlock.tree_of(path)
+    if planner:
+        fence = fenced_tree()
+        if fence and fence != tree:
+            return OTHER_PROJECT.format(fence), None
+        return None, tree
+    if tool == "Write" and re.search(r"^progress_for:", args.get("content", ""), re.M):
+        return None, tree
+    return REASON, None
+
+
+def decide(event):
+    return "deny" if target(event)[0] else None
 
 
 def main():
@@ -54,11 +89,23 @@ def main():
         event = json.load(sys.stdin)
     except ValueError:
         return
-    if decide(event):
+    reason, tree = target(event)
+    key = event.get("tool_use_id") or "no-id"
+    phase = event.get("hook_event_name") or "PreToolUse"
+    if phase != "PreToolUse":
+        if tree:
+            planlock.release(tree, key)
+        return
+    if reason:
         json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                           "permissionDecision": "deny",
-                                          "permissionDecisionReason": REASON}},
+                                          "permissionDecisionReason": reason}},
                   sys.stdout)
+    elif tree:
+        try:
+            planlock.hold(tree, key)
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":
