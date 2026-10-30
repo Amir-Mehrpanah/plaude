@@ -626,6 +626,12 @@ def parse_args(argv):
     parser.add_argument("--yes", action="store_true",
                         help="answer yes to every confirmation (still needs a TTY)")
     parser.add_argument("--plans-dir", default=None)
+    parser.add_argument("--tree-repo", metavar="URL",
+                        help="share this project's plan tree through the empty git repo "
+                             "URL (asked on a TTY when the tree is not shared)")
+    parser.add_argument("--join", metavar="URL",
+                        help="join a shared tree: clone the plan-tree repo URL as "
+                             "--project's tree, then init as usual")
     return parser.parse_args(argv)
 
 
@@ -837,9 +843,56 @@ def gather(spec, plans, cwd, answers, config_answers, tty):
     return land
 
 
+def join_tree(args):
+    """`--join URL`: clone the team's plan-tree repo as this person's tree for
+    `--project`. The tree is guarded (`plans lock`) as soon as it lands."""
+    import planlock
+    import plansync
+    if not args.project:
+        raise Refused("--join needs --project: the name of the tree to clone into")
+    tree = os.path.join(plantree.PLANS_DIR, args.project)
+    try:
+        say(plansync.join(args.join, tree))
+    except ValueError as problem:
+        raise Refused(str(problem))
+    planlock.lock(tree)
+    say("guarded {} -- only the planner and plans' own writers change it".format(tree))
+    if not plansync.me(tree):
+        say("git has no user.name here: set one (git config --global user.name ...) so "
+            "your claims and commits say who you are")
+    return tree
+
+
+def share_step(tree, url, tty, yes):
+    """Offer to share `tree` through the empty repo `url` (asked when `url` is None
+    and there is a TTY). Returns a line for the user, or None when nothing was asked."""
+    import plansync
+    if plansync.shared(tree):
+        return "plan tree: shared through {}".format(
+            plansync.git(tree, "remote", "get-url", "origin")[1])
+    if url is None and tty:
+        try:
+            url = read_line("Is there a git repo for this plan tree (an empty one, e.g. "
+                            "on GitHub)? URL, or empty to keep it local: ")
+        except Refused:
+            url = ""
+    if not url:
+        return "plan tree: local only (plans init --tree-repo URL shares it later)"
+    if not confirm("Share {} through {} -- every plan change is committed and pushed "
+                   "to its main?".format(tree, url), yes):
+        return "plan tree: not shared"
+    try:
+        return plansync.share(tree, url)
+    except ValueError as problem:
+        raise Refused(str(problem))
+
+
 def run(args):
     import planwatch
     tty = sys.stdin is not None and sys.stdin.isatty()
+    if args.join:
+        joined = join_tree(args)
+        args.plans_dir = args.plans_dir or joined
     if args.show and args.write:
         raise Refused("--print and --write are exclusive")
     if args.write and not tty:
@@ -952,6 +1005,9 @@ def run(args):
     code, text = gate_state(plans_dir, cwd)
     say("\nGATES a spawn would see now (plans gate PreToolUse:Agent, exit {}):".format(code))
     say(text or "  (no output)")
+    # Last, so the tree goes out with init's own lines in it.
+    say("")
+    say(share_step(plantree.project_dir(plans_dir, project), args.tree_repo, tty, args.yes))
     return check_code or (1 if route_code else 0)
 
 

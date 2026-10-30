@@ -113,6 +113,9 @@ class Base(unittest.TestCase):
         if fill:
             given = set(a.split("=")[0] for a in args)
             args += flags(*[r for r in REST if r.split("=")[0] not in given])
+        if "--tree-repo" not in args:
+            # an empty URL keeps the tree local without asking (the question comes last)
+            args += ["--tree-repo", ""]
         command = [sys.executable, PLANTREE, "init", "--plans-dir", self.plans,
                    "--cwd", self.repo] + args
         pid, fd = pty.fork()
@@ -294,6 +297,22 @@ class Conflicts(Base):
 
 
 class Write(Base):
+
+    def test_the_tree_is_shared_through_the_empty_repo_given_as_tree_repo(self):
+        remote = os.path.join(self.base, "tree.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remote], check=True)
+        args = ["--write", "--yes"] + flags(*ANSWERS)
+        given = set(a.split("=")[0] for a in args)
+        args += flags(*[r for r in REST if r.split("=")[0] not in given])
+        code, out = self.pty_run(args + ["--tree-repo", remote], fill=False)
+        self.assertEqual(code, 0, out)
+        self.assertIn("shared " + self.plans, out)
+        files = subprocess.run(["git", "-C", remote, "ls-tree", "--name-only", "main"],
+                               stdout=subprocess.PIPE, universal_newlines=True).stdout
+        self.assertIn("demo.md", files.split())
+        shown = subprocess.run(["git", "-C", remote, "show", "main:demo.md"],
+                               stdout=subprocess.PIPE, universal_newlines=True).stdout
+        self.assertIn("git:pre-push true", shown)
 
     def test_write_yes_under_a_pty_writes_everything_and_check_is_clean(self):
         code, out = self.pty_run(["--write", "--yes"] + flags(*ANSWERS))

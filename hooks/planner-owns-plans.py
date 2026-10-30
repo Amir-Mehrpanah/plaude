@@ -24,6 +24,10 @@ calls hold its own project's tree -- the `PLANS_DIR` its session is fenced to; a
 unfenced session's planner writes plans with the file tools. With `PLANS_DIR` set,
 a planner's file-tool write into another project's tree is refused: each project's
 planner writes its own tree only.
+
+A shared tree (plansync: a git clone with an origin) is pulled before a planner's
+call when its last fetch is a minute old, and pushed in the background after any
+call this hook let write into it.
 """
 import json
 import os
@@ -32,8 +36,11 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import planlock  # noqa: E402
+import plansync  # noqa: E402
+import plantree  # noqa: E402
 
-PLANS = os.path.realpath(os.path.expanduser("~/.claude/plans"))
+PLANS = os.path.realpath(os.path.join(plantree.claude_dir(), "plans"))
+
 REASON = ("The planner agent owns the plan tree: creating, changing, moving and "
           "deleting plans all go through it. Hand it the facts and let it edit.")
 OTHER_PROJECT = ("This session is fenced to the plan tree {}; each project's planner "
@@ -95,6 +102,7 @@ def main():
     if phase != "PreToolUse":
         if tree:
             planlock.release(tree, key)
+            plansync.after_write(tree)
         return
     if reason:
         json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse",
@@ -103,6 +111,9 @@ def main():
                   sys.stdout)
     elif tree:
         try:
+            # a planner writes on the tree as the team left it, not as it was here
+            if event.get("agent_type") == "planner":
+                plansync.pull_if_stale(tree)
             planlock.hold(tree, key)
         except OSError:
             pass

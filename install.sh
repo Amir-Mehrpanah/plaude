@@ -158,14 +158,22 @@ script = os.path.basename(hook.split()[-1])
 # PreToolUse refuses and holds a guarded tree open; the two Post events release it
 for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
     groups = settings.setdefault("hooks", collections.OrderedDict()).setdefault(event, [])
-    if any(script in (entry.get("command") or "")
-           for group in groups for entry in group.get("hooks", [])):
+    ours = [entry for group in groups for entry in group.get("hooks", [])
+            if script in (entry.get("command") or "")]
+    if ours and any(entry.get("timeout") == 10 for entry in ours):
+        # 10 was this script's own old default: a shared tree's pull needs longer
+        for entry in ours:
+            if entry.get("timeout") == 10:
+                entry["timeout"] = 30
+        say("raised", "the planner hook's timeout to 30s on " + event)
+        changed = True
+    elif ours:
         say("already", "the planner hook on " + event)
     else:
         groups.append(collections.OrderedDict((
             ("matcher", "Edit|Write|NotebookEdit|MultiEdit|Bash"),
             ("hooks", [collections.OrderedDict((("type", "command"), ("command", hook),
-                                                ("timeout", 10)))]))))
+                                                ("timeout", 30)))]))))
         say("added", "the planner hook on " + event)
         changed = True
 

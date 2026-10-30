@@ -47,6 +47,21 @@ A progress report is not a node. It carries `progress_for: <plan id>` instead of
 Because a root is just "a plan with no parent", multiple concurrent roots need no
 coordination and there is no index file to contend on or let rot.
 
+### Guarded and shared trees
+
+A tree guarded by `plans lock` is read-only on disk: only your own calls open it
+(the planner-owns-plans hook holds it around each one), so write it with Edit/Write
+or one Bash command per change, never a background job that outlives the call.
+
+A *shared* tree is a git clone of the team's plan-tree repo (`plans init
+--tree-repo` / `--join`). Every change is committed and pushed for you after the
+call; you never commit or push by hand. `claim:` says who is working on a node --
+plaude writes it when a node goes `live` and drops it when it leaves; do not edit
+it. When `plans check` reports a sync conflict, resolve it: run the rebase it names,
+edit each conflicted plan so both people's points survive (who said what goes in
+the body or the note, not lost), `git add -A`, `GIT_EDITOR=true git rebase
+--continue`, then `plans sync`. Never resolve by dropping the other side.
+
 ## Reading it
 
 Run `plans` -- never `cat`/`grep` the directory to reconstruct the hierarchy.

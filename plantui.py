@@ -55,6 +55,7 @@ TMUX_CONF_TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import planlock
+import plansync
 import plantree
 import planpane
 import planwatch
@@ -3410,10 +3411,16 @@ def start_session(under, seed, model, default_cwd, plans, **fields):
 
     The seed is also what says whether this one is writing the plan, so no caller
     has to remember to mark it: the two are the same fact said once."""
-    return new_session(session_name(under["plan"]),
-                       node_cwd(under, plans, default_cwd),
-                       claude_argv(under, seed, model, **fields),
-                       writing=seed in WRITING_SEEDS)
+    started = new_session(session_name(under["plan"]),
+                          node_cwd(under, plans, default_cwd),
+                          claude_argv(under, seed, model, **fields),
+                          writing=seed in WRITING_SEEDS)
+    if started[0]:
+        try:
+            plantree.take_claim(under)
+        except (OSError, ValueError):
+            pass
+    return started
 
 
 STEPOUT_NAME = "stepout"
@@ -3624,12 +3631,15 @@ def ask(stdscr, question):
     return key in (ord("y"), ord("Y"))
 
 
-def choose_model(stdscr, fallback):
-    """Enter twice takes the default; the arrows pick another model first."""
+def choose_model(stdscr, fallback, node=None):
+    """Enter twice takes the default; the arrows pick another model first. A node
+    someone else has claimed says so in the dialog's hint: a warning, never a stop."""
     labels = ["default" + (" ({})".format(fallback) if fallback else "")]
     labels += [choice for choice in MODEL_CHOICES[1:]]
-    picked, confirmed = choose_from_list(stdscr, "model", labels,
-                                        "↑↓ pick   ⏎ start   esc cancel",
+    warning = plantree.claim_warning(node) if node else None
+    hint = ("! {}   ⏎ start anyway   esc cancel".format(warning) if warning
+            else "↑↓ pick   ⏎ start   esc cancel")
+    picked, confirmed = choose_from_list(stdscr, "model", labels, hint,
                                         cancel_keys=(ord("q"),))
     return (MODEL_CHOICES[picked], True) if confirmed else (None, False)
 
@@ -5145,9 +5155,21 @@ def loop(stdscr, args):
     # restart counts from the file's end. Set when a stream is first read, on
     # opening the pane, and every pass the pane is up.
     marks, unseen = {}, 0
+    # A shared tree (plansync) is pulled in the background every TUI_EVERY seconds
+    # while plaude runs -- a poll, since nothing tells this host the remote moved.
+    synced = 0.0
+    sync_tree = (plantree.project_dir(args.plans_dir, args.project) if args.project
+                 else args.plans_dir)
 
     while True:
         now = time.time()
+        if now - synced > plansync.TUI_EVERY:
+            synced = now
+            try:
+                if plansync.shared(sync_tree):
+                    plansync.spawn(sync_tree)
+            except OSError:
+                pass
         if reload_now or now - polled > POLL_SECONDS:
             keep = rows[selected]["key"] if rows and 0 <= selected < len(rows) else None
             plans, progress, _ = plantree.load(args.plans_dir)
@@ -5510,7 +5532,7 @@ def loop(stdscr, args):
                 # answers it: the record, then the plan.
                 message = "no session on this record -- s starts one"
             else:
-                model, confirmed = choose_model(stdscr, fallback)
+                model, confirmed = choose_model(stdscr, fallback, plan)
                 if confirmed:
                     seed = SEED_WRITE if plan.get("status") == "draft" else SEED_MODIFY
                     started, problem = start_session(plan, seed, model, default_cwd, plans)
@@ -5553,7 +5575,7 @@ def loop(stdscr, args):
                 if under["plan"] in states:
                     attach_session(stdscr, name)
                 else:
-                    model, confirmed = choose_model(stdscr, fallback)
+                    model, confirmed = choose_model(stdscr, fallback, owner)
                     if confirmed:
                         seed, extra = workflow_seed(under, plans, _PLANS_DIR)
                         started, problem = (

@@ -96,8 +96,9 @@ def safe(key):
 
 
 @contextlib.contextmanager
-def writable(path, tree=None):
-    """Hold `tree` (else the tree `path` sits in) open while the block writes."""
+def writable(path, tree=None, sync=True):
+    """Hold `tree` (else the tree `path` sits in) open while the block writes; then,
+    unless `sync` is False, push the change if the tree is shared (plansync)."""
     tree = tree or tree_of(path)
     key = "pid-{}-{}".format(os.getpid(), uuid.uuid4().hex[:8])
     held = hold(tree, key)
@@ -106,6 +107,9 @@ def writable(path, tree=None):
     finally:
         if held:
             release(tree, key)
+    if sync:
+        import plansync
+        plansync.after_write(tree)
 
 
 def lock(tree):

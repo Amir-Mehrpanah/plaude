@@ -104,7 +104,7 @@ STATUS_STYLE = {
 }
 UNKNOWN_STYLE = ("?", "35")
 KEYS = ("plan", "project", "parent", "progress_for", "status", "order", "title", "note",
-        "continues", "cwd", "last_attempt", "workflow")
+        "continues", "cwd", "last_attempt", "workflow", "claim")
 # The keys whose value is a list of strings rather than one string. Disjoint from
 # `KEYS` on purpose: everything that reads a plan by a `KEYS` name keeps getting a
 # string, and only `planrules` -- which asks for these by name -- ever meets a list.
@@ -325,6 +325,53 @@ def status_write_problems(plans, plan_id, status):
     return [line for line in root_status_problems(after) if line not in before]
 
 
+def remove_field(path, key):
+    """Drop `key:` from a plan's frontmatter; False if it was not there."""
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.readlines()
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            return False
+        head, separator, _ = lines[i].partition(":")
+        if separator and head.strip() == key:
+            del lines[i]
+            import planlock
+            with planlock.writable(path), open(path, "w", encoding="utf-8") as handle:
+                handle.writelines(lines)
+            return True
+    return False
+
+
+# A claim says who is working on a node, so a teammate about to start it is warned.
+# It only warns (plaude-team item 9); it means something only in a shared tree, where
+# `plansync.me` names the person. It is taken when a session starts on the node or
+# the node goes `live`, and dropped when the node leaves live/redo.
+CLAIMED = ("live", "redo")
+
+
+def claim_warning(plan):
+    """A one-line warning when someone else holds `plan`'s claim, else None."""
+    who = (plan.get("claim") or "").strip()
+    if not who or "progress_for" in plan:
+        return None
+    import plansync
+    if who == plansync.me(os.path.dirname(plan["path"])):
+        return None
+    return "{} is working on {} (claim:)".format(who, plan["plan"])
+
+
+def take_claim(plan):
+    """Set `claim:` to this person, in a shared tree; returns who, or None."""
+    import plansync
+    tree = os.path.dirname(plan["path"])
+    if "progress_for" in plan or not plansync.shared(tree):
+        return None
+    mine = plansync.me(tree)
+    if mine and (plan.get("claim") or "").strip() != mine:
+        set_field(plan["path"], "claim", mine)
+    return mine
+
+
 def set_status(plans, plan, status):
     """`set_field(path, "status", ...)` for a node, refusing -- with ValueError
     naming the root, its status and the offending descendants -- a write that would
@@ -336,6 +383,10 @@ def set_status(plans, plan, status):
             raise ValueError("refused: setting {} to {} -- {}".format(
                 plan["plan"], status, "; ".join(l.strip() for l in problems)))
     set_field(plan["path"], "status", status)
+    if status in CLAIMED:
+        take_claim(plan)
+    elif plan.get("claim") is not None:
+        remove_field(plan["path"], "claim")
 
 
 def set_statuses(plans, status, ids):
@@ -572,7 +623,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
                         choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch", "roles",
-                                 "record", "status", "lock"))
+                                 "record", "status", "lock", "sync"))
     parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`; KIND, for `event`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
@@ -602,6 +653,7 @@ def main():
     parser.add_argument("--run", action="store_true", help="`watch`: be the watch (holds the lock)")
     parser.add_argument("--stop", action="store_true", help="`watch`: stop the running watch")
     parser.add_argument("--off", action="store_true", help="`lock`: take the guard off the tree")
+    parser.add_argument("--quiet-if-busy", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--interval", type=float, help="`watch`: seconds between samples (default 15)")
     parser.add_argument("--lifetime", type=float,
                         help="`watch`: stop this many seconds after the last --ensure (default 3600)")
@@ -690,7 +742,13 @@ def main():
     if args.command == "status":
         if not args.target:
             refuse("usage: plans status <status> <id>...")
-        problems = set_statuses(load(args.plans_dir)[0], args.target, extra)
+        current = load(args.plans_dir)[0]
+        if args.target in CLAIMED:
+            for plan_id in extra:
+                warning = claim_warning(current[plan_id]) if plan_id in current else None
+                if warning:
+                    sys.stderr.write("warning: {} -- taking it over\n".format(warning))
+        problems = set_statuses(current, args.target, extra)
         if problems:
             refuse("\n".join(problems))
         return 0
@@ -734,13 +792,25 @@ def main():
                 tree))
         return 0
 
+    if args.command == "sync":
+        # A shared tree (a git clone with an origin): commit, pull --rebase, push.
+        import time
+        import plansync
+        tree = project_dir(args.plans_dir, args.project) if args.project else args.plans_dir
+        outcome = plansync.sync(tree)
+        if not (args.quiet_if_busy and outcome.startswith("a sync is running")):
+            print("{} {}".format(time.strftime("%Y-%m-%d %H:%M:%S"), outcome))
+        return 1 if outcome.startswith(("conflict", "fetch failed", "push refused",
+                                        "not shared", "rebase in progress")) else 0
+
     if args.command == "check":
         import planlock
+        import plansync
         problems = check(plans, progress, unmarked, [])
         for tree in [args.plans_dir] + [os.path.join(args.plans_dir, name) for name in
                                         sorted(os.listdir(args.plans_dir))]:
             if os.path.isdir(tree):
-                problems += planlock.problems(tree)
+                problems += planlock.problems(tree) + plansync.problems(tree)
         print("\n".join(problems) if problems else "plan tree is consistent")
         # Exit 1 on drift so a script or gate can ask "is the tree consistent". The
         # default tree command prints the same drift and still exits 0.
