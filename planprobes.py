@@ -408,9 +408,9 @@ def scope_project(plans):
     if project:
         return project
     here = os.path.realpath(os.getcwd())
+    import plantree
     found = {plan.get("project") or "" for plan in plans.values()
-             if plan.get("cwd")
-             and os.path.realpath(os.path.expanduser(plan["cwd"])) == here}
+             if plan.get("cwd") and plantree.plan_cwd(plan) == here}
     return found.pop() if len(found) == 1 and "" not in found else None
 
 

@@ -111,8 +111,9 @@ def validate(plans):
         for key in plan.get("inline_rule_keys", []):
             out.append("  rule key needs a block list: {} -> {}".format(name, key))
         checks = plan.get("check", [])
-        cwd = os.path.expanduser(plan["cwd"]) if plan.get("cwd") else ""
-        if checks and not cwd:
+        import plantree
+        cwd = plantree.plan_cwd(plan)
+        if checks and not plan.get("cwd"):
             out.append("  check without cwd: {}".format(name))
         for value in checks:
             event, command = parse_check(value)
@@ -122,6 +123,8 @@ def validate(plans):
                 out.append("  check without command: {} -> {}".format(name, event))
                 continue
             word = first_word(command)
+            if plan.get("cwd") and not cwd:
+                continue  # a repo not checked out here: planrepos reports it
             if not word or not resolves(word, cwd):
                 out.append("  check command not found: {} -> {}".format(name, word))
         for value in plan.get("prose_only", []):
@@ -166,7 +169,8 @@ def tree_order(plans):
 
 def plan_dir(plan):
     """The plan's own `cwd:`, expanded; empty when it declares none."""
-    return os.path.expanduser(plan["cwd"]) if plan.get("cwd") else ""
+    import plantree
+    return plantree.plan_cwd(plan)
 
 
 def run_check(command, cwd, timeout, stdin_bytes, env=None):

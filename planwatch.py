@@ -421,7 +421,10 @@ def active_cwds(plans):
     out = []
     for plan in planrules.tree_order(plans):
         if plan.get("status") in planrules.ACTIVE and plan.get("cwd"):
-            cwd = os.path.expanduser(plan["cwd"])
+            import plantree
+            cwd = plantree.plan_cwd(plan)
+            if not cwd:
+                continue
             if cwd not in out:
                 out.append(cwd)
     return out

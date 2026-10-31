@@ -64,7 +64,8 @@ def is_glob(part):
 
 
 def cwd_of(plan):
-    return os.path.expanduser(plan["cwd"]) if plan.get("cwd") else ""
+    import plantree
+    return plantree.plan_cwd(plan)
 
 
 def absolute(path, cwd):

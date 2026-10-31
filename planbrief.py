@@ -1,0 +1,195 @@
+"""`plans brief`: what a session in a plaude project needs to know, at its start.
+
+Run from the SessionStart hook `install.sh` puts in the user settings, so every
+session started in a project's directory -- by `claude` in a terminal or from the
+TUI -- begins as that project's orchestrator and knows how plaude works there: the
+tree and its planner, worktrees, landing, workflows, shell vs agents, when to ask.
+The text is `templates/orchestrator-brief.md`, filled with what is true of this
+project now (its tree, roles, landing config, lock and sharing), then the live tree
+unless the project's own SessionStart hook already prints it.
+
+Which project: the session's `PLANS_DIR` (a project fence) when set; else the
+project whose root's `cwd:` contains the session's directory (the deepest such
+root). A directory no root claims gets nothing -- `plans brief` prints nothing and
+exits 0, so the hook is silent outside plaude projects.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+import plantree
+
+TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
+                        "orchestrator-brief.md")
+
+
+def real(path):
+    return os.path.realpath(os.path.expanduser(os.path.expandvars(path)))
+
+
+def under(path, directory):
+    return path == directory or path.startswith(directory.rstrip(os.sep) + os.sep)
+
+
+def find_project(cwd, fence=None):
+    """`(tree, project, root)` for the session, or None."""
+    plans_root = os.path.join(plantree.claude_dir(), "plans")
+    if fence:
+        tree = real(fence)
+        trees = [tree] if os.path.isdir(tree) else []
+    else:
+        trees = [os.path.join(plans_root, name) for name in sorted(os.listdir(plans_root))
+                 if not name.startswith(".")
+                 and os.path.isdir(os.path.join(plans_root, name))] \
+            if os.path.isdir(plans_root) else []
+    best = None
+    here = real(cwd)
+    for tree in trees:
+        try:
+            plans = plantree.load(tree)[0]
+        except (OSError, ValueError):
+            continue
+        roots = [p for p in plans.values()
+                 if not p.get("parent") and "progress_for" not in p]
+        for root in roots:
+            where = resolve_cwd(root, tree)
+            if where and under(here, where):
+                # the deepest directory wins; among equals an unfinished root, then order
+                rank = (len(where), root.get("status") not in ("done", "stale"),
+                        -int(root.get("order") or 0))
+                if best is None or rank > best[0]:
+                    best = (rank, tree, root.get("project") or os.path.basename(tree), root)
+        if fence and best is None and roots:
+            # fenced, but in no root's directory: the tree's first root speaks for it
+            first = min(roots, key=lambda p: (int(p.get("order") or 0), p["plan"]))
+            best = ((0,), tree, first.get("project") or os.path.basename(tree), first)
+    return best[1:] if best else None
+
+
+def resolve_cwd(plan, tree):
+    """A node's `cwd:` as a real path on this machine, or None."""
+    return plantree.plan_cwd(plan) or None
+
+
+def roles_text(root):
+    roles = root.get("roles") or []
+    if not roles:
+        return ("The project declares no roles map: implement with general-purpose "
+                "agents on sonnet, verify with a second agent, and keep the tree with "
+                "the planner.")
+    return ("Use the roles the root declares (`roles:`), each line `name model= agent= "
+            "edit=`: " + "; ".join("`{}`".format(r) for r in roles) + ".")
+
+
+def land_text(root, tree):
+    where = resolve_cwd(root, tree)
+    if not where or not os.path.isdir(where):
+        return ""
+    try:
+        test = subprocess.run(["git", "-C", where, "config", "plaude.land.test"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              universal_newlines=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if test:
+        return "Here `plaude-land` runs `{}` before it pushes.".format(test)
+    return ("This repo has no `plaude.land.test` yet, so `plaude-land` refuses: run "
+            "`plans init` in it (the user answers its questions) before agents land.")
+
+
+def lock_text(tree):
+    import planlock
+    if planlock.guarded(tree):
+        return (" The tree is locked on disk: a write from anyone but the planner fails "
+                "with a permission error -- that is the design, not a fault to work around.")
+    return ""
+
+
+def shared_text(tree):
+    import plansync
+    if not plansync.shared(tree):
+        return ""
+    return ("\n- The tree is shared with the team through git: every change is committed "
+            "and pushed for you, and teammates' changes are pulled in. A node with "
+            "`claim: <name>` is being worked on by that person -- tell the user before "
+            "starting it. Never commit or push the tree by hand. A node's `cwd:` names "
+            "a repo from the root's `repos:`; `plans repo` shows where each is here.")
+
+
+def own_hook_prints_tree(cwd):
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            with open(os.path.join(cwd, ".claude", name), encoding="utf-8") as handle:
+                hooks = json.load(handle).get("hooks", {}).get("SessionStart", [])
+        except (OSError, ValueError, AttributeError):
+            continue
+        for group in hooks:
+            for entry in group.get("hooks", []):
+                if "plans" in (entry.get("command") or "") and "brief" not in entry.get(
+                        "command", ""):
+                    return True
+    return False
+
+
+def tree_listing(tree, project, cwd):
+    if own_hook_prints_tree(cwd):
+        return ""
+    plans, progress, unmarked = plantree.load(tree)
+    out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
+        os.path.abspath(__file__)), "plantree.py"), "--plans-dir", tree, "--live",
+        "--project", project, "--color", "never"], stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True,
+        timeout=20).stdout.rstrip()
+    return "## Live plan tree for {} (`plans` shows all of it)\n{}".format(project, out)
+
+
+def brief(cwd, fence=None):
+    found = find_project(cwd, fence)
+    if not found:
+        return ""
+    tree, project, root = found
+    with open(TEMPLATE, encoding="utf-8") as handle:
+        text = handle.read()
+    values = {"project": project, "tree": tree, "roles": roles_text(root),
+              "land": land_text(root, tree), "lock": lock_text(tree),
+              "shared": shared_text(tree), "tree_listing": tree_listing(tree, project, cwd)}
+    for key, value in values.items():
+        text = text.replace("{" + key + "}", value)
+    return text.rstrip() + "\n"
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="plans brief",
+                                     description="The orchestrator briefing for a session "
+                                                 "in a plaude project.")
+    parser.add_argument("--hook", action="store_true",
+                        help="read the SessionStart hook's JSON on stdin, print the hook's "
+                             "JSON answer")
+    parser.add_argument("--cwd", default=None)
+    parser.add_argument("--plans-dir", default=None)
+    parser.add_argument("--project", default=None)
+    args = parser.parse_args(argv)
+    cwd = args.cwd
+    if args.hook:
+        try:
+            event = json.load(sys.stdin)
+        except ValueError:
+            event = {}
+        cwd = cwd or event.get("cwd")
+    cwd = cwd or os.getcwd()
+    fence = args.plans_dir or os.environ.get("PLANS_DIR")
+    try:
+        text = brief(cwd, fence)
+    except Exception as problem:  # a session start must never fail on the briefing
+        text = ""
+        sys.stderr.write("plans brief: {}\n".format(problem))
+    if not text:
+        return 0
+    if args.hook:
+        json.dump({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                          "additionalContext": text}}, sys.stdout)
+    else:
+        sys.stdout.write(text)
+    return 0

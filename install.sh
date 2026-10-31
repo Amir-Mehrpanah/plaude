@@ -177,6 +177,21 @@ for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
         say("added", "the planner hook on " + event)
         changed = True
 
+# The orchestrator briefing: every session that starts in a plaude project's directory
+# is told how plaude works there (planbrief.py); elsewhere it prints nothing.
+brief = hook.rsplit("/hooks/", 1)[0] + "/plantree.py brief --hook"
+starts = settings["hooks"].setdefault("SessionStart", [])
+if any("plantree.py brief" in (entry.get("command") or "")
+       for group in starts for entry in group.get("hooks", [])):
+    say("already", "the orchestrator briefing on SessionStart")
+else:
+    starts.append(collections.OrderedDict((
+        ("hooks", [collections.OrderedDict((("type", "command"), ("command", brief),
+                                            ("timeout", 20),
+                                            ("statusMessage", "Loading the plaude briefing")))]),)))
+    say("added", "the orchestrator briefing on SessionStart")
+    changed = True
+
 allow = settings.setdefault("permissions", collections.OrderedDict()).setdefault("allow", [])
 for rule in ("Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)"):
     if rule in allow:

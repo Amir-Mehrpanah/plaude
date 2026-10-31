@@ -264,7 +264,7 @@ def roots_for(plans, project, cwd):
     want = resolve(cwd)
     found = []
     for root in plantree.roots_of(plans):
-        own = os.path.expanduser(root.get("cwd") or "")
+        own = plantree.plan_cwd(root)
         if root.get("project") != project or not own:
             continue
         if os.path.isabs(own) and resolve(own) == want:
@@ -863,6 +863,97 @@ def join_tree(args):
     return tree
 
 
+def repo_of(path):
+    """`(toplevel, name, origin url)` of the git checkout holding `path`, or None."""
+    top = toplevel(path) if os.path.isdir(path) else None
+    if not top:
+        return None
+    code, url, _ = git(top, ["remote", "get-url", "origin"])
+    return top, os.path.basename(top), url.strip() if code == 0 else ""
+
+
+def name_repos(tree, tty, yes):
+    """Before a tree is shared: offer to turn every path `cwd:` into a repo name, so
+    no one's paths are committed (planrepos). Declares each repo on the first root,
+    maps it here, rewrites the nodes. Returns the lines to say."""
+    import planrepos
+    plans = plantree.load(tree)[0]
+    found, unconvertible = {}, []
+    for plan in sorted(plans.values(), key=lambda p: p["plan"]):
+        raw = (plan.get("cwd") or "").strip()
+        if not raw or not planrepos.is_path(raw) or "progress_for" in plan:
+            continue
+        here = plantree.plan_cwd(plan)
+        repo = repo_of(here) if here else None
+        if not repo:
+            unconvertible.append("{} ({})".format(plan["plan"], raw))
+            continue
+        top, name, url = repo
+        sub = os.path.relpath(here, top)
+        found[plan["plan"]] = (plan, name + ("" if sub == "." else "/" + sub), name, url, top)
+    out = []
+    if unconvertible:
+        out.append("not in a git checkout, left as paths (plans check will say so): " +
+                   ", ".join(unconvertible))
+    if not found:
+        return out
+    repos = sorted(set((name, url, top) for _, _, name, url, top in found.values()))
+    say("{} node(s) name a directory on this machine; a shared tree names repos instead:"
+        .format(len(found)))
+    for name, url, top in repos:
+        say("  {} = {} ({})".format(name, url or "no origin url", top))
+    if not confirm("Rewrite their cwd: to repo names and declare the repos on the root?",
+                   yes):
+        out.append("cwd: left as paths -- plans check reports each one in a shared tree")
+        return out
+    roots = [p for p in plantree.roots_of(plans) if "progress_for" not in p]
+    root = roots[0]
+    with open(root["path"], encoding="utf-8", newline="") as handle:
+        old = handle.read()
+    lines = ["{} {}".format(name, url).strip() for name, url, _ in repos]
+    new, _, _, conflicts = merge(old, {"repos": lines})
+    if conflicts:
+        raise Refused("the root already declares a different repos: line for " +
+                      ", ".join(c[1].split()[0] for c in conflicts))
+    write_text(root["path"], new)
+    for name, _, top in repos:
+        planrepos.set_path(tree, name, top)
+    for plan, value, _, _, _ in found.values():
+        plantree.set_field(plan["path"], "cwd", value)
+    out.append("cwd: now names repos ({}); your checkouts are mapped in {}".format(
+        ", ".join(n for n, _, _ in repos), os.path.join(tree, planrepos.MAP)))
+    return out
+
+
+def map_repos(tree, cwd, tty, yes):
+    """After a join: ask where this person's checkout of each declared repo is, or
+    clone it from its URL. Returns the lines to say."""
+    import planrepos
+    plans = plantree.load(tree)[0]
+    mapping = planrepos.load_map(tree)
+    out = []
+    for name, url in sorted(planrepos.declared(plans).items()):
+        if name in mapping:
+            continue
+        default = os.path.join(os.path.dirname(cwd), name)
+        if os.path.isdir(cwd) and repo_of(cwd) and repo_of(cwd)[1] == name:
+            default = repo_of(cwd)[0]
+        answer = ""
+        if tty and not yes:
+            answer = read_line("Where is your checkout of {} ({})? path, or empty to use "
+                               "or clone into {}: ".format(name, url or "no url", default))
+        where = os.path.realpath(os.path.expanduser(answer or default))
+        if not os.path.isdir(where):
+            if not url:
+                out.append("{}: no checkout at {} and no url to clone".format(name, where))
+                continue
+            planrepos.clone(tree, name, url, where)
+            out.append("{}: cloned {} into {}".format(name, url, where))
+        planrepos.set_path(tree, name, where)
+        out.append("{} -> {}".format(name, where))
+    return out
+
+
 def share_step(tree, url, tty, yes):
     """Offer to share `tree` through the empty repo `url` (asked when `url` is None
     and there is a TTY). Returns a line for the user, or None when nothing was asked."""
@@ -881,6 +972,8 @@ def share_step(tree, url, tty, yes):
     if not confirm("Share {} through {} -- every plan change is committed and pushed "
                    "to its main?".format(tree, url), yes):
         return "plan tree: not shared"
+    for line in name_repos(tree, tty, yes):
+        say(line)
     try:
         return plansync.share(tree, url)
     except ValueError as problem:
@@ -893,6 +986,8 @@ def run(args):
     if args.join:
         joined = join_tree(args)
         args.plans_dir = args.plans_dir or joined
+        for line in map_repos(joined, resolve(args.cwd or os.getcwd()), tty, args.yes):
+            say(line)
     if args.show and args.write:
         raise Refused("--print and --write are exclusive")
     if args.write and not tty:

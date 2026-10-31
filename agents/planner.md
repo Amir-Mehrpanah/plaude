@@ -62,6 +62,16 @@ edit each conflicted plan so both people's points survive (who said what goes in
 the body or the note, not lost), `git add -A`, `GIT_EDITOR=true git rebase
 --continue`, then `plans sync`. Never resolve by dropping the other side.
 
+A shared tree is read by the whole team and kept in their repo, so what it holds is
+the team's, not one person's:
+- `cwd:` names a repo from the root's `repos:` (`nfl-xai`, `nfl-xai/scripts`), never
+  a path -- a path is one machine's. Each person maps names locally (`plans repo`).
+- Decisions are written as attributed paraphrase -- "Amir decided 2026-10-30: tree
+  changes go straight to main, no PRs" -- never a person's verbatim words, and no
+  filesystem paths, hostnames or other machine details. The tree still says what was
+  decided, by whom and when; the words stay with the person who said them. In a
+  personal (unshared) tree, keep quoting verbatim as before.
+
 ## Reading it
 
 Run `plans` -- never `cat`/`grep` the directory to reconstruct the hierarchy.

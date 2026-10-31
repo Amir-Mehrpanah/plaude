@@ -108,7 +108,7 @@ KEYS = ("plan", "project", "parent", "progress_for", "status", "order", "title",
 # The keys whose value is a list of strings rather than one string. Disjoint from
 # `KEYS` on purpose: everything that reads a plan by a `KEYS` name keeps getting a
 # string, and only `planrules` -- which asks for these by name -- ever meets a list.
-LIST_KEYS = ("check", "prose_only", "watch", "roles", "round")
+LIST_KEYS = ("check", "prose_only", "watch", "roles", "round", "repos")
 LIST_ITEM = re.compile(r"^[ \t]+-[ \t]+(.*)$")
 
 
@@ -257,6 +257,18 @@ def roots_of(plans):
     roots.sort(key=lambda p: (first[p.get("project") or ""], p.get("project") or "",
                               int(p.get("order") or 0), p["plan"]))
     return roots
+
+
+def plan_cwd(plan, default=""):
+    """A plan's `cwd:` as a path on this machine: a path expanded, a repo name
+    (planrepos) through this person's map. Empty when it declares none or names a
+    repo not checked out here; `default`, expanded, when it declares none."""
+    raw = plan.get("cwd")
+    if not raw:
+        return os.path.expanduser(default) if default else ""
+    import planrepos
+    tree = os.path.dirname(plan["path"]) if plan.get("path") else None
+    return planrepos.resolve(raw, tree) or ""
 
 
 def set_field(path, key, value):
@@ -513,8 +525,7 @@ def workflow_problems(plans):
         else:
             homes = [os.path.join(claude_dir(), "workflows")]
             if plan.get("cwd"):
-                homes.insert(0, os.path.join(
-                    os.path.expanduser(plan["cwd"]), ".claude", "workflows"))
+                homes.insert(0, os.path.join(plan_cwd(plan), ".claude", "workflows"))
             if not any(os.path.isfile(os.path.join(home, name + ".js")) for home in homes):
                 out.append("  unresolved workflow: {} -> {}".format(plan["file"], name))
         kids = children_of(plans).get(plan["plan"], [])
@@ -606,6 +617,12 @@ def main():
     while first < len(argv) and argv[first].startswith("-"):
         first += 2 if argv[first] in ("--plans-dir", "--project", "--cwd", "--color", "--timeout", "--after", "--note") else 1
     word = argv[first] if first < len(argv) else None
+    if word == "brief":
+        import planbrief
+        return planbrief.main(argv[first + 1:] + argv[:first])
+    if word == "repo":
+        import planrepos
+        return planrepos.main(argv[first + 1:] + argv[:first])
     if word in ("probe", "round", "init"):
         opts, rest = argv[:first], argv[first + 1:]
         if word == "probe":
@@ -811,6 +828,10 @@ def main():
                                         sorted(os.listdir(args.plans_dir))]:
             if os.path.isdir(tree):
                 problems += planlock.problems(tree) + plansync.problems(tree)
+                if any(name.endswith(".md") for name in os.listdir(tree)):
+                    import planrepos
+                    problems += planrepos.problems(load(tree)[0], tree,
+                                                   plansync.shared(tree))
         print("\n".join(problems) if problems else "plan tree is consistent")
         # Exit 1 on drift so a script or gate can ask "is the tree consistent". The
         # default tree command prints the same drift and still exits 0.

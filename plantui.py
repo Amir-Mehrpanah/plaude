@@ -200,6 +200,14 @@ SEED_SESSION = (
     "Read {path} -- that plan is this session's context. Report where it stands "
     "and what comes next, then wait for my instruction."
 )
+# A root's session is the project's orchestrator: the plaude briefing the
+# SessionStart hook gives every session says how it delegates; this says it is the one.
+SEED_ORCHESTRATOR = (
+    "You are this project's orchestrator -- the plaude briefing above says how the "
+    "tree, the planner, worktrees, landing and workflows work here. Read {path}, then "
+    "report where the project stands and which nodes are runnable next, and wait for "
+    "my instruction."
+)
 # A node with `workflow:` asks for that saved workflow instead of waiting. The agent
 # count is stated up front -- R-a's base of 4N + 2 for N runnable children -- and the
 # same number goes to the script as `maxAgents`, which enforces it.
@@ -1162,7 +1170,7 @@ def owner_of_id(node_id, plans, progress):
 
 
 def plan_cwd(plan, default):
-    return os.path.expanduser(plan.get("cwd") or default)
+    return plantree.plan_cwd(plan, default) or os.path.expanduser(default)
 
 
 def node_cwd(node, plans, default):
@@ -4722,7 +4730,8 @@ def workflow_seed(plan, plans, plans_dir=None):
     read and record there."""
     name = plan.get("workflow")
     if not name:
-        return SEED_SESSION, {}
+        root = not plan.get("parent") and "progress_for" not in plan
+        return (SEED_ORCHESTRATOR if root else SEED_SESSION), {}
     steps = len(plantree.runnable_children(plans, plan["plan"]))
     max_agents = 4 * steps + 2
     tree = os.path.abspath(plans_dir or _PLANS_DIR)

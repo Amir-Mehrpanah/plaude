@@ -487,6 +487,32 @@ permission-rule documentation was available locally to confirm it, and the
 sandbox's own filesystem allowance for the main checkout is a separate setting
 that was not checked. Verify with `/permissions`.
 
+## The orchestrator briefing
+
+`install.sh` adds a SessionStart hook (`plans brief --hook`) to the user settings. A
+session that starts in a plaude project's directory -- the one its `PLANS_DIR` fence
+names, or the one a root's `cwd:` contains -- is told it is that project's
+orchestrator and how plaude works there: the planner owns the tree, code changes
+happen in a worktree per agent in the node's repo and land through `plaude-land`,
+batches run as `plaude-step-loop` / `plaude-round`, waits and records are shell, and
+reversible calls are not questions. The text is `templates/orchestrator-brief.md`,
+filled with the project's roles, landing config, lock and sharing, then the live tree
+(unless the project's own SessionStart hook prints it). Anywhere else it prints
+nothing. `s` on a root starts a session seeded as the orchestrator.
+
+## A tree shared by a team
+
+`plans lock` makes a tree read-only on disk except to the planner and plans' own
+typed writers (planlock.py). `plans init --tree-repo <empty repo>` shares a tree
+through git; a teammate runs `plans init --join <repo> --project <name>`. Every write
+is committed and pushed in the background, the planner's calls pull first, the TUI
+pulls every two minutes, and a conflicting rebase is kept and reported by `plans
+check` (plansync.py). `claim:` names who is working on a node and warns a second
+starter. In a shared tree `cwd:` names a repo from a root's `repos:` (`name url`) and
+each person maps it to their checkout in `.plaude/repos.json` -- `plans repo` lists
+and maps, init converts paths when it shares and asks for checkouts when one joins
+(planrepos.py).
+
 ## The planner agent
 
 `agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`.

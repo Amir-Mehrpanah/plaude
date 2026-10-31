@@ -55,7 +55,9 @@ class WorkflowSeed(unittest.TestCase):
         self.plan("r", "live")
         self.plan("a", parent="r")
         plans = self.plans()
-        self.assertEqual(plantui.workflow_seed(plans["r"], plans), (plantui.SEED_SESSION, {}))
+        self.assertEqual(plantui.workflow_seed(plans["r"], plans),
+                         (plantui.SEED_ORCHESTRATOR, {}))
+        self.assertEqual(plantui.workflow_seed(plans["a"], plans), (plantui.SEED_SESSION, {}))
 
 
 if __name__ == "__main__":
