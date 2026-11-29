@@ -324,15 +324,103 @@ def root_status_problems(plans):
     return out
 
 
+def rollup_rule(statuses, own):
+    """The status the roll-up gives a node whose children have `statuses`, in this
+    order: any `live` -> `live`; any `trial` -> `trial`; all `done` -> `done`; all
+    `stale` -> `stale`; all `backlog` -> `backlog`; otherwise the node's own written
+    status `own`. Nothing else -- mixed done and stale keeps."""
+    if not statuses:
+        return own
+    for status in ("live", "trial"):
+        if status in statuses:
+            return status
+    for status in ("done", "stale", "backlog"):
+        if all(s == status for s in statuses):
+            return status
+    return own
+
+
+def rolled_up(plans):
+    """`{id: status}` with the roll-up applied bottom-up, so a deep change reaches
+    every ancestor. A pure function of the tree. Inner nodes only: a root (no
+    `parent:`, or a missing parent) keeps its written status, as does a leaf.
+    Progress records are not in `plans`, so they are never children. A parent
+    cycle cannot recurse forever: a node met again on its own path keeps its
+    written status."""
+    children = children_of(plans)
+    memo, path = {}, set()
+
+    def visit(plan_id):
+        if plan_id in memo:
+            return memo[plan_id]
+        plan = plans[plan_id]
+        own = plan.get("status")
+        if plan_id in path:
+            return own
+        kids = children.get(plan_id, [])
+        if not kids or plan.get("parent") not in plans:
+            memo[plan_id] = own
+            return own
+        path.add(plan_id)
+        memo[plan_id] = rollup_rule([visit(kid["plan"]) for kid in kids], own)
+        path.discard(plan_id)
+        return memo[plan_id]
+
+    return {plan_id: visit(plan_id) for plan_id in sorted(plans)}
+
+
+def rollup_changes(plans, only=None):
+    """`[(id, written, rolled)]`, sorted by id, for every inner node whose written
+    status differs from the roll-up -- or, given `only`, for those ids alone."""
+    rolled = rolled_up(plans)
+    ids = sorted(plans) if only is None else sorted(set(only) & set(plans))
+    return [(i, plans[i].get("status"), rolled[i]) for i in ids
+            if rolled[i] != plans[i].get("status")]
+
+
+def ancestors(plans, ids):
+    """Every ancestor id of `ids` in `plans` (not the ids themselves, unless one is
+    another's ancestor); stops at a root, a missing parent or a cycle."""
+    out = set()
+    for plan_id in ids:
+        seen = {plan_id}
+        parent = plans.get(plan_id, {}).get("parent")
+        while parent in plans and parent not in seen:
+            seen.add(parent)
+            out.add(parent)
+            parent = plans[parent].get("parent")
+    return out
+
+
+def with_rollup(plans, ids):
+    """`(after, changes)`: `plans` with the roll-up applied to the ancestors of
+    `ids`, and the `(id, written, rolled)` changes that took. What every status
+    writer writes after its own ids."""
+    changes = rollup_changes(plans, ancestors(plans, ids))
+    after = dict(plans)
+    for plan_id, _, status in changes:
+        after[plan_id] = dict(after[plan_id], status=status)
+    return after, changes
+
+
+def write_rollup(plans, changes):
+    """Writes each `(id, written, rolled)` change's `status:` through `set_field`,
+    leaving every other frontmatter line as it was."""
+    for plan_id, _, status in changes:
+        set_field(plans[plan_id]["path"], "status", status)
+
+
 def status_write_problems(plans, plan_id, status):
     """What `root_status_problems` would report if `plan_id` were set to `status`,
-    minus what it already reports now -- so a write is refused only for a breakage
+    with the roll-up applied to its ancestors, minus what it already reports now --
+    so a write is refused only for a breakage
     it causes, and a tree already in breach can still be repaired. Empty when
     `plan_id` is not in `plans`."""
     if plan_id not in plans:
         return []
     after = dict(plans)
     after[plan_id] = dict(plans[plan_id], status=status)
+    after = with_rollup(after, [plan_id])[0]
     before = set(root_status_problems(plans))
     return [line for line in root_status_problems(after) if line not in before]
 
@@ -387,8 +475,9 @@ def take_claim(plan):
 def set_status(plans, plan, status):
     """`set_field(path, "status", ...)` for a node, refusing -- with ValueError
     naming the root, its status and the offending descendants -- a write that would
-    leave a root `backlog` or `done` above live, trial or backlog work. A progress
-    record (`progress_for:`) is no part of the tree and is written unchecked."""
+    leave a root `backlog` or `done` above live, trial or backlog work, then writes
+    the roll-up of the node's ancestors (`rolled_up`). A progress record
+    (`progress_for:`) is no part of the tree and is written unchecked."""
     if "progress_for" not in plan:
         problems = status_write_problems(plans, plan["plan"], status)
         if problems:
@@ -399,12 +488,17 @@ def set_status(plans, plan, status):
         take_claim(plan)
     elif plan.get("claim") is not None:
         remove_field(plan["path"], "claim")
+    if "progress_for" not in plan:
+        after = dict(plans)
+        after[plan["plan"]] = dict(plan, status=status)
+        write_rollup(plans, with_rollup(after, [plan["plan"]])[1])
 
 
 def set_statuses(plans, status, ids):
     """`plans status`: `set_status` for every id, all checked before any is written.
     Each id is checked against the tree as the ones before it would leave it, so the
-    root-status invariant holds for the whole batch. Returns the refusal lines (nothing
+    root-status invariant holds for the whole batch. The roll-up of every written id's
+    ancestors is written in the same call. Returns the refusal lines (nothing
     written) or []."""
     if status not in STATUS_STYLE:
         return ["unknown status: {} (one of {})".format(status, ", ".join(sorted(STATUS_STYLE)))]
@@ -421,7 +515,8 @@ def set_statuses(plans, status, ids):
                 plan_id, status, "; ".join(l.strip() for l in problems))]
         trial[plan_id] = dict(trial[plan_id], status=status)
     for plan_id in ids:
-        set_status(plans, plans[plan_id], status)
+        set_field(plans[plan_id]["path"], "status", status)
+    write_rollup(plans, with_rollup(trial, ids)[1])
     return []
 
 
@@ -580,6 +675,8 @@ def check(plans, progress, unmarked, out):
     for name in sorted(ids - seen):
         out.append("  unreachable (parent cycle?): {}".format(plans[name]["file"]))
     out.extend(root_status_problems(plans))
+    out.extend("  rollup: {} is {}, children say {}".format(plans[i]["file"], old, new)
+               for i, old, new in rollup_changes(plans))
     out.extend(workflow_problems(plans))
     # Rules are validated in their own module, loaded only when some plan carries
     # one, so a tree without rules -- every tree until it opts in -- reads exactly
@@ -640,7 +737,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
                         choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch", "roles",
-                                 "record", "status", "lock", "sync"))
+                                 "record", "status", "rollup", "lock", "sync"))
     parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`; KIND, for `event`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
@@ -654,6 +751,8 @@ def main():
     parser.add_argument("--no-hold", action="store_true",
                         help="`record`: on a failed verdict, set no `last_attempt:` hold")
     parser.add_argument("--note", help="`record`: set the node's `note:` in the same write")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="`rollup`: print the changes without writing them")
     parser.add_argument("--plans-dir", default=default_plans_dir())
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto")
     parser.add_argument("--cwd", help="`gate`: only plans whose cwd: is this directory")
@@ -768,6 +867,17 @@ def main():
         problems = set_statuses(current, args.target, extra)
         if problems:
             refuse("\n".join(problems))
+        return 0
+
+    # `rollup`: the status roll-up over the whole tree, one "id: old -> new" line
+    # per change (nothing when the tree already agrees). Idempotent.
+    if args.command == "rollup":
+        plans = load(args.plans_dir)[0]
+        changes = rollup_changes(plans)
+        for plan_id, old, new in changes:
+            print("{}: {} -> {}".format(plan_id, old, new))
+        if not args.dry_run:
+            write_rollup(plans, changes)
         return 0
 
     if args.command == "tui":

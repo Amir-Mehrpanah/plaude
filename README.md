@@ -400,11 +400,32 @@ unverified; `plaude-land` itself refuses at land time without `plaude.land.test`
 ## Round shell commands
 
 `plans status <status> <id>...` sets each node's `status:` through the tree's own
-writer, so the root-status invariant applies; every id is checked before any is
-written, and a refusal is exit 2. `plans record --note <text>` also sets `note:` in
+writer, so the root-status invariant and the status roll-up apply; every id is
+checked before any is written, and a refusal is exit 2. `plans record --note <text>` also sets `note:` in
 the same write as status and Outcome. The round workflow spawns only implementer and
 verifier agents: the orchestrator runs the gate, waits (`plans wait`), records and sets
 statuses in shell.
+
+## Status roll-up
+
+An inner node's status follows its children (nodes whose `parent:` is it; progress
+records are not children), bottom-up so a deep change reaches every ancestor, in
+this order: any child `live` makes it `live`; else any child `trial` makes it
+`trial`; else all children `done` make it `done`, all `stale` make it `stale`, all
+`backlog` make it `backlog`; otherwise (mixed done and stale included) it keeps its
+written status. Roots -- no `parent:`, or a missing parent -- are never rolled up:
+they keep their written status, and the root-status invariant is unchanged. A roll-up
+cannot add a breach of it: an inner node turns `live`, `trial` or `backlog` only
+above a descendant with that status, which already counts as unfinished work under
+that root; and the refusal check of every writer judges the tree after the roll-up.
+A conflict is drift, as before.
+
+Every status writer (`plans status`, `plans record`, the `f` key) writes the roll-up
+of the written node's ancestors in the same call, through `set_field`, so only
+`status:` lines change. `plans rollup [--dry-run]` applies it to the whole tree and
+prints `id: old -> new` per change (nothing when none); it is idempotent. `plans
+check` reports `rollup: <file> is <s>, children say <t>` for an inner node a hand
+edit left out of step.
 
 ## Workflow scripts
 

@@ -244,7 +244,8 @@ def rewrite(text, updates):
 
 
 def record(plans, data, done, trial, no_hold, today=None, note=None, live=False):
-    """Records stdin's `data` into the plan it names; returns the line to print.
+    """Records stdin's `data` into the plan it names, then writes the status roll-up
+    of its ancestors (`plantree.with_rollup`); returns the line to print.
     `today` is the heading's date, for tests."""
     handoff, verdict = parse(data)
     plan = plans.get(handoff["plan"])
@@ -276,5 +277,8 @@ def record(plans, data, done, trial, no_hold, today=None, note=None, live=False)
     import planlock
     with planlock.writable(plan["path"]), open(plan["path"], "w", encoding="utf-8") as handle:
         handle.write(text)
+    after = dict(plans)
+    after[plan["plan"]] = dict(plan, status=status)
+    plantree.write_rollup(plans, plantree.with_rollup(after, [plan["plan"]])[1])
     held = " (held)" if updates.get("last_attempt") else ""
     return "recorded {}: status {}{}".format(plan["plan"], status, held)

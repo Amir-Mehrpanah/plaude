@@ -82,7 +82,8 @@ plans --live               # live nodes and their ancestors
 plans --stale              # stale nodes, i.e. the deletion candidates
 plans path <plan-id>       # absolute path -- use before Read/Edit
 plans check                # drift: unknown parents, bad status, orphans, cycles,
-                           #   malformed or unrouted rules
+                           #   rollup, malformed or unrouted rules
+plans rollup [--dry-run]   # set inner nodes' status from their children
 plans gate <event>         # run the active plans' checks for <event>: GO / NO-GO,
                            #   exit 2 on any NO-GO -- hooks call it, you rarely do
 plans route                # wire every declared event into its cwd's
@@ -263,6 +264,11 @@ not something you do unasked.
 When a plan finishes, flip `status` and set its `note:` to what the outcome was --
 that is the whole edit. **Writing a progress file is not part of finishing a plan**;
 a record comes from a hand-off or not at all, as above.
+
+**After changing any status, run `plans rollup` and then `plans check`.** The
+roll-up sets each inner node from its children (any live -> live, else any trial
+-> trial, else all done / stale / backlog -> that); a hand edit does not apply it, and `check` reports the
+miss as `rollup:` drift.
 
 **If the work landed as a commit, the note names it: the short hash, beside the
 date.** `landed 5351b4a 2026-09-18`, not `landed 2026-09-18`. A date tells the
