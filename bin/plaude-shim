@@ -35,7 +35,14 @@ case "${0##*/}" in
         ;;
 esac
 
+# `plans gate` is what project hooks run (PreToolUse, Stop). Exit 2 is the gate's
+# "block", so a shim that cannot run the gate at all -- module missing mid-rebase, no
+# usable python -- must not answer with it: it fails open, exit 0, silently.
+GATE=0
+[ "${0##*/}" = plans ] && [ "${1:-}" = gate ] && GATE=1
+
 if [ ! -f "$TOOLS/$MODULE" ]; then
+    [ "$GATE" = 1 ] && exit 0
     printf '%s: %s is missing.\n' "${0##*/}" "$TOOLS/$MODULE" >&2
     printf 'This command is a symlink into the tools directory; set $PLAUDE_TOOLS\n' >&2
     printf 'if it lives somewhere other than $HOME/.claude/tools.\n' >&2
@@ -92,6 +99,8 @@ done <<< "$(candidates)"
 if [ -n "$PYTHON" ]; then
     exec "$PYTHON" "$TOOLS/$MODULE" "$@"
 fi
+
+[ "$GATE" = 1 ] && exit 0
 
 # Cold path, so it can afford a second pass: a bare "no python found" would send
 # someone hunting for a missing interpreter when what they have is a present one

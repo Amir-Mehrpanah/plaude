@@ -1,0 +1,24 @@
+#!/bin/sh
+# plaude live-checkout guard -- installed by install.sh into the live checkout's git
+# hooks; rerun install.sh to update it.
+#
+# The live checkout (~/.claude/tools) is what Claude Code runs: its hooks, plantree.py
+# and, through ~/.claude/skills, its skills. A rebase rewrites that working tree one
+# commit at a time and can stop on a conflict, leaving files missing or holding
+# conflict markers while every session uses them. So rebase in a worktree, and
+# only fast-forward here. Linked worktrees share this hook and pass.
+git_dir="$(cd "$(git rev-parse --git-dir)" && pwd -P)"
+common="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+[ "$git_dir" = "$common" ] || exit 0
+top="$(git rev-parse --show-toplevel)"
+cat >&2 <<MSG
+plaude: no rebase in the live checkout $top -- Claude Code runs its hooks and
+skills from this working tree, and a rebase that stops half way breaks every session.
+Rebase in a worktree, then fast-forward here:
+    git -C $top worktree add ~/temp/plaude-rebase -b rebase-onto-origin
+    cd ~/temp/plaude-rebase && git fetch && git rebase origin/main && tests/run.sh
+    git -C $top merge --ff-only rebase-onto-origin
+        (reset --keep rebase-onto-origin instead, when it rebased main's own commits)
+    git -C $top worktree remove ~/temp/plaude-rebase
+MSG
+exit 1

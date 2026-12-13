@@ -156,6 +156,44 @@ for path in "$SKILLS"/*; do
     esac
 done
 
+# The live checkout guard. Claude Code runs this checkout's hooks, plantree.py and
+# skills, so a git operation that rewrites the working tree non-atomically -- a
+# rebase or merge stopping on a conflict, a checkout of another branch, a bisect --
+# breaks every session while it lasts. Those belong in a worktree; this checkout only
+# fast-forwards. Installed only when this is the live checkout ($CONFIG/tools) and
+# git's main worktree: a pre-rebase hook that refuses (git rebase, git pull
+# --rebase), merge.ff=only and pull.ff=only for this worktree alone (an includeIf on
+# its git dir, so linked worktrees can still merge), and a post-checkout hook that
+# warns when a branch checkout or bisect leaves it off main (git has no hook before
+# a checkout). A hook file of the same name that is not plaude's is left alone.
+LIVE="$(cd "$CONFIG/tools" 2>/dev/null && pwd -P)"
+GIT_DIR_HERE="$(cd "$TOOLS" && cd "$(git rev-parse --git-dir 2>/dev/null)" 2>/dev/null && pwd -P)"
+GIT_COMMON="$(cd "$TOOLS" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P)"
+if [ -n "$GIT_DIR_HERE" ] && [ "$GIT_DIR_HERE" = "$GIT_COMMON" ] \
+        && [ "$(cd "$TOOLS" && pwd -P)" = "$LIVE" ]; then
+    GIT_HOOKS="$(cd "$TOOLS" && git rev-parse --git-path hooks)"
+    case "$GIT_HOOKS" in /*) ;; *) GIT_HOOKS="$TOOLS/$GIT_HOOKS" ;; esac
+    mkdir -p "$GIT_HOOKS" || exit 1
+    for name in pre-rebase post-checkout; do
+        dst="$GIT_HOOKS/$name"
+        if [ -e "$dst" ] && ! grep -q 'plaude live-checkout guard' "$dst"; then
+            say "kept" "$dst is not plaude's guard, not replaced: merge githooks/$name into it"
+        elif cmp -s "$TOOLS/githooks/$name" "$dst"; then
+            say "already" "$dst"
+        else
+            cp "$TOOLS/githooks/$name" "$dst" && chmod +x "$dst" && say "installed" "$dst"
+        fi
+    done
+    FF_CONF="$GIT_DIR_HERE/plaude-live-checkout.config"
+    git config -f "$FF_CONF" merge.ff only && git config -f "$FF_CONF" pull.ff only || exit 1
+    FF_KEY="includeIf.gitdir:$GIT_DIR_HERE.path"
+    if [ "$(git -C "$TOOLS" config --local --get "$FF_KEY")" = "$FF_CONF" ]; then
+        say "already" "merge.ff=only in $TOOLS"
+    else
+        git -C "$TOOLS" config --local "$FF_KEY" "$FF_CONF" && say "set" "merge.ff=only, pull.ff=only in $TOOLS (main worktree only)"
+    fi
+fi
+
 # These entries, each only if it is not already what it should be: `statusLine`;
 # the planner hook on PreToolUse, PostToolUse and PostToolUseFailure -- the guard
 # that keeps plan-tree edits with the planner agent and holds a locked tree open
@@ -171,7 +209,9 @@ done
 # as they wrote it rather than duplicated. One exception: plaude's earlier
 # SessionStart hook (orchestrator-session-start.sh, or an inline copy that runs
 # `relay.py resolve orchestrator`) is replaced by the briefing, which now does its
-# job, so the role is not loaded twice.
+# job, so the role is not loaded twice. Every hook command fails open: a missing
+# script file exits 0 with no output (python's own exit 2 would read as "block"),
+# and plaude's earlier unguarded entries are rewritten to that form.
 STATUSLINE_PATH="$CONFIG/statusline-command.sh"
 case "$STATUSLINE_PATH" in
     "$HOME"/*) STATUSLINE_PATH="~${STATUSLINE_PATH#$HOME}" ;;
@@ -214,8 +254,27 @@ else:
 hooks = settings.setdefault("hooks", collections.OrderedDict())
 
 
-def command_for(script):
-    return "python3 {}/{}".format(tools, script)
+def plain_for(script, args=""):
+    return "python3 {}/{}{}".format(tools, script, args)
+
+
+def command_for(script, args=""):
+    # Fail open: a hook whose file is missing (a checkout mid-rebase, a moved
+    # checkout) exits 0 with no output instead of python's exit 2, which Claude Code
+    # reads as "block" -- every tool call in every session would be refused.
+    return "[ -f {0}/{1} ] || exit 0; python3 {0}/{1}{2}".format(tools, script, args)
+
+
+def guard(event, script, args=""):
+    """Rewrite plaude's own unguarded entry for `script` to the fail-open form; an
+    entry the user edited (any other command) is left as written."""
+    global changed
+    for entry in entries(event, os.path.basename(script)):
+        if entry.get("command") == plain_for(script, args):
+            entry["command"] = command_for(script, args)
+            say("guarded", "hook " + os.path.basename(script) + " on " + event
+                + " (a missing file exits 0)")
+            changed = True
 
 
 def entries(event, needle):
@@ -241,6 +300,7 @@ EDITS = "Edit|Write|NotebookEdit|MultiEdit|Bash"
 # events release it.
 planner = "hooks/planner-owns-plans.py"
 for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+    guard(event, planner)
     ours = entries(event, os.path.basename(planner))
     if ours and any(entry.get("timeout") == 10 for entry in ours):
         # 10 was this script's own old default: a shared tree's pull needs longer
@@ -258,6 +318,7 @@ for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
 
 # The main session hands every file edit to an agent.
 no_edits = "hooks/orchestrator-no-edits.py"
+guard("PreToolUse", no_edits)
 if entries("PreToolUse", os.path.basename(no_edits)):
     say("already", "hook orchestrator-no-edits.py")
 else:
@@ -280,6 +341,7 @@ for group in list(starts):
             group["hooks"] = kept
         else:
             starts.remove(group)
+guard("SessionStart", "plantree.py", " brief --hook")
 if entries("SessionStart", "plantree.py brief"):
     say("already", "the orchestrator briefing on SessionStart")
 else:

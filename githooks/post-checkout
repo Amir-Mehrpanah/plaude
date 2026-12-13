@@ -1,0 +1,20 @@
+#!/bin/sh
+# plaude live-checkout guard -- installed by install.sh into the live checkout's git
+# hooks; rerun install.sh to update it.
+#
+# git has no hook that runs before a checkout, so this can only warn: when a branch
+# checkout (git checkout/switch <branch>, git bisect) leaves the live checkout off
+# main, say so and how to go back. Linked worktrees share this hook and pass.
+[ "$3" = 1 ] || exit 0
+git_dir="$(cd "$(git rev-parse --git-dir)" && pwd -P)"
+common="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+[ "$git_dir" = "$common" ] || exit 0
+[ "$(git symbolic-ref -q HEAD)" = refs/heads/main ] && exit 0
+top="$(git rev-parse --show-toplevel)"
+cat >&2 <<MSG
+plaude: the live checkout $top is now off main ($(git rev-parse --abbrev-ref HEAD)).
+Claude Code runs its hooks and skills from this working tree. Go back with
+    git -C $top switch main        (git bisect reset, if bisecting)
+and check out other branches in a worktree: git -C $top worktree add <dir> <branch>
+MSG
+exit 0

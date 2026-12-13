@@ -43,6 +43,32 @@ of anything it changes or moves aside, and it does not write a project's
 and lives in the project it fences. It ends by running `plans doctor`, and exits
 with its status.
 
+## The live checkout
+
+`~/.claude/tools` is the running install: Claude Code runs its hooks and
+`plantree.py`, and `~/.claude/skills/*` link into it. So it only fast-forwards
+(`git pull --ff-only`, `git merge --ff-only <branch>`); a rebase, a conflicting
+merge, a checkout of another branch or a bisect happens in a worktree:
+
+    git -C ~/.claude/tools worktree add ~/temp/plaude-rebase -b rebase-onto-origin
+    cd ~/temp/plaude-rebase && git fetch && git rebase origin/main && tests/run.sh
+    git -C ~/.claude/tools merge --ff-only rebase-onto-origin
+    git -C ~/.claude/tools worktree remove ~/temp/plaude-rebase
+
+When the rebase moved main's own unpushed commits, main is not an ancestor of the
+branch: replace it with `git -C ~/.claude/tools reset --keep rebase-onto-origin`
+(one step, no conflict stop; `--keep` refuses rather than drop uncommitted edits).
+
+`install.sh` installs a guard into the live checkout only: a `pre-rebase` hook
+that refuses (covers `git rebase` and `git pull --rebase`), `merge.ff=only` and
+`pull.ff=only` for the main worktree alone, and a `post-checkout` hook that warns
+when a branch checkout or `git bisect` leaves it off `main`. It cannot stop a
+checkout or bisect (git has no hook before them), `--no-verify` or `--no-ff`
+on the command line, or a conflicting `cherry-pick`, `revert`, `am` or
+`stash pop`. Every hook command it writes into `settings.json` fails open: a
+missing script file exits 0 with no output, and `plans gate` exits 0 when it
+cannot run at all, so a broken checkout never blocks tool calls.
+
 ## Skills
 
 `skills/` holds the Claude Code skills plaude's workflows and the review desk

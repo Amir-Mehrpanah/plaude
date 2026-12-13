@@ -17,6 +17,12 @@ RULES = ["Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)
 HOOKS = ["planner-owns-plans.py", "orchestrator-no-edits.py"]
 
 
+def guarded(script, args=""):
+    """The fail-open command install.sh writes for `script` (relative to TOOLS)."""
+    path = os.path.join(TOOLS, script)
+    return "[ -f {0} ] || exit 0; python3 {0}{1}".format(path, args)
+
+
 class InstallSettings(unittest.TestCase):
 
     def setUp(self):
@@ -63,7 +69,7 @@ class InstallSettings(unittest.TestCase):
         out = self.install()
         self.assertIn("added          the planner hook on PreToolUse", out)
         self.assertIn("added          hook orchestrator-no-edits.py", out)
-        want = ["python3 " + os.path.join(TOOLS, "hooks", s) for s in HOOKS]
+        want = [guarded(os.path.join("hooks", s)) for s in HOOKS]
         self.assertEqual(self.commands(), want)
         out = self.install()
         self.assertIn("already        the planner hook on PreToolUse", out)
@@ -85,7 +91,7 @@ class InstallSettings(unittest.TestCase):
         self.assertEqual(data["hooks"]["SessionStart"][:1], original["hooks"]["SessionStart"])
         self.assertEqual(self.commands(), [
             "mine.sh", "python3.11 /elsewhere/orchestrator-no-edits.py",
-            "python3 " + os.path.join(TOOLS, "hooks", "planner-owns-plans.py")])
+            guarded("hooks/planner-owns-plans.py")])
 
     def starts(self):
         return [entry["command"] for group in json.loads(self.read())["hooks"]["SessionStart"]
@@ -94,7 +100,7 @@ class InstallSettings(unittest.TestCase):
     def test_one_session_start_hook_added_once(self):
         out = self.install()
         self.assertIn("added          the orchestrator briefing on SessionStart", out)
-        want = ["python3 " + os.path.join(TOOLS, "plantree.py") + " brief --hook"]
+        want = [guarded("plantree.py", " brief --hook")]
         self.assertEqual(self.starts(), want)
         out = self.install()
         self.assertIn("already        the orchestrator briefing on SessionStart", out)
@@ -113,7 +119,53 @@ class InstallSettings(unittest.TestCase):
         out = self.install()
         self.assertIn("removed        the old orchestrator SessionStart hook", out)
         self.assertEqual(self.starts(), [
-            "start.sh", "python3 " + os.path.join(TOOLS, "plantree.py") + " brief --hook"])
+            "start.sh", guarded("plantree.py", " brief --hook")])
+
+    def test_plain_entries_are_rewritten_fail_open(self):
+        plain = "python3 " + os.path.join(TOOLS, "hooks", "orchestrator-no-edits.py")
+        edited = "python3.11 " + os.path.join(TOOLS, "hooks", "planner-owns-plans.py")
+        original = {"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": plain}]},
+            {"matcher": "Edit", "hooks": [{"type": "command", "command": edited}]}]}}
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump(original, handle)
+        out = self.install()
+        self.assertIn("guarded        hook orchestrator-no-edits.py on PreToolUse", out)
+        self.assertEqual(self.commands()[:2],
+                         [guarded("hooks/orchestrator-no-edits.py"), edited])
+
+    def run_command(self, command, event, tools=TOOLS):
+        """Run a settings command as Claude Code does: a shell, the event on stdin."""
+        return subprocess.run(["sh", "-c", command.replace(TOOLS, tools)],
+                              input=json.dumps(event), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True,
+                              env=dict({k: v for k, v in os.environ.items()
+                                        if k not in ("CLAUDE_ALLOW_DIRECT_EDITS", "PLANS_DIR")},
+                                       HOME=self.home, CLAUDE_CONFIG_DIR=self.config))
+
+    def test_every_hook_command_behaves_and_fails_open(self):
+        self.install()
+        hooks = json.loads(self.read())["hooks"]
+        main_write = {"tool_name": "Write", "hook_event_name": "PreToolUse",
+                      "tool_input": {"file_path": "/home/x/a.txt", "content": "x"}}
+        commands = {(event, entry["command"]) for event, groups in hooks.items()
+                    for group in groups for entry in group["hooks"]}
+        self.assertEqual(len(commands), 5)
+        for event, command in sorted(commands):
+            present = self.run_command(command, dict(main_write, hook_event_name=event,
+                                                     cwd=self.home))
+            self.assertEqual(present.returncode, 0, command + present.stderr)
+            if "orchestrator-no-edits" in command:
+                self.assertEqual(json.loads(present.stdout)["hookSpecificOutput"]
+                                 ["permissionDecision"], "deny")
+            elif "brief" in command:
+                json.loads(present.stdout)  # the role, from the linked skills
+            else:
+                self.assertEqual(present.stdout, "")
+            missing = self.run_command(command, main_write,
+                                       tools=os.path.join(self.home, "gone"))
+            self.assertEqual((missing.returncode, missing.stdout, missing.stderr),
+                             (0, "", ""), command)
 
     def test_existing_entries_and_non_ascii_are_preserved(self):
         original = ('{\n  "zeta": "a — b",\n  "permissions": {\n    "allow": [\n'
