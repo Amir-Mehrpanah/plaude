@@ -83,7 +83,11 @@ def target(event):
             return OTHER_PROJECT.format(fence), None
         return None, tree
     if tool == "Write" and re.search(r"^progress_for:", args.get("content", ""), re.M):
-        return None, tree
+        # orchestrator-no-edits refuses this call in the main session (no agent_id,
+        # no CLAUDE_ALLOW_DIRECT_EDITS=1); a refused call gets no Post event, so a
+        # hold taken here would never be released
+        main = not event.get("agent_id") and os.environ.get("CLAUDE_ALLOW_DIRECT_EDITS") != "1"
+        return None, (None if main else tree)
     return REASON, None
 
 

@@ -196,10 +196,19 @@ class Hook(Base):
 
     def test_handoff_record_holds(self):
         record = os.path.join(self.tree, "a-progress.md")
-        self.run_hook(self.write(None, record, "---\nprogress_for: a\n---\n"), "PreToolUse")
+        ev = dict(self.write(None, record, "---\nprogress_for: a\n---\n"), agent_id="a1")
+        self.run_hook(ev, "PreToolUse")
         self.assertTrue(can_write(self.tree))
-        self.run_hook(self.write(None, record, "---\nprogress_for: a\n---\n"), "PostToolUse")
+        self.run_hook(ev, "PostToolUse")
         self.assertFalse(can_write(self.tree))
+
+    def test_main_session_handoff_record_takes_no_hold(self):
+        # orchestrator-no-edits refuses it, and a refused call is never released
+        record = os.path.join(self.tree, "a-progress.md")
+        ev = self.write(None, record, "---\nprogress_for: a\n---\n")
+        self.assertEqual(self.run_hook(ev, "PreToolUse", {"CLAUDE_ALLOW_DIRECT_EDITS": ""}), [])
+        self.assertFalse(can_write(self.tree))
+        self.assertEqual(planlock.holds(self.tree), [])
 
 
 if __name__ == "__main__":
