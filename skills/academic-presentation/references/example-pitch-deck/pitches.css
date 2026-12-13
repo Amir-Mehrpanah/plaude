@@ -1,0 +1,71 @@
+/* ==========================================================================
+   pitches.css — layout of the paper-pitch slides
+   ========================================================================== */
+
+/* one pitch slide: title row, figure on the left, three short blocks on the right, link at the bottom */
+.pitch h2 { white-space: nowrap; }
+.why { position: absolute; left: 1150px; top: 252px; width: 354px; display: grid; gap: 26px; }
+.why .w { border-top: 1.5px solid color-mix(in oklab, var(--sec) 55%, var(--line)); padding-top: 13px; }
+.why .w p { margin: 9px 0 0; font-size: 21.5px; line-height: 1.36; color: var(--ink); text-wrap: pretty; }
+.why .w.res .num { margin-top: 12px; font: 600 54px/1 var(--serif); letter-spacing: -.01em; color: color-mix(in oklab, var(--sec) 82%, var(--ink)); font-variant-numeric: lining-nums; }
+.why .w.res .num small { font: 500 20px/1 var(--sans); color: var(--ink-3); margin: 0 14px; letter-spacing: 0; vertical-align: .32em; }
+.why .w.res .num small.pre { margin: 0 10px 0 0; vertical-align: .1em; }
+.why .w.res p { margin-top: 10px; font: 400 15px/1.5 var(--mono); color: var(--ink-3); }
+.foot { max-width: 1408px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.foot i { color: var(--ink-2); font-style: italic; }
+.foot a { color: var(--ink-3); text-decoration: none; border-bottom: 1px solid var(--line); transition: color .2s, border-color .2s; }
+.foot a:hover { color: var(--ink); border-color: var(--ink-3); }
+
+/* figure text */
+.fig .lbl.mono.c-sec { color: var(--sec); }
+.opc { fill: var(--card); stroke: var(--ink-3); stroke-width: 1.6; }
+.opt { font: 600 17px var(--sans); fill: var(--ink-2); text-anchor: middle; dominant-baseline: central; }
+.ops { font: 500 13px/1 var(--mono); color: var(--ink-3); letter-spacing: .03em; }
+.live { font: 500 15px/1 var(--mono); color: var(--ink-3); letter-spacing: .04em; }
+.big-pct { font: 600 40px/1 var(--serif); }
+.crop { position: absolute; translate: -50% -50%; border-radius: 9px; background-repeat: no-repeat; background-color: var(--bg-2);
+  box-shadow: 0 0 0 2.5px var(--card), 0 0 0 4.5px var(--rc, var(--line)), var(--shadow);
+  transition: background-position .9s var(--ease), background-size .9s var(--ease), filter .9s var(--ease); }
+.patch-in, .patch-out, .flyer { position: absolute; left: 0; top: 0; background-repeat: no-repeat; border-radius: 3px; will-change: transform, opacity; }
+.patch-in i { position: absolute; inset: 0; border-radius: 3px; background: var(--bg-3); opacity: 0; }
+.patch-out { transition: box-shadow .4s ease; }
+.patch-out.loss { box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--rep) 55%, transparent); }
+.cvpanel { position: absolute; border-radius: 14px; box-shadow: 0 0 0 1.5px var(--line), var(--shadow); background: var(--bg-2); }
+
+/* title */
+#title .title-wrap { top: 230px; width: 760px; }
+#title canvas.pcv { z-index: 0; }
+#title .title-wrap { z-index: 1; }
+
+/* overview: 5 × 2 cards */
+.ov { position: absolute; left: 96px; top: 222px; width: 1408px; display: grid; grid-template-columns: repeat(5, 1fr); gap: 22px 22px; }
+.pc { all: unset; box-sizing: border-box; position: relative; height: 290px; padding: 0 18px 16px; cursor: pointer; overflow: hidden;
+  display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow);
+  transition: translate .35s var(--ease), border-color .35s, box-shadow .35s; }
+.pc:hover, .pc:focus-visible { translate: 0 -4px; border-color: var(--c); }
+.pc-bar { height: 5px; margin: 0 -18px; background: var(--c); flex: none; }
+.pc-viz { width: 226px; height: 100px; margin: 14px 0 10px; overflow: visible; flex: none; }
+.pc-top { display: flex; justify-content: space-between; font: 500 12.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
+.pc-top span:first-child { color: var(--c); font-weight: 600; }
+.pc-n { font: 600 25px/1.1 var(--serif); margin-top: 9px; color: var(--ink); text-wrap: balance; }
+.pc-d { font-size: 16.5px; line-height: 1.32; color: var(--ink-2); margin-top: 7px; text-wrap: balance; }
+
+/* overview: the puffin and the random pick */
+.puf { position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none; will-change: transform; filter: drop-shadow(0 3px 4px rgba(0,0,0,.18)); }
+.puf svg { display: block; overflow: visible; }
+.puf-body { fill: #17181c; }
+.puf-belly { fill: #f6f5f0; }
+:root[data-theme="dark"] .puf-body { stroke: #8a8f99; stroke-width: 4; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .puf-body { stroke: #8a8f99; stroke-width: 4; } }
+.puf-leg { stroke: var(--v2); stroke-width: 9; stroke-linecap: round; }
+.puf-foot, .puf-beak { fill: var(--v2); }
+.puf-eye { fill: #17181c; }
+.pc { transition: translate .35s var(--ease), border-color .35s, box-shadow .35s, filter .45s ease; }
+.pc.picked { translate: 0 -8px; border-color: var(--pc, var(--c)); box-shadow: 0 0 0 2px var(--pc, var(--c)), 0 18px 40px -12px color-mix(in oklab, var(--pc, var(--c)) 55%, transparent); }
+.pc.dim { filter: opacity(.42) saturate(.6); }   /* filter, not opacity: the entrance animation holds opacity at 1 */
+.wire { position: absolute; height: 2px; border-radius: 2px; background: var(--line); }
+.puf-name { position: absolute; left: 0; top: 0; translate: -50% -100%; white-space: nowrap; pointer-events: none; z-index: 3;
+  font: 600 13.5px/1 var(--sans); letter-spacing: .01em; transition: opacity .35s; }
+.pc-who { position: absolute; top: 14px; right: 12px; padding: 5px 10px; border-radius: 999px; font: 600 13.5px/1 var(--sans); color: #fff;
+  box-shadow: 0 0 0 1.5px var(--card), var(--shadow); opacity: 0; translate: 0 -6px; transition: opacity .4s, translate .4s var(--ease); pointer-events: none; }
+.pc-who.on { opacity: 1; translate: 0 0; }

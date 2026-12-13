@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Self-Supervised Representation Learning</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400..800;1,6..72,400..800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<link rel="stylesheet" href="deck.css">
+<link rel="stylesheet" href="slides.css">
+</head>
+<body>
+
+<!-- shared arrowheads -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-ink3"/></marker>
+    <marker id="ah-pos" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-pos"/></marker>
+    <marker id="ah-rep" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-rep"/></marker>
+    <marker id="ah-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-acc"/></marker>
+    <marker id="ah-v1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-v1"/></marker>
+    <marker id="ah-v2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-v2"/></marker>
+  </defs>
+</svg>
+
+<div id="stage">
+
+<!-- =====================================================================
+     TITLE
+     ===================================================================== -->
+<section class="slide bare" id="title" data-sec="intro" data-chrome="off" data-title="Title">
+  <div class="title-wrap stagger">
+    <div class="eyebrow">Computer vision reading group · Representation learning</div>
+    <h1 class="display">Self-supervised<br>representation<br>learning</h1>
+    <p class="lede">Information maximization and contrastive methods</p>
+    <div class="title-cite">Based on Uelwer, Robine, Wagner, Höftmann, Upschulte, Konietzny, Behrendt &amp; Harmeling,
+      <i>A survey on self-supervised methods for visual representation learning</i>. Machine Learning 114:111 (2025).</div>
+  </div>
+  <aside class="notes">
+    <p>Scope: §1 introduction, §7 taxonomy, §3 information maximization, §5 contrastive methods. The remaining sections are covered in the next talk.</p>
+    <p>Keys: <b>?</b> help, <b>p</b> presenter window with notes and timer, <b>o</b> overview.</p>
+    <p>Backdrop: a shapeless cloud of points organises into clusters on a sphere and dissolves again. The same sphere comes back on the last slide.</p>
+  </aside>
+</section>
+
+<section class="slide" id="agenda" data-sec="intro" data-kicker="Self-supervised representation learning" data-title="Outline">
+  <h2>Outline</h2>
+  <div class="agenda stagger">
+    <div class="ag" style="--c:var(--acc)"><span class="ag-n">§1</span><span class="ag-t">Introduction</span><span class="ag-d">Representations and self-supervision</span></div>
+    <div class="ag" style="--c:var(--c-pre)"><span class="ag-n">§7</span><span class="ag-t">Taxonomy</span><span class="ag-d">Categories of methods</span></div>
+    <div class="ag" style="--c:var(--c-im)"><span class="ag-n">§3</span><span class="ag-t">Information maximization</span><span class="ag-d">Dimension contrastive</span></div>
+    <div class="ag" style="--c:var(--c-con)"><span class="ag-n">§5</span><span class="ag-t">Contrastive methods</span><span class="ag-d">Batch contrastive</span></div>
+  </div>
+  <aside class="notes">
+    <p>The order differs from the survey: the taxonomy comes first, then the two categories in detail.</p>
+    <p>PIRL and MoCo v2 (§5) are not covered.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     §1 INTRODUCTION
+     ===================================================================== -->
+<section class="slide divider bare" id="div-intro" data-sec="intro" data-title="§1 Introduction">
+  <canvas class="field" data-mode="drift" data-box="820 90 720 720" data-seed="5"></canvas>
+  <div class="div-wrap stagger">
+    <div class="div-num">§1</div>
+    <h1 class="div-title">Introduction</h1>
+    <p class="div-tag">Representations, self-supervised learning, notation</p>
+  </div>
+</section>
+
+<!-- To add a discussion question: copy this whole <section>, give it a new id and data-title,
+     change the question and prompts (each <li data-step="k"> appears on click k; delete them for none),
+     and set data-sec to the part it belongs to (intro / tax / im / con). -->
+<section class="slide discussion" id="q-rep" data-sec="intro" data-kicker="Discussion" data-title="Q: What makes a representation good?">
+  <canvas class="field" data-mode="drift" data-box="0 0 1600 900" data-seed="11"></canvas>
+  <div class="q-wrap">
+    <h1 class="q">What makes a<br>representation <em>good</em>?</h1>
+  </div>
+</section>
+
+<section class="slide" id="rep" data-auto="7" data-sec="intro" data-title="Sample complexity" data-steps="1">
+  <h2>A representation reduces <em>sample complexity</em></h2>
+  <div class="fig" style="left:96px;top:236px;width:1408px;height:560px"><svg viewBox="0 0 1408 560"></svg>
+    <div class="keep abs" data-step="1" style="left:1010px;top:84px;width:400px">
+      <div class="mlbl c-pos">kept</div>
+      <div class="chips" style="margin:12px 0 34px"><span class="chip ok">a puffin</span><span class="chip ok">standing</span><span class="chip ok">on a rock</span></div>
+      <div class="mlbl">discarded</div>
+      <div class="chips" style="margin-top:12px"><span class="chip no">exact pixels</span><span class="chip no">lighting</span><span class="chip no">sensor noise</span></div>
+    </div>
+  </div>
+  <aside class="notes">
+    <p>An encoder f<sub>θ</sub> maps an image x ∈ ℝ<sup>H×W×C</sup> to a much smaller representation y = f<sub>θ</sub>(x) (also called feature learning or feature extraction).</p>
+    <p>If y keeps the task-relevant content and discards nuisance variation, a downstream model needs fewer labeled examples: lower sample complexity.</p>
+    <p>Build 1: examples of what should be kept and what should be discarded.</p>
+  </aside>
+</section>
+
+<section class="slide" id="ssl" data-auto="7.7" data-sec="intro" data-title="Self-supervised learning" data-steps="1">
+  <h2>Self-supervised learning</h2>
+  <div class="fig" style="left:390px;top:232px;width:1408px;height:580px"><svg viewBox="0 0 1408 580"></svg></div>
+  <aside class="notes">
+    <p>Supervised learning uses (x, label) pairs. Unsupervised learning only has x.</p>
+    <p>Self-supervised learning (§1.2) has two steps: invent a supervised task by creating a target t for each image, then solve it with ordinary supervised learning. Example: rotate the image and predict the rotation (RotNet). The dashed arrow shows that the target comes from the image itself.</p>
+    <p>Targets can be hand-designed or produced by networks, and they can change during training. It is still unsupervised, since the input is unlabeled images.</p>
+  </aside>
+</section>
+
+<section class="slide" id="anatomy" data-auto="2.8 4.2 4.2 4.9 6.3" data-sec="intro" data-title="Architecture and notation" data-steps="5">
+  <h2>Common architecture and notation</h2>
+  <div class="fig" style="left:96px;top:222px;width:1408px;height:600px"><svg viewBox="0 0 1408 600"></svg></div>
+  <aside class="notes">
+    <p>Notation used for the rest of the talk (§1.5): batch X; transformations t ∼ 𝒯 give views x<sup>(j)</sup>; encoder f<sub>θ</sub> gives representations y; projector g<sub>φ</sub> gives projections z; some methods add a predictor q<sub>ψ</sub>.</p>
+    <p>Siamese: the same weights process every view.</p>
+    <p>Last build: after training, only the encoder is kept. The loss is computed on z, but y is used downstream.</p>
+  </aside>
+</section>
+
+<section class="slide" id="sim" data-auto="7 6.3" data-sec="intro" data-title="Similarity measures" data-steps="2">
+  <h2>Similarity measures</h2>
+  <div class="fig" style="left:96px;top:220px;width:640px;height:600px"><svg viewBox="0 0 640 600"></svg></div>
+  <div class="abs" style="left:800px;top:290px;width:700px">
+    <div class="eq left">\cacc{\scos}(\cvone{v},\cpos{w})=\frac{\cvone{v}^\top \cpos{w}}{\|\cvone{v}\|_2\,\|\cpos{w}\|_2}=\cos\theta</div>
+    <div class="num c-acc" id="sim-cos" style="margin:14px 0 46px">0.00</div>
+    <div data-step="1">
+      <div class="eq left">\crep{\dnse}(\cvone{v},\cpos{w})=\Big\|\tfrac{\cvone{v}}{\|\cvone{v}\|_2}-\tfrac{\cpos{w}}{\|\cpos{w}\|_2}\Big\|_2^2=2-2\,\cacc{\scos}(\cvone{v},\cpos{w})</div>
+      <div class="num c-rep" id="sim-nse" style="margin-top:14px">0.00</div>
+    </div>
+    <p class="takeaway" data-step="2" style="margin-top:44px">Minimizing the normalized squared error is equivalent to maximizing cosine similarity.</p>
+  </div>
+  <aside class="notes">
+    <p>§1.5.1. Cosine similarity depends only on the angle between the vectors.</p>
+    <p>The normalized squared error is the squared chord between the two normalized vectors and equals 2 − 2·cos. Minimizing d<sub>nse</sub> (BYOL, WMSE) and maximizing cosine similarity (SimCLR, CMC) are therefore equivalent.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     §7 TAXONOMY
+     ===================================================================== -->
+<section class="slide divider bare" id="div-tax" data-sec="tax" data-title="§7 Taxonomy">
+  <canvas class="field" data-mode="cluster" data-hold="1" data-box="860 120 680 660" data-seed="9"></canvas>
+  <div class="div-wrap stagger">
+    <div class="div-num">§7</div>
+    <h1 class="div-title">Taxonomy</h1>
+    <p class="div-tag">Five categories of methods</p>
+  </div>
+</section>
+
+<section class="slide" id="tax-tree" data-auto="2.8 4.9 6.3 6.3" data-sec="tax" data-title="Taxonomy" data-steps="4">
+  <h2>Taxonomy</h2>
+  <div class="fig" style="left:96px;top:196px;width:1408px;height:600px"><svg viewBox="0 0 1408 600"></svg></div>
+  <div class="foot">Adapted from Fig. 21 (taxonomy extended from Bardes et al., 2021)</div>
+  <aside class="notes">
+    <p>Five categories (§7): pretext tasks, contrastive, information maximization, teacher–student, clustering.</p>
+    <p>Dashed edges: methods in two categories. CPC and CMC use a contrastive loss and maximize information; PIRL is a pretext task trained with a contrastive loss.</p>
+    <p>Last build: today's scope; the other three categories are covered in the next talk. PIRL and MoCo v2 are not covered. SimSiam is listed as information maximization in Table 2 but discussed with the teacher–student methods.</p>
+  </aside>
+</section>
+
+<section class="slide" id="tax-fam" data-auto="2.1 4.9 4.9 4.9 4.9 5.6" data-sec="tax" data-title="The five categories" data-steps="6">
+  <h2>The five categories</h2>
+  <div class="next-tag" data-step="6" style="left:96px">next talk</div>
+  <div class="fam card soft" data-step="1" data-dim="6" style="left:96px;--c:var(--c-pre)">
+    <div class="fam-bar"></div><div class="fam-name">Pretext task</div><svg class="fam-anim" viewBox="0 0 240 170"></svg>
+    <div class="fam-idea">Solve an auxiliary task</div>
+  </div>
+  <div class="fam card" data-step="2" style="left:382px;--c:var(--c-im)">
+    <div class="fam-bar"></div><div class="fam-name">Information max.</div><svg class="fam-anim" viewBox="0 0 240 170"></svg>
+    <div class="fam-idea">Invariant, decorrelated features</div>
+  </div>
+  <div class="next-tag" data-step="6" style="left:668px">next talk</div>
+  <div class="fam card soft" data-step="3" data-dim="6" style="left:668px;--c:var(--c-ts)">
+    <div class="fam-bar"></div><div class="fam-name">Teacher–student</div><svg class="fam-anim" viewBox="0 0 240 170"></svg>
+    <div class="fam-idea">Student predicts a teacher network</div>
+  </div>
+  <div class="fam card" data-step="4" style="left:954px;--c:var(--c-con)">
+    <div class="fam-bar"></div><div class="fam-name">Contrastive</div><svg class="fam-anim" viewBox="0 0 240 170"></svg>
+    <div class="fam-idea">Attract positives, repel negatives</div>
+  </div>
+  <div class="next-tag" data-step="6" style="left:1240px">next talk</div>
+  <div class="fam card soft" data-step="5" data-dim="6" style="left:1240px;--c:var(--c-clu)">
+    <div class="fam-bar"></div><div class="fam-name">Clustering</div><svg class="fam-anim" viewBox="0 0 240 170"></svg>
+    <div class="fam-idea">Classify cluster pseudo-labels</div>
+  </div>
+  <aside class="notes">
+    <p>§1.3. Every method has to avoid the trivial solution of mapping every image to the same vector (collapse, §3). How each category avoids it:</p>
+    <ul><li>Pretext tasks: the task cannot be solved without information about the image.</li>
+    <li>Information maximization: decorrelating or whitening the features.</li>
+    <li>Teacher–student: asymmetric architecture and stop-gradient.</li>
+    <li>Contrastive: negative examples.</li>
+    <li>Clustering: balanced cluster assignments.</li></ul>
+    <p>Last build: today's two categories; the others are in the next talk.</p>
+  </aside>
+</section>
+
+<section class="slide" id="timeline" data-auto="5.6" data-sec="tax" data-title="Timeline" data-steps="1">
+  <h2>Timeline</h2>
+  <div class="fig" style="left:96px;top:236px;width:1408px;height:560px"><svg viewBox="0 0 1408 560"></svg></div>
+  <div class="foot">First arXiv appearance, after Fig. 20</div>
+  <aside class="notes">
+    <p>Most of the methods discussed today appeared between late 2019 and mid 2021. MoCo, SimCLR, BYOL, SwAV, Barlow Twins and VICReg came out within about 18 months.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     §3 INFORMATION MAXIMIZATION
+     ===================================================================== -->
+<section class="slide divider bare" id="div-im" data-sec="im" data-title="§3 Information maximization">
+  <canvas class="field" data-mode="whiten" data-box="880 120 640 660" data-seed="4"></canvas>
+  <div class="div-wrap stagger">
+    <div class="div-num">§3</div>
+    <h1 class="div-title">Information<br>maximization</h1>
+    <p class="div-tag">Avoiding dimensional collapse</p>
+  </div>
+</section>
+
+<section class="slide" id="invariance" data-auto="4.2 7" data-sec="im" data-title="Invariance to transformations" data-steps="2">
+  <h2>Invariance to transformations</h2>
+  <div class="fig" style="left:96px;top:222px;width:1408px;height:560px"><svg viewBox="0 0 1408 560"></svg></div>
+  <aside class="notes">
+    <p>The core idea of §3: two random transformations of the same image should map to the same point. Each time the views on the left change, their embeddings move apart and are pulled back together.</p>
+    <p>Build 2: invariance alone does not rule out a constant encoder.</p>
+  </aside>
+</section>
+
+<section class="slide" id="collapse" data-auto="7.7 7.7 7.7" data-sec="im" data-title="Representation collapse" data-steps="3">
+  <h2>Representation collapse</h2>
+  <div class="fig" style="left:96px;top:226px;width:1408px;height:580px"><svg viewBox="0 0 1408 580"></svg></div>
+  <aside class="notes">
+    <p>Representation collapse (§3): a constant representation satisfies invariance exactly but carries no information. The probability mass concentrates on a single point.</p>
+    <p>Dimensional collapse: points still differ, but all variation lies in a lower-dimensional subspace, so the features are redundant.</p>
+    <p>Right panel: the covariance of the embeddings, computed live. Information maximization methods act on this matrix directly: keep each variance up and push the covariances to zero.</p>
+  </aside>
+</section>
+
+<section class="slide" id="transforms" data-sec="im" data-title="Transformations">
+  <h2>Transformations</h2>
+  <div class="tgrid">
+    <figure><div class="tt"><img data-img="puffin" alt=""></div><figcaption>Original</figcaption></figure>
+    <figure><div class="tt"><canvas id="tt-noise" width="232" height="232"></canvas></div><figcaption>Gaussian noise</figcaption></figure>
+    <figure><div class="tt"><img data-img="puffin" id="tt-blur" alt=""></div><figcaption>Gaussian blur</figcaption></figure>
+    <figure><div class="tt"><img data-img="puffin" id="tt-jit" alt=""></div><figcaption>Color jitter</figcaption></figure>
+    <figure><div class="tt"><img data-img="puffin" style="filter:grayscale(1)" alt=""></div><figcaption>Grayscale</figcaption></figure>
+    <figure><div class="tt"><img data-img="puffin" id="tt-crop" alt=""></div><figcaption>Crop &amp; resize</figcaption></figure>
+    <figure><div class="tt flipwrap"><img data-img="puffin" id="tt-flip" alt=""></div><figcaption>Horizontal flip</figcaption></figure>
+    <figure><div class="tt"><img data-img="sobel" alt=""></div><figcaption>Sobel filter</figcaption></figure>
+  </div>
+  <aside class="notes">
+    <p>§3.1 and Fig. 5 of the survey. These are closely related to ordinary data augmentation.</p>
+    <p>If the representation is invariant to t, it cannot contain the information that t changes. Choosing 𝒯 therefore decides what the representation ignores.</p>
+    <p>Vertical flips are not used: the sky would end up at the bottom.</p>
+  </aside>
+</section>
+
+<section class="slide discussion" id="q-transform" data-sec="im" data-kicker="Discussion" data-title="Q: What is a good transformation?">
+  <canvas class="field" data-mode="drift" data-box="0 0 1600 900" data-seed="17"></canvas>
+  <div class="q-wrap">
+    <h1 class="q">What is a good<br><em>transformation</em>?</h1>
+  </div>
+</section>
+
+<section class="slide" id="barlow" data-auto="4.2 7 7 7" data-sec="im" data-title="Barlow Twins" data-steps="4">
+  <h2>Barlow Twins</h2>
+  <p class="sub">Redundancy reduction (Barlow, 1961) · Zbontar et al., 2021</p>
+  <div class="fig" style="left:96px;top:262px;width:1408px;height:590px"><svg viewBox="0 0 1408 590"></svg></div>
+  <aside class="notes">
+    <p>Two views of the batch go through the same encoder f<sub>θ</sub> and projector g<sub>φ</sub>, giving Z<sup>(1)</sup> and Z<sup>(2)</sup>. Each feature is standardized over the batch, then the d×d cross-correlation matrix C between the two views is computed.</p>
+    <p>Build 2: the diagonal is pushed to 1, so feature k agrees across the two views (invariance).</p>
+    <p>Build 3: the off-diagonals are pushed to 0, so different features are decorrelated (redundancy reduction, after Horace Barlow).</p>
+    <p>The matrix is computed live from simulated projections (n = 256); the remaining noise is sampling noise. Trained with LARS.</p>
+  </aside>
+</section>
+
+<section class="slide" id="vicreg" data-auto="2.8 8.4 8.4 8.4" data-sec="im" data-title="VICReg" data-steps="4">
+  <h2>VICReg</h2>
+  <p class="sub">Variance · Invariance · Covariance · Bardes et al., 2021</p>
+  <div class="card vcard" data-step="1" style="left:96px;--c:var(--hl)">
+    <div class="vc-h"><span class="vc-l">V</span><span class="vc-n">Variance</span></div><svg class="vc-svg" viewBox="0 0 408 200"></svg>
+    <div class="eq">\chl{\ell_V}=\frac1d\sum_{k=1}^{d}\max\!\big(0,\;\chl{b}-\sqrt{\chl{\operatorname{Var}}(z_k)+\varepsilon}\big)</div>
+    <div class="vc-t">Every feature must vary across the batch.</div>
+  </div>
+  <div class="card vcard" data-step="2" style="left:576px;--c:var(--pos)">
+    <div class="vc-h"><span class="vc-l">I</span><span class="vc-n">Invariance</span></div><svg class="vc-svg" viewBox="0 0 408 200"></svg>
+    <div class="eq">\cpos{\ell_I}=\frac1n\sum_{i=1}^{n}\big\|\cvone{z^{(1)}_i}-\cpos{z^{(2)}_i}\big\|_2^2</div>
+    <div class="vc-t">Embeddings of two views should match.</div>
+  </div>
+  <div class="card vcard" data-step="3" style="left:1056px;--c:var(--acc)">
+    <div class="vc-h"><span class="vc-l">C</span><span class="vc-n">Covariance</span></div><svg class="vc-svg" viewBox="0 0 408 200"></svg>
+    <div class="eq">\cacc{\ell_C}=\frac1d\sum_{k}\sum_{k'\neq k}\cacc{C[k,k']}^2</div>
+    <div class="vc-t">Features should be decorrelated.</div>
+  </div>
+  <div class="abs" data-step="4" style="left:96px;top:768px;width:1408px;display:flex;align-items:center;justify-content:space-between">
+    <div class="eq">\Lc=\chl{\lambda_V}\big[\chl{\ell_V}(\cvone{Z^{(1)}})+\chl{\ell_V}(\cpos{Z^{(2)}})\big]+\cpos{\lambda_I\,\ell_I}(\cvone{Z^{(1)}},\cpos{Z^{(2)}})+\cacc{\lambda_C}\big[\cacc{\ell_C}(\cvone{Z^{(1)}})+\cacc{\ell_C}(\cpos{Z^{(2)}})\big]</div>
+  </div>
+  <aside class="notes">
+    <p>VICReg splits the objective into three explicit terms.</p>
+    <p><b>V</b>: hinge on each feature's standard deviation over the batch (b = 1). This term directly prevents collapse.</p>
+    <p><b>I</b>: mean squared error between the two projections. It is the only term that compares views.</p>
+    <p><b>C</b>: squared off-diagonal covariances within each view (decorrelation).</p>
+    <p>Compared with Barlow Twins: Barlow Twins normalizes and works across views; VICReg does not normalize (hence the margin b) and regularizes each view separately.</p>
+  </aside>
+</section>
+
+<section class="slide" id="wmse" data-auto="5.6" data-sec="im" data-title="WMSE" data-steps="1">
+  <h2>WMSE</h2>
+  <p class="sub">Ermolov et al., 2021</p>
+  <div class="fig" style="left:96px;top:262px;width:1408px;height:560px"><svg viewBox="0 0 1408 560"></svg></div>
+  <aside class="notes">
+    <p>Whitening forces Cov = I, so collapse is impossible by construction. Instead of penalizing the covariance (Barlow Twins, VICReg), WMSE sets it to the identity: center the projections of all views, then multiply by W<sub>Z</sub>, the Cholesky factor of the inverse covariance. The Cholesky decomposition is differentiable.</p>
+    <p>The animation loops by itself (about 17 s): the projections are centred; then the triangular W<sub>Z</sub> whitens one feature at a time, like Gram–Schmidt: (1) scale feature 1 to unit variance, (2) subtract from feature 2 the part explained by feature 1, which removes the correlation, (3) scale feature 2. The grid shows what each step does to the space and the highlighted entry of W<sub>Z</sub> is the one acting; the covariance goes to the identity. Then positives are pulled together (normalized squared error). Below, the same pull without whitening: the easiest way to make pairs agree is to shrink everything, so it collapses. With whitening the spread is fixed.</p>
+    <p>Build 1: the equations. Supports m &gt; 2 views per image. Batch slicing: compute W on sub-batches to reduce the variance of the loss.</p>
+  </aside>
+</section>
+
+<section class="slide" id="im-sum" data-auto="4.2" data-sec="im" data-title="InfoMax summary" data-steps="1">
+  <h2>Information maximization: summary</h2>
+  <div class="imcols">
+    <div class="imc"><svg viewBox="0 0 200 200"></svg><div class="imc-n">Barlow Twins</div>
+      <div class="eq">\cacc{C_{\text{cross}}}\to I</div></div>
+    <div class="imc"><svg viewBox="0 0 200 200"></svg><div class="imc-n">VICReg</div>
+      <div class="eq">\chl{\sigma_k}\ge \chl{b},\ \ \cacc{C_{kk'}}\to 0</div></div>
+    <div class="imc"><svg viewBox="0 0 200 200"></svg><div class="imc-n">WMSE</div>
+      <div class="eq">\cacc{\operatorname{Cov}}(\tilde Z)=I</div></div>
+  </div>
+  <div class="improps">
+    <div class="card imp" data-step="1" style="--c:var(--pos)"><svg class="imp-viz" viewBox="0 0 190 118"></svg><div class="imp-t"><i></i>No negatives needed</div></div>
+    <div class="card imp" data-step="1" style="--c:var(--pos)"><svg class="imp-viz" viewBox="0 0 190 118"></svg><div class="imp-t"><i></i>Robust to small batches</div></div>
+    <div class="card imp" data-step="1" style="--c:var(--rep)"><svg class="imp-viz" viewBox="0 0 190 118"></svg><div class="imp-t"><i></i>Only as good as the augmentations</div></div>
+  </div>
+  <aside class="notes">
+    <p>All three act on second-order statistics of the features ("feature decorrelation methods"). Barlow Twins: across views, normalized, soft penalty. VICReg: within each view, hinge plus penalty. WMSE: all views, hard constraint (whitening).</p>
+    <p>Build 1, from §3.5. No negatives: only the two views of each image are compared; the regularizer, not other images, prevents collapse. Robust to small batches: the sketch is qualitative (compare Barlow Twins vs SimCLR across batch sizes); a covariance estimate needs far fewer samples than a good set of negatives. Only as good as the augmentations: whatever the augmentations change is thrown away. With colour jitter, two puffins that differ only in colour get the same representation. VICReg's regularizer can also be added to other methods.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     §5 CONTRASTIVE
+     ===================================================================== -->
+<section class="slide divider bare" id="div-con" data-sec="con" data-title="§5 Contrastive methods">
+  <canvas class="field" data-mode="contrast" data-box="860 110 680 680" data-seed="8"></canvas>
+  <div class="div-wrap stagger">
+    <div class="div-num">§5</div>
+    <h1 class="div-title">Contrastive<br>methods</h1>
+    <p class="div-tag">Attract positive pairs, repel negative pairs</p>
+  </div>
+</section>
+
+<section class="slide" id="pullpush" data-auto="2.8 5.6 7" data-sec="con" data-title="Anchor, positive, negatives" data-steps="3">
+  <h2>Anchor, positive, negatives</h2>
+  <div class="fig" style="left:96px;top:206px;width:1408px;height:620px"><svg viewBox="0 0 1408 620"></svg></div>
+  <aside class="notes">
+    <p>An anchor x*. Its positive x⁺ is another view of the same image; the negatives x⁻ are (views of) other images. Formally x⁺ ∼ p<sub>pos</sub>(·|x*) and x⁻ ∼ p<sub>neg</sub>. The goal: bring the positive's representation close to the anchor's and move the negatives' away.</p>
+    <p>The arrows are the gradient of the anchor's InfoNCE loss at the current positions. The closest negatives (hard negatives) are pushed hardest; all forces fade once the anchor can tell its positive apart.</p>
+    <p>Build 3: the same toy encoder trained twice, from the same start. Its only weight is a scale shared by all images. With the pull alone, the easiest way to make every pair agree is to shrink that scale to zero: every image lands on the same point (collapse). With the push as well, the images spread over the circle while each pair stays together. Repelling negatives is what prevents collapse; it plays the role of the variance and covariance terms in §3.</p>
+  </aside>
+</section>
+
+<section class="slide" id="infonce" data-auto="3.5 9.1 7" data-sec="con" data-title="NCE and InfoNCE" data-steps="3">
+  <h2>NCE and InfoNCE</h2>
+  <div class="fig" style="left:96px;top:200px;width:1408px;height:640px"><svg viewBox="0 0 1408 640"></svg></div>
+  <aside class="notes">
+    <p>Noise-contrastive estimation (§5.1) turns contrastive learning into supervised classification. The candidates are one positive and n − 1 negatives; the negatives are assumed independent of the anchor ("noise"). Each candidate gets a score s(y*, y<sub>c</sub>), for example cosine similarity divided by a temperature.</p>
+    <p>Build 1, NCE: a separate binary decision for every candidate: positive or noise?</p>
+    <p>Build 2, InfoNCE (§5.2): one decision for the whole line-up: which candidate is the positive? A softmax splits one unit of probability among the candidates, so they compete. The loss is −log p⁺, a softmax cross-entropy with the index of the positive as the label.</p>
+    <p>The scores animate over training: the positive's score rises, its share grows and the loss falls.</p>
+  </aside>
+</section>
+
+<section class="slide" id="ratio" data-auto="3.5 6.3 7" data-sec="con" data-title="Optimal classifier" data-steps="3">
+  <h2>The optimal InfoNCE classifier</h2>
+  <div class="fig" style="left:96px;top:208px;width:1408px;height:620px"><svg viewBox="0 0 1408 620"></svg></div>
+  <aside class="notes">
+    <p>Because we generate the labels ourselves, Bayes' rule gives the optimal classifier (Eqs. 45–49): the probability of candidate c is its density ratio p<sub>pos</sub>(y<sub>c</sub>|y*)/p<sub>neg</sub>(y<sub>c</sub>), normalized over the candidates.</p>
+    <p>Grey: where all images land, with sampled negatives under the axis. Green (build 1): where views of the anchor land. Violet (build 2): their ratio; the stems are the candidates' optimal scores, tall for the positive and nearly zero for the negatives.</p>
+    <p>The ratio is drawn on a fixed scale. When the anchor moves to where few other images are, the peak grows; where many images are, it shrinks. The score rewards what is specific to the anchor and its positive.</p>
+    <p>Build 3: training the classifier drives the learned score towards this ratio (up to a constant). Encoder and score are trained jointly, so the encoder learns similar representations for an anchor and its positive.</p>
+  </aside>
+</section>
+
+<section class="slide" id="mi" data-auto="5.6 5.6" data-sec="con" data-title="InfoNCE and mutual information" data-steps="2">
+  <h2>InfoNCE and mutual information</h2>
+  <div class="fig" style="left:96px;top:226px;width:1408px;height:600px"><svg viewBox="0 0 1408 600"></svg></div>
+  <aside class="notes">
+    <p>§5.10.2: minimizing InfoNCE maximizes a lower bound on the mutual information between the anchor's representation and the positive (van den Oord et al. 2018; Poole et al. 2019).</p>
+    <p>At the start of training the classifier guesses uniformly, so the loss is log n and the bound is 0. The loss can never go below 0, so the bound can never exceed log n.</p>
+    <p>The curves are illustrative training runs with 4, 32 and 1024 candidates. With few candidates the bound saturates at log n, far below the true mutual information. More negatives give a tighter bound, which matches the practical finding that more negatives help.</p>
+  </aside>
+</section>
+
+<section class="slide" id="temp" data-sec="con" data-title="Temperature">
+  <h2>Temperature <span class="tex">\chl{\tau}</span></h2>
+  <div class="fig" style="left:96px;top:206px;width:1408px;height:620px"><svg viewBox="0 0 1408 620"></svg>
+    <div class="no-advance abs tau-ctl" style="left:0;top:4px;width:620px">
+      <span class="tau-end">low</span>
+      <input id="tau-in" type="range" min="0" max="1000" value="500" aria-label="temperature">
+      <span class="tau-end">high</span>
+      <span class="num" id="tau-val">τ = 0.20</span>
+    </div>
+  </div>
+  <aside class="notes">
+    <p>The score is cosine similarity divided by the temperature τ (SimCLR, CMC; MoCo uses the dot product). τ controls the entropy of the softmax (Eq. 5).</p>
+    <p>The negatives sit on the circle at their cosine similarity to the anchor. Each negative is pushed in proportion to its softmax weight; the bars show each negative's share of the push, and the arrows have the same lengths.</p>
+    <p>Low τ: almost all of the push goes to the hardest negatives, the ones closest to the anchor. High τ: all negatives are pushed alike.</p>
+    <p>The slider moves by itself until it is dragged.</p>
+  </aside>
+</section>
+
+<section class="slide" id="cpc" data-auto="2.1 4.2 5.6 5.6 6.3" data-sec="con" data-title="CPC" data-steps="5">
+  <h2>CPC</h2>
+  <p class="sub">Contrastive Predictive Coding · van den Oord et al., 2018</p>
+  <div class="fig" style="left:96px;top:262px;width:1408px;height:580px"><svg viewBox="0 0 1408 580"></svg></div>
+  <aside class="notes">
+    <p>Predictive coding: predict what comes next from what has been seen. For images, the image is split into a grid of overlapping, augmented patches that is read from top to bottom.</p>
+    <p>The encoder f<sub>θ</sub> embeds each patch. A masked CNN (PixelCNN) g<sub>φ</sub> summarizes the context (rows above and the current row) into z.</p>
+    <p>Separate predictors q<sub>ψk</sub> predict the embeddings k rows below. The true future patch is the positive; all other patches, from this image and others in the batch, are negatives. One InfoNCE per prediction, with dot-product similarity.</p>
+    <p>Predictions are made in representation space, not pixel space.</p>
+  </aside>
+</section>
+
+<section class="slide" id="cpc2" data-auto="2.8 3.5 3.5 3.5" data-sec="con" data-title="CPC v2" data-steps="4">
+  <h2>CPC v2</h2>
+  <p class="sub">Hénaff et al., 2020 · targets sample efficiency</p>
+  <div class="fig" style="left:96px;top:262px;width:1408px;height:560px"><svg viewBox="0 0 1408 560"></svg>
+    <div class="abs cpc2-list" style="left:500px;top:24px;width:908px">
+      <div class="c2" data-step="1"><b>Bigger encoders</b></div>
+      <div class="c2" data-step="2"><b>Layer norm instead of batch norm</b></div>
+      <div class="c2" data-step="3"><b>Better augmentations</b></div>
+      <div class="c2" data-step="4"><b>Predictions in all four directions</b></div>
+    </div>
+  </div>
+  <aside class="notes">
+    <p>§5.3.1. The method is unchanged; the improvements are in training:</p>
+    <ul><li>Larger networks (deeper and wider ResNets).</li>
+    <li>Layer normalization instead of batch normalization. Batch norm creates a dependency between patches of the same image that the model can exploit.</li>
+    <li>Better augmentations, applied to each patch.</li>
+    <li>Predictions in all four directions instead of only top to bottom.</li></ul>
+  </aside>
+</section>
+
+<section class="slide" id="cmc" data-auto="2.1 4.2 4.9 4.9 5.6" data-sec="con" data-title="CMC" data-steps="5">
+  <h2>CMC</h2>
+  <p class="sub">Contrastive Multiview Coding · Tian et al., 2020</p>
+  <div class="fig" style="left:96px;top:262px;width:1408px;height:580px"><svg viewBox="0 0 1408 580"></svg></div>
+  <aside class="notes">
+    <p>Several views of the same scene, like different sensors. What the views share (e.g. the object) is kept; what is specific to one view is treated as noise. In general the views can be colour, depth, surface normals and so on.</p>
+    <p>For RGB images: convert to Lab and use L (lightness) and ab (colour) as two views. These are fixed transformations, unlike the random augmentations used elsewhere.</p>
+    <p>Each view has its own encoder f<sub>θj</sub>. InfoNCE over all ordered pairs of views; negatives for view k come from a memory bank of view-k embeddings, which is large but slightly outdated. Cosine similarity / τ.</p>
+  </aside>
+</section>
+
+<section class="slide" id="simclr" data-auto="2.1 4.2 5.6 6.3 6.3" data-sec="con" data-title="SimCLR" data-steps="5">
+  <h2>SimCLR</h2>
+  <p class="sub">Chen et al., 2020</p>
+  <div class="fig" style="left:96px;top:250px;width:1408px;height:600px"><svg viewBox="0 0 1408 600"></svg></div>
+  <aside class="notes">
+    <p>Same twin architecture as Barlow Twins and VICReg, with a contrastive loss. Each image gets two random views (crop and resize, colour distortion, blur). Shared encoder f<sub>θ</sub> and MLP projector g<sub>φ</sub>.</p>
+    <p>Each of the 2n projections is an anchor; its positive is the other view of the same image; the 2(n−1) views of other images are the negatives. Two InfoNCE losses per image, with the roles swapped.</p>
+    <p>Build 3: the 2n × 2n cosine-similarity matrix; the diagonal is masked and each row's positive is outlined. Build 4 runs gradient descent on the InfoNCE loss (τ = 0.3) for 8 points on a circle: positives align and the different images spread out.</p>
+    <p>No memory bank, but large batches (thousands of images), trained with LARS.</p>
+  </aside>
+</section>
+
+<section class="slide" id="negsrc" data-auto="2.1 6.3 6.3" data-sec="con" data-title="Sources of negatives" data-steps="3">
+  <h2>Sources of negatives</h2>
+  <div class="fig" style="left:96px;top:208px;width:1408px;height:620px"><svg viewBox="0 0 1408 620"></svg></div>
+  <aside class="notes">
+    <p>Three strategies, trading off the number of negatives against their consistency.</p>
+    <p>Batch (SimCLR): negatives are computed by the current encoder, but limited to the batch and therefore by GPU memory.</p>
+    <p>Memory bank (CMC, PIRL; Wu et al. 2018): an embedding for every image in the dataset. Large, but each entry was computed by an older encoder.</p>
+    <p>Queue with a momentum encoder (MoCo): recent keys from a slowly changing encoder. Large and consistent.</p>
+  </aside>
+</section>
+
+<section class="slide" id="moco" data-auto="5.6 8.4 7" data-sec="con" data-title="MoCo" data-steps="3">
+  <h2>MoCo</h2>
+  <p class="sub">Momentum Contrast · He et al., 2020</p>
+  <div class="fig" style="left:96px;top:250px;width:1408px;height:600px"><svg viewBox="0 0 1408 600"></svg></div>
+  <aside class="notes">
+    <p>The student (query) encoder is trained by backpropagation; the teacher (key) encoder is an exponential moving average of the student and receives no gradient.</p>
+    <p>Build 1: the keys of each batch are added to a FIFO queue and the oldest are removed. The queue provides many negatives (K = 65,536) without a large batch.</p>
+    <p>Build 2: if the key encoder changed quickly, the keys in the queue would not be comparable. With α ≈ 0.999 the teacher changes slowly, so the queued keys stay consistent.</p>
+    <p>Loss: InfoNCE with dot-product similarity / τ.</p>
+  </aside>
+</section>
+
+<section class="slide" id="ctable" data-sec="con" data-title="Comparison of contrastive methods">
+  <h2>Comparison of contrastive methods</h2>
+  <p class="sub">All four use the InfoNCE objective</p>
+  <div class="cgrid abs" style="left:96px;top:250px;width:1408px"></div>
+  <div class="foot">m = views or patches, K = predicted steps</div>
+  <aside class="notes">
+    <p>All four use the InfoNCE objective. They differ in where the negatives come from, which transformations are used, and how many encoders there are. Table 1 of the survey, without PIRL.</p>
+  </aside>
+</section>
+
+<section class="slide" id="ccons" data-auto="2.1 7 7" data-sec="con" data-title="Drawbacks" data-steps="3">
+  <h2>Drawbacks of contrastive methods</h2>
+  <div class="card dcard" data-step="1" style="left:96px"><div class="dviz"></div>
+    <div class="dtxt"><b>Many negatives needed</b></div></div>
+  <div class="card dcard" data-step="2" style="left:576px"><div class="dviz"></div>
+    <div class="dtxt"><b>Negatives are a heuristic</b></div></div>
+  <div class="card dcard" data-step="3" style="left:1056px"><div class="dviz"></div>
+    <div class="dtxt"><b>Cost scales with comparisons</b></div></div>
+  <aside class="notes">
+    <p>§5.8. A strong learning signal needs many negatives, ideally hard ones. Poor choices hurt performance and can lead to collapse.</p>
+    <p>Card 1: batch size keeps doubling until the GPU runs out of memory; end-to-end methods like SimCLR need very large batches, which is why memory banks and queues exist.</p>
+    <p>Card 2: the bird is a different image and therefore a negative, although it is semantically close to the puffin. The loss pushes it away anyway.</p>
+    <p>Card 3: the number of similarities grows quadratically with the batch, which costs memory bandwidth, memory and compute.</p>
+  </aside>
+</section>
+
+<section class="slide" id="bridge" data-auto="3.5 6.3 7" data-sec="con" data-title="Batch vs. dimension contrastive" data-steps="3">
+  <h2>Batch contrastive vs. dimension contrastive</h2>
+  <p class="sub">Garrido et al., 2022 · §5.10.2</p>
+  <div class="fig" style="left:96px;top:250px;width:1408px;height:600px"><svg viewBox="0 0 1408 600"></svg></div>
+  <aside class="notes">
+    <p>Stack a batch of projections into Z (d features × n samples).</p>
+    <p>Batch contrastive (SimCLR, CPC, CMC): make the columns orthogonal by penalizing the off-diagonals of the Gram matrix ZᵀZ. Garrido et al. call this sample-contrastive.</p>
+    <p>Dimension contrastive (VICReg, Barlow Twins, WMSE): make the rows orthogonal by penalizing the off-diagonals of ZZᵀ, the covariance.</p>
+    <p>Garrido et al.: for a doubly-normalized Z the two objectives differ only by norm terms. They behave differently once other terms, such as invariance, are added.</p>
+  </aside>
+</section>
+
+<section class="slide" id="takeaways" data-sec="con" data-kicker="Self-supervised representation learning" data-title="Summary">
+  <h2>Summary</h2>
+  <div class="fig sumfig" style="left:96px;top:226px;width:1408px;height:600px"></div>
+  <aside class="notes">
+    <p>Invariance alone leads to collapse; each category adds its own mechanism against it. Both scenes are computed live and loop every 16 s.</p>
+    <p>Left, information maximization: a cloud of projections with its covariance ellipsoid. It is crushed to a point (collapse), then grows into a line and a plane (dimensional collapse: the covariance has rank 1, then 2), then is whitened back to a round ball. The whitening matrix is computed from the points, as in WMSE; the covariance becomes the identity.</p>
+    <p>Right, contrastive: 28 images, two views each, on the unit sphere. They collapse to one point; then InfoNCE gradient descent pushes everything apart until each pair sits together and the images cover the sphere evenly.</p>
+    <p>Middle: the transformations produce the views that feed both. Each view that lands on the right displaces one view of an image, and the loss pulls it back to its partner. Both globes can be dragged to turn them.</p>
+  </aside>
+</section>
+
+<section class="slide" id="history" data-sec="con" data-kicker="Self-supervised representation learning" data-title="Benchmarks over time">
+  <h2>Benchmarks over time</h2>
+  <div class="fig" style="left:96px;top:196px;width:1408px;height:600px"><svg viewBox="0 0 1408 600"></svg></div>
+  <div class="foot">Uelwer et al. (2025), Tables 4–5 · WMSE: Ermolov et al. (2021) · by first arXiv version</div>
+  <aside class="notes">
+    <p>Results in the order the methods first appeared on arXiv. Colour: the methods covered today (contrastive in vermilion, information maximization in blue); grey: other methods from the survey, covered in the next talk or skipped.</p>
+    <p>Left: ImageNet linear probe with a frozen ResNet-50 (dot top-1, ring top-5 where reported). The grey step line is the best top-1 so far. Within about two years, self-supervised ResNet-50s went from below 50% to within a few points of the supervised baseline (76.9%). CPC (v1) used a ResNet-v2-101. WMSE: 72.6% top-1 after 400 epochs (Ermolov et al., Table 3); the 79.0% listed in the survey is on ImageNet-100.</p>
+    <p>Right: COCO instance segmentation after fine-tuning a Mask R-CNN (mask AP). These are the best values each paper reports, with different backbones and schedules (EsViT a Swin-B, MAE a ViT-L), so they show the trend rather than a controlled comparison. CPC, CMC, SimCLR and WMSE report no COCO segmentation.</p>
+  </aside>
+</section>
+
+<section class="slide bare" id="end" data-sec="con" data-chrome="off" data-bleed data-title="Questions">
+  <aside class="notes">
+    <p>The questions slide is a shadow sculpture, without text. About 13 000 points float in front of the corner of a room, lit by two beams of light. On the left wall their shadow is the puffin; on the back wall it is a speech bubble with a question mark cut out of it. The points themselves are neither. The beams show in the haze, and the form cuts a dark shaft through each one, so you can watch each shadow being cast.</p>
+    <p>The five Platonic solids (Plato's ideal forms, in the five taxonomy colours) circle the form and cast their own shadows on both walls.</p>
+    <p>Ways to read it: Plato's cave, where we only ever see shadows of the forms. The Platonic representation hypothesis (Huh, Cheung, Wang &amp; Isola, 2024): an image and a piece of language are two projections of one underlying reality, and good representations converge towards it.</p>
+    <p>Details for the curious: every point is solved from the two projections, which share exactly one axis. The colour runs along that axis, from InfoMax blue to contrastive vermilion, and appears in both shadows: the information two views share. Turning the form (a transformation) changes every shadow but not the form. Touch it and both shadows ripple; they are views of the same thing. Click and it collapses to a point: every shadow becomes a dot, no information in any view. Drag to turn it yourself.</p>
+  </aside>
+</section>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js" defer></script>
+<script src="assets/images.js" defer></script>
+<script src="deck.js" defer></script>
+<script src="slides-intro.js" defer></script>
+<script src="slides-infomax.js" defer></script>
+<script src="slides-contrastive.js" defer></script>
+<script src="slides-finale.js" defer></script>
+<script src="voice.js" defer></script>
+<script src="snap.js" defer></script>
+</body>
+</html>

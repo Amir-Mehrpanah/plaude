@@ -1,0 +1,192 @@
+/* ==========================================================================
+   slides.css — per-slide layout
+   ========================================================================== */
+
+/* five families */
+.fam { top: 318px; width: 264px; height: 352px; padding: 0 20px 24px; overflow: hidden; display: flex; flex-direction: column; }
+.fam-bar { height: 6px; margin: 0 -20px 22px; background: var(--c); }
+.fam-name { font: 600 26px/1.15 var(--serif); letter-spacing: -.01em; white-space: nowrap; color: var(--c); }
+.fam-anim { width: 224px; height: 156px; margin: 24px 0 22px; overflow: visible; }
+.fam-idea { font-size: 21px; line-height: 1.3; color: var(--ink); text-wrap: balance; }
+
+/* transformations grid */
+.tgrid { position: absolute; left: 276px; top: 262px; display: grid; grid-template-columns: repeat(4, 232px); gap: 18px 40px; }
+.tgrid figure { margin: 0; }
+.tt { width: 232px; height: 232px; border-radius: 16px; overflow: hidden; position: relative; background: var(--bg-2); box-shadow: var(--shadow); }
+.tt img, .tt canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.flipwrap { perspective: 900px; }
+#tt-flip { transition: transform .9s var(--ease); }
+.tgrid figcaption { margin-top: 10px; font: 500 13px/1 var(--mono); letter-spacing: .13em; text-transform: uppercase; color: var(--ink-3); text-align: center; }
+
+/* VICReg cards */
+.vcard { top: 290px; width: 448px; height: 452px; padding: 22px 24px; overflow: hidden; }
+.vc-h { display: flex; align-items: baseline; gap: 14px; }
+.vc-l { font: 600 56px/1 var(--serif); color: var(--c); }
+.vc-n { font: 500 14px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3); }
+.vc-svg { width: 400px; height: 196px; margin: 10px 0 6px; overflow: visible; }
+.vcard .eq { font-size: 21px; min-height: 64px; display: flex; align-items: center; justify-content: center; }
+.vc-t { margin-top: 6px; font-size: 19px; color: var(--ink-2); text-align: center; }
+
+/* InfoMax summary */
+.imcols { position: absolute; left: 96px; top: 236px; width: 1408px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; }
+.imc { text-align: center; }
+.imc svg { width: 200px; height: 200px; overflow: visible; }
+.imc-n { font: 600 42px/1.1 var(--serif); margin-top: 14px; }
+.imc .eq { font-size: 26px; margin-top: 10px; min-height: 46px; }
+.improps { position: absolute; left: 96px; top: 628px; width: 1408px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 36px; }
+.imp { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 18px 16px; height: 182px; }
+.imp-viz { flex: none; width: 190px; height: 118px; overflow: visible; }
+.imp-t { font: 600 23px/1.2 var(--serif); white-space: nowrap; }
+.imp-t i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--c); margin-right: 10px; translate: 0 -3px; }
+
+/* temperature */
+.tau-ctl { display: flex; align-items: center; gap: 22px; }
+.tau-ctl input[type=range] { -webkit-appearance: none; appearance: none; flex: 1; height: 4px; border-radius: 4px; background: var(--line); outline: none; cursor: pointer; }
+.tau-ctl input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; border-radius: 50%; background: var(--c-con); border: 3px solid var(--card); box-shadow: 0 0 0 1px var(--line), var(--shadow); }
+.tau-ctl input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: var(--c-con); border: 3px solid var(--card); }
+
+/* CPC v2 list */
+.c2 { display: flex; align-items: center; justify-content: space-between; gap: 28px; min-height: 124px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.c2 b { font: 600 32px/1.15 var(--serif); }
+.c2-viz { position: relative; flex: none; width: 260px; height: 96px; }
+.c2-viz svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.c2-patch { position: absolute; top: 12px; width: 72px; height: 72px; border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1.5px var(--line), var(--shadow); }
+.c2-patch i { position: absolute; inset: 0; background-size: 300px 300px; transition: transform .9s var(--ease), filter .9s var(--ease); }
+
+/* price of negatives */
+.cn { padding: 20px 0 20px 26px; border-left: 3px solid var(--rep); margin-bottom: 18px; }
+.cn b { display: block; font: 600 36px/1.15 var(--serif); }
+.cn span { display: block; margin-top: 6px; font-size: 21px; color: var(--ink-2); }
+.cn.nx { border-left-color: var(--c-im); }
+
+/* takeaways */
+.tk { list-style: none; margin: 0; padding: 0; position: absolute; left: 96px; top: 250px; width: 1408px; }
+.tk li { display: flex; gap: 34px; align-items: baseline; padding: 26px 0; border-top: 1px solid var(--line); font: 600 36px/1.2 var(--serif); }
+.tk li:last-child { border-bottom: 1px solid var(--line); }
+.tk-n { font: 500 15px/1 var(--mono); color: var(--c, var(--acc)); border: 1.5px solid currentColor; border-radius: 50%; width: 34px; height: 34px; display: grid; place-items: center; flex: none; translate: 0 -6px; }
+.tk em { font-style: italic; color: var(--acc); }
+
+
+/* ---------- svg text classes ---------- */
+.t-root { font-family: var(--serif); font-size: 26px; font-weight: 600; fill: var(--ink); text-anchor: middle; dominant-baseline: central; }
+.t-cat { font-family: var(--sans); font-size: 19px; font-weight: 600; text-anchor: middle; dominant-baseline: central; }
+.t-pill { font-family: var(--sans); font-size: 17px; fill: var(--ink); text-anchor: middle; dominant-baseline: central; }
+.t-tl { font-family: var(--sans); font-size: 16px; fill: var(--ink); }
+
+/* ---------- ssl ---------- */
+.tag { position: absolute; translate: -50% -50%; padding: 10px 22px; border-radius: 14px; border: 2px solid var(--c, var(--ink-3)); background: var(--card);
+  font: 600 36px/1 var(--serif); color: var(--ink); box-shadow: var(--shadow); transition: opacity .45s ease, transform .6s var(--ease); min-width: 110px; text-align: center; }
+.tag.swap { opacity: 0; transform: scale(.9); }
+
+/* ---------- anatomy ---------- */
+.enc { transition: stroke-width .6s, fill .6s; }
+.enc.glow { stroke-width: 4.5; fill: color-mix(in oklab, var(--v1) 24%, var(--card)); }
+
+/* ---------- labels ---------- */
+.state-t { font: 600 44px/1 var(--serif); }
+.qline { font: italic 600 36px/1.1 var(--serif); color: var(--rep); }
+.ann-t { font: 600 32px/1 var(--serif); }
+.eqlbl { font-size: 30px; }
+.serif-l { font: 600 34px/1 var(--serif); }
+.small-note { font: 400 15px/1.4 var(--mono); color: var(--ink-3); }
+
+/* ---------- pull / push ---------- */
+.pp-i { padding: 18px 0 20px; border-bottom: 1px solid var(--line); }
+.pp-i .tex { display: block; font-size: 30px; margin-top: 8px; }
+.pp-d { margin-top: 6px; font-size: 20px; color: var(--ink-2); }
+
+/* ---------- CPC ---------- */
+.patch { position: absolute; left: 0; top: 0; width: 46px; height: 46px; background-size: 276px 276px; border-radius: 3px;
+  transition: transform .9s var(--ease), border-radius .9s; }
+.cc { fill: color-mix(in oklab, var(--v1) 14%, var(--card)); stroke: color-mix(in oklab, var(--v1) 55%, var(--line)); stroke-width: 1.5;
+  transition: fill .45s ease, stroke .45s ease, opacity .6s ease; }
+.cc.ctx { fill: color-mix(in oklab, var(--v1) 52%, var(--card)); stroke: var(--v1); }
+.cc.fut { fill: color-mix(in oklab, var(--pos) 50%, var(--card)); stroke: var(--pos); }
+.cc.ng { fill: var(--bg-3); stroke: var(--line); }
+.zbox { fill: var(--acc); stroke: var(--acc); stroke-width: 2; }
+.fbox { fill: none; stroke: var(--acc); stroke-width: 2.5; stroke-dasharray: 5 5; transition: stroke .4s; }
+.fbox.solid { stroke: var(--pos); stroke-dasharray: none; stroke-width: 3.5; }
+.probe { transition: transform .7s var(--ease), opacity .7s ease; }
+.cpc-leg .lg { display: flex; align-items: center; gap: 16px; padding: 9px 0; font-size: 20px; color: var(--ink-2); }
+.cpc-leg .lg b { font-weight: 400; color: var(--ink); }
+.sw { width: 26px; height: 26px; border-radius: 6px; flex: none; border: 2px solid transparent; }
+.sw.ctx { background: color-mix(in oklab, var(--v1) 52%, var(--card)); border-color: var(--v1); }
+.sw.z { background: var(--acc); }
+.sw.pr { border: 2.5px dashed var(--acc); }
+.sw.fu { background: color-mix(in oklab, var(--pos) 50%, var(--card)); border-color: var(--pos); }
+.sw.ng { background: var(--bg-3); border-color: var(--line); }
+
+/* ---------- negatives chart / MoCo ---------- */
+.bub-l b { display: block; font: 600 32px/1.1 var(--serif); font-weight: 600; color: var(--ink); white-space: nowrap; }
+.bub-l span { display: block; margin-top: 6px; font: 400 15px/1.3 var(--mono); color: var(--ink-3); white-space: nowrap; }
+.qcell { transition: transform .55s var(--ease), opacity .55s ease; }
+
+/* "next talk" tags on the taxonomy slides */
+.next-tag { position: absolute; top: 284px; width: 264px; text-align: center; font: 500 13.5px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--ink-3); }
+
+/* visual comparison grid (contrastive methods) */
+.cgrid { display: grid; grid-template-columns: 230px repeat(4, 1fr); }
+.cg-h { font: 600 34px/1 var(--serif); padding: 0 0 14px; border-bottom: 2px solid var(--ink-3); }
+.cg-rl { display: flex; align-items: center; height: 100px; padding-right: 16px; border-bottom: 1px solid var(--line); font: 500 13.5px/1.35 var(--mono); letter-spacing: .13em; text-transform: uppercase; color: var(--ink-3); }
+.cg-c { display: flex; align-items: center; gap: 16px; height: 100px; border-bottom: 1px solid var(--line); }
+.cg-ic { position: relative; width: 96px; height: 64px; flex: none; }
+.cg-ic svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.cg-c span { font-size: 19px; line-height: 1.25; color: var(--ink-2); }
+.cg-c span.tex { font-size: 21px; color: var(--ink); }
+.cg-aug { position: absolute; left: 16px; top: 0; width: 64px; height: 64px; border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1.5px var(--line); }
+.cg-aug img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .9s var(--ease), filter .9s var(--ease); }
+.slide.active .cgrid .rise { animation: rise .8s var(--ease) both; animation-delay: calc(var(--i, 0) * 90ms + 250ms); }
+
+/* drawbacks: three cards with a visual each */
+.dcard { top: 286px; width: 448px; height: 440px; padding: 24px 24px 28px; display: flex; flex-direction: column; transition: box-shadow .3s ease, background .3s ease, opacity .6s ease, transform .75s var(--ease); }
+.dcard.oom { box-shadow: 0 0 0 3px var(--rep), 0 0 48px -6px color-mix(in oklab, var(--rep) 70%, transparent); background: color-mix(in oklab, var(--rep) 5%, var(--card)); }
+.dviz { position: relative; width: 400px; height: 320px; flex: none; }
+.dviz > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.dtxt { margin-top: 30px; text-align: center; }
+.dtxt b { display: block; font: 600 30px/1.15 var(--serif); }
+.toast { position: absolute; left: 186px; top: 178px; translate: -50% -50%; z-index: 2; display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-radius: 14px; white-space: nowrap;
+  background: var(--rep); color: #fff; font: 700 24px/1 var(--mono); letter-spacing: .01em;
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--rep) 30%, transparent), 0 18px 40px -10px rgba(0,0,0,.45);
+  opacity: 0; transform: scale(.4) rotate(0deg); transition: opacity .2s ease, transform .45s cubic-bezier(.3,1.8,.5,1); }
+.toast svg { width: 30px; height: 30px; flex: none; }
+.toast.on { opacity: 1; transform: scale(1) rotate(-5deg); animation: oom-throb .5s ease-in-out .45s infinite alternate; }
+@keyframes oom-throb { from { transform: scale(1) rotate(-5deg); } to { transform: scale(1.07) rotate(-3deg); } }
+
+/* summary: one connected scene; end slide: particle question mark */
+.scap { font: 600 28px/1.2 var(--serif); white-space: nowrap; }
+.scap span { color: var(--c); }
+.slide.active .scap { animation: rise .9s var(--ease) both; animation-delay: calc(var(--i, 0) * 260ms + 500ms); }
+
+/* contrastive basics */
+.pp-main { inset: 0; transition: transform 1.3s var(--ease); }
+.pp-main > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.pp-main { transform-origin: 704px 326px; }
+.pp-main.left { transform: translate(-340px, 4px) scale(.86); }
+.pp-res { opacity: 0 !important; transition: opacity .5s ease; }
+.pp-res.on.shown { opacity: 1 !important; }
+.rleg .rl { display: flex; gap: 18px; align-items: flex-start; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.rleg .rl i { flex: none; width: 26px; height: 6px; border-radius: 3px; margin-top: 16px; background: var(--c); }
+.rleg .rl b { display: block; font-weight: 400; font-size: 25px; }
+.rleg .rl .rl-d { display: block; margin-top: 4px; font-size: 19px; color: var(--ink-2); }
+.tau-end { font: 500 13.5px/1 var(--mono); letter-spacing: .13em; text-transform: uppercase; color: var(--ink-3); }
+.tau-ctl .num { font-size: 30px; min-width: 150px; text-align: right; }
+
+/* WMSE: Cholesky whitening */
+.wm-gl { stroke: var(--line); stroke-width: 1.2; transition: stroke .4s, stroke-width .4s; }
+.wm-gl.on { stroke: var(--hl); stroke-width: 2.2; }
+.wm-cell { fill: var(--card); stroke: var(--line); stroke-width: 1.5; transition: stroke .3s, stroke-width .3s, fill .3s; }
+.wm-cell.on { stroke: var(--hl); stroke-width: 4; fill: color-mix(in oklab, var(--hl) 14%, var(--card)); }
+.wm-zero { fill: color-mix(in oklab, var(--bg-3) 60%, transparent); stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 5 5; }
+
+/* closing shadow sculpture */
+#end { cursor: grab; }
+#end:active { cursor: grabbing; }
+
+/* benchmarks over time */
+.hist-lb { font: 600 17px/1.1 var(--sans); background: var(--bg); padding: 1px 4px; border-radius: 4px; }
+.hist-lb.mute { font-weight: 500; font-size: 14.5px; }
+.hist-note { font: 400 12px var(--mono); color: var(--ink-3); margin-left: 6px; letter-spacing: .02em; }
+.hist-leg { display: flex; gap: 26px; font: 500 13px/1 var(--mono); color: var(--ink-3); }
+.hist-leg span { display: flex; align-items: center; gap: 8px; }
+.hist-leg .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ink-2); display: inline-block; }
+.hist-leg .ring { width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--ink-2); display: inline-block; }

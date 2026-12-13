@@ -1,0 +1,551 @@
+{
+ "skill": "academic-presentation",
+ "contract": 1,
+ "description": "Animated HTML slide decks for academic talks in the user's style: plan, build, animate, pace, review, control hands-free, share.",
+ "dimensions": {
+  "task": {
+   "plan": "pin down the assignment and plan a talk before building",
+   "scaffold": "create a new deck folder from the template and preview it",
+   "build": "build or lay out slides (type, layout, rendering quality)",
+   "word": "write or edit slide text: titles, captions, lists",
+   "equation": "write, colour or place an equation",
+   "animate": "animate a method's mechanism",
+   "pace": "fit the deck to the talk length with builds that play themselves",
+   "review": "verify or review a deck in a browser",
+   "control": "set up or debug hands-free control by snaps, phrases or Claude requests",
+   "share": "bundle a deck into one offline file to share",
+   "revise": "change an existing deck in response to the user's feedback",
+   "handover": "hand a finished deck to the user"
+  },
+  "unit": {
+   "deck": "the whole talk: its arc",
+   "section": "one part of the talk",
+   "slide": "one slide"
+  },
+  "talk": {
+   "pitch": "one slide per paper, for people choosing papers to present",
+   "shared": "another speaker presents the rest of the source"
+  },
+  "slide": {
+   "discussion": "a slide showing a discussion question",
+   "ending": "the final slide of the talk",
+   "fun": "a slide or element that uses humour"
+  },
+  "pattern": {
+   "pipeline": "pipelines and architectures",
+   "embedding": "points in an embedding space",
+   "matrix": "matrices computed live",
+   "circle": "contrastive dynamics on a unit circle",
+   "curves": "distributions, bounds and training curves",
+   "images": "images and live augmentations",
+   "list": "a list whose items each bring a small animation",
+   "cards": "a row of cards with tiny looping mechanisms",
+   "backdrop": "moving canvas backdrops behind title, divider, discussion and end slides",
+   "history": "benchmark results over time",
+   "decomposition": "a result built up from its parts"
+  },
+  "engine": {
+   "stage": "stage size, safe area and figure coordinates",
+   "markup": "slide, section and build attributes in the HTML",
+   "hooks": "the per-slide init, enter, step, frame and leave hooks",
+   "helpers": "the U helper functions",
+   "theme": "theme tokens, fonts and CSS classes",
+   "keys": "keyboard keys and presenter tools",
+   "api": "the Deck API and events",
+   "serving": "serving a deck locally, caching and network pitfalls",
+   "screenshots": "headless screenshots and checks of hidden pages"
+  },
+  "control": {
+   "snap": "how finger-snap detection works",
+   "voice": "how speech recognition works, its fallback and offline model",
+   "phrase": "adding a deck's own spoken phrase",
+   "claude": "spoken requests addressed to Claude",
+   "guards": "guards against slides moving by themselves",
+   "test": "testing voice control with synthesised clips",
+   "trouble": "symptoms and fixes"
+  },
+  "pass": {
+   "automated": "the scripted sweep of every slide and build",
+   "visual": "looking at every slide at its last build",
+   "pacing": "budgets and auto-builds against the talk length",
+   "control": "snaps and voice behave as intended",
+   "wording": "titles, text and speaker notes",
+   "scope": "coverage, questions and checked numbers",
+   "git": "version control of the deck"
+  }
+ },
+ "always": [
+  "core.md"
+ ],
+ "routes": [
+  {
+   "when": {
+    "task": "plan"
+   },
+   "files": [
+    "task/plan.md",
+    "shared/budget.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "scaffold"
+   },
+   "files": [
+    "task/scaffold.md",
+    "shared/git.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "build"
+   },
+   "files": [
+    "task/build.md",
+    "shared/colour.md",
+    "shared/notes.md",
+    "shared/examples.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "word"
+   },
+   "files": [
+    "task/word.md",
+    "shared/notes.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "equation"
+   },
+   "files": [
+    "task/equation.md",
+    "shared/colour.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "animate"
+   },
+   "files": [
+    "task/animate.md",
+    "shared/colour.md",
+    "shared/examples.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "pace"
+   },
+   "files": [
+    "shared/budget.md",
+    "task/pace.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "review"
+   },
+   "files": [
+    "task/review.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "control"
+   },
+   "files": [
+    "task/control.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "share"
+   },
+   "files": [
+    "task/share.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "revise"
+   },
+   "files": [
+    "task/revise.md",
+    "shared/git.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "handover"
+   },
+   "files": [
+    "task/handover.md"
+   ]
+  },
+  {
+   "when": {
+    "unit": "deck"
+   },
+   "files": [
+    "unit/deck.md"
+   ]
+  },
+  {
+   "when": {
+    "unit": "section"
+   },
+   "files": [
+    "unit/section.md"
+   ]
+  },
+  {
+   "when": {
+    "unit": "slide"
+   },
+   "files": [
+    "unit/slide.md"
+   ]
+  },
+  {
+   "when": {
+    "talk": "pitch"
+   },
+   "files": [
+    "talk/pitch.md"
+   ]
+  },
+  {
+   "when": {
+    "talk": "shared"
+   },
+   "files": [
+    "talk/shared.md"
+   ]
+  },
+  {
+   "when": {
+    "slide": "discussion"
+   },
+   "files": [
+    "slide/discussion.md"
+   ]
+  },
+  {
+   "when": {
+    "slide": "ending"
+   },
+   "files": [
+    "slide/ending.md"
+   ]
+  },
+  {
+   "when": {
+    "slide": "fun"
+   },
+   "files": [
+    "slide/fun.md"
+   ]
+  },
+  {
+   "when": {
+    "pattern": [
+     "pipeline",
+     "embedding",
+     "matrix",
+     "circle",
+     "curves",
+     "images",
+     "list",
+     "cards",
+     "backdrop",
+     "history",
+     "decomposition"
+    ]
+   },
+   "files": [
+    "shared/examples.md"
+   ]
+  },
+  {
+   "when": {
+    "pattern": "pipeline"
+   },
+   "files": [
+    "pattern/pipeline.md"
+   ]
+  },
+  {
+   "when": {
+    "pattern": "embedding"
+   },
+   "files": [
+    "pattern/embedding.md"
+   ]
+  },
+  {
+   "when": {
+    "pattern": "matrix"
+   },
+   "files": [
+    "pattern/matrix.md"
+   ]
+  },
+  {
+   "when": {
+    "pattern": "circle"
+   },
+   "files": [
+    "pattern/circle.md"
+   ]
+  },
+  {
+   "when": {
+    "pattern": "curves"
+   },
+   "files": [
+    "pattern/curves.md"
+   ]
+  },
+  {
+   "when": {
+    "pattern": "images"
+   },
+   "files": [
+    "pattern/images.md"
+   ]
+  },
+  {
+   "when": {
+    "pattern": "list"
+   },
+   "files": [
+    "pattern/list.md"
+   ]
+  },
+  {
+   "when": {
+    "pattern": "cards"
+   },
+   "files": [
+    "pattern/cards.md"
+   ]
+  },
+  {
+   "when": {
+    "pattern": "backdrop"
+   },
+   "files": [
+    "pattern/backdrop.md"
+   ]
+  },
+  {
+   "when": {
+    "pattern": "history"
+   },
+   "files": [
+    "pattern/history.md"
+   ]
+  },
+  {
+   "when": {
+    "pattern": "decomposition"
+   },
+   "files": [
+    "pattern/decomposition.md"
+   ]
+  },
+  {
+   "when": {
+    "engine": "stage"
+   },
+   "files": [
+    "engine/stage.md"
+   ]
+  },
+  {
+   "when": {
+    "engine": "markup"
+   },
+   "files": [
+    "engine/markup.md"
+   ]
+  },
+  {
+   "when": {
+    "engine": "hooks"
+   },
+   "files": [
+    "engine/hooks.md"
+   ]
+  },
+  {
+   "when": {
+    "engine": "helpers"
+   },
+   "files": [
+    "engine/helpers.md"
+   ]
+  },
+  {
+   "when": {
+    "engine": "theme"
+   },
+   "files": [
+    "engine/theme.md"
+   ]
+  },
+  {
+   "when": {
+    "engine": "keys"
+   },
+   "files": [
+    "engine/keys.md"
+   ]
+  },
+  {
+   "when": {
+    "engine": "api"
+   },
+   "files": [
+    "engine/api.md"
+   ]
+  },
+  {
+   "when": {
+    "engine": "serving"
+   },
+   "files": [
+    "engine/serving.md"
+   ]
+  },
+  {
+   "when": {
+    "engine": "screenshots"
+   },
+   "files": [
+    "engine/screenshots.md"
+   ]
+  },
+  {
+   "when": {
+    "control": "snap"
+   },
+   "files": [
+    "control/snap.md"
+   ]
+  },
+  {
+   "when": {
+    "control": "voice"
+   },
+   "files": [
+    "control/voice.md"
+   ]
+  },
+  {
+   "when": {
+    "control": "phrase"
+   },
+   "files": [
+    "control/phrase.md"
+   ]
+  },
+  {
+   "when": {
+    "control": "claude"
+   },
+   "files": [
+    "control/claude.md"
+   ]
+  },
+  {
+   "when": {
+    "control": "guards"
+   },
+   "files": [
+    "control/guards.md"
+   ]
+  },
+  {
+   "when": {
+    "control": "test"
+   },
+   "files": [
+    "control/test.md"
+   ]
+  },
+  {
+   "when": {
+    "control": "trouble"
+   },
+   "files": [
+    "control/trouble.md"
+   ]
+  },
+  {
+   "when": {
+    "pass": "automated"
+   },
+   "files": [
+    "pass/automated.md"
+   ]
+  },
+  {
+   "when": {
+    "pass": "visual"
+   },
+   "files": [
+    "pass/visual.md",
+    "engine/screenshots.md",
+    "shared/colour.md"
+   ]
+  },
+  {
+   "when": {
+    "pass": "pacing"
+   },
+   "files": [
+    "shared/budget.md",
+    "task/pace.md"
+   ]
+  },
+  {
+   "when": {
+    "pass": "control"
+   },
+   "files": [
+    "pass/control.md"
+   ]
+  },
+  {
+   "when": {
+    "pass": "wording"
+   },
+   "files": [
+    "pass/wording.md",
+    "task/word.md",
+    "shared/notes.md"
+   ]
+  },
+  {
+   "when": {
+    "pass": "scope"
+   },
+   "files": [
+    "pass/scope.md"
+   ]
+  },
+  {
+   "when": {
+    "pass": "git"
+   },
+   "files": [
+    "shared/git.md"
+   ]
+  }
+ ],
+ "max_lines": 40
+}

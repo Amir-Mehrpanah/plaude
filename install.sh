@@ -3,9 +3,9 @@
 # will say "already linked" to everything it did last time.
 #
 # There is no packaging format here on purpose -- no pip, no venv, no wheel, no
-# distro package. The install is two names on `$PATH` and three files where
-# Claude Code looks for them, and every one of those is a *symlink into this
-# checkout*, so `git pull` is the update and nothing can drift from the tracked
+# distro package. The install is two names on `$PATH`, a few files where
+# Claude Code looks for them, and one directory per skill in ~/.claude/skills,
+# and every one of those is a *symlink into this checkout*, so `git pull` is the update and nothing can drift from the tracked
 # copy. That is the whole of it, and it is why this is a shell script and not a
 # build system.
 #
@@ -15,6 +15,8 @@
 #   * touch anything host-local -- sessions, tmux state, folds, logs, the trash.
 #     Those describe *this* machine and mean nothing on another one; see the list
 #     it prints at the end.
+#   * remove or replace a skill of yours in ~/.claude/skills: a name plaude does
+#     not ship is never looked at, and the claude.ai sync's synced/ is never touched.
 #   * write a project's `.claude/settings.json`. The plan-tree SessionStart hook
 #     is per project, and lives in the project directory it fences.
 
@@ -107,30 +109,85 @@ else
     cp "$TOOLS/plaude.tmux.conf" "$HOME/.tmux-plaude.conf" && say "copied" "$HOME/.tmux-plaude.conf"
 fi
 
-# Four entries, each only if it is not already what it should be: `statusLine`,
-# one hook on PreToolUse, PostToolUse and PostToolUseFailure -- the guard that keeps
-# plan-tree edits with the planner agent -- and the two `permissions.allow` rules `Bash(plaude-land:*)` and
+# Skills: one symlink per skill, ~/.claude/skills/<name> -> skills/<name>, so an edit
+# made through either path lands in this checkout. Claude Code's claude.ai sync owns
+# only skills/synced/, skills/.trash/ and skills/.staging/, and never a top-level
+# name, so neither can overwrite the other. A name plaude does not ship is never
+# looked at. A real directory of the same name is replaced only when its content
+# equals the checkout's (moved to skills.before-plaude-install/); one that differs,
+# or a link pointing elsewhere, is left in place and reported. A dangling link into
+# skills/ (a skill this checkout no longer ships) is removed.
+SKILLS="$CONFIG/skills"
+SKILLS_ASIDE="$SKILLS$BACKUP_SUFFIX"
+mkdir -p "$SKILLS" || exit 1
+for src in "$TOOLS"/skills/*/; do
+    src="${src%/}"
+    name="$(basename "$src")"
+    [ -f "$src/SKILL.md" ] || continue
+    case "$name" in synced) continue ;; esac
+    path="$SKILLS/$name"
+    if [ -L "$path" ]; then
+        if [ "$(readlink "$path")" = "$src" ]; then
+            say "already" "$path"
+            continue
+        fi
+        if [ -e "$path" ]; then
+            say "kept" "$path -> $(readlink "$path"), not linked: remove it and rerun to use plaude's"
+            continue
+        fi
+        rm -f "$path"
+    elif [ -e "$path" ]; then
+        if [ -d "$path" ] && diff -rq -x __pycache__ -x '*.pyc' -x node_modules "$path" "$src" >/dev/null 2>&1; then
+            aside="$SKILLS_ASIDE/$name"
+            [ -e "$aside" ] && aside="$aside.$$"
+            mkdir -p "$SKILLS_ASIDE" && mv "$path" "$aside" || exit 1
+            say "kept a copy" "$aside"
+        else
+            say "kept" "$path differs from $src, not linked: compare, remove it and rerun"
+            continue
+        fi
+    fi
+    ln -s "$src" "$path" && say "linked" "$path"
+done
+for path in "$SKILLS"/*; do
+    [ -L "$path" ] && [ ! -e "$path" ] || continue
+    case "$(readlink "$path")" in
+        "$TOOLS/skills/"*) rm -f "$path" && say "removed" "$path (no longer shipped)" ;;
+    esac
+done
+
+# These entries, each only if it is not already what it should be: `statusLine`;
+# the planner hook on PreToolUse, PostToolUse and PostToolUseFailure -- the guard
+# that keeps plan-tree edits with the planner agent and holds a locked tree open
+# for its writes; a second PreToolUse hook that keeps file edits out of the main
+# (orchestrating) session, so they go to agents; one SessionStart hook, `plans
+# brief --hook`, that loads the orchestrator role and the relay into every session
+# and, in a plaude project's directory, the project's orchestrator briefing; and the
+# `permissions.allow` rules `Bash(plaude-land:*)` and
 # `Bash(plaude-ff:*)` (plus `Workflow(plaude-step-loop)`, the one saved workflow plaude seeds, documented at code.claude.com/docs/en/workflows.md), appended after whatever the user already allows. Everything else in this file is the user's -- model, permissions,
 # autoMode, their own hooks -- and a rewrite that "helpfully" normalised any of it
-# would be a bug that ate settings. The hook is recognised by its script's name,
+# would be a bug that ate settings. Each hook is recognised by its script's name,
 # so an entry the user has since edited (another interpreter, a timeout) is left
-# as they wrote it rather than duplicated.
+# as they wrote it rather than duplicated. One exception: plaude's earlier
+# SessionStart hook (orchestrator-session-start.sh, or an inline copy that runs
+# `relay.py resolve orchestrator`) is replaced by the briefing, which now does its
+# job, so the role is not loaded twice.
 STATUSLINE_PATH="$CONFIG/statusline-command.sh"
 case "$STATUSLINE_PATH" in
     "$HOME"/*) STATUSLINE_PATH="~${STATUSLINE_PATH#$HOME}" ;;
 esac
-HOOK_PATH="$TOOLS/hooks/planner-owns-plans.py"
-case "$HOOK_PATH" in
-    "$HOME"/*) HOOK_PATH="~${HOOK_PATH#$HOME}" ;;
+TOOLS_SHOWN="$TOOLS"
+case "$TOOLS_SHOWN" in
+    "$HOME"/*) TOOLS_SHOWN="~${TOOLS_SHOWN#$HOME}" ;;
 esac
-"$PY" - "$SETTINGS" "bash $STATUSLINE_PATH" "python3 $HOOK_PATH" "$BACKUP_SUFFIX" <<'PYEOF'
+"$PY" - "$SETTINGS" "bash $STATUSLINE_PATH" "$BACKUP_SUFFIX" "$TOOLS_SHOWN" <<'PYEOF'
 import collections
 import json
 import os
 import shutil
 import sys
 
-path, statusline, hook, suffix = sys.argv[1:5]
+path, statusline, suffix, tools = sys.argv[1:5]
 try:
     with open(path, encoding="utf-8") as handle:
         settings = json.load(handle, object_pairs_hook=collections.OrderedDict)
@@ -154,12 +211,37 @@ else:
     say("set", "statusLine")
     changed = True
 
-script = os.path.basename(hook.split()[-1])
-# PreToolUse refuses and holds a guarded tree open; the two Post events release it
+hooks = settings.setdefault("hooks", collections.OrderedDict())
+
+
+def command_for(script):
+    return "python3 {}/{}".format(tools, script)
+
+
+def entries(event, needle):
+    return [entry for group in hooks.get(event, []) for entry in group.get("hooks", [])
+            if needle in (entry.get("command") or "")]
+
+
+def append(event, command, timeout, matcher=None, status=None):
+    entry = collections.OrderedDict((("type", "command"), ("command", command),
+                                     ("timeout", timeout)))
+    if status:
+        entry["statusMessage"] = status
+    group = collections.OrderedDict()
+    if matcher:
+        group["matcher"] = matcher
+    group["hooks"] = [entry]
+    hooks.setdefault(event, []).append(group)
+
+
+EDITS = "Edit|Write|NotebookEdit|MultiEdit|Bash"
+
+# The planner hook: PreToolUse refuses and holds a guarded tree open; the two Post
+# events release it.
+planner = "hooks/planner-owns-plans.py"
 for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
-    groups = settings.setdefault("hooks", collections.OrderedDict()).setdefault(event, [])
-    ours = [entry for group in groups for entry in group.get("hooks", [])
-            if script in (entry.get("command") or "")]
+    ours = entries(event, os.path.basename(planner))
     if ours and any(entry.get("timeout") == 10 for entry in ours):
         # 10 was this script's own old default: a shared tree's pull needs longer
         for entry in ours:
@@ -170,25 +252,39 @@ for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
     elif ours:
         say("already", "the planner hook on " + event)
     else:
-        groups.append(collections.OrderedDict((
-            ("matcher", "Edit|Write|NotebookEdit|MultiEdit|Bash"),
-            ("hooks", [collections.OrderedDict((("type", "command"), ("command", hook),
-                                                ("timeout", 30)))]))))
+        append(event, command_for(planner), 30, EDITS)
         say("added", "the planner hook on " + event)
         changed = True
 
-# The orchestrator briefing: every session that starts in a plaude project's directory
-# is told how plaude works there (planbrief.py); elsewhere it prints nothing.
-brief = hook.rsplit("/hooks/", 1)[0] + "/plantree.py brief --hook"
-starts = settings["hooks"].setdefault("SessionStart", [])
-if any("plantree.py brief" in (entry.get("command") or "")
-       for group in starts for entry in group.get("hooks", [])):
+# The main session hands every file edit to an agent.
+no_edits = "hooks/orchestrator-no-edits.py"
+if entries("PreToolUse", os.path.basename(no_edits)):
+    say("already", "hook orchestrator-no-edits.py")
+else:
+    append("PreToolUse", command_for(no_edits), 10, EDITS)
+    say("added", "hook orchestrator-no-edits.py")
+    changed = True
+
+# One SessionStart hook: the orchestrator role and the relay in every session, and the
+# project's orchestrator briefing in a plaude project's directory (planbrief.py).
+# plaude's earlier SessionStart hook loaded only the role; the briefing replaces it.
+starts = hooks.setdefault("SessionStart", [])
+for group in list(starts):
+    kept = [entry for entry in group.get("hooks", [])
+            if not any(old in (entry.get("command") or "") for old in
+                       ("orchestrator-session-start.sh", "relay.py resolve orchestrator"))]
+    if len(kept) != len(group.get("hooks", [])):
+        say("removed", "the old orchestrator SessionStart hook (the briefing loads the role)")
+        changed = True
+        if kept:
+            group["hooks"] = kept
+        else:
+            starts.remove(group)
+if entries("SessionStart", "plantree.py brief"):
     say("already", "the orchestrator briefing on SessionStart")
 else:
-    starts.append(collections.OrderedDict((
-        ("hooks", [collections.OrderedDict((("type", "command"), ("command", brief),
-                                            ("timeout", 20),
-                                            ("statusMessage", "Loading the plaude briefing")))]),)))
+    append("SessionStart", command_for("plantree.py") + " brief --hook", 20,
+           status="Loading the plaude briefing")
     say("added", "the orchestrator briefing on SessionStart")
     changed = True
 

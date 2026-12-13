@@ -10,8 +10,9 @@ plus `tmux` for the `plan-<id>` sessions the TUI opens.
     ~/.claude/tools/install.sh
 
 That is the whole of it, and it is not a package in any sense — no pip, no venv,
-no wheel, no distro package. `install.sh` creates two names on `$PATH` and three
-files where Claude Code looks for them, and **every one of them is a symlink
+no wheel, no distro package. `install.sh` creates two names on `$PATH`, a few
+files where Claude Code looks for them, and one link per skill in
+`~/.claude/skills` (see [Skills](#skills)), and **every one of them is a symlink
 into this checkout**, so `git pull` is the update and nothing can drift from the
 tracked copy. It is idempotent: run it again and it says "already" to whatever it
 did last time.
@@ -23,15 +24,46 @@ baking its own location into the links.
 
 It refuses to edit your shell rc: if `~/.local/bin` is not on `$PATH` it prints
 the line to add. It never touches host-local state — sessions, tmux, folds, the
-log, the trash — and prints that list. It patches exactly four entries in
-`~/.claude/settings.json` — `statusLine`, one `PreToolUse` hook
-(`hooks/planner-owns-plans.py`) that refuses plan-tree edits from anyone but the
-planner agent, and the `permissions.allow` rules `Bash(plaude-land:*)` and
-`Bash(plaude-ff:*)` — keeping a `.before-plaude-install` copy
+log, the trash — and prints that list. It patches exactly these entries in
+`~/.claude/settings.json` — `statusLine`, the planner hook
+(`hooks/planner-owns-plans.py`, on PreToolUse, PostToolUse and PostToolUseFailure),
+which refuses plan-tree edits from anyone but the planner agent and holds a locked
+tree open for its writes, a second `PreToolUse` hook, `hooks/orchestrator-no-edits.py`,
+which refuses file edits
+and file-writing Bash in the main session: calls with `agent_id` pass, as does a
+session started with `CLAUDE_ALLOW_DIRECT_EDITS=1`, one `SessionStart` hook
+(`plans brief --hook`, see [The orchestrator briefing](#the-orchestrator-briefing);
+it replaces plaude's earlier role-only SessionStart entry, `orchestrator-session-start.sh`
+or an inline copy running `relay.py resolve orchestrator`), and the `permissions.allow`
+rules `Bash(plaude-land:*)`, `Bash(plaude-ff:*)` and `Workflow(plaude-step-loop)`.
+A hook is recognised by its script name, so an entry pointing elsewhere is left
+as written. It keeps a `.before-plaude-install` copy
 of anything it changes or moves aside, and it does not write a project's
 `.claude/settings.json`, because the plan-tree SessionStart hook is per project
 and lives in the project it fences. It ends by running `plans doctor`, and exits
 with its status.
+
+## Skills
+
+`skills/` holds the Claude Code skills plaude's workflows and the review desk
+use: academic-critique, academic-presentation, academic-writing,
+citation-grounding, orchestrator, relay and rigorous-math, each with its
+micro-skill files, `routing.json`, scripts and tests. `install.sh` links each one
+as `~/.claude/skills/<name>` -> `skills/<name>`, so an edit through the familiar
+`~/.claude/skills/...` path is an edit to this checkout, and `git pull` updates
+them. A link, not a copy, for two reasons: a copy would take every agent's
+edit out of git, and Claude Code's claude.ai sync writes only into
+`~/.claude/skills/synced/` (plus its `.trash/` and `.staging/`), never a
+top-level name, so the links and the sync cannot overwrite each other. Skills
+synced from claude.ai answer as `anthropic-skills:<name>` and are not plaude's.
+
+A skill of yours that plaude does not ship is never touched. A real directory
+with a shipped name is replaced by the link only when its content equals the
+checkout's (it is moved to `~/.claude/skills.before-plaude-install/`); one that
+differs, or a link pointing elsewhere, is left and reported. Routed skill files
+stay at 40 lines or fewer; check them with
+
+    python3 ~/.claude/skills/relay/scripts/relay.py check --strict
 
 ## Key bindings
 
@@ -510,16 +542,20 @@ that was not checked. Verify with `/permissions`.
 
 ## The orchestrator briefing
 
-`install.sh` adds a SessionStart hook (`plans brief --hook`) to the user settings. A
-session that starts in a plaude project's directory -- the one its `PLANS_DIR` fence
+`install.sh` adds a SessionStart hook (`plans brief --hook`) to the user settings,
+the one SessionStart mechanism plaude has. Every session gets the orchestrator role
+and the relay: the bodies of the installed `orchestrator` and `relay` skills and the
+relay's `orchestrator agents=subagents step=fix` rules (the main session is the
+orchestrator everywhere, since `orchestrator-no-edits.py` keeps its edits with agents
+everywhere). A session that starts in a plaude project's directory -- the one its `PLANS_DIR` fence
 names, or the one a root's `cwd:` contains -- is told it is that project's
 orchestrator and how plaude works there: the planner owns the tree, code changes
 happen in a worktree per agent in the node's repo and land through `plaude-land`,
 batches run as `plaude-step-loop` / `plaude-round`, waits and records are shell, and
 reversible calls are not questions. The text is `templates/orchestrator-brief.md`,
 filled with the project's roles, landing config, lock and sharing, then the live tree
-(unless the project's own SessionStart hook prints it). Anywhere else it prints
-nothing. `s` on a root starts a session seeded as the orchestrator.
+(unless the project's own SessionStart hook prints it), before the role. Anywhere
+else it prints only the role. `s` on a root starts a session seeded as the orchestrator.
 
 ## A tree shared by a team
 

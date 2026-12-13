@@ -8,10 +8,17 @@ The text is `templates/orchestrator-brief.md`, filled with what is true of this
 project now (its tree, roles, landing config, lock and sharing), then the live tree
 unless the project's own SessionStart hook already prints it.
 
+Every session, in a project or not, also gets the orchestrator role and the relay:
+the bodies of the installed orchestrator and relay skills (`~/.claude/skills`, or
+`$CLAUDE_CONFIG_DIR/skills`; a user's own copy there wins over this checkout's) and
+the relay's `orchestrator agents=subagents step=fix` rules. This is the one
+SessionStart mechanism: it pairs with hooks/orchestrator-no-edits.py, which keeps
+file edits out of the main session everywhere, so the role is loaded everywhere.
+Missing skills print nothing for that part.
+
 Which project: the session's `PLANS_DIR` (a project fence) when set; else the
 project whose root's `cwd:` contains the session's directory (the deepest such
-root). A directory no root claims gets nothing -- `plans brief` prints nothing and
-exits 0, so the hook is silent outside plaude projects.
+root). A directory no root claims gets no project briefing, only the role.
 """
 import argparse
 import json
@@ -160,6 +167,39 @@ def brief(cwd, fence=None):
     return text.rstrip() + "\n"
 
 
+def front_matter_dropped(text):
+    lines = text.splitlines(True)
+    if lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                return "".join(lines[i + 1:])
+    return text
+
+
+def role():
+    """The orchestrator role and the relay, as the installed skills give them; empty
+    when either skill is missing."""
+    skills = os.path.join(plantree.claude_dir(), "skills")
+    parts = []
+    for name in ("orchestrator", "relay"):
+        try:
+            with open(os.path.join(skills, name, "SKILL.md"), encoding="utf-8") as handle:
+                parts.append(front_matter_dropped(handle.read()).strip() + "\n")
+        except OSError:
+            return ""
+    relay = os.path.join(skills, "relay", "scripts", "relay.py")
+    try:
+        rules = subprocess.run([sys.executable, relay, "resolve", "orchestrator",
+                                "agents=subagents", "step=fix"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               universal_newlines=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        rules = ""
+    return ("The orchestrator role and the relay are loaded (SessionStart hook). Their "
+            "skill files follow; get step rules through the relay as they say.\n\n"
+            + "\n".join(parts) + "\n" + rules).rstrip() + "\n"
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="plans brief",
                                      description="The orchestrator briefing for a session "
@@ -180,15 +220,25 @@ def main(argv):
         cwd = cwd or event.get("cwd")
     cwd = cwd or os.getcwd()
     fence = args.plans_dir or os.environ.get("PLANS_DIR")
-    try:
-        text = brief(cwd, fence)
-    except Exception as problem:  # a session start must never fail on the briefing
-        text = ""
-        sys.stderr.write("plans brief: {}\n".format(problem))
+    texts = []
+    for part in (lambda: brief(cwd, fence), role):
+        try:
+            texts.append(part())
+        except Exception as problem:  # a session start must never fail on the briefing
+            sys.stderr.write("plans brief: {}\n".format(problem))
+    project, loaded = (texts + ["", ""])[:2]
+    text = "\n".join(t for t in (project, loaded) if t)
     if not text:
         return 0
     if args.hook:
-        json.dump({"hookSpecificOutput": {"hookEventName": "SessionStart",
+        said = []
+        if project:
+            said.append("plaude briefing")
+        if loaded:
+            said.append("orchestrator role and relay ("
+                        + loaded.strip().splitlines()[-1].strip("= ") + ")")
+        json.dump({"systemMessage": "Loaded the " + " and the ".join(said),
+                   "hookSpecificOutput": {"hookEventName": "SessionStart",
                                           "additionalContext": text}}, sys.stdout)
     else:
         sys.stdout.write(text)

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Talk Title</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400..800;1,6..72,400..800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<link rel="stylesheet" href="deck.css">
+<link rel="stylesheet" href="components.css">
+<script>
+  /* Section labels become the small kicker above each slide title; colours are the section accent. */
+  window.DECK_SECTIONS = {
+    intro:   { label: '§1 · Introduction', color: '--s1' },
+    methods: { label: '§2 · Methods', color: '--s3' },
+  };
+  /* Optional spoken phrases of this deck's own (built in: next slide, previous slide, go back, run it back,
+     dark mode, light mode, let's pause here, let's continue). Each dispatches 'deck:<name>' on window. */
+  // window.DECK_PHRASES = { lucky: ["i'm feeling lucky"] };
+</script>
+</head>
+<body>
+
+<!-- shared arrowheads -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-ink3"/></marker>
+    <marker id="ah-pos" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-pos"/></marker>
+    <marker id="ah-rep" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-rep"/></marker>
+    <marker id="ah-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-acc"/></marker>
+    <marker id="ah-v1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-v1"/></marker>
+    <marker id="ah-v2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-v2"/></marker>
+  </defs>
+</svg>
+
+<div id="stage">
+
+<!-- ===================================================================== TITLE -->
+<section class="slide bare" id="title" data-sec="intro" data-chrome="off" data-title="Title">
+  <canvas class="field" data-mode="cluster" data-box="840 110 700 690" data-seed="3"></canvas>
+  <div class="title-wrap stagger">
+    <div class="eyebrow">Reading group · Topic</div>
+    <h1 class="display">Talk title<br>on two lines</h1>
+    <p class="lede">One plain line saying what the talk covers</p>
+    <div class="title-cite">Based on Author et al., <i>Paper title</i>. Venue (Year).</div>
+  </div>
+  <aside class="notes"><p>Scope of the talk and which sections are covered.</p></aside>
+</section>
+
+<!-- ===================================================================== OUTLINE -->
+<section class="slide" id="outline" data-sec="intro" data-kicker="Talk title" data-title="Outline">
+  <h2>Outline</h2>
+  <div class="agenda stagger">
+    <div class="ag" style="--c:var(--s1)"><span class="ag-n">§1</span><span class="ag-t">Introduction</span><span class="ag-d">Problem and notation</span></div>
+    <div class="ag" style="--c:var(--s3)"><span class="ag-n">§2</span><span class="ag-t">Methods</span><span class="ag-d">Short plain description</span></div>
+  </div>
+</section>
+
+<!-- ===================================================================== SECTION DIVIDER -->
+<section class="slide divider bare" id="div-methods" data-sec="methods" data-title="§2 Methods">
+  <canvas class="field" data-mode="whiten" data-box="880 120 640 660" data-seed="4"></canvas>
+  <div class="div-wrap stagger">
+    <div class="div-num">§2</div>
+    <h1 class="div-title">Methods</h1>
+    <p class="div-tag">One plain line</p>
+  </div>
+</section>
+
+<!-- ===================================================================== MECHANISM DIAGRAM
+     Builds: 1 two views, 2 encoder + representations, 3 loss, 4 equation. -->
+<section class="slide" id="arch" data-sec="methods" data-title="Architecture" data-steps="4" data-auto="4 6 6 7">
+  <h2>Architecture</h2>
+  <p class="sub">Author et al., Year</p>
+  <div class="fig" style="left:96px;top:262px;width:1408px;height:560px"><svg viewBox="0 0 1408 560"></svg></div>
+  <aside class="notes">
+    <p>Build 1: two random views of the input. Build 2: a shared encoder maps each view to a representation. Build 3: the loss compares the two. Build 4: the objective.</p>
+  </aside>
+</section>
+
+<!-- ===================================================================== EMBEDDING SPACE -->
+<section class="slide" id="pairs" data-sec="methods" data-title="Invariance" data-steps="1">
+  <h2>Invariance</h2>
+  <div class="fig" style="left:96px;top:236px;width:1408px;height:580px"><svg viewBox="0 0 1408 580"></svg></div>
+  <aside class="notes">
+    <p>Each colour is one image; filled and ring markers are its two views. The views are pulled together while different images stay apart.</p>
+  </aside>
+</section>
+
+<!-- ===================================================================== LIVE MATRIX -->
+<section class="slide" id="matrix" data-sec="methods" data-title="Cross-correlation" data-steps="2">
+  <h2>Cross-correlation</h2>
+  <div class="fig" style="left:96px;top:236px;width:1408px;height:580px"><svg viewBox="0 0 1408 580"></svg></div>
+  <aside class="notes">
+    <p>The matrix is computed live from simulated features. Build 1: the diagonal goes to 1. Build 2: the off-diagonals go to 0.</p>
+  </aside>
+</section>
+
+<!-- ===================================================================== ITEMS, EACH WITH A VISUAL -->
+<section class="slide" id="items" data-sec="methods" data-title="Improvements" data-steps="3" data-auto="3 6 6">
+  <h2>Improvements</h2>
+  <div class="items abs" style="left:96px;top:250px;width:1408px">
+    <div class="item" data-step="1"><b>Larger encoder</b></div>
+    <div class="item" data-step="2"><b>Layer norm instead of batch norm</b></div>
+    <div class="item" data-step="3"><b>Predictions in four directions</b></div>
+  </div>
+  <aside class="notes">
+    <p>Details that were left off the slide go here, one line per item.</p>
+  </aside>
+</section>
+
+<!-- ===================================================================== DISCUSSION (question only)
+     To add another: copy this section, change id, data-title and the question. -->
+<section class="slide discussion" id="q1" data-sec="methods" data-kicker="Discussion" data-title="Q: Question">
+  <canvas class="field" data-mode="drift" data-box="0 0 1600 900" data-seed="11"></canvas>
+  <div class="q-wrap">
+    <h1 class="q">The presenter's<br>question <em>here</em>?</h1>
+  </div>
+</section>
+
+<!-- ===================================================================== SUMMARY -->
+<section class="slide" id="summary" data-sec="methods" data-kicker="Talk title" data-title="Summary">
+  <h2>Summary</h2>
+  <ol class="tk stagger">
+    <li><span class="tk-n">1</span><span>First plain statement.</span></li>
+    <li><span class="tk-n" style="--c:var(--s3)">2</span><span>Second plain statement.</span></li>
+    <li><span class="tk-n" style="--c:var(--s4)">3</span><span>Third plain statement.</span></li>
+  </ol>
+</section>
+
+<section class="slide bare" id="end" data-sec="methods" data-chrome="off" data-title="Questions">
+  <canvas class="field" data-mode="contrast" data-box="80 80 1440 740" data-seed="12"></canvas>
+  <div class="end-wrap"><h1 class="display" style="font-size:132px;margin:0">Questions</h1></div>
+</section>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js" defer></script>
+<script src="assets/images.js" defer></script>
+<script src="deck.js" defer></script>
+<script src="slides.js" defer></script>
+<script src="voice.js" defer></script>
+<script src="snap.js" defer></script>
+</body>
+</html>

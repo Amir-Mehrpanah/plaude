@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paper pitches</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400..800;1,6..72,400..800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<link rel="stylesheet" href="deck.css">
+<link rel="stylesheet" href="pitches.css">
+<script>
+  /* paper families: kicker dot and progress-bar colour per slide (data-sec) */
+  /* presenters, in session order: one puffin each on the overview slide ("I'm feeling lucky" draws their papers) */
+  window.PRESENTERS = [
+    { name: 'Yifan Lu', date: '27 Oct' }, { name: 'Theo Wieland', date: '27 Oct' },
+    { name: 'David Alm', date: '10 Nov' }, { name: 'Heng Fang', date: '10 Nov' },
+    { name: 'Ziqi Zhang', date: '24 Nov' }, { name: 'Arka Pal', date: '24 Nov' },
+    { name: 'Mohammed', date: '8 Dec' }, { name: 'Thoranna', date: '8 Dec' },
+  ];
+  window.DECK_SECTIONS = {
+    papers: { label: 'Paper pitches', color: '--acc' },
+    ts: { label: 'Teacher–student', color: '--c-ts' },
+    con: { label: 'Contrastive', color: '--c-con' },
+    pre: { label: 'Pretext task / reconstruction', color: '--c-pre' },
+    im: { label: 'Joint embedding (JEPA)', color: '--c-im' },
+  };
+  window.DECK_PHRASES = { lucky: ["i'm feeling lucky", 'lucky puffins'] };   // → 'deck:lucky' (pitches.js draws papers)
+</script>
+</head>
+<body>
+
+<!-- shared arrowheads -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-ink3"/></marker>
+    <marker id="ah-pos" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-pos"/></marker>
+    <marker id="ah-rep" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-rep"/></marker>
+    <marker id="ah-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-acc"/></marker>
+    <marker id="ah-v1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-v1"/></marker>
+    <marker id="ah-v2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,.6 L9.6,5 L0,9.4 z" class="f-v2"/></marker>
+  </defs>
+</svg>
+
+<div id="stage">
+
+<!-- =====================================================================
+     TITLE
+     ===================================================================== -->
+<section class="slide bare" id="title" data-sec="papers" data-chrome="off" data-title="Title">
+  <div class="title-wrap stagger">
+    <div class="eyebrow">Computer vision reading group · Representation learning</div>
+    <h1 class="display">Paper pitches</h1>
+  </div>
+  <aside class="notes">
+    <p>One slide per suggested paper, in the order of the suggestion list. Each slide names the paper, animates its core idea, and gives the contribution and the reason to read it. The full title and a link are at the bottom of every slide.</p>
+    <p>The last slide is an overview of all ten; clicking a card opens that paper's slide.</p>
+    <p>Backdrop: an isotropic Gaussian cloud of points that sorts itself into ten small clusters, one per paper, coloured by family (teacher–student, contrastive, pretext/reconstruction, joint embedding), then dissolves again.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     1 DINO
+     ===================================================================== -->
+<section class="slide pitch" id="dino" data-sec="ts" data-kicker="01 · Teacher–student" data-title="DINO">
+  <h2>DINO</h2>
+  <p class="sub">Caron et al. · ICCV 2021</p>
+  <div class="fig" style="left:96px;top:236px;width:1000px;height:570px"><svg viewBox="0 0 1000 570"></svg></div>
+  <div class="why stagger">
+    <div class="w"><div class="mlbl">Contribution</div><p>A student matches a momentum teacher. Centering and sharpening the teacher prevent collapse, with no negatives.</p></div>
+    <div class="w"><div class="mlbl">Why read it</div><p>The recipe behind DINOv2 and DINOv3. Its attention maps segment objects without labels.</p></div>
+    <div class="w res"><div class="mlbl">Result</div><div class="num">80.1%</div><p>ImageNet linear probe · ViT&#8209;B/8</p></div>
+  </div>
+  <div class="foot"><i>Emerging properties in self-supervised vision transformers</i> · <a href="https://doi.org/10.1109/ICCV48922.2021.00951" target="_blank" rel="noopener">doi.org/10.1109/ICCV48922.2021.00951</a></div>
+  <aside class="notes">
+    <p>DINO: self-distillation with no labels. Each image gives two global crops (large) and several local crops (small). The teacher sees only the global crops; the student sees all of them and must predict the teacher's output distribution for every other crop, with a cross-entropy loss.</p>
+    <p>The teacher is not trained by gradients: its weights are an exponential moving average of the student's (momentum 0.996 rising to 1).</p>
+    <p>Two operations on the teacher output prevent collapse. Centering subtracts a running mean c of the teacher outputs, so no single dimension can dominate for every image. Sharpening uses a low teacher temperature (0.04 to 0.07, student 0.1), so the output cannot become uniform. Each alone collapses; together they balance. No negatives, no predictor.</p>
+    <p>In the figure the bars are the K output dimensions (65 536 in the paper, 10 here). The shared bump that every image has is removed by centering; sharpening then makes this image's own dimension dominant; the student's distribution moves towards it. Values are illustrative.</p>
+    <p>Results: 80.1% top-1 linear evaluation with ViT-B, 78.3% with a k-NN classifier and a small ViT. The [CLS] self-attention maps of the last layer segment objects without supervision, which gives the paper its title. Momentum encoder, multi-crop and small patches matter most.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     2 SimCLR
+     ===================================================================== -->
+<section class="slide pitch" id="simclr" data-sec="con" data-kicker="02 · Contrastive" data-title="SimCLR">
+  <h2>SimCLR</h2>
+  <p class="sub">Chen et al. · ICML 2020</p>
+  <div class="fig" style="left:96px;top:236px;width:1000px;height:570px"><svg viewBox="0 0 1000 570"></svg></div>
+  <div class="why stagger">
+    <div class="w"><div class="mlbl">Contribution</div><p>In-batch contrastive learning, and a careful study of what matters: augmentations, projection head, batch size.</p></div>
+    <div class="w"><div class="mlbl">Why read it</div><p>A milestone, and the baseline many later methods build on.</p></div>
+    <div class="w res"><div class="mlbl">Result</div><div class="num">76.5%</div><p>ImageNet linear probe · ResNet&#8209;50 (4×), on par with a supervised ResNet&#8209;50</p></div>
+  </div>
+  <div class="foot"><i>A simple framework for contrastive learning of visual representations</i> · <a href="https://proceedings.mlr.press/v119/chen20j.html" target="_blank" rel="noopener">proceedings.mlr.press/v119/chen20j.html</a></div>
+  <aside class="notes">
+    <p>Every image in the batch gets two random views: random crop and resize with flip, colour jitter (p = 0.8), greyscale (p = 0.2), Gaussian blur (p = 0.5). The labels under the two views list what was applied this time.</p>
+    <p>A shared encoder f and an MLP projection head g map each view to the unit sphere. Each view's positive is the other view of the same image; the other 2(N−1) views in the batch are negatives (NT-Xent / InfoNCE with temperature τ).</p>
+    <p>The circle is computed live: gradient descent on the InfoNCE loss with six images and two views each (τ = 0.3). The inner tile is view 1, the outer tile view 2. Pairs align and the images spread out; then everything is re-augmented and it starts again.</p>
+    <p>Findings: the composition of augmentations matters most (crop plus colour distortion); the projection head improves the representation below it a lot; contrastive learning profits from large batches (up to 8192) and long training, more than supervised learning does.</p>
+    <p>Results: 76.5% top-1 linear evaluation with ResNet-50 (4×), a 7% relative improvement over the previous best and equal to a supervised ResNet-50; 85.8% top-5 when fine-tuned on 1% of the labels.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     3 MAE
+     ===================================================================== -->
+<section class="slide pitch" id="mae" data-sec="pre" data-kicker="03 · Pretext task" data-title="MAE">
+  <h2>MAE</h2>
+  <p class="sub">He et al. · CVPR 2022</p>
+  <div class="fig" style="left:96px;top:236px;width:1000px;height:570px"><svg viewBox="0 0 1000 570"></svg></div>
+  <div class="why stagger">
+    <div class="w"><div class="mlbl">Contribution</div><p>Mask 75% of the patches, encode only the visible ones, reconstruct the pixels with a small decoder.</p></div>
+    <div class="w"><div class="mlbl">Why read it</div><p>Masked prediction made to work for images; the most influential method outside joint embedding.</p></div>
+    <div class="w res"><div class="mlbl">Result</div><div class="num">87.8%</div><p>ImageNet&#8209;1K fine-tuned · ViT&#8209;H · pre-training 3× faster or more</p></div>
+  </div>
+  <div class="foot"><i>Masked autoencoders are scalable vision learners</i> · <a href="https://doi.org/10.1109/CVPR52688.2022.01553" target="_blank" rel="noopener">doi.org/10.1109/CVPR52688.2022.01553</a></div>
+  <aside class="notes">
+    <p>The image is cut into patches (16×16 pixels in the paper; 8×8 = 64 patches here). A random 75% is masked.</p>
+    <p>The encoder, a plain ViT, sees only the visible 25%: no mask tokens, so it is about four times cheaper per image and large models become affordable. A lightweight decoder gets the encoded patches plus a shared, learned mask token at every masked position, and predicts the pixels of all patches. The loss is the mean squared error on the masked patches only (on normalized pixels in the best variant).</p>
+    <p>After pre-training the decoder is thrown away; the encoder is fine-tuned or probed. The reconstruction shown is a blurred copy of the image, standing in for MAE's typically blurry outputs.</p>
+    <p>Why 75%: images are spatially redundant, so a low mask ratio can be solved by interpolating neighbours. A high ratio forces a more holistic understanding.</p>
+    <p>Results: ViT-Huge reaches 87.8% on ImageNet-1K after fine-tuning, the best among methods that use only ImageNet-1K data at the time; training is 3× or more faster; transfer to detection and segmentation beats supervised pre-training. Linear probing is weaker than for joint-embedding methods, which links to paper 8.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     4 LeJEPA
+     ===================================================================== -->
+<section class="slide pitch" id="lejepa" data-sec="im" data-kicker="04 · Joint embedding" data-title="LeJEPA">
+  <h2>LeJEPA</h2>
+  <p class="sub">Balestriero &amp; LeCun · arXiv 2025</p>
+  <div class="fig" style="left:96px;top:236px;width:1000px;height:570px"><svg viewBox="0 0 1000 570"></svg></div>
+  <div class="why stagger">
+    <div class="w"><div class="mlbl">Contribution</div><p>Shows the isotropic Gaussian is the best embedding distribution, and enforces it along random 1-D projections (SIGReg).</p></div>
+    <div class="w"><div class="mlbl">Why read it</div><p>One hyperparameter; no stop-gradient, teacher or schedules.</p></div>
+    <div class="w res"><div class="mlbl">Result</div><div class="num">79%</div><p>ImageNet&#8209;1k linear probe · ViT&#8209;H/14 · about 50 lines of code</p></div>
+  </div>
+  <div class="foot"><i>LeJEPA: Provable and scalable self-supervised learning without the heuristics</i> · <a href="https://doi.org/10.48550/arXiv.2511.08544" target="_blank" rel="noopener">doi.org/10.48550/arXiv.2511.08544</a></div>
+  <aside class="notes">
+    <p>Joint-embedding predictive architecture: views of an image are embedded, and every view's embedding is pulled towards the mean embedding of the global views (the prediction loss). To prevent collapse, the embeddings are pushed towards an isotropic Gaussian N(0, I).</p>
+    <p>SIGReg (sketched isotropic Gaussian regularization): checking a distribution in high dimensions is hard, but by Cramér–Wold a distribution is determined by all its 1-D projections. So project the embeddings on M random unit directions (resampled every step), and test each 1-D projection against N(0, 1) with the Epps–Pulley statistic, which compares the empirical characteristic function with exp(−t²/2). Linear time and memory, differentiable, stable.</p>
+    <p>The figure is computed live in 2-D: the cloud starts collapsed (to a line, two clumps, a ring, a square, a point), and gradient descent on SIGReg alone turns it into a standard Gaussian. Three of the random directions are shown, each with the histogram of the projections and the N(0, 1) target; eight fresh directions per frame drive the gradient. The number is the current SIGReg value (the Epps–Pulley statistic averaged over directions, without the paper's factor N).</p>
+    <p>Theory: for linear probes an anisotropic embedding increases bias and variance for some downstream task; for k-NN and kernel probes the isotropic Gaussian minimizes the integrated bias. Loss = (1 − λ)·prediction + λ·SIGReg, with λ = 0.05 a robust default.</p>
+    <p>Results: 79% linear evaluation with a frozen ViT-H/14 on ImageNet-1k; stable over 60+ architectures and 10+ datasets, up to a 1.8B ViT-g; the training loss correlates with downstream accuracy (about 0.85 Spearman, about 0.99 after a simple rescaling), so it can be used for model selection without labels. In-domain pretraining on small datasets (e.g. Galaxy10) beats transfer from DINOv2/v3 at full data.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     5 When does LeJEPA learn a world model
+     ===================================================================== -->
+<section class="slide pitch" id="ident" data-sec="im" data-kicker="05 · Joint embedding · theory" data-title="Identifiability of LeJEPA" data-auto="6" data-steps="1">
+  <h2>Identifiability of LeJEPA</h2>
+  <p class="sub">Klindt, LeCun &amp; Balestriero · arXiv 2026</p>
+  <div class="fig" style="left:96px;top:236px;width:1000px;height:570px"><svg viewBox="0 0 1000 570"></svg></div>
+  <div class="why stagger">
+    <div class="w"><div class="mlbl">Contribution</div><p>Proves that LeJEPA recovers the world’s latents linearly when they are Gaussian with stationary, additive-noise dynamics; no other distribution allows this.</p></div>
+    <div class="w"><div class="mlbl">Why read it</div><p>Strict conditions, but useful tools (functional analysis, measure theory) for studying joint embedding.</p></div>
+  </div>
+  <div class="foot"><i>When does LeJEPA learn a world model?</i> · <a href="https://doi.org/10.48550/arXiv.2605.26379" target="_blank" rel="noopener">doi.org/10.48550/arXiv.2605.26379</a></div>
+  <aside class="notes">
+    <p>Setup: world latents z ∈ ℝⁿ evolve as an Ornstein–Uhlenbeck process, z′ = ρz + √(1−ρ²)·η, so z ∼ N(0, I) at every time step. We only observe x = g(z) for an unknown nonlinear g. Consecutive states (z, z′) form the positive pairs. LeJEPA trains f so that h = f∘g minimizes the alignment E‖h(z′) − h(z)‖² while h(z) is kept N(0, I) by SIGReg.</p>
+    <p>Figure (computed live, as in the paper's Figure 1): points coloured by the angle and radius of their latent; the world drifts (a smooth stationary Gaussian motion standing in for the OU process, so the latents stay N(0, I) at every moment), and three points leave trails. Six straight rays through latent space show what the maps do to straight lines. The observation is a norm-dependent rotation (a spiral). The optimal LeJEPA representation is Qz for an orthogonal Q: the same picture, rotated, with the same straight dynamics.</p>
+    <p>Build 1, the proof idea: the transition operator has the Hermite polynomials as eigenfunctions, with eigenvalue ρ^d at degree d (Mehler's formula). Any component of h is a sum of Hermite parts, and only the linear part (d = 1) keeps the full correlation ρ between z and z′; every nonlinear part keeps less. So alignment penalizes each degree of nonlinearity, and the minimizers are exactly h(z) = Qz. The converse: if all whitened minimizers are linear, the latents must be Gaussian.</p>
+    <p>Also: an approximate version (the error degrades gracefully with the alignment gap and the whitening error), and a planning result (with orthogonal identifiability, planning in the learned space is as good as in the true one for rotation-invariant costs). Experiments: 2-D mixings, up to 1024 latent dimensions (linear R² above 0.999 for SIGReg and VICReg), a sweep over generalized-normal latents (best at the Gaussian), and pixel-based Reacher.</p>
+    <p>Limits stated by the authors: population-level results, output dimension equal to latent dimension, no finite-sample or optimization analysis, and whether real latents are Gaussian cannot be checked from observations.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     6 Learn from your own latents
+     ===================================================================== -->
+<section class="slide pitch" id="latent" data-sec="im" data-kicker="06 · Joint embedding · theory" data-title="Sample complexity of latent prediction">
+  <h2>Sample complexity of latent prediction</h2>
+  <p class="sub">Korchinski, Favero &amp; Wyart · arXiv 2026</p>
+  <div class="fig" style="left:96px;top:236px;width:1000px;height:570px"><svg viewBox="0 0 1000 570"></svg></div>
+  <div class="why stagger">
+    <div class="w"><div class="mlbl">Contribution</div><p>In a hierarchical data model, predicting latents needs a number of samples that does not grow with depth (up to log factors); predicting tokens needs exponentially many.</p></div>
+    <div class="w"><div class="mlbl">Why read it</div><p>A formal account of why joint embedding is more sample-efficient than reconstruction, backed by experiments.</p></div>
+  </div>
+  <div class="foot"><i>Learn from your own latents and not from tokens: A sample-complexity theory</i> · <a href="https://doi.org/10.48550/arXiv.2605.27734" target="_blank" rel="noopener">doi.org/10.48550/arXiv.2605.27734</a></div>
+  <aside class="notes">
+    <p>Random Hierarchy Model: a probabilistic grammar on a tree of depth L. Each level has a vocabulary of v symbols; each symbol has m production rules (synonyms), each producing s symbols on the level below. The visible tokens are the leaves. The figure uses s = 2 and m = 2 and regenerates the tree at depths 2 to 5.</p>
+    <p>All objectives have to recover the hidden tree (invert the generating process). The question is how many samples that takes.</p>
+    <p>Supervised learning of the root label: about v·m^L samples. Token-level self-supervision (masked or next-token prediction, also diffusion): about v·m^(ℓ+2) for level ℓ, so v·m^(L+1) for the top. Latent prediction (predicting the latent of a neighbouring block, as in JEPA or data2vec): about v·m³, independent of L up to log factors. The plot shows these scalings (v = 8, m = 3), not measured data.</p>
+    <p>In the tree, the blue arc marks latent prediction (two neighbouring hidden symbols); the gold arc marks token prediction (a masked token).</p>
+    <p>Evidence: a hierarchical clustering algorithm with a proof, an end-to-end network of predictor–clusterer modules, and the first sample-complexity analysis of data2vec, whose curves collapse when the sample axis is divided by v·m³. They suggest that explicit stacking as in H-JEPA is largely redundant. Caveat: the RHM is a simplified synthetic model.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     7 CleanDIFT
+     ===================================================================== -->
+<section class="slide pitch" id="cleandift" data-sec="pre" data-kicker="07 · Pretext task · diffusion" data-title="CleanDIFT" data-auto="6" data-steps="1">
+  <h2>CleanDIFT</h2>
+  <p class="sub">Stracke et al. · CVPR 2025</p>
+  <div class="fig" style="left:96px;top:236px;width:1000px;height:570px"><svg viewBox="0 0 1000 570"></svg></div>
+  <div class="why stagger">
+    <div class="w"><div class="mlbl">Contribution</div><p>Distills a diffusion model so its features work on clean images: no added noise, no timestep to tune.</p></div>
+    <div class="w"><div class="mlbl">Why read it</div><p>Diffusion models as feature extractors; denoising as a pretext task.</p></div>
+    <div class="w res"><div class="mlbl">Result</div><div class="num">30 min</div><p>of fine-tuning, on one A100</p></div>
+  </div>
+  <div class="foot"><i>CleanDIFT: Diffusion features without noise</i> · <a href="https://doi.org/10.1109/CVPR52734.2025.00020" target="_blank" rel="noopener">doi.org/10.1109/CVPR52734.2025.00020</a></div>
+  <aside class="notes">
+    <p>Diffusion features (e.g. DIFT): add noise to the image at a chosen timestep t, run the diffusion U-Net once, read out intermediate feature maps. Clean inputs give poor features, so noise is required; it destroys information, the best t differs per task (about 100 for segmentation, about 300 for depth), and averaging over noise samples is expensive and does not fix it.</p>
+    <p>CleanDIFT: the student is a trainable copy of the U-Net (Stable Diffusion 1.5 or 2.1) that receives the clean image and no timestep. The teacher is the frozen original model on the noisy image x_t. For every training image three timesteps are sampled, one per third of [1, 999]. Small timestep-conditioned projection heads h_t map the student's features to the teacher's features at t; the loss is the negative cosine similarity, summed over 11 feature maps. The figure shows pixel noise for readability; Stable Diffusion adds it in its latent space.</p>
+    <p>Build 1: at inference the heads and the teacher are dropped; the student's own features are used, from the clean image.</p>
+    <p>Cost: 400 steps at batch size 8, about 30 minutes on one A100. Results: SPair-71k zero-shot PCK@0.1(bbox) rises from 59.6 to 61.4 in the DIFT pipeline and to 70.0 with "Telling Left from Right", a new unsupervised zero-shot state of the art; about 8× faster than DIFT's noise ensembling; better depth (NYUv2), segmentation and k-NN classification than noisy diffusion features at their best timestep.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     8 Learning by reconstruction
+     ===================================================================== -->
+<section class="slide pitch" id="recon" data-sec="pre" data-kicker="08 · Pretext task · theory" data-title="Learning by reconstruction">
+  <h2>Learning by reconstruction</h2>
+  <p class="sub">Balestriero &amp; LeCun · ICML 2024</p>
+  <div class="fig" style="left:96px;top:236px;width:1000px;height:570px"><svg viewBox="0 0 1000 570"></svg></div>
+  <div class="why stagger">
+    <div class="w"><div class="mlbl">Contribution</div><p>The directions with the most pixel variance are of little use for perception, and reconstruction learns them first.</p></div>
+    <div class="w"><div class="mlbl">Why read it</div><p>Why joint embedding is preferred, and why the choice of noise or masking matters.</p></div>
+  </div>
+  <div class="foot"><i>How learning by reconstruction produces uninformative features for perception</i> · <a href="https://proceedings.mlr.press/v235/balestriero24b.html" target="_blank" rel="noopener">proceedings.mlr.press/v235/balestriero24b.html</a></div>
+  <aside class="notes">
+    <p>Reconstruction spends its capacity on the subspace that explains most of the pixel variance. In natural images that subspace carries little of what classification needs.</p>
+    <p>The images are computed live: a principal component analysis of all 8×8 patches of the puffin image, and the image projected onto the top components (90% of the variance, only a few of the 64 components) and onto the bottom components (20% of the variance; shown contrast-stretched). The top part looks like the image; the bottom part looks like edges.</p>
+    <p>The accuracies are the paper's (TinyImageNet, a ResNet-9 trained and tested on projected images): 45% on the top subspace explaining 90% of the variance, 55% on the bottom subspace explaining only 20%.</p>
+    <p>Left: the reconstruction from the first k components, adding one component at a time until all 64 give the image back. Even at 90% of the variance (around the top components) the bird is still blurred; the edges and texture come from the many small components at the end.</p>
+    <p>The bar chart is this image's eigenvalue spectrum (log scale); the cursor marks k. It also shows the order in which reconstruction fits the components: convergence speed depends on the eigengap, as in power iteration, and natural-image eigenvalues decay roughly exponentially, so the top subspace is fit first and the useful low-variance directions last; hence long training schedules. The pacing is illustrative.</p>
+    <p>Denoising helps for some noise strategies: masking can improve alignment with perception (the best mask depends on the dataset), while additive Gaussian noise provably never helps in the linear setting.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     9 LeWorldModel
+     ===================================================================== -->
+<section class="slide pitch" id="lewm" data-sec="im" data-kicker="09 · Joint embedding · world model" data-title="LeWorldModel" data-auto="7" data-steps="1">
+  <h2>LeWorldModel</h2>
+  <p class="sub">Maes et al. · arXiv 2026</p>
+  <div class="fig" style="left:96px;top:236px;width:1000px;height:570px"><svg viewBox="0 0 1000 570"></svg></div>
+  <div class="why stagger">
+    <div class="w"><div class="mlbl">Contribution</div><p>An encoder and an action-conditioned predictor trained end-to-end from pixels with two losses: next-embedding prediction and SIGReg.</p></div>
+    <div class="w"><div class="mlbl">Why read it</div><p>Representation learning from a control perspective, in a simple setup that trains on one GPU.</p></div>
+    <div class="w res"><div class="mlbl">Result</div><div class="num"><small class="pre">up to</small>48×</div><p>faster planning than foundation&#8209;model world models · 15&nbsp;M parameters</p></div>
+  </div>
+  <div class="foot"><i>LeWorldModel: Stable end-to-end joint-embedding predictive architecture from pixels</i> · <a href="https://doi.org/10.48550/arXiv.2603.19312" target="_blank" rel="noopener">doi.org/10.48550/arXiv.2603.19312</a></div>
+  <aside class="notes">
+    <p>A world model predicts what happens next. LeWM learns it in embedding space: a ViT-Tiny encoder maps each frame to an embedding (the [CLS] token with a small projector); a transformer predictor gets the recent embeddings and the action (through AdaLN) and predicts the next embedding.</p>
+    <p>Loss: squared error between predicted and actual next embedding, plus λ·SIGReg on the embeddings (the LeJEPA regularizer, paper 4), λ = 0.1. No stop-gradient, no EMA teacher, no pretrained encoder, no reconstruction, no reward. Previous end-to-end JEPA world models needed six loss hyperparameters; this needs one.</p>
+    <p>The environment shown is Push-T (push the T-block onto the target). The latent panel is schematic: a fixed linear map of the true state, with illustrative predictions.</p>
+    <p>Build 1, planning: model-predictive control with the cross-entropy method in latent space. Sample action sequences, roll them out with the predictor, keep the ones that end closest to the goal embedding, refit, repeat. The fan is real CEM on a toy linear latent model.</p>
+    <p>Results: about 15M parameters, a few hours on one GPU, planning in under a second, up to 48× faster than foundation-model world models such as DINO-WM (which uses a frozen DINOv2 encoder). On Push-T it beats PLDM by 18 points of success rate and beats DINO-WM; DINO-WM is slightly better on OGBench-Cube, and both baselines are better on Two-Room. Probing recovers physical quantities, and teleporting objects causes a surprise spike.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     10 Duality
+     ===================================================================== -->
+<section class="slide pitch" id="duality" data-sec="con" data-kicker="10 · Contrastive and non-contrastive" data-title="Contrastive / non-contrastive duality">
+  <h2>Contrastive / non-contrastive duality</h2>
+  <p class="sub">Garrido et al. · ICLR 2023</p>
+  <div class="fig" style="left:96px;top:236px;width:1000px;height:570px"><svg viewBox="0 0 1000 570"></svg></div>
+  <div class="why stagger">
+    <div class="w"><div class="mlbl">Contribution</div><p>Sample-contrastive and dimension-contrastive criteria are equal up to row and column norm terms.</p></div>
+    <div class="w"><div class="mlbl">Why read it</div><p>Clears up a common confusion about how the two families avoid collapse.</p></div>
+    <div class="w res"><div class="mlbl">Result</div><div class="num">68.6<small>vs</small>68.1</div><p>tuned SimCLR vs VICReg · ImageNet linear probe, 100 epochs</p></div>
+  </div>
+  <div class="foot"><i>On the duality between contrastive and non-contrastive self-supervised learning</i> · <a href="https://iclr.cc/virtual/2023/poster/10958" target="_blank" rel="noopener">iclr.cc/virtual/2023/poster/10958</a> · arXiv 2206.02574</div>
+  <aside class="notes">
+    <p>Stack a batch of embeddings into K ∈ ℝ^(M×N): M embedding dimensions (rows), N samples (columns). Sample-contrastive methods (SimCLR, DCL, spectral contrastive loss) penalize the off-diagonal of the Gram matrix KᵀK, the similarities between samples. Dimension-contrastive methods (VICReg, Barlow Twins, TCR) penalize the off-diagonal of the covariance KKᵀ, the correlations between dimensions.</p>
+    <p>Duality: ‖KᵀK‖²_F = ‖KKᵀ‖²_F for every matrix, so L_nc + Σ_j ‖K_j,·‖⁴ = L_c + Σ_i ‖K_·,i‖⁴. The two bars show this live: total length always equal, split differently into the off-diagonal loss (coloured) and the norm terms (grey). The figure alternates between gradient descent on L_c with unit columns and on L_nc with normalized rows; both shrink together.</p>
+    <p>If rows and columns are both normalized, L_nc = L_c + N − M: the same objective. With only one normalization the two stay within bounds of each other.</p>
+    <p>Practical side: with tuned temperature and learning rate SimCLR reaches 68.6% (from about 64.7% reported, 66.3% reproduced), matching VICReg's 68.1% at 100 epochs; non-contrastive methods do not need huge projector dimensions either (VICReg at 256-d improves from 55.9% to 61.4% when tuned). Learned representations are highly similar across the two families.</p>
+  </aside>
+</section>
+
+<!-- =====================================================================
+     OVERVIEW
+     ===================================================================== -->
+<section class="slide" id="overview" data-sec="papers" data-kicker="Paper pitches" data-title="Overview">
+  <h2>Overview</h2>
+  <div class="ov stagger">
+    <button class="pc" data-go="dino" style="--c:var(--c-ts)"><div class="pc-bar"></div><svg class="pc-viz" viewBox="0 0 226 100"></svg><div class="pc-top"><span>01</span><span>ICCV 2021</span></div><div class="pc-n">DINO</div><div class="pc-d">Self-distillation with a momentum teacher</div></button>
+    <button class="pc" data-go="simclr" style="--c:var(--c-con)"><div class="pc-bar"></div><svg class="pc-viz" viewBox="0 0 226 100"></svg><div class="pc-top"><span>02</span><span>ICML 2020</span></div><div class="pc-n">SimCLR</div><div class="pc-d">Two augmented views, the batch as negatives</div></button>
+    <button class="pc" data-go="mae" style="--c:var(--c-pre)"><div class="pc-bar"></div><svg class="pc-viz" viewBox="0 0 226 100"></svg><div class="pc-top"><span>03</span><span>CVPR 2022</span></div><div class="pc-n">MAE</div><div class="pc-d">Mask 75% of the patches, reconstruct the pixels</div></button>
+    <button class="pc" data-go="lejepa" style="--c:var(--c-im)"><div class="pc-bar"></div><svg class="pc-viz" viewBox="0 0 226 100"></svg><div class="pc-top"><span>04</span><span>arXiv 2025</span></div><div class="pc-n">LeJEPA</div><div class="pc-d">Embeddings pushed to a Gaussian by random 1-D tests</div></button>
+    <button class="pc" data-go="ident" style="--c:var(--c-im)"><div class="pc-bar"></div><svg class="pc-viz" viewBox="0 0 226 100"></svg><div class="pc-top"><span>05</span><span>arXiv 2026</span></div><div class="pc-n">Identifiability of LeJEPA</div><div class="pc-d">When LeJEPA recovers the true latents</div></button>
+    <button class="pc" data-go="latent" style="--c:var(--c-im)"><div class="pc-bar"></div><svg class="pc-viz" viewBox="0 0 226 100"></svg><div class="pc-top"><span>06</span><span>arXiv 2026</span></div><div class="pc-n">Sample complexity of latent prediction</div><div class="pc-d">Latents need far fewer samples than tokens</div></button>
+    <button class="pc" data-go="cleandift" style="--c:var(--c-pre)"><div class="pc-bar"></div><svg class="pc-viz" viewBox="0 0 226 100"></svg><div class="pc-top"><span>07</span><span>CVPR 2025</span></div><div class="pc-n">CleanDIFT</div><div class="pc-d">Diffusion features from clean images</div></button>
+    <button class="pc" data-go="recon" style="--c:var(--c-pre)"><div class="pc-bar"></div><svg class="pc-viz" viewBox="0 0 226 100"></svg><div class="pc-top"><span>08</span><span>ICML 2024</span></div><div class="pc-n">Learning by reconstruction</div><div class="pc-d">High pixel variance is not what perception needs</div></button>
+    <button class="pc" data-go="lewm" style="--c:var(--c-im)"><div class="pc-bar"></div><svg class="pc-viz" viewBox="0 0 226 100"></svg><div class="pc-top"><span>09</span><span>arXiv 2026</span></div><div class="pc-n">LeWorldModel</div><div class="pc-d">A JEPA world model trained from pixels</div></button>
+    <button class="pc" data-go="duality" style="--c:var(--c-con)"><div class="pc-bar"></div><svg class="pc-viz" viewBox="0 0 226 100"></svg><div class="pc-top"><span>10</span><span>ICLR 2023</span></div><div class="pc-n">Contrastive / non-contrastive duality</div><div class="pc-d">Two criteria that differ by norm terms</div></button>
+  </div>
+  <aside class="notes">
+    <p>All ten papers. Click a card to open its slide; shift+← / → or o to come back.</p>
+    <p>Lucky puffins: one puffin per presenter, in session order, perched on the wire with their names. Saying “I'm feeling lucky” or “lucky puffins” (with listening on, s) sends them hopping across the cards; each lands on a different paper drawn uniformly at random, and the card shows the presenter and their session date. The two papers nobody drew dim. Say it again to redraw. Saying it on another slide jumps here first. Names and dates are in window.PRESENTERS at the top of index.html.</p>
+    <p>Colours: teacher–student (violet), contrastive (red), pretext task / reconstruction (gold), joint embedding (blue).</p>
+    <p>Rough grouping: classics (1–3), the LeJEPA line (4, 5, 9), theory of why joint embedding works (5, 6, 8, 10), diffusion features (7).</p>
+  </aside>
+</section>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js" defer></script>
+<script src="assets/images.js" defer></script>
+<script src="deck.js" defer></script>
+<script src="pitches.js" defer></script>
+<script src="pitches-methods.js" defer></script>
+<script src="pitches-theory.js" defer></script>
+<script src="voice.js" defer></script>
+<script src="snap.js" defer></script>
+</body>
+</html>
