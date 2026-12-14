@@ -17,6 +17,12 @@
    and wait for a go-ahead.
 7. The report covers every unit, numbered by unit, with questions grouped under the unit they
    concern.
+8. A change with several parts is delegated as a chain of small steps, not one long agent: each step
+   one concern (one module, one pane, one write path), with its own unit tests and its own commit;
+   the next step starts from the previous commit. Fully specified steps run on the cheaper model;
+   the orchestrator reports between steps. A step that would run long or touch many files is split
+   further before launch.
+9. Every step must fit in 10 minutes; a hook stops longer agents (PLAUDE_AGENT_TIME_LIMIT, seconds).
 
 ## Workflow code
 

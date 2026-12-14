@@ -595,8 +595,35 @@ def cmd_insert(file, where, items, plans):
         return insert_locked(file, where, items)
 
 
+def write_edit(file, old, new, ops=None):
+    """Writes `new` over `old` (the text insert read). With WFSTORE_EDIT_CMD set the file is not written here: that
+    command (shell-quoted words) is run with the file path appended, and the exact ops [[offset, deleted, text]] the
+    caller performed (offsets in `old`) on stdin as JSON {"ops": ..., "base": git blob id of old}; a failing command
+    fails the insert loudly."""
+    cmd = os.environ.get("WFSTORE_EDIT_CMD")
+    if not cmd or old is None:
+        write_atomic(file, new)
+        return
+    out_text, at = [], 0
+    for offset, deleted, text in ops:
+        out_text += [old[at:offset], text]
+        at = offset + deleted
+    if "".join(out_text) + old[at:] != new:
+        raise RuntimeError("the recorded ops do not produce the text written to %s" % file)
+    base = hashlib.sha1(b"blob %d\0" % len(old.encode("utf-8")) + old.encode("utf-8")).hexdigest()
+    done = subprocess.run(shlex.split(cmd) + [str(file)], input=json.dumps({"ops": ops, "base": base}),
+                          text=True, capture_output=True)
+    if done.returncode:
+        raise RuntimeError("WFSTORE_EDIT_CMD failed (%d) on %s: %s" % (done.returncode, file, (done.stderr or done.stdout).strip()))
+
+
 def insert_locked(file, where, items):
-    lines = file.read_text(encoding="utf-8").splitlines() if file.is_file() else []
+    if file.is_file():
+        with open(file, encoding="utf-8", newline="") as handle:
+            raw = handle.read()
+    else:
+        raw = None
+    lines = raw.splitlines() if raw is not None else []
     fail = lambda e: out({"ok": False, "error": e, "sha256": ""}) or 1
     bad = draft_problem([t for k, t in items if k == "text"])
     if bad:
@@ -630,10 +657,22 @@ def insert_locked(file, where, items):
     # a run-in heading above a bare marker (at - 1 is the marker's line), kept once
     mk = at - 1
     head = [t for t in above if not (mk > 0 and lines[mk - 1].strip() == t.strip())]
+    starts, pos = [], 0   # offset in raw where each line starts (raw is None: no lines)
+    for l in (raw or "").splitlines(keepends=True):
+        starts.append(pos)
+        pos += len(l)
+    starts.append(pos)
+    ops = []
+    if head:
+        ops.append([starts[mk], 0, "\n".join(head) + "\n"])
+    ops.append([starts[at], 0, "\n".join(pre + block + post) + "\n"])
     lines = lines[:mk] + head + lines[mk:] if head else lines
     at += len(head)
     file.parent.mkdir(parents=True, exist_ok=True)
-    write_atomic(file, "\n".join(lines[:at] + pre + block + post + lines[at:]) + "\n")
+    try:
+        write_edit(file, raw, "\n".join(lines[:at] + pre + block + post + lines[at:]) + "\n", ops)
+    except RuntimeError as e:
+        return fail(str(e))
     out({"ok": True, "error": "", "sha256": sha(given.encode("utf-8"))})
     return 0
 

@@ -27,3 +27,4 @@ something for the section's point and for its neighbours. Plan that job before a
   [Hamilton College Writing Center, transitions; V]
 - `P:BP-8` An example that needs more than a sentence or two gets its own `example` paragraph, placed directly after the
   statement it illustrates. [Dunleavy, paragraphs in research texts; V for the split, placement designed]
+- `P:BP-9` Plan one example per point; plan a second only when the point is about a range. A list of all cases is not a plan for an example.
