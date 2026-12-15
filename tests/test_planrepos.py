@@ -125,7 +125,7 @@ class Brief(Base):
         work = os.path.join(self.root, "work")
         os.makedirs(os.path.join(work, "deep"))
         write(os.path.join(self.tree, "p.md"),
-              node("p", work, extra="roles:\n  - implementer model=sonnet agent=general-purpose edit=cwd\n"))
+              node("p", work, extra="roles:\n  - implementer model=sonnet agent=Explore edit=cwd\n"))
         with mock.patch.object(plantree, "claude_dir", lambda: self.root):
             text = planbrief.brief(os.path.join(work, "deep"))
             nothing = planbrief.brief(self.root)

@@ -14,7 +14,7 @@ import unittest
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RULES = ["Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)"]
-HOOKS = ["planner-owns-plans.py", "orchestrator-no-edits.py"]
+HOOKS = ["planner-owns-plans.py", "orchestrator-no-edits.py", "agent-named.py"]
 
 
 def guarded(script, args=""):
@@ -69,6 +69,7 @@ class InstallSettings(unittest.TestCase):
         out = self.install()
         self.assertIn("added          the planner hook on PreToolUse", out)
         self.assertIn("added          hook orchestrator-no-edits.py", out)
+        self.assertIn("added          hook agent-named.py", out)
         want = [guarded(os.path.join("hooks", s)) for s in HOOKS]
         self.assertEqual(self.commands(), want)
         out = self.install()
@@ -91,7 +92,7 @@ class InstallSettings(unittest.TestCase):
         self.assertEqual(data["hooks"]["SessionStart"][:1], original["hooks"]["SessionStart"])
         self.assertEqual(self.commands(), [
             "mine.sh", "python3.11 /elsewhere/orchestrator-no-edits.py",
-            guarded("hooks/planner-owns-plans.py")])
+            guarded("hooks/planner-owns-plans.py"), guarded("hooks/agent-named.py")])
 
     def starts(self):
         return [entry["command"] for group in json.loads(self.read())["hooks"]["SessionStart"]
@@ -150,7 +151,7 @@ class InstallSettings(unittest.TestCase):
                       "tool_input": {"file_path": "/home/x/a.txt", "content": "x"}}
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
-        self.assertEqual(len(commands), 5)
+        self.assertEqual(len(commands), 6)
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,
                                                      cwd=self.home))

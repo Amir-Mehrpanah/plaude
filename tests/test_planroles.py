@@ -46,12 +46,12 @@ class Parsing(Roles):
 
     def test_parse_item(self):
         name, fields, problems = planroles.parse_item(
-            "implementer model=sonnet effort=medium agent=general-purpose "
+            "implementer model=sonnet effort=medium agent=Explore "
             "edit=cwd,plans gate=yes prompt=docs/i.md")
         self.assertEqual(name, "implementer")
         self.assertEqual(problems, [])
         self.assertEqual(fields, {
-            "model": "sonnet", "effort": "medium", "agent": "general-purpose",
+            "model": "sonnet", "effort": "medium", "agent": "Explore",
             "edit": "cwd,plans", "gate": "yes", "prompt": "docs/i.md"})
         self.assertEqual(planroles.parse_item("solo"), ("solo", {}, []))
 
@@ -84,7 +84,7 @@ class Drift(Roles):
         os.makedirs(os.path.join(self.project, "docs"))
         open(os.path.join(self.project, "docs", "i.md"), "w").close()
         self.write("a", "roles:\n  - implementer model=sonnet effort=low "
-                        "agent=general-purpose edit=cwd,plans,src/*.py gate=no "
+                        "agent=Explore edit=cwd,plans,src/*.py gate=no "
                         "prompt=docs/i.md\n  - helper model=haiku")
         self.assertEqual(self.drift(), ["plan tree is consistent"])
 
@@ -198,17 +198,17 @@ class Command(Roles):
     def test_text_output(self):
         self.write("a", "roles:\n"
                         "  - zed model=haiku\n"
-                        "  - impl model=sonnet effort=low agent=general-purpose edit=plans\n"
+                        "  - impl model=sonnet effort=low agent=Explore edit=plans\n"
                         "  - helper agent=Explore\n"
-                        "  - twin agent=general-purpose edit=cwd gate=no")
+                        "  - twin agent=Explore edit=cwd gate=no")
         result = self.run_plans("roles")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.split("\n"), [
             "helper  model=-  effort=-  agent=Explore  edit=-  gate=yes  prompt=-  "
             "enforced: no (no edit scope)",
-            "impl  model=sonnet  effort=low  agent=general-purpose  edit=plans  gate=yes  "
+            "impl  model=sonnet  effort=low  agent=Explore  edit=plans  gate=yes  "
             "prompt=-  enforced: union with twin",
-            "twin  model=-  effort=-  agent=general-purpose  edit=cwd  gate=no  "
+            "twin  model=-  effort=-  agent=Explore  edit=cwd  gate=no  "
             "prompt=-  enforced: union with impl",
             "zed  model=haiku  effort=-  agent=-  edit=-  gate=yes  prompt=-  "
             "enforced: no (no agent type)",

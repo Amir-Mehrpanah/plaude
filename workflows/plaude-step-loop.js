@@ -275,7 +275,7 @@ if (openJudge.unresolved) {
 phase('shell')
 const openShell = await spawn(
   shellBrief(openJudge, null, null),
-  { agentType: 'general-purpose', model: shellModel, schema: SHELL, label: 'open shell', phase: 'shell' },
+  { agentType: 'implementer', model: shellModel, schema: SHELL, label: 'open shell', phase: 'shell' },
 )
 if (!openShell || !openShell.recorded) {
   return result('error', { error: (openShell && openShell.error) || 'opening shell returned nothing' })
@@ -311,7 +311,7 @@ while (true) {
   const implemented = await spawn(
     `Implement plan ${node}. ${worktreeText} Commit with a ` +
       `\`plan: ${node}\` trailer. ${landing}${retryNote} Return {handoff, worktree}: the hand-off schema, and the worktree; put in measured only what you ran.`,
-    { agentType: 'general-purpose', model: implementModel, schema: IMPLEMENTED, label: `implement ${node}`, phase: 'implement' },
+    { agentType: 'implementer', model: implementModel, schema: IMPLEMENTED, label: `implement ${node}`, phase: 'implement' },
   )
   if (!implemented) return result('error', { error: 'implementer returned nothing', node })
   const hand = implemented.handoff
@@ -330,7 +330,7 @@ while (true) {
     `Verify the hand-off for plan ${node} (read it with \`${PLANS} path ${node}\`). You did not write the code. ` +
       `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${verifyBrief} ` +
       `Hand-off: ${JSON.stringify(handoff)}`,
-    { agentType: 'general-purpose', model: verifyModel, schema: VERDICT, label: `verify ${node}`, phase: 'verify' },
+    { agentType: 'verifier', model: verifyModel, schema: VERDICT, label: `verify ${node}`, phase: 'verify' },
   )
   if (!verdictRaw) return result('error', { error: 'verifier returned nothing', node })
   // plaude-land rebases, so the verifier's landed sha replaces the hand-off's commit; the verdict keeps
@@ -354,7 +354,7 @@ while (true) {
   phase('shell')
   const shell = await spawn(
     shellBrief(decision, handoff, verdict),
-    { agentType: 'general-purpose', model: shellModel, schema: SHELL, label: `shell ${node}`, phase: 'shell' },
+    { agentType: 'implementer', model: shellModel, schema: SHELL, label: `shell ${node}`, phase: 'shell' },
   )
   if (!shell) return result('error', { error: 'shell returned nothing; node may be unrecorded', node })
   if (!shell.recorded) return result('error', { error: shell.error || 'plans record failed', node })

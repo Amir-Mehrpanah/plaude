@@ -23,8 +23,8 @@ watch:
   - quiet LANDED
 roles:
   - 'planner agent=planner gate=no edit=plans'
-  - 'implementer model={implementer_model} agent=general-purpose edit=cwd'
-  - 'verifier model={verifier_model} agent=general-purpose edit=cwd'
+  - 'implementer model={implementer_model} agent=implementer edit=cwd'
+  - 'verifier model={verifier_model} agent=verifier edit=cwd'
 round:
   - stage implement implementer
   - stage verify verifier

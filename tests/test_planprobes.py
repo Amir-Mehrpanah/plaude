@@ -362,7 +362,7 @@ class ExemptTest(unittest.TestCase):
     def test_caller_agent_type_is_not_matched(self):
         data = dict(self.AGENT, agent_type="planner")
         data["tool_input"] = dict(self.AGENT["tool_input"],
-                                  subagent_type="general-purpose")
+                                  subagent_type="implementer")
         self.assertEqual(self.run_exempt(data, "--agent-type", "planner"),
                          (1, "inner reading\n"))
 
@@ -423,8 +423,8 @@ class ScopeTest(base.Tree):
     `workflow-subagent`."""
 
     ROLES = ("roles:\n"
-             "  - impl agent=general-purpose edit=cwd,src/*.py,plans\n"
-             "  - twin agent=general-purpose edit=docs/*.md\n"
+             "  - impl agent=implementer edit=cwd,src/*.py,plans\n"
+             "  - twin agent=implementer edit=docs/*.md\n"
              "  - reader agent=Explore edit=none\n"
              "  - loose agent=Plan model=haiku\n")
 
@@ -445,7 +445,7 @@ class ScopeTest(base.Tree):
                            cwd=self.project)
         return p.returncode, p.stdout.decode().strip()
 
-    def call(self, tool="Write", agent="general-purpose", path=None, key="file_path",
+    def call(self, tool="Write", agent="implementer", path=None, key="file_path",
              env=True, strict=False):
         data = {"session_id": "s", "cwd": self.wt, "hook_event_name": "PreToolUse",
                 "tool_name": tool, "tool_input": {} if path is None else {key: path}}
@@ -554,7 +554,7 @@ class ScopeTest(base.Tree):
         # a check run elsewhere matches no project: unresolved
         e = dict(base.clean_environ(), PLANS_DIR=self.plans)
         p = subprocess.run([sys.executable, PLANTREE, "probe", "scope"], cwd=self.root,
-                           input=json.dumps({"tool_name": "Write", "agent_type": "general-purpose",
+                           input=json.dumps({"tool_name": "Write", "agent_type": "implementer",
                                              "tool_input": {"file_path": "/x"}}).encode(),
                            stdout=subprocess.PIPE, env=e)
         self.assertEqual((p.returncode, p.stdout.decode().strip()),
@@ -573,7 +573,7 @@ class ScopeTest(base.Tree):
 
         def gate(path):
             data = {"tool_name": "Edit", "tool_input": {"file_path": path}, "cwd": self.wt,
-                    "agent_id": "x", "agent_type": "general-purpose"}
+                    "agent_id": "x", "agent_type": "implementer"}
             return subprocess.run(
                 [sys.executable, PLANTREE, "--plans-dir", self.plans, "gate", "PreToolUse:Edit"],
                 input=json.dumps(data).encode(), stdout=subprocess.PIPE,
@@ -590,7 +590,7 @@ class SpawnTest(base.Tree):
     PreToolUse:Agent tool_input (A5, O-c): `model` is present only when asked."""
 
     ROLES = ("roles:\n"
-             "  - impl agent=general-purpose model=sonnet\n"
+             "  - impl agent=implementer model=sonnet\n"
              "  - helper agent=Explore model=haiku gate=no\n"
              "  - mixed1 agent=Plan gate=no\n"
              "  - mixed2 agent=Plan\n"
@@ -612,7 +612,7 @@ class SpawnTest(base.Tree):
                            cwd=self.project)
         return p.returncode, p.stdout.decode().strip()
 
-    def spawn(self, kind="general-purpose", model=None, env=True):
+    def spawn(self, kind="implementer", model=None, env=True):
         ti = {"description": "d", "prompt": "p", "subagent_type": kind,
               "run_in_background": False}
         if model:
@@ -649,7 +649,7 @@ class SpawnTest(base.Tree):
         self.assertEqual(self.run_exempt("Explore", "--roles"),
                          (0, "exempt: agent type Explore"))
         self.assertEqual(self.run_exempt("Plan", "--roles"), (1, "gated"))
-        self.assertEqual(self.run_exempt("general-purpose", "--roles"), (1, "gated"))
+        self.assertEqual(self.run_exempt("implementer", "--roles"), (1, "gated"))
         self.assertEqual(self.run_exempt("Explore"), (1, "gated"))  # without --roles
 
     def test_exempt_roles_adds_to_the_agent_type_list_and_tolerates_no_tree(self):

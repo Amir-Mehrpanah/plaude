@@ -83,9 +83,9 @@ def resolve_cwd(plan, tree):
 def roles_text(root):
     roles = root.get("roles") or []
     if not roles:
-        return ("The project declares no roles map: implement with general-purpose "
-                "agents on sonnet, verify with a second agent, and keep the tree with "
-                "the planner.")
+        return ("The project declares no roles map: implement with the named `implementer` "
+                "agent, verify with the named `verifier` agent, investigate with the "
+                "named `auditor` agent, and keep the tree with the planner.")
     return ("Use the roles the root declares (`roles:`), each line `name model= agent= "
             "edit=`: " + "; ".join("`{}`".format(r) for r in roles) + ".")
 

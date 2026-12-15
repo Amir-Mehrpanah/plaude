@@ -92,8 +92,11 @@ link "$TOOLS/bin/plaude-shim"      "$BIN/plans"            || exit 1
 link "$TOOLS/bin/plaude-land"      "$BIN/plaude-land"      || exit 1
 link "$TOOLS/bin/plaude-ff"        "$BIN/plaude-ff"        || exit 1
 # Not optional and it fails silently: every seed string tells the session to use
-# the planner agent, and without this file they name one that is not there.
-link "$TOOLS/agents/planner.md"    "$CONFIG/agents/planner.md" || exit 1
+# the planner agent, and the agent-named hook refuses generic agents, so the named
+# role agents (implementer, verifier, auditor) must exist too. Every agents/*.md.
+for agent in "$TOOLS"/agents/*.md; do
+    link "$agent" "$CONFIG/agents/$(basename "$agent")" || exit 1
+done
 # The contract `STATUS_LINE_RE` and friends parse, and the writer of the
 # per-session JSON that plaude prefers over scraping a pane.
 link "$TOOLS/statusline-command.sh" "$CONFIG/statusline-command.sh" || exit 1
@@ -324,6 +327,17 @@ if entries("PreToolUse", os.path.basename(no_edits)):
 else:
     append("PreToolUse", command_for(no_edits), 10, EDITS)
     say("added", "hook orchestrator-no-edits.py")
+    changed = True
+
+# No agent is spawned with a generic name: Agent and Workflow calls that would run
+# general-purpose (or claude, or no type) are refused.
+named = "hooks/agent-named.py"
+guard("PreToolUse", named)
+if entries("PreToolUse", os.path.basename(named)):
+    say("already", "hook agent-named.py")
+else:
+    append("PreToolUse", command_for(named), 10, "Agent|Workflow")
+    say("added", "hook agent-named.py")
     changed = True
 
 # One SessionStart hook: the orchestrator role and the relay in every session, and the

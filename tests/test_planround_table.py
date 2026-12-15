@@ -14,7 +14,7 @@ import plantree  # noqa: E402
 import planround  # noqa: E402
 import test_planrules as base  # noqa: E402
 
-ROLES = ("roles:\n  - impl model=sonnet agent=general-purpose\n"
+ROLES = ("roles:\n  - impl model=sonnet agent=Explore\n"
          "  - ver agent=Explore effort=medium\n")
 STAGES = "  - stage implement impl\n  - stage verify ver\n"
 
@@ -126,7 +126,7 @@ class Output(Table):
                 {"id": "c", "cwd": self.project, "after": [], "landed": ["a"],
                  "locks": ["gpu"], "tests": True}],
             "stages": {
-                "implement": {"role": "impl", "agentType": "general-purpose",
+                "implement": {"role": "impl", "agentType": "Explore",
                               "model": "sonnet", "effort": None},
                 "verify": {"role": "ver", "agentType": "Explore", "model": None,
                            "effort": "medium"}}}
@@ -135,7 +135,7 @@ class Output(Table):
 
     def test_events_lists_the_declared_watch_kinds_without_built_ins(self):
         self.three()
-        self.write("p", "roles:\n  - impl agent=general-purpose\nround:\n  - stage implement impl\n"
+        self.write("p", "roles:\n  - impl agent=Explore\nround:\n  - stage implement impl\n"
                         "  - stage verify impl\nwatch:\n  - quiet LANDED\n  - wake LAND_FAIL")
         result = self.table("p", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -217,7 +217,7 @@ class Options(Table):
 
     def test_verify_unbound_is_fine_without_tests(self):
         self.script("bin/t")
-        self.write("p", "roles:\n  - impl agent=general-purpose\nround:\n"
+        self.write("p", "roles:\n  - impl agent=Explore\nround:\n"
                         "  - stage implement impl\n  - land bin/t")
         self.child("a", cwd=self.other_dir())
         result = self.table("p", "--json")
@@ -241,7 +241,7 @@ class Refusals(Table):
 
     def test_stage_unbound_unknown_role_no_agent(self):
         self.script("bin/t")
-        self.write("p", "roles:\n  - impl agent=general-purpose\n  - bare\n"
+        self.write("p", "roles:\n  - impl agent=Explore\n  - bare\n"
                         "check:\n  - git:pre-push bin/t\n"
                         "round:\n  - stage implement ghost\n  - stage verify bare")
         self.child("a")
@@ -251,7 +251,7 @@ class Refusals(Table):
 
     def test_verify_unbound_is_refused_when_a_task_has_tests(self):
         self.script("bin/t")
-        self.write("p", "roles:\n  - impl agent=general-purpose\ncheck:\n"
+        self.write("p", "roles:\n  - impl agent=Explore\ncheck:\n"
                         "  - git:pre-push bin/t\nround:\n  - stage implement impl")
         self.child("a")
         self.assertEqual(self.lines("p"), ["round table: stage unbound: verify"])

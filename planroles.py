@@ -19,7 +19,9 @@ import plantree
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 FIELDS = ("model", "effort", "agent", "edit", "gate", "prompt")
 # Read from Claude Code's docs, not measured: a new built-in type is a one-line edit.
-BUILTIN_AGENTS = ("general-purpose", "Explore", "Plan")
+# The generic built-in type is left out on purpose: hooks/agent-named.py refuses it,
+# so a role naming it is drift (`agent unknown`).
+BUILTIN_AGENTS = ("Explore", "Plan")
 # `worktree` is not a token: a workflow agent's worktree name cannot be derived
 # from its agent_id (measured), so `cwd` -- the stdin cwd, its own worktree -- is
 # what it would have meant.
@@ -79,6 +81,11 @@ def absolute(path, cwd):
 
 def agent_known(name, cwd):
     if name in BUILTIN_AGENTS:
+        return True
+    # plaude's own agents/ (planner, implementer, verifier, auditor): install.sh
+    # links every one of them into the config dir.
+    if os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "agents", name + ".md")):
         return True
     homes = [plantree.claude_dir()]
     if cwd:

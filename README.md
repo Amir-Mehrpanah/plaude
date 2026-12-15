@@ -31,7 +31,10 @@ which refuses plan-tree edits from anyone but the planner agent and holds a lock
 tree open for its writes, a second `PreToolUse` hook, `hooks/orchestrator-no-edits.py`,
 which refuses file edits
 and file-writing Bash in the main session: calls with `agent_id` pass, as does a
-session started with `CLAUDE_ALLOW_DIRECT_EDITS=1`, one `SessionStart` hook
+session started with `CLAUDE_ALLOW_DIRECT_EDITS=1`, a third `PreToolUse` hook,
+`hooks/agent-named.py` on `Agent|Workflow`, which refuses an agent with a generic
+name (no `subagent_type`, `general-purpose` or `claude`, or a workflow script that
+sets such an `agentType`), one `SessionStart` hook
 (`plans brief --hook`, see [The orchestrator briefing](#the-orchestrator-briefing);
 it replaces plaude's earlier role-only SessionStart entry, `orchestrator-session-start.sh`
 or an inline copy running `relay.py resolve orchestrator`), and the `permissions.allow`
@@ -238,10 +241,10 @@ counts at every status). Each item is a role name, `[a-z][a-z0-9-]*`, then
 all optional:
 
     roles:
-      - 'implementer model=sonnet effort=medium agent=general-purpose edit=cwd,plans gate=yes prompt=docs/implementer.md'
+      - 'implementer model=sonnet effort=medium agent=implementer edit=cwd,plans gate=yes prompt=docs/implementer.md'
 
 `model` and `effort` are syntax-checked only, not looked up. `agent` must be a
-built-in (`general-purpose`, `Explore`, `Plan`) or name
+built-in (`Explore`, `Plan`) or name
 `<config dir>/agents/<n>.md` or `<cwd>/.claude/agents/<n>.md`. `gate` is `yes`
 (default) or `no`. `prompt` is a path, relative to the plan's `cwd:`, that must
 exist. `edit` is a comma list of `none` (alone), `plans` (the project's plan directory), `cwd` (the calling agent's own working
@@ -598,7 +601,9 @@ and maps, init converts paths when it shares and asks for checkouts when one joi
 
 ## The planner agent
 
-`agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`.
+`agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`;
+install.sh links every `agents/*.md` the same way, so the named role agents
+`implementer`, `verifier` and `auditor` install beside it.
 It is not optional: nine seed strings in `plantui.py` tell a session to "use the
 planner agent", and with the file absent those seeds do not fail — they name an
 agent that does not exist and the session quietly plans without it.
