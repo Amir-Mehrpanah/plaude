@@ -22,7 +22,10 @@
    the next step starts from the previous commit. Fully specified steps run on the cheaper model;
    the orchestrator reports between steps. A step that would run long or touch many files is split
    further before launch.
-9. Every step must fit in 10 minutes; a hook stops longer agents (PLAUDE_AGENT_TIME_LIMIT, seconds).
+9. Independent tasks never share one agent: each gets its own agent, launched together in one
+   message. A workflow holds one task's own fan-out (one review across dimensions), never unrelated
+   jobs. Dependent steps of one task stay a chain (rule 8).
+10. Every step must fit in 10 minutes; a hook stops longer agents (PLAUDE_AGENT_TIME_LIMIT, seconds).
 
 ## Workflow code
 
@@ -34,3 +37,4 @@
 
 - Whether a neighbour problem belongs to the unit being worked on or is parked.
 - Telling the user the estimate and reading the reply.
+- Which tasks are independent (own agents, in parallel) and which depend on another (a chain).
