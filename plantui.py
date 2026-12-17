@@ -37,6 +37,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -362,6 +363,10 @@ HELP = """plans tui -- keys
                      it starts a session on the record itself, reading the
                      record and then the plan -- how you carry on from a
                      record. It no longer touches the plan's session
+  s then c           the same start, with Chrome: in the model chooser s opens,
+                     c toggles `claude --chrome` on or off before <CR>. Offered
+                     only where Chrome is installed -- elsewhere c there is an
+                     unhandled key
   c                  hand off, in one key: the running session is asked for its
                      progress report, and once that lands plaude kills it and
                      starts a fresh one whose context is that report plus the
@@ -2235,7 +2240,7 @@ def draw_popup_frame(stdscr, top, n_rows, width):
 
 
 def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=(),
-                     redraw=None):
+                     redraw=None, on_key=None):
     """The shape behind `choose_match`/`choose_model`/`choose_status`: a bold
     title, an arrow-picked `❯`-marked list anchored to the bottom of the
     screen inside `draw_popup_frame`'s box, a dimmed footer hint below it,
@@ -2248,8 +2253,14 @@ def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=(),
     frame, before this box is drawn -- see the note on it in `text_box`,
     which explains why (this is the widget that most needed it, but the
     fix belongs at this level, shared by everything `draw_popup_frame`
-    draws on top of)."""
+    draws on top of).
+
+    `on_key`, if given, is offered every other key: it returns the new
+    `(title, footer)` when the key is one it owns, or `None` when it is not --
+    and then the footer says `unhandled key`, the same answer the tree gives,
+    until the next key."""
     picked, last_click = initial, (None, 0.0)
+    shown = footer
     stdscr.timeout(-1)
     try:
         while True:
@@ -2264,10 +2275,11 @@ def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=(),
                 attr = curses.A_REVERSE if i == picked else 0
                 stdscr.addnstr(top + 1 + i, col, (mark + label).ljust(room),
                                room, attr)
-            stdscr.addnstr(height - 1, 0, footer.ljust(width - 1),
+            stdscr.addnstr(height - 1, 0, shown.ljust(width - 1),
                            width - 1, curses.A_DIM)
             stdscr.refresh()
             key = popup_key(stdscr, clicks=True)
+            shown = footer
             if isinstance(key, tuple):
                 # A click picks its row; a double-click is <CR> on it; a click off the box is <Esc>.
                 index, gesture, last_click = list_click(key, top, len(labels),
@@ -2286,6 +2298,15 @@ def choose_from_list(stdscr, title, labels, footer, initial=0, cancel_keys=(),
                 return picked, True
             elif key == 27 or key in cancel_keys:
                 return None, False
+            elif on_key is not None:
+                answer = on_key(key)
+                if answer is None:
+                    shown = "unhandled key {} ({})".format(
+                        key, key_name(key).decode("ascii", "replace")
+                        if isinstance(key, int) else key)
+                else:
+                    title, footer = answer
+                    shown = footer
     finally:
         stdscr.timeout(300)
         # No stdscr.clear() here on purpose. `clear()` doesn't blank the
@@ -3410,7 +3431,7 @@ def hand_off_to_plaude_session(plans_dir, project):
                    env)
 
 
-def start_session(under, seed, model, default_cwd, plans, **fields):
+def start_session(under, seed, model, default_cwd, plans, flags=(), **fields):
     """A session on a node of the tree, always under that node's reserved name.
 
     One session per node is the point: a second start finds the first rather than
@@ -3421,7 +3442,7 @@ def start_session(under, seed, model, default_cwd, plans, **fields):
     has to remember to mark it: the two are the same fact said once."""
     started = new_session(session_name(under["plan"]),
                           node_cwd(under, plans, default_cwd),
-                          claude_argv(under, seed, model, **fields),
+                          claude_argv(under, seed, model, flags, **fields),
                           writing=seed in WRITING_SEEDS)
     if started[0]:
         try:
@@ -3639,17 +3660,70 @@ def ask(stdscr, question):
     return key in (ord("y"), ord("Y"))
 
 
-def choose_model(stdscr, fallback, node=None):
-    """Enter twice takes the default; the arrows pick another model first. A node
-    someone else has claimed says so in the dialog's hint: a warning, never a stop."""
+# Chrome, by its usual Linux, macOS and Windows names. Read once per chooser:
+# installing it mid-run is rare, and a stale "no" costs only a restart.
+CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium",
+                "chromium-browser", "chrome", "microsoft-edge")
+CHROME_PATHS = ("/Applications/Google Chrome.app",
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+
+
+def chrome_installed():
+    return (any(shutil.which(name) for name in CHROME_NAMES)
+            or any(os.path.exists(path) for path in CHROME_PATHS))
+
+
+# The second key of an `s` chord: inside the model chooser `s` opens, each of
+# these toggles one more claude flag for the session it starts. A row whose
+# `ready` says no is not offered, and its key is `unhandled key` there, exactly
+# as an unbound key is in the tree. One more chord is one more row.
+LAUNCH_OPTIONS = (
+    # key, name shown,  claude flags,  available on this machine
+    ("c", "chrome", ("--chrome",), chrome_installed),
+)
+
+
+def choose_launch(stdscr, fallback, node=None, options=LAUNCH_OPTIONS):
+    """Enter twice takes the default; the arrows pick another model first, and
+    each option key toggles that option's flags on or off. A node someone else
+    has claimed says so in the dialog's hint: a warning, never a stop. Returns
+    `(model, flags, confirmed)`."""
     labels = ["default" + (" ({})".format(fallback) if fallback else "")]
     labels += [choice for choice in MODEL_CHOICES[1:]]
     warning = plantree.claim_warning(node) if node else None
-    hint = ("! {}   ⏎ start anyway   esc cancel".format(warning) if warning
-            else "↑↓ pick   ⏎ start   esc cancel")
-    picked, confirmed = choose_from_list(stdscr, "model", labels, hint,
-                                        cancel_keys=(ord("q"),))
-    return (MODEL_CHOICES[picked], True) if confirmed else (None, False)
+    offered = [option for option in options if option[3]()]
+    chosen = []
+
+    def frame():
+        title = "model" + "".join("  + " + o[1] for o in offered if o in chosen)
+        keys = "".join("   {} {}".format(o[0], o[1]) for o in offered)
+        hint = ("! {}   ⏎ start anyway{}   esc cancel".format(warning, keys) if warning
+                else "↑↓ pick   ⏎ start{}   esc cancel".format(keys))
+        return title, hint
+
+    def on_key(key):
+        for option in offered:
+            if key == ord(option[0]):
+                if option in chosen:
+                    chosen.remove(option)
+                else:
+                    chosen.append(option)
+                return frame()
+        return None
+
+    title, hint = frame()
+    picked, confirmed = choose_from_list(stdscr, title, labels, hint,
+                                        cancel_keys=(ord("q"),), on_key=on_key)
+    if not confirmed:
+        return None, (), False
+    flags = tuple(flag for option in offered if option in chosen for flag in option[2])
+    return MODEL_CHOICES[picked], flags, True
+
+
+def choose_model(stdscr, fallback, node=None):
+    """`choose_launch` with no chords, for the starts that are not `s`."""
+    model, _, confirmed = choose_launch(stdscr, fallback, node, options=())
+    return model, confirmed
 
 
 def choose_status(stdscr, current):
@@ -4706,8 +4780,8 @@ def held_by_session(node):
         session_name(node["plan"]))
 
 
-def claude_base(model):
-    argv = ["claude", "--permission-mode", PERMISSION_MODE]
+def claude_base(model, flags=()):
+    argv = ["claude", "--permission-mode", PERMISSION_MODE] + list(flags)
     return argv + ["--model", model] if model else argv
 
 
@@ -4753,8 +4827,8 @@ def session_label(name):
     return name[len(SESSION_PREFIX):] if name.startswith(SESSION_PREFIX) else name
 
 
-def claude_argv(plan, seed, model, **fields):
-    return claude_base(model) + [
+def claude_argv(plan, seed, model, flags=(), **fields):
+    return claude_base(model, flags) + [
         "-n", session_label(session_name(plan["plan"])),
         seed_text(plan, seed, **fields),
     ]
@@ -5584,16 +5658,17 @@ def loop(stdscr, args):
                 if under["plan"] in states:
                     attach_session(stdscr, name)
                 else:
-                    model, confirmed = choose_model(stdscr, fallback, owner)
+                    model, flags, confirmed = choose_launch(stdscr, fallback, owner)
                     if confirmed:
                         seed, extra = workflow_seed(under, plans, _PLANS_DIR)
                         started, problem = (
                             start_session(under, SEED_FROM_PROGRESS, model,
-                                          default_cwd, plans,
+                                          default_cwd, plans, flags=flags,
                                           progress=report["path"],
                                           path=owner["path"])
                             if report else
-                            start_session(under, seed, model, default_cwd, plans, **extra))
+                            start_session(under, seed, model, default_cwd, plans,
+                                          flags=flags, **extra))
                         message = problem or (
                             "started {} on {}".format(name, report["file"]) if report
                             else "started " + name)
