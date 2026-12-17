@@ -1,6 +1,7 @@
 {
   "enableArtifact": false,
   "disableBundledSkills": true,
+  "syncClaudeAiSkills": false,
   "promptSuggestionEnabled": true,
   "disableClaudeAiConnectors": true,
   "modelSettings": {
