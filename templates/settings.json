@@ -1,0 +1,62 @@
+{
+  "enableArtifact": false,
+  "disableBundledSkills": true,
+  "promptSuggestionEnabled": true,
+  "disableClaudeAiConnectors": true,
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "autoCompactWindow": "auto"
+    }
+  },
+  "skipWorkflowUsageWarning": true,
+  "theme": "dark",
+  "inputNeededNotifEnabled": true,
+  "agentPushNotifEnabled": false,
+  "skillOverrides": {
+    "anthropic-skills:academic-writing": "off",
+    "anthropic-skills:academic-critique": "off",
+    "anthropic-skills:relay": "off",
+    "anthropic-skills:orchestrator": "off",
+    "anthropic-skills:rigorous-math": "off",
+    "anthropic-skills:docs": "off",
+    "anthropic-skills:google-workspace": "off",
+    "anthropic-skills:pptx": "off",
+    "anthropic-skills:xlsx": "off",
+    "anthropic-skills:docx": "off",
+    "anthropic-skills:morning": "off",
+    "docs": "off",
+    "google-workspace": "off",
+    "pptx": "off",
+    "xlsx": "off",
+    "docx": "off",
+    "morning": "off",
+    "anthropic-skills:built-in-browser": "user-invocable-only",
+    "anthropic-skills:chrome-browser": "user-invocable-only",
+    "built-in-browser": "user-invocable-only",
+    "chrome-browser": "user-invocable-only"
+  },
+  "enabledPlugins": {
+    "relay@synced": false,
+    "academic-writing@synced": false,
+    "academic-critique@synced": false,
+    "rigorous-math@synced": false,
+    "orchestrator@synced": false
+  },
+  "permissions": {
+    "deny": [
+      "NotebookEdit",
+      "DesignSync",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "EnterPlanMode",
+      "ExitPlanMode",
+      "PushNotification",
+      "RemoteTrigger",
+      "ReportFindings",
+      "ScheduleWakeup",
+      "SendFeedback",
+      "ShareOnboardingGuide"
+    ]
+  }
+}

@@ -14,7 +14,7 @@ import unittest
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RULES = ["Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)"]
-HOOKS = ["planner-owns-plans.py", "orchestrator-no-edits.py", "agent-named.py"]
+HOOKS = ["planner-owns-plans.py", "orchestrator-no-edits.py", "agent-named.py", "agent-time-limit.py"]
 
 
 def guarded(script, args=""):
@@ -70,11 +70,13 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("added          the planner hook on PreToolUse", out)
         self.assertIn("added          hook orchestrator-no-edits.py", out)
         self.assertIn("added          hook agent-named.py", out)
+        self.assertIn("added          hook agent-time-limit.py", out)
         want = [guarded(os.path.join("hooks", s)) for s in HOOKS]
         self.assertEqual(self.commands(), want)
         out = self.install()
         self.assertIn("already        the planner hook on PreToolUse", out)
         self.assertIn("already        hook orchestrator-no-edits.py", out)
+        self.assertIn("already        hook agent-time-limit.py", out)
         self.assertEqual(self.commands(), want)
 
     def test_hook_entry_user_edited_is_kept_and_other_hooks_survive(self):
@@ -92,7 +94,8 @@ class InstallSettings(unittest.TestCase):
         self.assertEqual(data["hooks"]["SessionStart"][:1], original["hooks"]["SessionStart"])
         self.assertEqual(self.commands(), [
             "mine.sh", "python3.11 /elsewhere/orchestrator-no-edits.py",
-            guarded("hooks/planner-owns-plans.py"), guarded("hooks/agent-named.py")])
+            guarded("hooks/planner-owns-plans.py"), guarded("hooks/agent-named.py"),
+            guarded("hooks/agent-time-limit.py")])
 
     def starts(self):
         return [entry["command"] for group in json.loads(self.read())["hooks"]["SessionStart"]
@@ -151,7 +154,7 @@ class InstallSettings(unittest.TestCase):
                       "tool_input": {"file_path": "/home/x/a.txt", "content": "x"}}
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
-        self.assertEqual(len(commands), 6)
+        self.assertEqual(len(commands), 7)
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,
                                                      cwd=self.home))
@@ -185,9 +188,54 @@ class InstallSettings(unittest.TestCase):
         self.assertEqual(data["permissions"]["allow"],
                          ["Bash(zz:*)", "Bash(aa:*)", "Bash(plaude-ff:*)", "Bash(plaude-land:*)",
                           "Workflow(plaude-step-loop)"])
-        self.assertEqual(data["permissions"]["deny"], ["Bash(rm:*)"])
+        self.assertEqual(data["permissions"]["deny"],
+                         ["Bash(rm:*)"] + self.template()["permissions"]["deny"])
         with open(self.path + ".before-plaude-install", encoding="utf-8") as handle:
             self.assertEqual(handle.read(), original)
+
+    def template(self):
+        with open(os.path.join(TOOLS, "templates", "settings.json"), encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def test_template_added_to_empty_settings(self):
+        out = self.install()
+        template = self.template()
+        data = json.loads(self.read())
+        for key, value in template.items():
+            if key != "permissions":
+                self.assertEqual(data[key], value)
+        self.assertEqual(data["permissions"]["deny"], template["permissions"]["deny"])
+        self.assertIn("added          theme", out)
+        for banned in ("autoMode", "statusLine"):
+            self.assertNotIn(banned, template)
+
+    def test_template_never_overwrites_user_values(self):
+        entry = next(iter(self.template()["skillOverrides"]))
+        original = {"theme": "light", "skillOverrides": {entry: "on", "mine": "off"}}
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump(original, handle)
+        out = self.install()
+        data = json.loads(self.read())
+        self.assertEqual(data["theme"], "light")
+        self.assertEqual(data["skillOverrides"][entry], "on")
+        self.assertEqual(data["skillOverrides"]["mine"], "off")
+        self.assertIn("already        theme", out)
+        self.assertIn("already        skillOverrides." + entry, out)
+        for name, value in self.template()["skillOverrides"].items():
+            self.assertIn(name, data["skillOverrides"])
+        self.assertEqual(data["enabledPlugins"], self.template()["enabledPlugins"])
+
+    def test_deny_entries_are_unioned_without_duplicates(self):
+        want = self.template()["permissions"]["deny"]
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump({"permissions": {"deny": ["Bash(rm:*)", want[0]]}}, handle)
+        out = self.install()
+        deny = json.loads(self.read())["permissions"]["deny"]
+        self.assertEqual(deny, ["Bash(rm:*)"] + want)
+        self.assertIn("already        deny " + want[0], out)
+        self.assertEqual(len(deny), len(set(deny)))
+        self.install()
+        self.assertEqual(json.loads(self.read())["permissions"]["deny"], deny)
 
 
 if __name__ == "__main__":

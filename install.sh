@@ -9,6 +9,9 @@
 # copy. That is the whole of it, and it is why this is a shell script and not a
 # build system.
 #
+# It also merges templates/settings.json (portable preferences) into your
+# settings.json, adding only what is missing and never overwriting your values.
+#
 # What it deliberately does not do:
 #
 #   * write your shell rc. It says what `$PATH` needs and leaves the file alone.
@@ -223,14 +226,14 @@ TOOLS_SHOWN="$TOOLS"
 case "$TOOLS_SHOWN" in
     "$HOME"/*) TOOLS_SHOWN="~${TOOLS_SHOWN#$HOME}" ;;
 esac
-"$PY" - "$SETTINGS" "bash $STATUSLINE_PATH" "$BACKUP_SUFFIX" "$TOOLS_SHOWN" <<'PYEOF'
+"$PY" - "$SETTINGS" "bash $STATUSLINE_PATH" "$BACKUP_SUFFIX" "$TOOLS_SHOWN" "$HERE/templates/settings.json" <<'PYEOF'
 import collections
 import json
 import os
 import shutil
 import sys
 
-path, statusline, suffix, tools = sys.argv[1:5]
+path, statusline, suffix, tools, template_path = sys.argv[1:6]
 try:
     with open(path, encoding="utf-8") as handle:
         settings = json.load(handle, object_pairs_hook=collections.OrderedDict)
@@ -340,6 +343,16 @@ else:
     say("added", "hook agent-named.py")
     changed = True
 
+# Every agent has a time limit, whatever tool it calls (no matcher).
+limit = "hooks/agent-time-limit.py"
+guard("PreToolUse", limit)
+if entries("PreToolUse", os.path.basename(limit)):
+    say("already", "hook agent-time-limit.py")
+else:
+    append("PreToolUse", command_for(limit), 10)
+    say("added", "hook agent-time-limit.py")
+    changed = True
+
 # One SessionStart hook: the orchestrator role and the relay in every session, and the
 # project's orchestrator briefing in a plaude project's directory (planbrief.py).
 # plaude's earlier SessionStart hook loaded only the role; the briefing replaces it.
@@ -371,6 +384,38 @@ for rule in ("Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-l
     else:
         allow.append(rule)
         say("added", "allow " + rule)
+        changed = True
+
+# Portable preferences from templates/settings.json: add what is missing, keep the user's.
+try:
+    with open(template_path, encoding="utf-8") as handle:
+        template = json.load(handle, object_pairs_hook=collections.OrderedDict)
+except (IOError, OSError, ValueError):
+    template = collections.OrderedDict()
+for key, value in template.items():
+    if key == "permissions":
+        continue
+    if key not in settings:
+        settings[key] = value
+        say("added", key)
+        changed = True
+    elif isinstance(value, dict) and isinstance(settings[key], dict):
+        for name, item in value.items():
+            if name in settings[key]:
+                say("already", key + "." + name)
+            else:
+                settings[key][name] = item
+                say("added", key + "." + name)
+                changed = True
+    else:
+        say("already", key)
+deny = settings.setdefault("permissions", collections.OrderedDict()).setdefault("deny", [])
+for rule in template.get("permissions", {}).get("deny", []):
+    if rule in deny:
+        say("already", "deny " + rule)
+    else:
+        deny.append(rule)
+        say("added", "deny " + rule)
         changed = True
 
 if not changed:
