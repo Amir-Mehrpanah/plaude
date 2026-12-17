@@ -3288,17 +3288,33 @@ def tmux_prefix_label():
 DETACHED_SIZE = ("200", "50")
 
 
-def new_session(name, cwd, argv, writing=False):
+def fenced(argv, fence):
+    """`argv` run under `PLANS_DIR=fence`, so a bare `plans` in that session reads
+    one project rather than every project in the tree. `env` rather than tmux's
+    `-e`, which needs tmux 3.2 and this runs on 2.7; no shell, so argv stays
+    unjoined. No fence -- a session tied to no project -- leaves argv alone."""
+    return ["env", "PLANS_DIR=" + os.path.abspath(fence)] + list(argv) if fence else list(argv)
+
+
+def plan_fence(plan):
+    """The project directory a session on `plan` is fenced to: where the plan's own
+    file is, in whichever tree it was read from. None for a plan with no project."""
+    return os.path.dirname(plan["path"]) if plan and plan.get("project") and plan.get("path") else None
+
+
+def new_session(name, cwd, argv, writing=False, fence=None):
     """Every claude plaude starts comes through here -- detached, under a reserved
     `plan-*` name so the key bindings reach it, argv unjoined so tmux puts no shell
     between claude and its seed. A name already taken is refused, not raced.
     `abspath` because tmux resolves `-c` against its server, not against plaude.
+    `fence` is the project directory exported as `PLANS_DIR` to the session (see
+    `fenced`); None leaves it unfenced.
     Returns whether it started, and what to say if not."""
     if session_exists(name):
         return False, name + " is already running -- <CR> attaches to it"
     code, _ = tmux(*(["new-session", "-d", "-s", name, "-c", os.path.abspath(cwd),
                       "-x", DETACHED_SIZE[0], "-y", DETACHED_SIZE[1]]
-                     + argv))
+                     + fenced(argv, fence)))
     if code == 0 and writing:
         # A second call because the option is a session's and the session has to
         # exist to carry it; `new-session` has no flag that would set one.
@@ -3443,7 +3459,8 @@ def start_session(under, seed, model, default_cwd, plans, flags=(), **fields):
     started = new_session(session_name(under["plan"]),
                           node_cwd(under, plans, default_cwd),
                           claude_argv(under, seed, model, flags, **fields),
-                          writing=seed in WRITING_SEEDS)
+                          writing=seed in WRITING_SEEDS,
+                          fence=plan_fence(owning_plan(plans, None, under) or under))
     if started[0]:
         try:
             plantree.take_claim(under)
@@ -5166,8 +5183,11 @@ def create_plan(stdscr, fallback, plans_dir, project=None, parent=None):
         if not confirmed:
             return ""
         seed = SEED_NEW_CHILD if parent else (SEED_NEW_ROOT if project else SEED_NEW_PROJECT)
+        fence = (plan_fence(parent) if parent else
+                 plantree.project_dir(plans_dir, project) if project else None)
         started, problem = new_session(
-            name, plans_dir, claude_new_argv(seed, model, plans_dir, project, parent))
+            name, plans_dir, claude_new_argv(seed, model, plans_dir, project, parent),
+            fence=fence)
         if not started:
             return problem
     attach_session(stdscr, name)
