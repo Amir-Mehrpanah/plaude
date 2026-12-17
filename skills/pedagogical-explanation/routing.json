@@ -1,0 +1,226 @@
+{
+ "skill": "pedagogical-explanation",
+ "contract": 1,
+ "description": "Rules for explaining something new so it is learned: slow pace, a ledger of assumed terms checked with the reader, define before use, an arc from example to statement to checks, and a term audit for drafts and slides.",
+ "dimensions": {
+  "task": {
+   "explain": "teach a concept to a reader who is present in the conversation and can answer questions",
+   "write": "write an explanation (notes, tutorial, primer, talk) for an audience that is absent",
+   "audit": "check an existing draft or deck for terms the audience has not been given; returns issues, not a rewrite"
+  },
+  "step": {
+   "probe": "check with the reader which assumed prerequisites they actually have",
+   "map": "the topic is a whole field or family of methods and needs an overview before any one idea",
+   "motivate": "give the motivating example that shows why the idea is needed",
+   "picture": "give the intuition, geometric picture, mechanism or analogy",
+   "state": "give the precise definition or statement",
+   "apply": "work the motivating example through the precise statement",
+   "boundary": "give non-examples, failure cases and the common misconception",
+   "connect": "relate the idea to what it builds on, leads to and is confused with",
+   "quiz": "write or run comprehension questions"
+  },
+  "medium": {
+   "chat": "the explanation is delivered in conversation turns",
+   "document": "the explanation is a written document: lecture notes, tutorial, primer",
+   "slides": "the explanation is a slide deck or talk"
+  },
+  "topic": {
+   "math": "mathematics or mathematical theory: definitions, theorems, proofs",
+   "procedure": "an algorithm, method, technique or test that is carried out in steps",
+   "nontechnical": "a subject outside mathematics, science and engineering",
+   "spatial": "an idea whose content is a shape, arrangement, architecture or flow"
+  },
+  "caller": {
+   "agent": "the work is briefed by an orchestrator or another skill, and the end user cannot be asked questions"
+  }
+ },
+ "always": [
+  "core.md"
+ ],
+ "routes": [
+  {
+   "when": {
+    "task": [
+     "explain",
+     "write",
+     "audit"
+    ]
+   },
+   "files": [
+    "shared/ledger.md"
+   ]
+  },
+  {
+   "when": {
+    "task": [
+     "explain",
+     "write"
+    ]
+   },
+   "files": [
+    "shared/arc.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "explain"
+   },
+   "files": [
+    "task/explain.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "write"
+   },
+   "files": [
+    "task/write.md"
+   ]
+  },
+  {
+   "when": {
+    "task": "audit"
+   },
+   "files": [
+    "task/audit.md"
+   ]
+  },
+  {
+   "when": {
+    "step": "probe"
+   },
+   "files": [
+    "step/probe.md"
+   ]
+  },
+  {
+   "when": {
+    "step": "map"
+   },
+   "files": [
+    "step/map.md"
+   ]
+  },
+  {
+   "when": {
+    "step": "motivate"
+   },
+   "files": [
+    "step/motivate.md"
+   ]
+  },
+  {
+   "when": {
+    "step": "picture"
+   },
+   "files": [
+    "step/picture.md"
+   ]
+  },
+  {
+   "when": {
+    "step": "state"
+   },
+   "files": [
+    "step/state.md"
+   ]
+  },
+  {
+   "when": {
+    "step": "apply"
+   },
+   "files": [
+    "step/apply.md"
+   ]
+  },
+  {
+   "when": {
+    "step": "boundary"
+   },
+   "files": [
+    "step/boundary.md"
+   ]
+  },
+  {
+   "when": {
+    "step": "connect"
+   },
+   "files": [
+    "step/connect.md"
+   ]
+  },
+  {
+   "when": {
+    "step": "quiz"
+   },
+   "files": [
+    "step/quiz.md"
+   ]
+  },
+  {
+   "when": {
+    "medium": "chat"
+   },
+   "files": [
+    "medium/chat.md"
+   ]
+  },
+  {
+   "when": {
+    "medium": "document"
+   },
+   "files": [
+    "medium/document.md"
+   ]
+  },
+  {
+   "when": {
+    "medium": "slides"
+   },
+   "files": [
+    "medium/slides.md"
+   ]
+  },
+  {
+   "when": {
+    "topic": "math"
+   },
+   "files": [
+    "topic/math.md"
+   ]
+  },
+  {
+   "when": {
+    "topic": "procedure"
+   },
+   "files": [
+    "topic/procedure.md"
+   ]
+  },
+  {
+   "when": {
+    "topic": "nontechnical"
+   },
+   "files": [
+    "topic/nontechnical.md"
+   ]
+  },
+  {
+   "when": {
+    "topic": "spatial"
+   },
+   "files": [
+    "topic/spatial.md"
+   ]
+  },
+  {
+   "when": {
+    "caller": "agent"
+   },
+   "files": [
+    "caller/agent.md"
+   ]
+  }
+ ],
+ "max_lines": 40
+}

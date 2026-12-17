@@ -42,9 +42,10 @@ class InstallSkills(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)
 
-    def test_ships_the_seven_skills(self):
+    def test_ships_the_eight_skills(self):
         self.assertEqual(SHIPPED, ["academic-critique", "academic-presentation", "academic-writing",
-                                   "citation-grounding", "orchestrator", "relay", "rigorous-math"])
+                                   "citation-grounding", "orchestrator", "pedagogical-explanation", "relay",
+                                   "rigorous-math"])
 
     def test_fresh_then_idempotent(self):
         out = self.install()

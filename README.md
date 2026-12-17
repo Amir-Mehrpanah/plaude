@@ -76,7 +76,8 @@ cannot run at all, so a broken checkout never blocks tool calls.
 
 `skills/` holds the Claude Code skills plaude's workflows and the review desk
 use: academic-critique, academic-presentation, academic-writing,
-citation-grounding, orchestrator, relay and rigorous-math, each with its
+citation-grounding, orchestrator, pedagogical-explanation, relay and
+rigorous-math, each with its
 micro-skill files, `routing.json`, scripts and tests. `install.sh` links each one
 as `~/.claude/skills/<name>` -> `skills/<name>`, so an edit through the familiar
 `~/.claude/skills/...` path is an edit to this checkout, and `git pull` updates
