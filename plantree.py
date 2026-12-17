@@ -293,6 +293,26 @@ def set_field(path, key, value):
         handle.writelines(lines)
 
 
+def clear_field(path, key):
+    """Removes one frontmatter key in place; a file that lacks it is left alone."""
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.readlines()
+    if not lines or lines[0].strip() != "---":
+        raise ValueError("no frontmatter: " + path)
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            return
+        head, separator, _ = lines[i].partition(":")
+        if separator and head.strip() == key:
+            del lines[i]
+            break
+    else:
+        raise ValueError("unterminated frontmatter: " + path)
+    import planlock
+    with planlock.writable(path), open(path, "w", encoding="utf-8") as handle:
+        handle.writelines(lines)
+
+
 UNFINISHED = ("live", "trial", "backlog")
 
 

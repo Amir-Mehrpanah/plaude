@@ -363,10 +363,23 @@ HELP = """plans tui -- keys
                      it starts a session on the record itself, reading the
                      record and then the plan -- how you carry on from a
                      record. It no longer touches the plan's session
+                     The model chooser s opens says `starts in: <dir>` and
+                     whether that is the plan's `cwd:` or the launch dir; w
+                     there is the same prompt as W below, and the chooser comes
+                     back with the pick and chords as they were. The chooser of
+                     <CR>/m and of a hand-off has the same line and w; one for a
+                     new plan shows where it starts (the plans dir), no w
   s then c           the same start, with Chrome: in the model chooser s opens,
                      c toggles `claude --chrome` on or off before <CR>. Offered
                      only where Chrome is installed -- elsewhere c there is an
                      unhandled key
+  W                  the directory this node's session starts in (w in the
+                     model chooser does the same): a one-line prompt prefilled with the plan's `cwd:`. <CR> saves a
+                     directory that exists (`~` works) or a repo name; empty
+                     clears it, so a session starts where plaude was launched;
+                     <Esc> changes nothing. On a `·` record it acts on its
+                     plan. The footer shows the directory a row's session will
+                     start in. Not offered on a `+` slot
   c                  hand off, in one key: the running session is asked for its
                      progress report, and once that lands plaude kills it and
                      starts a fresh one whose context is that report plus the
@@ -1183,6 +1196,60 @@ def node_cwd(node, plans, default):
     and a session hosted on one is still doing the plan's work."""
     owner = owning_plan(plans, None, node)
     return plan_cwd(owner or node, default)
+
+
+def cwd_label(owner, default):
+    """Where a session on this plan starts, for the detail line: the plan's own
+    `cwd:` as written, or the directory plaude was launched from."""
+    raw = (owner or {}).get("cwd")
+    if raw:
+        return "cwd: " + raw
+    return "cwd: {} (launch dir)".format(default)
+
+
+def apply_session_cwd(owner, text):
+    """Saves what the user typed for `W` as the plan's `cwd:`; returns the message.
+    A path (`~` expanded) must be an existing directory, a repo name must resolve to
+    one; anything else writes nothing. Empty clears the field."""
+    import planrepos
+    text = (text or "").strip()
+    try:
+        if not text:
+            plantree.clear_field(owner["path"], "cwd")
+            owner.pop("cwd", None)
+            return "{}: cwd cleared -- its session starts where plaude was launched".format(
+                owner["plan"])
+        tree = os.path.dirname(owner["path"])
+        resolved = planrepos.resolve(text, tree)
+        if not resolved or not os.path.isdir(resolved):
+            return "cwd not set -- {} is not an existing directory".format(text)
+        plantree.set_field(owner["path"], "cwd", text)
+        owner["cwd"] = text
+    except (ValueError, EnvironmentError) as problem:
+        return "could not set cwd -- {}".format(problem)
+    return "{}: cwd is now {}".format(owner["plan"], text)
+
+
+def starts_in(owner, default):
+    """`starts in: <dir> (cwd: | launch dir)` -- the directory `start_session` will
+    use for this plan (`node_cwd`'s own resolution), and which rule picked it."""
+    declared = plantree.plan_cwd(owner or {}, "")
+    where = "cwd:" if declared else "launch dir"
+    return "starts in: {} ({})".format(plan_cwd(owner or {}, default), where)
+
+
+def session_dir_chooser(stdscr, owner, default, redraw=None):
+    """`(label, edit)` for `choose_launch`: `label()` is the line it shows and
+    `edit()` the `W` prompt, returning the message to show under the chooser."""
+    def label():
+        return starts_in(owner, default)
+
+    def edit():
+        text, confirmed = text_box(
+            stdscr, "session directory (empty: where plaude was launched)",
+            multiline=False, initial=owner.get("cwd") or "", redraw=redraw)
+        return apply_session_cwd(owner, text) if confirmed else ""
+    return label, edit
 
 
 CTRL_UP, CTRL_DOWN = "ctrl-up", "ctrl-down"
@@ -3700,25 +3767,33 @@ LAUNCH_OPTIONS = (
 )
 
 
-def choose_launch(stdscr, fallback, node=None, options=LAUNCH_OPTIONS):
+def choose_launch(stdscr, fallback, node=None, options=LAUNCH_OPTIONS, where=None):
     """Enter twice takes the default; the arrows pick another model first, and
     each option key toggles that option's flags on or off. A node someone else
     has claimed says so in the dialog's hint: a warning, never a stop. Returns
-    `(model, flags, confirmed)`."""
+    `(model, flags, confirmed)`. `where`, if given, is `(label, edit)`: `label()`
+    is a line saying where the session starts, shown in the title, and `edit`, when
+    not None, is what `w` runs -- then the line is redrawn, the pick and chords kept."""
     labels = ["default" + (" ({})".format(fallback) if fallback else "")]
     labels += [choice for choice in MODEL_CHOICES[1:]]
     warning = plantree.claim_warning(node) if node else None
     offered = [option for option in options if option[3]()]
     chosen = []
 
-    def frame():
+    def frame(note=""):
         title = "model" + "".join("  + " + o[1] for o in offered if o in chosen)
+        if where:
+            title += "   " + where[0]()
         keys = "".join("   {} {}".format(o[0], o[1]) for o in offered)
+        if where and where[1]:
+            keys += "   w directory"
         hint = ("! {}   ⏎ start anyway{}   esc cancel".format(warning, keys) if warning
                 else "↑↓ pick   ⏎ start{}   esc cancel".format(keys))
-        return title, hint
+        return title, (note + "   " if note else "") + hint
 
     def on_key(key):
+        if where and where[1] and key == ord("w"):
+            return frame(where[1]())
         for option in offered:
             if key == ord(option[0]):
                 if option in chosen:
@@ -3737,9 +3812,9 @@ def choose_launch(stdscr, fallback, node=None, options=LAUNCH_OPTIONS):
     return MODEL_CHOICES[picked], flags, True
 
 
-def choose_model(stdscr, fallback, node=None):
+def choose_model(stdscr, fallback, node=None, where=None):
     """`choose_launch` with no chords, for the starts that are not `s`."""
-    model, _, confirmed = choose_launch(stdscr, fallback, node, options=())
+    model, _, confirmed = choose_launch(stdscr, fallback, node, options=(), where=where)
     return model, confirmed
 
 
@@ -4434,7 +4509,8 @@ def draw_session_columns(stdscr, line, width, block, widths, sessions,
     stdscr.addnstr(line, column, text, block, color)
 
 
-def footer_for(message, rows, selected, states, drafting, plans, progress, queue):
+def footer_for(message, rows, selected, states, drafting, plans, progress, queue,
+               default_cwd=None):
     """The footer line's text and attribute. A key just pressed still wins
     (`message`); below that, the cue that outranks the plain path, because it
     is the one thing here you cannot see anywhere else -- writing > own >
@@ -4506,6 +4582,8 @@ def footer_for(message, rows, selected, states, drafting, plans, progress, queue
         footer, cue = queue_footer(node_job)
     else:
         footer, cue = current["path"] if current else "", None
+        if current and default_cwd:
+            footer += "   " + cwd_label(owning_plan(plans, rows[selected]["plan"], current), default_cwd)
     if cue:
         pair, extra = WRITING_COLORS.get(cue, WRITING_COLORS["needs"])
         attr = curses.color_pair(pair) | extra
@@ -4553,7 +4631,8 @@ def draw_pane(stdscr, pane, height, width):
 
 
 def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
-         drafting=None, plans=None, progress=None, queue=(), marked=(), pane=None, unseen=0):
+         drafting=None, plans=None, progress=None, queue=(), marked=(), pane=None, unseen=0,
+         default_cwd=None):
     drafting, plans, progress = drafting or {}, plans or {}, progress or {}
     stdscr.erase()
     height, width = stdscr.getmaxyx()
@@ -4608,7 +4687,7 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
                              index == selected, scroll, row["key"],
                              has_queue=row["key"] in queued_nodes)
     footer, attr = footer_for(message, rows, selected, states, drafting, plans,
-                              progress, queue)
+                              progress, queue, default_cwd)
     stdscr.addnstr(height - 2, 0, (footer or "")[: width - 1], width - 1, attr)
     if quota:
         # Each figure is its own `addnstr` so each can wear its own pace
@@ -5179,7 +5258,8 @@ def create_plan(stdscr, fallback, plans_dir, project=None, parent=None):
             question = "write a new root plan, starting a new project?"
         if not ask(stdscr, question):
             return ""
-        model, confirmed = choose_model(stdscr, fallback)
+        model, confirmed = choose_model(
+            stdscr, fallback, where=(lambda: "starts in: {} (plans dir)".format(plans_dir), None))
         if not confirmed:
             return ""
         seed = SEED_NEW_CHILD if parent else (SEED_NEW_ROOT if project else SEED_NEW_PROJECT)
@@ -5350,7 +5430,8 @@ def loop(stdscr, args):
                 args.plans_dir, pane.stream.project, pane.stream.reader.count,
                 pane.stream.lines()), pane_rows, pane.top, pane.cursor)
         draw(stdscr, rows, selected, states, quota, top, message, args.plans_dir,
-             scroll, drafting, plans, progress, queue, marked, pane_args, unseen)
+             scroll, drafting, plans, progress, queue, marked, pane_args, unseen,
+             default_cwd)
 
         key = stdscr.getch()
         if key == -1:
@@ -5495,6 +5576,10 @@ def loop(stdscr, args):
         log("  key={!r} selected={} row={}".format(
             key, selected, "{}:{}".format(row["kind"], row["key"]) if row else None))
 
+        def redraw():
+            draw(stdscr, rows, selected, states, quota, top, message, args.plans_dir,
+                 scroll, drafting, plans, progress, queue, default_cwd=default_cwd)
+
         if key == ord("?"):
             show_help(stdscr)
         elif key == ord("w"):
@@ -5635,7 +5720,9 @@ def loop(stdscr, args):
                 # answers it: the record, then the plan.
                 message = "no session on this record -- s starts one"
             else:
-                model, confirmed = choose_model(stdscr, fallback, plan)
+                model, confirmed = choose_model(
+                    stdscr, fallback, plan,
+                    where=session_dir_chooser(stdscr, plan, default_cwd, redraw))
                 if confirmed:
                     seed = SEED_WRITE if plan.get("status") == "draft" else SEED_MODIFY
                     started, problem = start_session(plan, seed, model, default_cwd, plans)
@@ -5666,6 +5753,15 @@ def loop(stdscr, args):
                 except (ValueError, EnvironmentError) as problem:
                     message = "could not set status -- {}".format(problem)
             reload_now = True
+        elif key == ord("W") and (plan or report):
+            owner = owning_plan(plans, plan, report)
+            if owner is None:
+                message = "that report's plan is gone"
+            else:
+                note = session_dir_chooser(stdscr, owner, default_cwd, redraw)[1]()
+                if note:
+                    message = note
+                    reload_now = True
         elif key in (ord("s"), 19) and (plan or report):
             # The selected node hosts the session, `·` row included; the plan is
             # still needed on a record, but only for what the seed reads and the cwd.
@@ -5678,7 +5774,9 @@ def loop(stdscr, args):
                 if under["plan"] in states:
                     attach_session(stdscr, name)
                 else:
-                    model, flags, confirmed = choose_launch(stdscr, fallback, owner)
+                    model, flags, confirmed = choose_launch(
+                        stdscr, fallback, owner,
+                        where=session_dir_chooser(stdscr, owner, default_cwd, redraw))
                     if confirmed:
                         seed, extra = workflow_seed(under, plans, _PLANS_DIR)
                         started, problem = (
@@ -5721,7 +5819,9 @@ def loop(stdscr, args):
                 }.get(state, "hand off {}? it writes its record, then restarts "
                              "on it".format(name))
                 if ask(stdscr, question):
-                    model, confirmed = choose_model(stdscr, fallback)
+                    model, confirmed = choose_model(
+                        stdscr, fallback,
+                        where=session_dir_chooser(stdscr, owner, default_cwd, redraw))
                     if confirmed:
                         queue.append(handoff_job(host, owner, model, time.time()))
                         save_queue(queue)
@@ -5745,7 +5845,8 @@ def loop(stdscr, args):
                 # box trying to preserve or patch around whatever came before.
                 def redraw():
                     draw(stdscr, rows, selected, states, quota, top, message,
-                         args.plans_dir, scroll, drafting, plans, progress, queue)
+                         args.plans_dir, scroll, drafting, plans, progress, queue,
+                         default_cwd=default_cwd)
                 if any(job["node"] == host["plan"] for job in queue):
                     message = show_queue_list(stdscr, host, queue, time.time(),
                                               redraw=redraw)
