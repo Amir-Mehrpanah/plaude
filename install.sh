@@ -108,13 +108,98 @@ link "$TOOLS/statusline-command.sh" "$CONFIG/statusline-command.sh" || exit 1
 # none of its own (measured); one shared script serves every project.
 link "$TOOLS/workflows/plaude-step-loop.js" "$CONFIG/workflows/plaude-step-loop.js" || exit 1
 link "$TOOLS/workflows/plaude-round.js"     "$CONFIG/workflows/plaude-round.js"     || exit 1
-# A copy, not a link: it is the user's to edit, and a `git pull` must not undo
-# their bindings. So an existing one is never replaced.
-if [ -e "$HOME/.tmux-plaude.conf" ]; then
-    say "already" "$HOME/.tmux-plaude.conf"
-else
-    cp "$TOOLS/plaude.tmux.conf" "$HOME/.tmux-plaude.conf" && say "copied" "$HOME/.tmux-plaude.conf"
-fi
+# ~/.tmux-plaude.conf is the user's, and plaude's settings are not: the file
+# `source-file`s this checkout's plaude.tmux.conf, so a `git pull` is the update,
+# and whatever the user writes after that line overrides it (a later set-option or
+# bind-key wins). An older install copied the whole default here once, and never
+# updated it -- every later fix to the defaults missed that file. Such a copy is
+# migrated: backed up with a timestamp, and rewritten to the source line plus only
+# the lines that are no version of plaude's default (the user's own). A line that
+# is a known default with its `-a` (append) flag dropped counts as a default too:
+# that is the hand fix for the old appending status-right. Rerunning finds the
+# source line and leaves the file alone.
+"$PY" - "$HOME/.tmux-plaude.conf" "$TOOLS" <<'PYEOF'
+import os
+import re
+import subprocess
+import sys
+import time
+
+path, tools = sys.argv[1:3]
+shipped = os.path.join(tools, "plaude.tmux.conf")
+source = 'source-file -q "{}"'.format(shipped)
+HEADER = """\
+# Your plaude tmux settings. The next line loads plaude's own bindings and options
+# from the checkout, so a `git pull` keeps them current -- do not copy them here.
+# Anything you add after it overrides plaude's: a later set-option or bind-key wins.
+# Plaude re-reads this file on every start, so an appending option (`set -a`,
+# `set-hook -a`) added here grows on each start; set options whole.
+"""
+SOURCE_RE = re.compile(r"^\s*source-file\b.*plaude\.tmux\.conf")
+
+
+def say(verb, what):
+    print("  {:<14} {}".format(verb, what))
+
+
+def normal(line):
+    line = line.strip()
+    # `set-option -ag x` and `set-option -g x` are the same default, appended or not.
+    return re.sub(r"^(set-option|set)\s+-(\w*)a(\w*)\b", r"\1 -\2\3", line)
+
+
+def defaults():
+    """Every line any version of plaude.tmux.conf ever shipped."""
+    texts = []
+    try:
+        revs = subprocess.run(["git", "-C", tools, "log", "--format=%H", "--", "plaude.tmux.conf"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              universal_newlines=True).stdout.split()
+        for rev in revs:
+            texts.append(subprocess.run(["git", "-C", tools, "show", rev + ":plaude.tmux.conf"],
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                        universal_newlines=True).stdout)
+    except OSError:
+        pass
+    with open(shipped, encoding="utf-8") as handle:
+        texts.append(handle.read())
+    return {normal(line) for text in texts for line in text.splitlines()}
+
+
+def write(text):
+    temp = path + ".plaude-install.tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(temp, path)
+
+
+if not os.path.lexists(path):
+    write(HEADER + source + "\n")
+    say("wrote", path + " (sources " + shipped + ")")
+    raise SystemExit(0)
+with open(path, encoding="utf-8") as handle:
+    old = handle.read()
+lines = old.splitlines()
+if any(SOURCE_RE.match(line) for line in lines):
+    if source in lines:
+        say("already", path)
+        raise SystemExit(0)
+    # The checkout moved: repoint the source line, keep everything else.
+    write("".join((source if SOURCE_RE.match(line) else line) + "\n" for line in lines))
+    say("repointed", path + " at " + shipped)
+    raise SystemExit(0)
+backup = path + ".before-plaude-" + time.strftime("%Y%m%d-%H%M%S")
+with open(backup, "w", encoding="utf-8") as handle:
+    handle.write(old)
+known = defaults()
+mine = [line for line in lines if line.strip() and normal(line) not in known]
+text = HEADER + source + "\n"
+if mine:
+    text += "\n" + "\n".join(mine) + "\n"
+write(text)
+say("kept a copy", backup)
+say("migrated", path + " (sources " + shipped + "; kept " + str(len(mine)) + " line(s) of yours)")
+PYEOF
 
 # Skills: one symlink per skill, ~/.claude/skills/<name> -> skills/<name>, so an edit
 # made through either path lands in this checkout. Claude Code's claude.ai sync owns
