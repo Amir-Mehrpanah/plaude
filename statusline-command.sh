@@ -87,4 +87,6 @@ if [ -n "$usage" ]; then
   out="${out} ${DIM}|${RESET} ${usage}"
 fi
 
+[ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plaude-muted" ] && out="${out} ${DIM}[muted]${RESET}"
+
 printf "%b" "$out"

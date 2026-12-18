@@ -107,6 +107,21 @@ never over an existing one, so it is yours to edit -- `<Left>`, `<Esc>`,
 it. The bindings call back through `#{@plaude_run}`, which plaude sets on each
 server as it starts.
 
+## Desktop notifications
+
+`hooks/notify.py`, registered by `install.sh` on `Stop` and `Notification`, pops
+a desktop notification (`notify-send`, else `osascript` on macOS, else nothing):
+"<project> · done" when a reply ends, and a critical "<project> · needs you"
+with Claude's message when it wants a decision. A `Stop` after a turn shorter
+than 20 s is skipped (the time since the last user prompt in the transcript);
+set `PLAUDE_NOTIFY_MIN_SECONDS` in the environment to change it, 0 for every reply.
+
+Mute: click the `[notify]` label at the right of the tmux status bar (it reads
+`[muted]` while muted; tmux 3.2+), or run `plaude-mute` (also `plaude-mute status`).
+Muted means the file `~/.claude/plaude-muted` exists (under `$CLAUDE_CONFIG_DIR`
+if set); the Claude status line shows `[muted]` while it does. The labels are
+plain text, not emoji, so they take the terminal's own colour.
+
 ## Live paths
 
 The installed entry points are `~/.local/bin/plaude` and `~/.local/bin/plans`,

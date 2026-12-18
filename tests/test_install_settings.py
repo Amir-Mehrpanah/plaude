@@ -154,7 +154,7 @@ class InstallSettings(unittest.TestCase):
                       "tool_input": {"file_path": "/home/x/a.txt", "content": "x"}}
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
-        self.assertEqual(len(commands), 7)
+        self.assertEqual(len(commands), 9)
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,
                                                      cwd=self.home))

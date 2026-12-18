@@ -94,6 +94,7 @@ link "$TOOLS/bin/plaude-shim"      "$BIN/plans"            || exit 1
 # The landing scripts worktree agents use; plain sh, so linked directly.
 link "$TOOLS/bin/plaude-land"      "$BIN/plaude-land"      || exit 1
 link "$TOOLS/bin/plaude-ff"        "$BIN/plaude-ff"        || exit 1
+link "$TOOLS/bin/plaude-mute"      "$BIN/plaude-mute"      || exit 1
 # Not optional and it fails silently: every seed string tells the session to use
 # the planner agent, and the agent-named hook refuses generic agents, so the named
 # role agents (implementer, verifier, auditor) must exist too. Every agents/*.md.
@@ -352,6 +353,18 @@ else:
     append("PreToolUse", command_for(limit), 10)
     say("added", "hook agent-time-limit.py")
     changed = True
+
+# Desktop notification when a reply ends (Stop) or Claude needs a decision
+# (Notification); `plaude-mute` silences it.
+notify = "hooks/notify.py"
+for event in ("Stop", "Notification"):
+    guard(event, notify)
+    if entries(event, os.path.basename(notify)):
+        say("already", "hook notify.py on " + event)
+    else:
+        append(event, command_for(notify), 10)
+        say("added", "hook notify.py on " + event)
+        changed = True
 
 # One SessionStart hook: the orchestrator role and the relay in every session, and the
 # project's orchestrator briefing in a plaude project's directory (planbrief.py).

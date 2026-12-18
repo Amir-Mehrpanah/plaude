@@ -1,0 +1,15 @@
+#!/bin/sh
+# Toggle plaude's desktop notifications. The flag is $CLAUDE_CONFIG_DIR/plaude-muted
+# (default ~/.claude/plaude-muted): present means muted.
+#   plaude-mute          flip it, print "muted" or "unmuted"
+#   plaude-mute status   print the state
+#   plaude-mute --icon   print the plain-text label: [muted] or [notify]
+flag="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plaude-muted"
+case "${1:-toggle}" in
+    status) [ -e "$flag" ] && echo muted || echo unmuted ;;
+    --icon) [ -e "$flag" ] && echo "[muted]" || echo "[notify]" ;;
+    toggle)
+        if [ -e "$flag" ]; then rm -f "$flag"; echo unmuted
+        else mkdir -p "$(dirname "$flag")" && : > "$flag"; echo muted; fi ;;
+    *) echo "usage: plaude-mute [status|--icon]" >&2; exit 2 ;;
+esac
