@@ -116,7 +116,7 @@ with Claude's message when it wants a decision. A `Stop` after a turn shorter
 than 20 s is skipped (the time since the last user prompt in the transcript);
 set `PLAUDE_NOTIFY_MIN_SECONDS` in the environment to change it, 0 for every reply.
 
-Mute: click the `[notify]` label at the right of the tmux status bar (it reads
+Mute: press `M` in the plaude TUI (the bottom line shows only the `[notify]` label; `?` is help), click the `[notify]` label at the right of the tmux status bar (it reads
 `[muted]` while muted; tmux 3.2+), or run `plaude-mute` (also `plaude-mute status`).
 Muted means the file `~/.claude/plaude-muted` exists (under `$CLAUDE_CONFIG_DIR`
 if set); the Claude status line shows `[muted]` while it does. The labels are

@@ -316,208 +316,36 @@ QUEUE_EXPIRY = 24 * 3600.0
 
 HELP = """plans tui -- keys
 
-  <Down>             move down
-  <Up>               move up
-  <Right>            expand a folded row; on one already open -- a leaf, or a
-                     `·` record -- attach to its session, the same as t.
-                     It never steps down to a child: <Down> does that
-  <Left>             collapse, then ascend
-  click              select the row under the pointer. A click past the last
-                     row, or on the footer, selects nothing
-  double-click       the same as t on a row that has a session, and the same as
-                     s on one that does not -- attach, or start and attach
-  wheel              one row a notch, wrapping like the arrows
-  <Up>/<Down> wrap   past either end, the same way every picker here does
+  Move
+  <Up> <Down>        move
+  <Left> <Right>     fold, unfold, attach
+  <M-Up> <M-Down>    reorder plan
+  click, wheel       select, scroll
+  w                  watch events
 
-  w                  the events pane: a full-screen view of this project's watch
-                     events, `plans event` lines and gate changes, newest at the
-                     bottom, with the watch's state on the top line. Opening it
-                     starts the project's watch if none runs, once per opening --
-                     the poll never does. <Up>/<Down> move a line, wrapping;
-                     <Home>/<End> jump. While the cursor is on the last line the
-                     view follows new events, anywhere else it holds still.
-                     wheel is a line a notch, click selects a line, a drag copies
-                     it as on the tree. A wake kind is bold, a quiet one dim, a
-                     malformed one red -- by the KIND field alone. r reloads,
-                     ? is this help; w, <Left> or a bare <Esc> go back to the
-                     tree, on the row you left. Below the events, a `runs`
-                     section lists the workflow runs of the sessions on the
-                     tree's rows -- one line a run, one an agent, each state
-                     naming its source (journal, transcript, run file, or
-                     `inferred: <heuristic>`). A live run is read off its
-                     journal and transcripts, since the run file appears only
-                     when it ends. <CR>, t or a double-click on a run or agent
-                     line attaches to the session that owns it
+  Sessions
+  <CR>               open plan with Claude
+  s                  start or attach
+  t                  attach only
+  c                  hand off to fresh session
+  q                  queue a prompt
+  x                  kill session, then delete
+  W                  set start directory
 
-  <CR>  m            open this plan with Claude: attach to its session, or start
-                     one on `plan-<id>` and attach -- a session started this way
-                     is told to modify the plan, and a `○` draft to write itself
-                     out. On a `+` slot it writes the root that goes there
-                     instead -- in a session of its own, same as a. A project
-                     row writes nothing: it only attaches to a session already
-                     writing a root under it, if one is up. On a `·` progress
-                     report it attaches to that record's own session if one is
-                     up, but never starts one -- s is the creator there
-  s                  start this node's session, or attach to one already
-                     running -- x is what stops it. On a `·` progress report
-                     it starts a session on the record itself, reading the
-                     record and then the plan -- how you carry on from a
-                     record. It no longer touches the plan's session
-                     The model chooser s opens says `starts in: <dir>` and
-                     whether that is the plan's `cwd:` or the launch dir; w
-                     there is the same prompt as W below, and the chooser comes
-                     back with the pick and chords as they were. The chooser of
-                     <CR>/m and of a hand-off has the same line and w; one for a
-                     new plan shows where it starts (the plans dir), no w
-  s then c           the same start, with Chrome: in the model chooser s opens,
-                     c toggles `claude --chrome` on or off before <CR>. Offered
-                     only where Chrome is installed -- elsewhere c there is an
-                     unhandled key
-  W                  the directory this node's session starts in (w in the
-                     model chooser does the same): a one-line prompt prefilled with the plan's `cwd:`. <CR> saves a
-                     directory that exists (`~` works) or a repo name; empty
-                     clears it, so a session starts where plaude was launched;
-                     <Esc> changes nothing. On a `·` record it acts on its
-                     plan. The footer shows the directory a row's session will
-                     start in. Not offered on a `+` slot
-  c                  hand off, in one key: the running session is asked for its
-                     progress report, and once that lands plaude kills it and
-                     starts a fresh one whose context is that report plus the
-                     plan. The fresh one lands on the record's own `·` row, so
-                     the plan row goes back to holding no session and <CR> there
-                     opens a claude on the plan again. It works on a `·` row
-                     too -- that is what chains a hand-off, and the record the
-                     chain writes still belongs to the plan. One key whatever
-                     the session is doing: busy, or waiting out a usage or
-                     session limit, it is asked the moment it stops, and the
-                     restart follows by itself. Until it is asked the row
-                     carries q's own 目 and the job shows in q's list, where
-                     x cancels it and e asks now; once it has been asked the
-                     model cell reads `⇥ m:ss` in bold cyan -- how long before
-                     plaude stops waiting for the record -- and the footer
-                     spells out what the clock is counting towards. A hand-off
-                     lives in the queue file, so quitting plaude mid-flight
-                     does not lose it: the record is written in the other
-                     session either way, and the restart is picked up again
-                     when plaude comes back
-  q                  queue a prompt for this node's session: a checkbox picks
-                     conditions -- time (once the when: line's time passes),
-                     status (once the session goes idle), bash (a script you
-                     write, checked every ~2s, ready once it exits 0 --
-                     composing it opens your editor on a template naming what
-                     it reads and the exit-code rule). Check more than one and a
-                     second step asks all at once or the first one true. Then
-                     the prompt itself, in its own box -- Shift+Enter for a new
-                     line, plain Enter queues it directly. plaude types it into
-                     the session's own input box once the condition fires and
-                     the box is safe to type into -- never mid-turn, never over
-                     a chooser or a half-typed prompt of your own. Needs a
-                     running session already -- s starts one. On a node that
-                     already has a queue this opens the list instead: <CR>
-                     reopens a job in the same composer, x cancels it, a queues
-                     another, e (after asking) sends one right now, skipping its
-                     own conditions but still waiting for a safe moment to type,
-                     same as anything else. plaude has to be running for a
-                     queued job to ever fire -- it is the only thing polling for
-                     the condition, and a job queued before it last quit just
-                     fires late on the next start rather than being lost
-  t                  attach to whichever session is live on this row, without
-                     ever starting one -- its own first, then a child-creation
-                     session drafting under it, matching the icon order below
-                     and the marquee when a row carries both. Tmux prefix then
-                     d to come back
-  a                  write a new plan as a child of the selected one -- a `·`
-                     progress report stands in for the plan it reports on. Roots
-                     are <CR> on the `+` slot closing each project, and only
-                     there, never on the project row itself. The footer names
-                     which. A whole new project is `plaude -n <name>` from the
-                     command line -- the tree that shows every project at once
-                     keeps a `+ new project` row for it as well, since that is
-                     the one tree the result would appear in. `plaude -d <name>`
-                     deletes one, after a y/N, into plans/.trash/
-                     Like every claude plaude starts it gets a tmux session, and
-                     this one attaches to it, since it asks what the plan is for.
-                     There is no plan id to name that session after yet, so it is
-                     named for where the plan will go -- press the key again and
-                     you are back in the one already writing it, not in a second.
-                     It does not show in the tree, having no row to show on, and
-                     once the plan is written the `plan-<id>` session that <CR>
-                     opens on it is a different one
-  n                  open the plan file, or a `·` progress report, in your
-                     editor -- $VISUAL, else $EDITOR, else nano
-  f                  set its status from a short list, without opening the file.
-                     The list opens on the status it already has, so <CR>
-                     straight through changes nothing. Allowed while a session
-                     is running -- a status is the tree's bookkeeping, not that
-                     session's context -- which is how you mark a plan `↻` redo
-                     while the session that was meant to finish it is still up.
-                     It leaves `note:` alone, and z does not undo it
-  x                  kill every session running on this row, naming each in one
-                     confirmation -- this row's own sessions and no others, so
-                     a plan and a record it handed off to are killed a row at a
-                     time. Once none remain, x instead deletes it into
-                     plans/.trash/ -- a plan takes its reports -- with its
-                     own, separate confirmation. That delete waits while a
-                     session is still live on one of those reports, since it
-                     would trash the file out from under it
-  z                  put back the last delete -- this session's deletes only
-  b                  on a project row: step that project's tmux status band to
-                     the next colour no other project wears, at once on the
-                     tree and on every session of the project, and kept in
-                     <project>/.plaude/band.json so its own instance wears the
-                     same one. Each project starts on a colour no other holds;
-                     the tree's band follows the project the cursor is in. It
-                     overrides a status-style set in ~/.tmux-plaude.conf
+  Plans
+  a                  new child plan
+  n                  edit file
+  f                  set status
+  z                  undo delete
+  b                  next project band colour
 
-  <M-Up> <M-Down>    move this plan among its siblings -- on a root, among its
-                     project's other roots. A project moves as a block, from the
-                     row that names it: a root's `order:` does both jobs, since a
-                     project is positioned by the lowest one in it.
-                     <S-Up>/<S-Down> and <C-Up>/<C-Down> do the same where the
-                     terminal passes them through. Any key plaude does not know names itself on the
-                     message line, and every keystroke is logged to
-                     ~/.claude/plaude.log
-
-  r                  reload now
+  Other
+  M                  mute notifications
+  r                  reload
   ?                  this list
 
-Starting a session asks which model: <CR> again takes the default.
-One session per node: a plan and each of its `·` records can each hold one, named
-`plan-<that node's id>`. <CR> and s open the same session for a row, so whichever
-ran first decides what it was seeded with and the other simply attaches, and a
-record's session is never the plan's.
-A node whose session is running cannot be opened in the editor -- that session
-already took the file as its context, so an edit reaches nobody. <CR> attaches
-to it instead; stop it with x, or hand it off with c.
-In an attached session <Left> on an empty prompt comes back here, and so does
-<Esc> once it has stopped working; otherwise both reach Claude as they always do.
-Tmux prefix then d does the same from any plan session, whatever is in the
-prompt -- tmux takes the key before Claude ever sees it -- and lands back here;
-press it again from here to actually detach the client.
-Tmux prefix then x kills plaude, from here or from any plan session; from a plan
-session it detaches the client too, and the plan session itself keeps running --
-x on its row is what stops one.
-Every action also answers to <C-a> <C-f> <C-m> <C-n> <C-q> <C-s> <C-t> <C-x> <C-z>.
-A session is a detached tmux session `plan-<id>`, on a plan or on a record, and
-outlives this TUI;
-its model, context left and the account quota are the numbers Claude hands its
-status-line hook, and what it is doing is its own `~/.claude/sessions` record --
-not anything read off its screen.
-Its columns carry no state word: an icon leads the block, glued to the model --
-⚡ executing, ✎ editing the plan, + writing a child under this row -- and
-colour alone says its state, across the icon and the model, the way the
-columns and the old `✎` mark both already agreed on: idle grey, busy cyan,
-handing off the same cyan in bold with its own countdown beside the model,
-needs you bold yellow.
-`ctx` answers to its own number instead: blue at full running down to red at
-empty, and bold once a session is past the 30% hand-off bar -- pick it up.
-A busy or idle session that left background shells running says so as
-`+ ❮2❯` right after the model -- the turn ended, the work did not.
-A row can hold two sessions at once: its own, and a child-creation session
-being drafted under it. Both render, but only on the selected row and only
-once they no longer fit side by side -- there they cycle through the same
-crawl an over-long status already uses, own session first. t and x follow
-that same order."""
+In a session: <Left> on an empty prompt returns here.
+Tmux prefix then d returns; prefix then x kills plaude."""
 
 
 # Claude's own records, not plaude's, so these stay shared across every tree --
@@ -3831,6 +3659,29 @@ def choose_status(stdscr, current):
     return (STATUS_ORDER[picked], True) if confirmed else (None, False)
 
 
+def mute_flag():
+    """The file whose presence means muted -- the one `bin/plaude-mute` flips."""
+    return os.path.join(plantree.claude_dir(), "plaude-muted")
+
+
+def mute_label():
+    return "[muted]" if os.path.exists(mute_flag()) else "[notify]"
+
+
+def toggle_mute():
+    """Flip the flag, as `plaude-mute` does; returns the new label."""
+    flag = mute_flag()
+    try:
+        if os.path.exists(flag):
+            os.remove(flag)
+        else:
+            os.makedirs(os.path.dirname(flag), exist_ok=True)
+            open(flag, "w").close()
+    except OSError:
+        pass
+    return mute_label()
+
+
 def show_help(stdscr):
     """The key list, scrolled.
 
@@ -4324,75 +4175,13 @@ def kill_live_sessions(stdscr, live, queue, group_ids):
 
 def hint_line(rows, selected, states, drafting, plans, progress, queue, pane=False,
               unseen=0):
-    """The key hints -- `s` and `x` name what they would actually do here. In the
-    events pane (`pane`) they are the pane's own. On the tree `w events` closes the
-    line, with `(+N)` when `unseen` wake lines arrived since the pane was last
-    looked at."""
-    if pane:
-        return planpane.pane_hint()
-    text = tree_hint_line(rows, selected, states, drafting, plans, progress, queue)
-    tail = "? keys"
-    if text.endswith(tail):
-        text = text[:-len(tail)] + "w events{}  ".format(
-            " (+{})".format(unseen) if unseen else "") + tail
+    """The bottom line: just the mute state (`?` still opens `HELP`, unlisted; the
+    row's cwd is in the footer above); `unseen` wake lines still show beside the
+    `w` hint, since nothing else says they arrived."""
+    text = mute_label()
+    if unseen and not pane:
+        text += "  w events (+{})".format(unseen)
     return text
-
-
-def tree_hint_line(rows, selected, states, drafting, plans, progress, queue):
-    if not rows:
-        return "a new root  ? keys"
-    row = rows[selected] if 0 <= selected < len(rows) else None
-    # A record row keys its session on its own id, so `s` names the same verb there.
-    node = (row.get("plan") or row.get("report")) if row else None
-    running = bool(node) and node["plan"] in states
-    verb = "attach" if running else "start"
-    queued = bool(node) and any(job["node"] == node["plan"] for job in queue)
-    queue_phrase = "review its queue" if queued else "queue a prompt"
-    # Mirrors the `x` handler's two scopes: what it would kill here, and what
-    # would block the delete without being killed by this row's own x.
-    if row and row["kind"] == "plan":
-        mine, held_by = [row], report_stub_rows(progress.get(row["key"], []))
-    elif row and row["kind"] == "report":
-        mine, held_by = [row], []
-    else:
-        mine, held_by = [], []
-    if any(row_sessions(g, states, drafting, plans) for g in mine):
-        delete_verb = "kill"
-    elif any(row_sessions(g, states, drafting, plans) for g in held_by):
-        delete_verb = "delete (blocked)"
-    else:
-        delete_verb = "delete"
-    if row and row["kind"] == "header":
-        # Its own line rather than the shared one: a project row holds no plan,
-        # so the tokens for a session, a hand-off, a queue, the editor and a
-        # status would every one of them name a key that does nothing here. What
-        # is left is moving the project, and reaching the session writing a root
-        # under it -- which this row can attach to and stop, but no longer start.
-        drafts = row_sessions(row, states, drafting, plans)
-        return ("↑↓ move  alt↑↓ move project  b band  {}  z undo  ? keys".format(
-            "⏎ t attach the session writing a root  x stop it" if drafts
-            else "the + row below writes a root here"))
-    if row and row["kind"] == "new":
-        action = "⏎ new {}".format("root" if row.get("project") else "project")
-        # This row's session is the one writing the root that goes here, and it
-        # is the only one `x` can act on -- there is no file under a slot. Both
-        # words have to come off that session rather than off `node`, which is
-        # `None` here: `verb` would otherwise read `start` while one is already
-        # running, and `delete_verb` would promise a delete with nothing to
-        # delete.
-        drafts = row_sessions(row, states, drafting, plans)
-        verb = "attach" if drafts else "start"
-        delete_verb = "stop" if drafts else "--"
-    elif row and row["kind"] == "report":
-        # <CR> attaches on a record but never creates -- `s` is the creator there.
-        action = "⏎ attach  a new child" if running else "a new child"
-    else:
-        action = "⏎ {}  a new child".format("attach" if running else "modify")
-    # No `move project` alternative here any more -- the only row that read that
-    # way returns its own line above.
-    return ("↑↓ move  alt↑↓ reorder  ←→ fold  {}  s {} session  c hand off  q {}  "
-            "t attach  n edit  f status  x {}  z undo  ? keys".format(
-                action, verb, queue_phrase, delete_verb))
 
 
 # Pair number and extra attribute per state -- shared by `session_cells`'s icon
@@ -5557,6 +5346,8 @@ def loop(stdscr, args):
                 reload_now = True
             elif key == ord("?"):
                 show_help(stdscr)
+            elif key == ord("M"):
+                message = "notifications " + toggle_mute()
             elif key in (10, 13, curses.KEY_ENTER, ord("t")):
                 # A run or agent line attaches to the session that owns it, as `t`
                 # does on its row; an event line has nothing to attach to.
@@ -5582,6 +5373,8 @@ def loop(stdscr, args):
 
         if key == ord("?"):
             show_help(stdscr)
+        elif key == ord("M"):
+            message = "notifications " + toggle_mute()
         elif key == ord("w"):
             watched = (row_project(row, plans)
                        or tree_project(args.plans_dir, args.project))
