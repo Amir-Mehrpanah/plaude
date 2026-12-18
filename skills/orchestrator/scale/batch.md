@@ -25,7 +25,7 @@
 9. Independent tasks never share one agent: each gets its own agent, launched together in one
    message. A workflow holds one task's own fan-out (one review across dimensions), never unrelated
    jobs. Dependent steps of one task stay a chain (rule 8).
-10. Every step must fit in 10 minutes; a hook stops longer agents (PLAUDE_AGENT_TIME_LIMIT, seconds).
+10. Every step must fit in the agent time limit (PLAUDE_AGENT_TIME_LIMIT seconds, default 10 minutes); a hook stops longer agents.
 
 ## Workflow code
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: a subagent task runs at most 10 minutes.
+"""PreToolUse hook: a subagent task runs at most PLAUDE_AGENT_TIME_LIMIT.
 
 Who is who: hook input from a subagent (Agent tool or Workflow agent) carries
 `agent_id` (and `agent_type`); a call without `agent_id` is the main session,
@@ -7,7 +7,7 @@ which is never limited.
 
 The first call seen for an agent id is recorded in a state file under
 ${TMPDIR:-/tmp}/plaude-agent-time-limit-<uid>/ (entries older than a day are
-removed). Once PLAUDE_AGENT_TIME_LIMIT seconds (default 600) have passed since
+removed). Once PLAUDE_AGENT_TIME_LIMIT seconds (default 600, i.e. 10 minutes) have passed since
 that first call, every tool call is denied except the wrap-up: Bash
 git add/commit/status/diff, StructuredOutput and SubagentHandback.
 Any error fails open (exit 0, no output).
@@ -22,8 +22,15 @@ import time
 LIMIT_ENV = "PLAUDE_AGENT_TIME_LIMIT"
 DEFAULT_LIMIT = 600
 DAY = 86400
-REASON = ("Time limit: this task has run 10 minutes. Stop now: commit what works "
+REASON = ("Time limit: this task has run %s. Stop now: commit what works "
           "if your task allows commits, then reply with what is done and what is left.")
+
+
+def describe(seconds):
+    if seconds >= 60 and seconds % 60 == 0:
+        m = int(seconds // 60)
+        return "%d minute%s" % (m, "" if m == 1 else "s")
+    return "%g seconds" % seconds
 ALLOWED_TOOLS = ("StructuredOutput", "SubagentHandback")
 GIT_OK = re.compile(r"^git(\s+-C\s+\S+)?\s+(add|commit|status|diff)(\s|$)")
 SHELL_META = re.compile(r"[;&|`<>]|\$\(|\n")
@@ -80,7 +87,7 @@ def main():
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": REASON}}))
+        "permissionDecisionReason": REASON % describe(limit)}}))
 
 
 if __name__ == "__main__":

@@ -15,4 +15,4 @@ settings. The only writes allowed are landing commands your brief names verbatim
 - Look for what the tests miss: edge cases, broken callers, stale docs.
 
 Report one verdict, PASS or FAIL, then the evidence: commands run, their output, and
-each problem as file:line with what is wrong. Stop within 10 minutes.
+each problem as file:line with what is wrong. Stop within the time limit (PLAUDE_AGENT_TIME_LIMIT, default 10 minutes).
