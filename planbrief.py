@@ -16,6 +16,10 @@ SessionStart mechanism: it pairs with hooks/orchestrator-no-edits.py, which keep
 file edits out of the main session everywhere, so the role is loaded everywhere.
 Missing skills print nothing for that part.
 
+While notifications are not muted (no <config dir>/plaude-muted), every session also
+gets templates/thread-sounds.md, the micro skill that has the session declare each
+turn's thread with `plaude-thread` so the Stop sound says which thread finished.
+
 Which project: the session's `PLANS_DIR` (a project fence) when set; else the
 project whose root's `cwd:` contains the session's directory (the deepest such
 root). A directory no root claims gets no project briefing, only the role.
@@ -30,6 +34,8 @@ import plantree
 
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
                         "orchestrator-brief.md")
+THREADS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
+                       "thread-sounds.md")
 
 
 def real(path):
@@ -200,6 +206,15 @@ def role():
             + "\n".join(parts) + "\n" + rules).rstrip() + "\n"
 
 
+def threads():
+    """The thread-sounds micro skill, only while notifications are not muted (no
+    <config dir>/plaude-muted); muted, the Stop hook plays nothing anyway."""
+    if os.path.exists(os.path.join(plantree.claude_dir(), "plaude-muted")):
+        return ""
+    with open(THREADS, encoding="utf-8") as handle:
+        return handle.read().strip() + "\n"
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="plans brief",
                                      description="The orchestrator briefing for a session "
@@ -221,13 +236,14 @@ def main(argv):
     cwd = cwd or os.getcwd()
     fence = args.plans_dir or os.environ.get("PLANS_DIR")
     texts = []
-    for part in (lambda: brief(cwd, fence), role):
+    for part in (lambda: brief(cwd, fence), role, threads):
         try:
             texts.append(part())
         except Exception as problem:  # a session start must never fail on the briefing
             sys.stderr.write("plans brief: {}\n".format(problem))
-    project, loaded = (texts + ["", ""])[:2]
-    text = "\n".join(t for t in (project, loaded) if t)
+            texts.append("")
+    project, loaded, sounds = (texts + ["", "", ""])[:3]
+    text = "\n".join(t for t in (project, loaded, sounds) if t)
     if not text:
         return 0
     if args.hook:
@@ -237,6 +253,8 @@ def main(argv):
         if loaded:
             said.append("orchestrator role and relay ("
                         + loaded.strip().splitlines()[-1].strip("= ") + ")")
+        if sounds:
+            said.append("thread sounds")
         json.dump({"systemMessage": "Loaded the " + " and the ".join(said),
                    "hookSpecificOutput": {"hookEventName": "SessionStart",
                                           "additionalContext": text}}, sys.stdout)

@@ -41,6 +41,8 @@ class Role(unittest.TestCase):
         self.assertTrue(answer["systemMessage"].startswith("Loaded the orchestrator role"))
 
     def test_no_skills_no_project_prints_nothing(self):
+        # muted, so the thread-sounds micro skill is not loaded either (test_threadsound)
+        open(os.path.join(self.root, "plaude-muted"), "w").close()
         done = self.run_hook(skills=False)
         self.assertEqual((done.returncode, done.stdout), (0, ""))
 

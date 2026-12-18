@@ -38,7 +38,8 @@ sets such an `agentType`), one `SessionStart` hook
 (`plans brief --hook`, see [The orchestrator briefing](#the-orchestrator-briefing);
 it replaces plaude's earlier role-only SessionStart entry, `orchestrator-session-start.sh`
 or an inline copy running `relay.py resolve orchestrator`), and the `permissions.allow`
-rules `Bash(plaude-land:*)`, `Bash(plaude-ff:*)` and `Workflow(plaude-step-loop)`.
+rules `Bash(plaude-land:*)`, `Bash(plaude-ff:*)`, `Workflow(plaude-step-loop)` and
+`Bash(plaude-thread:*)` (the per-turn thread declaration; see [Desktop notifications](#desktop-notifications)).
 A hook is recognised by its script name, so an entry pointing elsewhere is left
 as written. It keeps a `.before-plaude-install` copy
 of anything it changes or moves aside, and it does not write a project's
@@ -122,6 +123,25 @@ set `PLAUDE_NOTIFY_MIN_SECONDS` in the environment to change it, 0 for every rep
 Sound: Stop plays `complete`, Notification plays `dialog-warning` (freedesktop theme) via
 `canberra-gtk-play`, else `pw-play`, `paplay`, or `afplay` on macOS. Set `PLAUDE_NOTIFY_SOUND=0`
 for pop-ups only; mute silences both.
+
+Thread sounds: one chat often runs several threads (topics). While notifications are not
+muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
+`templates/thread-sounds.md`: the session numbers its threads 1-9 in order of first
+appearance (past 9, a new thread takes the number of the least recently active one) and,
+before ending each turn, runs `plaude-thread <N> <label>` (`plaude-thread <label>` alone
+picks the number by that rule; `plaude-thread list` shows the numbering). The record goes to
+`~/.claude/plaude-threads/<session id>.json`, keyed by `$CLAUDE_CODE_SESSION_ID`, the same id
+the Stop payload carries; the next main-session `Stop` consumes it and plays the sound N times
+in groups of at most 3 (4 = 2+2, 5 = 2+3, 6 = 3+3, 7 = 3+2+2, 8 = 3+3+2, 9 = 3+3+3). A turn
+with no declaration plays the sound once, as before. Within a group each copy starts
+`PLAUDE_THREAD_STEP_MS` (default 130) after the previous one, overlapping; the next group
+starts `PLAUDE_THREAD_GAP_MS` (default 450) after the last copy of the group before. Each
+pattern is mixed into one WAV (`hooks/threadsound.py`, stdlib mixing, peak-limited to the
+source's peak) and cached in `~/.cache/plaude/thread-sounds/`; a changed sound or timing
+renders afresh. The source `complete.oga` is decoded with `ffmpeg`, else `gst-launch-1.0`
+(`afconvert` on macOS); without one, every thread plays the plain sound.
+`PLAUDE_THREAD_SOUND_FILE` picks another source. To listen: `python3 hooks/threadsound.py
+render /tmp/plaude-thread-sounds`. Muted, `plaude-thread` does nothing and exits 0.
 
 Mute: press `u` in the plaude TUI (its bottom line shows `? for help` at the left and the 5h/7d quota figures at the right), click the `[notify]` label at the right of the tmux status bar (it reads
 `[muted]` while muted; tmux 3.2+), or run `plaude-mute` (also `plaude-mute status`).

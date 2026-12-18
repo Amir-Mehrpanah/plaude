@@ -32,6 +32,12 @@ started detached and never waited for. notify-send also gets -h string:sound-nam
 GNOME Shell ignores it, so the explicit player stays the primary source of sound (a
 daemon that honoured the hint would double it; none of the common ones do).
 PLAUDE_NOTIFY_SOUND=0 disables only the sound; the mute flag silences both.
+
+Thread sounds: a main-session Stop consumes the thread the turn declared
+(`plaude-thread <N>`, recorded under the payload's session_id) and plays pattern N,
+the sound N times in groups of up to 3, rendered to one WAV by threadsound.py and
+played with canberra-gtk-play -f, pw-play, paplay or afplay. No declaration, or no
+way to render, plays the plain sound as above.
 """
 import datetime
 import json
@@ -39,6 +45,9 @@ import os
 import shutil
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import threadsound  # noqa: E402
 
 DOT = "\u00b7"
 
@@ -77,17 +86,26 @@ def turn_seconds(path):
 SOUND_DIR = "/usr/share/sounds/freedesktop/stereo"
 
 
-def play(sound):
-    """Start a sound player detached; never waits, never raises."""
+def play(sound, thread=1):
+    """Start a sound player detached; never waits, never raises. thread > 1 plays the
+    rendered pattern file for that thread (threadsound.py); 1, or no render, the plain
+    sound."""
     if os.environ.get("PLAUDE_NOTIFY_SOUND", "1").strip() == "0":
         return
-    path = os.path.join(SOUND_DIR, sound + ".oga")
-    for cmd in (["canberra-gtk-play", "-i", sound], ["pw-play", path], ["paplay", path]):
+    pattern = None
+    if thread > 1:
+        try:
+            pattern = threadsound.render(thread)
+        except Exception:
+            pattern = None
+    path = pattern or os.path.join(SOUND_DIR, sound + ".oga")
+    first = ["canberra-gtk-play", "-f", pattern] if pattern else ["canberra-gtk-play", "-i", sound]
+    for cmd in (first, ["pw-play", path], ["paplay", path]):
         if shutil.which(cmd[0]):
             break
     else:
         if sys.platform == "darwin" and shutil.which("afplay"):
-            cmd = ["afplay", "/System/Library/Sounds/Glass.aiff"]
+            cmd = ["afplay", pattern or "/System/Library/Sounds/Glass.aiff"]
         else:
             return
     try:
@@ -97,8 +115,8 @@ def play(sound):
         pass
 
 
-def send(title, body, critical, sound):
-    play(sound)
+def send(title, body, critical, sound, thread=1):
+    play(sound, thread)
     if shutil.which("notify-send"):
         cmd = (["notify-send"] + (["-u", "critical"] if critical else [])
                + ["-h", "string:sound-name:" + sound, "-a", "Claude Code", title, body])
@@ -131,6 +149,7 @@ def main():
     if event == "Stop":
         if data.get("agent_id") or work_in_flight(data):
             return
+        thread = threadsound.take(data.get("session_id"))
         try:
             minimum = float(os.environ.get("PLAUDE_NOTIFY_MIN_SECONDS", "20"))
         except ValueError:
@@ -142,7 +161,7 @@ def main():
                 took = None
             if took is not None and took < minimum:
                 return
-        send("{} {} done".format(project, DOT), "Waiting for you", False, "complete")
+        send("{} {} done".format(project, DOT), "Waiting for you", False, "complete", thread)
     elif event == "Notification":
         if data.get("notification_type") in QUIET_NOTIFICATIONS:
             return

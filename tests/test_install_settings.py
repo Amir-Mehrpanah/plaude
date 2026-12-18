@@ -14,7 +14,8 @@ import unittest
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RULES = ["Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)"]
+RULES = ["Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)",
+         "Bash(plaude-thread:*)"]
 HOOKS = ["planner-owns-plans.py", "orchestrator-no-edits.py", "agent-named.py", "agent-time-limit.py"]
 
 
@@ -194,7 +195,7 @@ class InstallSettings(unittest.TestCase):
         self.assertEqual(list(data)[:3], ["zeta", "permissions", "alpha"])
         self.assertEqual(data["permissions"]["allow"],
                          ["Bash(zz:*)", "Bash(aa:*)", "Bash(plaude-ff:*)", "Bash(plaude-land:*)",
-                          "Workflow(plaude-step-loop)"])
+                          "Workflow(plaude-step-loop)", "Bash(plaude-thread:*)"])
         self.assertEqual(data["permissions"]["deny"],
                          ["Bash(rm:*)"] + self.template()["permissions"]["deny"])
         with open(self.path + ".before-plaude-install", encoding="utf-8") as handle:

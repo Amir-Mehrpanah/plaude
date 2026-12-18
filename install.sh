@@ -95,6 +95,8 @@ link "$TOOLS/bin/plaude-shim"      "$BIN/plans"            || exit 1
 link "$TOOLS/bin/plaude-land"      "$BIN/plaude-land"      || exit 1
 link "$TOOLS/bin/plaude-ff"        "$BIN/plaude-ff"        || exit 1
 link "$TOOLS/bin/plaude-mute"      "$BIN/plaude-mute"      || exit 1
+# The main session declares each turn's thread for the Stop sound (hooks/threadsound.py).
+link "$TOOLS/bin/plaude-thread"    "$BIN/plaude-thread"    || exit 1
 # Not optional and it fails silently: every seed string tells the session to use
 # the planner agent, and the agent-named hook refuses generic agents, so the named
 # role agents (implementer, verifier, auditor) must exist too. Every agents/*.md.
@@ -294,7 +296,7 @@ fi
 # brief --hook`, that loads the orchestrator role and the relay into every session
 # and, in a plaude project's directory, the project's orchestrator briefing; and the
 # `permissions.allow` rules `Bash(plaude-land:*)` and
-# `Bash(plaude-ff:*)` (plus `Workflow(plaude-step-loop)`, the one saved workflow plaude seeds, documented at code.claude.com/docs/en/workflows.md), appended after whatever the user already allows. Everything else in this file is the user's -- model, permissions,
+# `Bash(plaude-ff:*)`, `Bash(plaude-thread:*)` (the per-turn thread declaration) (plus `Workflow(plaude-step-loop)`, the one saved workflow plaude seeds, documented at code.claude.com/docs/en/workflows.md), appended after whatever the user already allows. Everything else in this file is the user's -- model, permissions,
 # autoMode, their own hooks -- and a rewrite that "helpfully" normalised any of it
 # would be a bug that ate settings. Each hook is recognised by its script's name,
 # so an entry the user has since edited (another interpreter, a timeout) is left
@@ -476,7 +478,8 @@ else:
     changed = True
 
 allow = settings.setdefault("permissions", collections.OrderedDict()).setdefault("allow", [])
-for rule in ("Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)"):
+for rule in ("Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)",
+             "Bash(plaude-thread:*)"):
     if rule in allow:
         say("already", "allow " + rule)
     else:

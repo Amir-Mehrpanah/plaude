@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Declare which conversation thread this turn finished, for the Stop sound.
+
+    plaude-thread <N> [label]   this turn finished thread N (1..9)
+    plaude-thread <label>       the label's number: its old one, else the first free,
+                                else (past 9 threads) the least recently active one
+    plaude-thread list          the numbering so far, least recently active last
+    --session ID                the session (default: $CLAUDE_CODE_SESSION_ID)
+
+The Stop hook (hooks/notify.py) plays the sound N times, grouped in threes. Muted
+(~/.claude/plaude-muted) or no session id: a silent no-op. Always exits 0 except on a
+usage error (2).
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                                "hooks"))
+import threadsound  # noqa: E402
+
+USAGE = "usage: plaude-thread [--session ID] (<N> [label] | <label> | list)\n"
+
+
+def main(argv):
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if len(argv) >= 2 and argv[0] == "--session":
+        session, argv = argv[1], argv[2:]
+    if not argv or argv[0] in ("-h", "--help"):
+        sys.stderr.write(USAGE)
+        return 2
+    if threadsound.muted() or not session:
+        return 0
+    if argv == ["list"]:
+        threads = threadsound.load(session)["threads"]
+        for key in sorted(threads, key=lambda k: -threads[k].get("last", 0)):
+            print("{}  {}".format(key, threads[key].get("label", "")))
+        return 0
+    n = None
+    if argv[0].isdigit():
+        n = int(argv[0])
+        if not 1 <= n <= threadsound.MAX_THREADS:
+            sys.stderr.write("plaude-thread: N is 1..9\n")
+            return 2
+        argv = argv[1:]
+    label = " ".join(argv).strip()
+    if n is None and not label:
+        sys.stderr.write(USAGE)
+        return 2
+    try:
+        n = threadsound.declare(session, n, label)
+    except OSError:
+        return 0
+    print(n)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
