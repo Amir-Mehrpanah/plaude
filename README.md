@@ -127,7 +127,10 @@ Mute: press `u` in the plaude TUI (its bottom line shows `? for help` at the lef
 `[muted]` while muted; tmux 3.2+), or run `plaude-mute` (also `plaude-mute status`).
 Muted means the file `~/.claude/plaude-muted` exists (under `$CLAUDE_CONFIG_DIR`
 if set); only the tmux status bar shows the label, not the Claude status line. The labels are
-plain text, not emoji, so they take the terminal's own colour.
+plain text, not emoji, so they take the terminal's own colour. The label is the tmux option
+`@plaude_mute`: plaude sets it as it starts, and every toggle (all three go through
+`plaude-mute`) sets it on each plaude tmux server, so the status bar changes at once. Nothing
+else is shown on a toggle.
 
 ## Live paths
 

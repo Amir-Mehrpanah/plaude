@@ -3542,6 +3542,8 @@ def install_tmux_conf(plans_dir):
     expand at press time. Re-read on every start because the server may predate
     the last edit -- `-f` only reaches a server as it starts."""
     tmux("set-option", "-g", "@plaude_run", key_runner(plans_dir))
+    # The status bar's mute label; `plaude-mute` keeps it current on every toggle.
+    tmux("set-option", "-g", "@plaude_mute", mute_label())
     tmux("source-file", tmux_conf())
 
 
@@ -3687,8 +3689,21 @@ def mute_label():
     return "[muted]" if os.path.exists(mute_flag()) else "[notify]"
 
 
+MUTE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "plaude-mute")
+
+
 def toggle_mute():
-    """Flip the flag, as `plaude-mute` does; returns the new label."""
+    """Flip the flag through `bin/plaude-mute` -- the one toggle the status-bar
+    click and the CLI use too -- so the tmux label (@plaude_mute on every plaude
+    server) is updated with it. Returns the new label. Only if the script cannot
+    run is the flag flipped here, without the tmux update."""
+    try:
+        done = subprocess.run(["sh", MUTE_SCRIPT], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if done.returncode == 0:
+            return mute_label()
+    except OSError:
+        pass
     flag = mute_flag()
     try:
         if os.path.exists(flag):
@@ -5375,7 +5390,7 @@ def loop(stdscr, args):
             elif key == ord("?"):
                 show_help(stdscr)
             elif key == ord("u"):
-                message = "notifications " + toggle_mute()
+                toggle_mute()  # the tmux status label is the only feedback
             elif key in (10, 13, curses.KEY_ENTER, ord("t")):
                 # A run or agent line attaches to the session that owns it, as `t`
                 # does on its row; an event line has nothing to attach to.
@@ -5402,7 +5417,7 @@ def loop(stdscr, args):
         if key == ord("?"):
             show_help(stdscr)
         elif key == ord("u"):
-            message = "notifications " + toggle_mute()
+            toggle_mute()  # the tmux status label is the only feedback
         elif key == ord("w"):
             watched = (row_project(row, plans)
                        or tree_project(args.plans_dir, args.project))

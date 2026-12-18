@@ -120,7 +120,7 @@ class InstallTmuxConf(unittest.TestCase):
         for _ in range(3):
             tmux("source-file", self.path)
         self.assertEqual(tmux("show", "-gv", "status-right").stdout, first)
-        self.assertEqual(first.count("plaude_mute"), 1)
+        self.assertEqual(first.count("range=user|plaude_mute"), 1)
         self.assertEqual(tmux("show", "-gv", "status-style").stdout.strip(), "bg=colour52")
 
 

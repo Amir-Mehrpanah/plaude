@@ -4,12 +4,40 @@
 #   plaude-mute          flip it, print "muted" or "unmuted"
 #   plaude-mute status   print the state
 #   plaude-mute --icon   print the plain-text label: [muted] or [notify]
+#   plaude-mute sync     push the label to the tmux servers (nothing printed)
+#
+# Every toggle -- this command, `u` in the plaude TUI (which runs this script) and
+# a click on the status-bar label -- ends in `sync`: it sets the server option
+# @plaude_mute on every plaude tmux server (sockets plaude* in tmux's socket dir)
+# and on the one $TMUX names. The status bar reads #{@plaude_mute}, and setting an
+# option redraws it at once; a #(...) job would only rerun every status-interval.
+# No tmux, no server, or a failure: skipped silently -- the flag is what mutes.
 flag="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plaude-muted"
+
+label() { [ -e "$flag" ] && echo "[muted]" || echo "[notify]"; }
+
+sync() {
+    command -v tmux >/dev/null 2>&1 || return 0
+    value=$(label)
+    run=""
+    command -v timeout >/dev/null 2>&1 && run="timeout 2"
+    dir="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
+    current="${TMUX%%,*}"
+    for sock in "$dir"/plaude* ${current:+"$current"}; do
+        [ -S "$sock" ] || continue
+        $run tmux -S "$sock" set-option -g @plaude_mute "$value" >/dev/null 2>&1 </dev/null
+    done
+    return 0
+}
+
 case "${1:-toggle}" in
     status) [ -e "$flag" ] && echo muted || echo unmuted ;;
-    --icon) [ -e "$flag" ] && echo "[muted]" || echo "[notify]" ;;
+    --icon) label ;;
+    sync) sync ;;
     toggle)
-        if [ -e "$flag" ]; then rm -f "$flag"; echo unmuted
-        else mkdir -p "$(dirname "$flag")" && : > "$flag"; echo muted; fi ;;
-    *) echo "usage: plaude-mute [status|--icon]" >&2; exit 2 ;;
+        if [ -e "$flag" ]; then rm -f "$flag"; state=unmuted
+        else mkdir -p "$(dirname "$flag")" && : > "$flag"; state=muted; fi
+        sync
+        echo "$state" ;;
+    *) echo "usage: plaude-mute [status|--icon|sync]" >&2; exit 2 ;;
 esac
