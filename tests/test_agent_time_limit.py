@@ -1,4 +1,5 @@
 import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 import importlib.util
 import json
 import os
