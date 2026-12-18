@@ -9,6 +9,22 @@ Muted while the file <config dir>/plaude-muted exists (`plaude-mute` toggles it;
 CLAUDE_CONFIG_DIR honoured, default ~/.claude).
 notify-send, else osascript on macOS, else nothing. Always exits 0, silently.
 
+Only the user's main session notifies, and "done" means nothing is left in flight:
+  * A payload carrying `agent_id` comes from a subagent (Claude Code's hook schema:
+    "Present only when the hook fires from within a subagent ... Use this field (not
+    agent_type) to distinguish subagent calls from main-thread calls"). Stop from a
+    subagent is skipped. In-process subagents fire SubagentStop, which this hook is
+    not registered for.
+  * Stop is skipped while the payload's `background_tasks` list holds an entry whose
+    status is "running" (background Agent runs, type "subagent", and background
+    shells, type "shell"). The main session ends turns while it waits on agents; the
+    Stop that ends the turn after the last one reports comes with no running entry and
+    notifies. A payload without the field (an older CLI) notifies as before.
+  * Notification is skipped for notification_type "idle_prompt" (the 60 s idle
+    reminder, which also fires while agents run) and "auth_success". Permission
+    prompts, elicitation dialogs and untyped notifications always notify, a
+    subagent's permission prompt included: it waits on the user too.
+
 Sound: Stop plays "complete", Notification plays "dialog-warning" (freedesktop sound
 theme). Player chain: canberra-gtk-play -i <id> (follows the desktop theme and volume),
 pw-play <file>, paplay <file>, afplay Glass.aiff on macOS, else silent. The player is
@@ -95,6 +111,17 @@ def send(title, body, critical, sound):
                    stderr=subprocess.DEVNULL, timeout=10)
 
 
+QUIET_NOTIFICATIONS = ("idle_prompt", "auth_success")
+
+
+def work_in_flight(data):
+    """True when the Stop payload lists a background task that is still running."""
+    tasks = data.get("background_tasks")
+    if not isinstance(tasks, list):
+        return False
+    return any(isinstance(t, dict) and t.get("status") == "running" for t in tasks)
+
+
 def main():
     if os.path.exists(flag_path()):
         return
@@ -102,6 +129,8 @@ def main():
     project = os.path.basename((data.get("cwd") or os.getcwd()).rstrip("/")) or "claude"
     event = data.get("hook_event_name")
     if event == "Stop":
+        if data.get("agent_id") or work_in_flight(data):
+            return
         try:
             minimum = float(os.environ.get("PLAUDE_NOTIFY_MIN_SECONDS", "20"))
         except ValueError:
@@ -115,6 +144,8 @@ def main():
                 return
         send("{} {} done".format(project, DOT), "Waiting for you", False, "complete")
     elif event == "Notification":
+        if data.get("notification_type") in QUIET_NOTIFICATIONS:
+            return
         send("{} {} needs you".format(project, DOT), data.get("message") or "", True, "dialog-warning")
 
 
