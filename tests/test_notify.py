@@ -117,6 +117,46 @@ class Hook(Base):
         self.hook(data, PLAUDE_NOTIFY_MIN_SECONDS="0")
         self.assertEqual(len(self.calls()), 1)
 
+    def test_subagent_stop_skipped(self):
+        # agent_id is present only when the hook fires inside a subagent
+        self.hook({"hook_event_name": "Stop", "cwd": "/x/proj",
+                   "agent_id": "a5f14e0c130434301", "agent_type": "Explore"})
+        self.assertEqual(self.calls(), [])
+        self.hook({"hook_event_name": "Stop", "cwd": "/x/proj", "agent_type": "planner"})
+        self.assertEqual(len(self.calls()), 1)  # --agent main thread: no agent_id
+
+    def test_stop_waits_for_background_work(self):
+        # payload shapes as Claude Code 2.1.352 sends them
+        agent = {"id": "a5f14e0c130434301", "type": "subagent", "status": "running",
+                 "description": "sleep probe", "agent_type": "Explore"}
+        shell = {"id": "b6zcl2rnf", "type": "shell", "status": "running",
+                 "description": "Sleep 25 seconds", "command": "sleep 25"}
+        for tasks in ([agent], [shell], [dict(shell, status="completed"), agent]):
+            self.hook({"hook_event_name": "Stop", "cwd": "/x/proj", "background_tasks": tasks})
+        self.assertEqual(self.calls(), [])
+        # the turn that ends after the last agent reported
+        self.hook({"hook_event_name": "Stop", "cwd": "/x/proj", "background_tasks": [],
+                   "session_crons": []})
+        self.hook({"hook_event_name": "Stop", "cwd": "/x/proj",
+                   "background_tasks": [dict(agent, status="completed")]})
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_notification_kinds(self):
+        running = [{"id": "a1", "type": "subagent", "status": "running"}]
+        for kind in ("idle_prompt", "auth_success"):
+            self.hook({"hook_event_name": "Notification", "cwd": "/x/proj",
+                       "notification_type": kind, "message": "m"})
+        self.assertEqual(self.calls(), [])
+        self.hook({"hook_event_name": "Notification", "cwd": "/x/proj",
+                   "notification_type": "permission_prompt", "message": "allow Bash?",
+                   "background_tasks": running})
+        self.hook({"hook_event_name": "Notification", "cwd": "/x/proj", "agent_id": "a1",
+                   "notification_type": "permission_prompt", "message": "allow Edit?"})
+        self.hook({"hook_event_name": "Notification", "cwd": "/x/proj",
+                   "notification_type": "elicitation_dialog", "message": "pick"})
+        self.hook({"hook_event_name": "Notification", "cwd": "/x/proj", "message": "untyped"})
+        self.assertEqual(len(self.calls()), 4)
+
     def test_garbage_stdin_exits_zero(self):
         p = subprocess.run([sys.executable, HOOK], input=b"not json", env=self.env(),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -157,6 +197,9 @@ class Install(Base):
         hooks = json.loads(first)["hooks"]
         for event in ("Stop", "Notification"):
             self.assertEqual(sum("notify.py" in e["command"] for g in hooks[event] for e in g["hooks"]), 1)
+        # subagents end on SubagentStop; registering there would notify for each of them
+        self.assertFalse(any("notify.py" in e["command"] for g in hooks.get("SubagentStop", [])
+                             for e in g["hooks"]))
         out = go()
         self.assertIn("already        hook notify.py on Stop", out)
         self.assertEqual(open(path).read(), first)
