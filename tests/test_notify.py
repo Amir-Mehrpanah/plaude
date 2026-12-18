@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -34,7 +35,7 @@ class Base(unittest.TestCase):
         return env
 
     def hook(self, data, **extra):
-        p = subprocess.run(["python3", HOOK], input=json.dumps(data), env=self.env(**extra),
+        p = subprocess.run([sys.executable, HOOK], input=json.dumps(data), env=self.env(**extra),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
         self.assertEqual(p.returncode, 0)
         self.assertEqual(p.stdout + p.stderr, "")
@@ -117,7 +118,7 @@ class Hook(Base):
         self.assertEqual(len(self.calls()), 1)
 
     def test_garbage_stdin_exits_zero(self):
-        p = subprocess.run(["python3", HOOK], input=b"not json", env=self.env(),
+        p = subprocess.run([sys.executable, HOOK], input=b"not json", env=self.env(),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
 
