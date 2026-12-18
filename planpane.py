@@ -1066,8 +1066,3 @@ def unseen_wakes(lines, kinds, mark):
 def last_lineno(lines):
     """The newest line number in `lines`, 0 when there are none."""
     return lines[-1][0] if lines else 0
-
-
-def pane_hint():
-    return ("↑↓ move  home/end jump  wheel  click select  <CR>/dbl-click on a run attaches  "
-            "drag copy  r reload  w ← esc back  ? keys")

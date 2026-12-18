@@ -340,7 +340,7 @@ HELP = """plans tui -- keys
   b                  next project band colour
 
   Other
-  M                  mute notifications
+  u                  mute notifications
   r                  reload
   ?                  this list
 
@@ -4173,15 +4173,11 @@ def kill_live_sessions(stdscr, live, queue, group_ids):
         " and background job(s)" if any(workers) else "")
 
 
-def hint_line(rows, selected, states, drafting, plans, progress, queue, pane=False,
-              unseen=0):
-    """The bottom line: just the mute state (`?` still opens `HELP`, unlisted; the
-    row's cwd is in the footer above); `unseen` wake lines still show beside the
-    `w` hint, since nothing else says they arrived."""
-    text = mute_label()
-    if unseen and not pane:
-        text += "  w events (+{})".format(unseen)
-    return text
+def hint_line():
+    """The bottom line: only the pointer to `HELP`. The keys themselves live
+    there, the mute label in the tmux status bar, the row's cwd in the footer
+    above."""
+    return "? for help"
 
 
 # Pair number and extra attribute per state -- shared by `session_cells`'s icon
@@ -4420,7 +4416,7 @@ def draw_pane(stdscr, pane, height, width):
 
 
 def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
-         drafting=None, plans=None, progress=None, queue=(), marked=(), pane=None, unseen=0,
+         drafting=None, plans=None, progress=None, queue=(), marked=(), pane=None,
          default_cwd=None):
     drafting, plans, progress = drafting or {}, plans or {}, progress or {}
     stdscr.erase()
@@ -4499,8 +4495,7 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
                 stdscr.addnstr(height - 2, x, text, len(text), attr)
                 x += len(text) + 2
     stdscr.addnstr(height - 1, 0,
-                   hint_line(rows, selected, states, drafting, plans, progress, queue,
-                             pane=pane is not None, unseen=unseen)[: width - 1],
+                   hint_line()[: width - 1],
                    width - 1, curses.A_DIM)
     for y, start, end in marked:
         try:
@@ -5126,7 +5121,7 @@ def loop(stdscr, args):
     # The newest line number each project's pane has shown, in memory only: a
     # restart counts from the file's end. Set when a stream is first read, on
     # opening the pane, and every pass the pane is up.
-    marks, unseen = {}, 0
+    marks = {}
     # A shared tree (plansync) is pulled in the background every TUI_EVERY seconds
     # while plaude runs -- a poll, since nothing tells this host the remote moved.
     synced = 0.0
@@ -5197,10 +5192,6 @@ def loop(stdscr, args):
                 marks.setdefault(watched, planpane.last_lineno(stream.lines()))
                 if view == "events" and pane.stream is stream:
                     marks[watched] = planpane.last_lineno(stream.lines())
-                unseen = planpane.unseen_wakes(stream.lines(), kinds,
-                                               marks[watched])
-            else:
-                unseen = 0
 
         # A row with no project -- `+ new project` -- leaves the band where it was.
         here = rows[selected] if 0 <= selected < len(rows) else None
@@ -5219,7 +5210,7 @@ def loop(stdscr, args):
                 args.plans_dir, pane.stream.project, pane.stream.reader.count,
                 pane.stream.lines()), pane_rows, pane.top, pane.cursor)
         draw(stdscr, rows, selected, states, quota, top, message, args.plans_dir,
-             scroll, drafting, plans, progress, queue, marked, pane_args, unseen,
+             scroll, drafting, plans, progress, queue, marked, pane_args,
              default_cwd)
 
         key = stdscr.getch()
@@ -5346,7 +5337,7 @@ def loop(stdscr, args):
                 reload_now = True
             elif key == ord("?"):
                 show_help(stdscr)
-            elif key == ord("M"):
+            elif key == ord("u"):
                 message = "notifications " + toggle_mute()
             elif key in (10, 13, curses.KEY_ENTER, ord("t")):
                 # A run or agent line attaches to the session that owns it, as `t`
@@ -5373,7 +5364,7 @@ def loop(stdscr, args):
 
         if key == ord("?"):
             show_help(stdscr)
-        elif key == ord("M"):
+        elif key == ord("u"):
             message = "notifications " + toggle_mute()
         elif key == ord("w"):
             watched = (row_project(row, plans)
@@ -5390,7 +5381,6 @@ def loop(stdscr, args):
                 pane.poll_runs(pane_sessions(rows))
                 pane.settle(pane.total(), True)
                 marks[watched] = planpane.last_lineno(stream.lines())
-                unseen = 0
                 view, message = "events", pane.message
         elif key == ord("r"):
             reload_now = True

@@ -38,9 +38,9 @@ class MuteKey(unittest.TestCase):
         self.assertFalse(os.path.exists(flag))
 
     def test_bottom_hint_is_short_and_help_lists_key(self):
-        hint = plantui.hint_line([], 0, {}, {}, [], {}, [])
-        self.assertEqual(hint, "[notify]")
-        self.assertIn("M                  mute notifications", plantui.HELP)
+        self.assertEqual(plantui.hint_line(), "? for help")
+        self.assertIn("u                  mute notifications", plantui.HELP)
+        self.assertNotIn("  M  ", plantui.HELP)
 
 
 if __name__ == "__main__":
