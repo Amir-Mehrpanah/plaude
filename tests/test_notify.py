@@ -2,6 +2,7 @@
 import datetime
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -69,6 +70,18 @@ class SuiteGuard(unittest.TestCase):
             calls = handle.read().splitlines()
         self.assertEqual([c.split()[0] for c in calls], ["notify-send"])
         self.assertIn("guard \u00b7 needs you", calls[0])
+
+    def test_every_test_module_imports_the_guard(self):
+        # unittest discovery has no per-module hook, so each module must opt in itself.
+        here = os.path.dirname(os.path.abspath(__file__))
+        missing = []
+        for name in sorted(os.listdir(here)):
+            if name.startswith("test_") and name.endswith(".py"):
+                with open(os.path.join(here, name), encoding="utf-8") as handle:
+                    if not re.search(r"^import notifyguard\b", handle.read(), re.M):
+                        missing.append(name)
+        self.assertEqual(missing, [], "add `import notifyguard` after `import unittest` in: "
+                         + ", ".join(missing))
 
 class Sound(Base):
     def stub(self, name):
