@@ -123,7 +123,7 @@ Sound: Stop plays `complete`, Notification plays `dialog-warning` (freedesktop t
 `canberra-gtk-play`, else `pw-play`, `paplay`, or `afplay` on macOS. Set `PLAUDE_NOTIFY_SOUND=0`
 for pop-ups only; mute silences both.
 
-Mute: press `u` in the plaude TUI (its bottom line shows only `? for help`), click the `[notify]` label at the right of the tmux status bar (it reads
+Mute: press `u` in the plaude TUI (its bottom line shows `? for help` at the left and the 5h/7d quota figures at the right), click the `[notify]` label at the right of the tmux status bar (it reads
 `[muted]` while muted; tmux 3.2+), or run `plaude-mute` (also `plaude-mute status`).
 Muted means the file `~/.claude/plaude-muted` exists (under `$CLAUDE_CONFIG_DIR`
 if set); only the tmux status bar shows the label, not the Claude status line. The labels are
