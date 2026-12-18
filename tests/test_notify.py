@@ -28,7 +28,7 @@ class Base(unittest.TestCase):
         os.chmod(stub, stat.S_IRWXU)
 
     def env(self, **extra):
-        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.config,
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.config, PLAUDE_NOTIFY_SOUND="0",
                    PATH=self.bin + os.pathsep + os.environ["PATH"])
         env.update(extra)
         return env
@@ -43,6 +43,53 @@ class Base(unittest.TestCase):
         return open(self.log, encoding="utf-8").read().splitlines() if os.path.exists(self.log) else []
 
 
+class Sound(Base):
+    def stub(self, name):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as h:
+            h.write('#!/bin/sh\nprintf "%s %s\\n" "{}" "$*" >> "{}.snd"\n'.format(name, self.log))
+        os.chmod(path, stat.S_IRWXU)
+
+    def go(self, data, **extra):
+        # PATH holds only the stubs so no real player can run
+        extra.setdefault("PLAUDE_NOTIFY_SOUND", "1")
+        extra["PATH"] = self.bin
+        self.hook(data, **extra)
+        import time
+        time.sleep(0.5)
+        f = self.log + ".snd"
+        return open(f).read().splitlines() if os.path.exists(f) else []
+
+    def test_canberra_preferred(self):
+        self.stub("canberra-gtk-play")
+        self.stub("pw-play")
+        self.assertEqual(self.go({"hook_event_name": "Stop", "cwd": "/x/p"}),
+                         ["canberra-gtk-play -i complete"])
+        os.remove(self.log + ".snd")
+        self.assertEqual(self.go({"hook_event_name": "Notification", "cwd": "/x/p"}),
+                         ["canberra-gtk-play -i dialog-warning"])
+
+    def test_pw_play_fallback(self):
+        self.stub("pw-play")
+        self.assertEqual(self.go({"hook_event_name": "Stop", "cwd": "/x/p"}),
+                         ["pw-play /usr/share/sounds/freedesktop/stereo/complete.oga"])
+
+    def test_muted_no_sound(self):
+        self.stub("canberra-gtk-play")
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.assertEqual(self.go({"hook_event_name": "Notification", "cwd": "/x/p"}), [])
+
+    def test_sound_off_keeps_popup(self):
+        self.stub("canberra-gtk-play")
+        self.assertEqual(self.go({"hook_event_name": "Notification", "cwd": "/x/p"},
+                                  PLAUDE_NOTIFY_SOUND="0"), [])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_missing_player_ok(self):
+        self.assertEqual(self.go({"hook_event_name": "Stop", "cwd": "/x/p"}), [])
+        self.assertEqual(len(self.calls()), 1)
+
+
 class Hook(Base):
     def test_muted_calls_nothing(self):
         open(os.path.join(self.config, "plaude-muted"), "w").close()
@@ -54,8 +101,8 @@ class Hook(Base):
         self.hook({"hook_event_name": "Stop", "cwd": "/x/proj"})
         self.hook({"hook_event_name": "Notification", "cwd": "/x/proj", "message": "pick one"})
         done, needs = self.calls()
-        self.assertEqual(done, "-a Claude Code proj \u00b7 done Waiting for you")
-        self.assertEqual(needs, "-u critical -a Claude Code proj \u00b7 needs you pick one")
+        self.assertEqual(done, "-h string:sound-name:complete -a Claude Code proj \u00b7 done Waiting for you")
+        self.assertEqual(needs, "-u critical -h string:sound-name:dialog-warning -a Claude Code proj \u00b7 needs you pick one")
 
     def test_short_turn_skips_stop(self):
         stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()

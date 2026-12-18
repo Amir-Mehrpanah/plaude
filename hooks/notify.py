@@ -8,6 +8,14 @@ every time; an unreadable transcript notifies). Notification: a critical
 Muted while the file <config dir>/plaude-muted exists (`plaude-mute` toggles it;
 CLAUDE_CONFIG_DIR honoured, default ~/.claude).
 notify-send, else osascript on macOS, else nothing. Always exits 0, silently.
+
+Sound: Stop plays "complete", Notification plays "dialog-warning" (freedesktop sound
+theme). Player chain: canberra-gtk-play -i <id> (follows the desktop theme and volume),
+pw-play <file>, paplay <file>, afplay Glass.aiff on macOS, else silent. The player is
+started detached and never waited for. notify-send also gets -h string:sound-name:<id>;
+GNOME Shell ignores it, so the explicit player stays the primary source of sound (a
+daemon that honoured the hint would double it; none of the common ones do).
+PLAUDE_NOTIFY_SOUND=0 disables only the sound; the mute flag silences both.
 """
 import datetime
 import json
@@ -50,9 +58,34 @@ def turn_seconds(path):
     return None
 
 
-def send(title, body, critical):
+SOUND_DIR = "/usr/share/sounds/freedesktop/stereo"
+
+
+def play(sound):
+    """Start a sound player detached; never waits, never raises."""
+    if os.environ.get("PLAUDE_NOTIFY_SOUND", "1").strip() == "0":
+        return
+    path = os.path.join(SOUND_DIR, sound + ".oga")
+    for cmd in (["canberra-gtk-play", "-i", sound], ["pw-play", path], ["paplay", path]):
+        if shutil.which(cmd[0]):
+            break
+    else:
+        if sys.platform == "darwin" and shutil.which("afplay"):
+            cmd = ["afplay", "/System/Library/Sounds/Glass.aiff"]
+        else:
+            return
+    try:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def send(title, body, critical, sound):
+    play(sound)
     if shutil.which("notify-send"):
-        cmd = ["notify-send"] + (["-u", "critical"] if critical else []) + ["-a", "Claude Code", title, body]
+        cmd = (["notify-send"] + (["-u", "critical"] if critical else [])
+               + ["-h", "string:sound-name:" + sound, "-a", "Claude Code", title, body])
     elif sys.platform == "darwin" and shutil.which("osascript"):
         esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
         cmd = ["osascript", "-e", 'display notification "{}" with title "{}"'.format(esc(body), esc(title))]
@@ -80,9 +113,9 @@ def main():
                 took = None
             if took is not None and took < minimum:
                 return
-        send("{} {} done".format(project, DOT), "Waiting for you", False)
+        send("{} {} done".format(project, DOT), "Waiting for you", False, "complete")
     elif event == "Notification":
-        send("{} {} needs you".format(project, DOT), data.get("message") or "", True)
+        send("{} {} needs you".format(project, DOT), data.get("message") or "", True, "dialog-warning")
 
 
 if __name__ == "__main__":
