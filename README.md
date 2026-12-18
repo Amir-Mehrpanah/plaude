@@ -126,7 +126,7 @@ for pop-ups only; mute silences both.
 Mute: press `u` in the plaude TUI (its bottom line shows only `? for help`), click the `[notify]` label at the right of the tmux status bar (it reads
 `[muted]` while muted; tmux 3.2+), or run `plaude-mute` (also `plaude-mute status`).
 Muted means the file `~/.claude/plaude-muted` exists (under `$CLAUDE_CONFIG_DIR`
-if set); the Claude status line shows `[muted]` while it does. The labels are
+if set); only the tmux status bar shows the label, not the Claude status line. The labels are
 plain text, not emoji, so they take the terminal's own colour.
 
 ## Live paths
