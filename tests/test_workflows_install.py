@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "agent-named.py")
 

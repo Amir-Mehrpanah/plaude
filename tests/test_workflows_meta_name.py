@@ -4,6 +4,7 @@ import glob
 import os
 import re
 import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 META = re.compile(r"export\s+const\s+meta\s*=\s*\{")

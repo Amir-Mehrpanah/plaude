@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 TIMEOUT = 120

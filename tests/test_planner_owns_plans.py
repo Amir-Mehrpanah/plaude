@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "planner-owns-plans.py")
 spec = importlib.util.spec_from_file_location("planner_owns_plans", HOOK)

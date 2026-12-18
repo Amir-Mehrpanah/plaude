@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS)

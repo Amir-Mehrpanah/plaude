@@ -8,6 +8,7 @@ import sys
 import subprocess
 import tempfile
 import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOK = os.path.join(ROOT, "hooks", "notify.py")
@@ -43,6 +44,31 @@ class Base(unittest.TestCase):
     def calls(self):
         return open(self.log, encoding="utf-8").read().splitlines() if os.path.exists(self.log) else []
 
+
+
+class SuiteGuard(unittest.TestCase):
+    """tests/notifyguard.py keeps every test away from the real notifier and sound player."""
+
+    def test_stubs_shadow_the_real_tools(self):
+        for name in notifyguard.STUBS:
+            self.assertEqual(shutil.which(name), os.path.join(notifyguard.BIN, name), name)
+        self.assertEqual(os.environ.get("PLAUDE_NOTIFY_SOUND"), "0")
+
+    def test_hook_in_the_inherited_env_reaches_only_the_stub(self):
+        config = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, config)
+        before = os.path.getsize(notifyguard.LOG) if os.path.exists(notifyguard.LOG) else 0
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=config)
+        p = subprocess.run([sys.executable, HOOK], env=env, universal_newlines=True,
+                           input=json.dumps({"hook_event_name": "Notification", "cwd": "/x/guard",
+                                             "message": "m"}),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
+        with open(notifyguard.LOG, encoding="utf-8") as handle:
+            handle.seek(before)
+            calls = handle.read().splitlines()
+        self.assertEqual([c.split()[0] for c in calls], ["notify-send"])
+        self.assertIn("guard \u00b7 needs you", calls[0])
 
 class Sound(Base):
     def stub(self, name):

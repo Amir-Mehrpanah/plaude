@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RULES = ["Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)"]
@@ -155,6 +156,7 @@ class InstallSettings(unittest.TestCase):
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
         self.assertEqual(len(commands), 9)
+        logged = os.path.getsize(notifyguard.LOG) if os.path.exists(notifyguard.LOG) else 0
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,
                                                      cwd=self.home))
@@ -170,6 +172,11 @@ class InstallSettings(unittest.TestCase):
                                        tools=os.path.join(self.home, "gone"))
             self.assertEqual((missing.returncode, missing.stdout, missing.stderr),
                              (0, "", ""), command)
+        # notify.py ran past the mute check for Stop and Notification, into the guard's stub
+        with open(notifyguard.LOG, encoding="utf-8") as handle:
+            handle.seek(logged)
+            self.assertEqual([c.split()[0] for c in handle.read().splitlines()],
+                             ["notify-send", "notify-send"])
 
     def test_existing_entries_and_non_ascii_are_preserved(self):
         original = ('{\n  "zeta": "a — b",\n  "permissions": {\n    "allow": [\n'

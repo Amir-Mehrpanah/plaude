@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_planrules import clean_environ  # noqa: E402
