@@ -100,11 +100,14 @@ stay at 40 lines or fewer; check them with
 plaude runs its sessions on tmux servers of its own (`tmux -L plaude`, and
 `tmux -L plaude-<tree>` per tree), never on tmux's default server, so a plain
 `tmux` in another terminal sees none of its bindings. Those servers read
-`~/.tmux-plaude.conf`: `install.sh` copies `plaude.tmux.conf` there once, and
-never over an existing one, so it is yours to edit -- `<Left>`, `<Esc>`,
-`<prefix> d`, `<prefix> x` and `escape-time` are all in it, and the next
-`plaude` start re-reads it. It sources `~/.tmux.conf` first, since `-f` replaces
-it. The bindings call back through `#{@plaude_run}`, which plaude sets on each
+`~/.tmux-plaude.conf`. That file is a short stub: `install.sh` writes a
+`source-file -q` line pointing at the checkout's `plaude.tmux.conf`, so a
+`git pull` brings new defaults (`<Left>`, `<Esc>`, `<prefix> d`, `<prefix> x`,
+`escape-time`). Your own overrides go after that line, and later lines win; the
+next `plaude` start re-reads it. It sources `~/.tmux.conf` first, since `-f`
+replaces it. An old full copy is migrated: a timestamped backup is kept and only
+your own lines stay. Re-running install changes nothing.
+The bindings call back through `#{@plaude_run}`, which plaude sets on each
 server as it starts.
 
 ## Desktop notifications
@@ -115,7 +118,6 @@ a desktop notification (`notify-send`, else `osascript` on macOS, else nothing):
 with Claude's message when it wants a decision. A `Stop` after a turn shorter
 than 20 s is skipped (the time since the last user prompt in the transcript);
 set `PLAUDE_NOTIFY_MIN_SECONDS` in the environment to change it, 0 for every reply.
-
 
 Sound: Stop plays `complete`, Notification plays `dialog-warning` (freedesktop theme) via
 `canberra-gtk-play`, else `pw-play`, `paplay`, or `afplay` on macOS. Set `PLAUDE_NOTIFY_SOUND=0`
