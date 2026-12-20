@@ -64,3 +64,18 @@ export function findAgentTranscript(cwd, sessionId, taskId) {
 export function readJsonl(file) {
   try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean); } catch { return []; }
 }
+
+// User settings file (where /model and /config save). null deletes a key.
+export const userSettingsFile = () => path.join(configDir(), 'settings.json');
+export function readUserSettings() { return readJson(userSettingsFile()); }
+export function writeUserSettings(patch) {
+  const f = userSettingsFile(), cur = readJson(f);
+  for (const [k, v] of Object.entries(patch)) { if (v === null) delete cur[k]; else cur[k] = v; }
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, JSON.stringify(cur, null, 2) + '\n');
+  return cur;
+}
+// Global config (~/.claude.json, or $CLAUDE_CONFIG_DIR/.claude.json): theme etc.
+export function readGlobalConfig() {
+  return readJson(process.env.CLAUDE_CONFIG_DIR ? path.join(process.env.CLAUDE_CONFIG_DIR, '.claude.json') : path.join(os.homedir(), '.claude.json'));
+}

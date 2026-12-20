@@ -6,8 +6,8 @@ import { C, fg, bold, faint, width, truncate, padEnd } from './ansi.js';
 
 export const MODE_LABEL = {
   default: ['⏸ manual mode on', C.dim],
-  acceptEdits: ['⏵⏵ accept edits on', C.purple],
-  plan: ['⏸ plan mode on', 80],
+  acceptEdits: ['⏵⏵ accept edits on', 147],
+  plan: ['⏸ plan mode on', 73],
   auto: ['⏵⏵ auto mode on', C.yellow],
   bypassPermissions: ['⏵⏵ bypass permissions on', C.red],
   dontAsk: ['⏵⏵ don\'t ask mode on', C.red],
@@ -113,7 +113,7 @@ export function footer(st, cols, now) {
   const lines = [];
   if (st.prompt) lines.push(...st.prompt.render(cols));
   else lines.push(...inputBox(st, cols));
-  for (const l of st.statusLine || []) lines.push('  ' + fg(C.dim, truncate(l, cols - 2)));
+  if (!st.prompt?.bare) for (const l of st.statusLine || []) lines.push('  ' + fg(C.dim, truncate(l, cols - 2)));
   if (!st.prompt) lines.push('  ' + hintLine(st));
   // No blank row here (the difference from Claude Code, issues #83402/#60850).
   lines.push(...agentRows(st, cols, now));

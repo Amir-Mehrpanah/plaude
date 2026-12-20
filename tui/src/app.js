@@ -9,6 +9,7 @@ import { startEngine, resolveClaude, engineVersion } from './engine.js';
 import * as S from './settings.js';
 import { Editor } from './editor.js';
 import { Vim } from './vim.js';
+import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
 const TRANSCRIPT_SHORTCUTS = ['↑/↓ or j/k to scroll · PgUp/PgDn to page', 'v to open in $EDITOR', 'ctrl+o, esc or q to exit transcript', 'any key to close this help'];
@@ -119,7 +120,7 @@ export class App {
     });
     this.engine.q.initializationResult?.().then(r => {
       const m = r.models?.find(x => x.value === this.model || x.value === 'default') || r.models?.[0];
-      this.modelName = m?.displayName || this.modelName;
+      this.modelName = shortName(m) || this.modelName; this.defaultModelId = r.models?.find(x => x.value === 'default')?.resolvedModel;
       this.billing = r.account?.apiKeySource || r.account?.tokenSource ? (process.env.ANTHROPIC_API_KEY ? 'API Usage Billing' : (r.account?.subscriptionType || '')) : '';
       this.render();
     }).catch(() => {});
@@ -272,6 +273,8 @@ export class App {
     if (t === '/exit' || t === '/quit') return this.exit();
     if (t === '/clear') { this.engine.close(); this.lines = []; this.agents.clear(); this.sessionId = null; this.opts.continueSession = false; this.start(); return this.render(); }
     if (t === '/resume') return this.resumePicker();
+    if (t === '/model') return this.modelPicker();
+    if (t === '/config' || t === '/settings') return this.configPanel();
     if (t === '/help') { this.pushUser(t); this.pushResult(this.commands.map(c => `${c.name}  ${c.description || ''}`).join('\n')); return; }
     if (t.startsWith('!')) return this.runBash(t.slice(1).trim());
     this.pushUser(t);
@@ -302,6 +305,58 @@ export class App {
       this.pendingBash = this.engineContext;
     });
   }
+  // /model and /config: full-height screens from screens.js (layout from Claude Code 2.1.353 captures).
+  async modelPicker() {
+    let models = [];
+    try { models = await this.engine.q.supportedModels(); } catch {}
+    if (!models.length) return this.pushResult('No models available');
+    this.models = models;
+    const cur = this.model || 'default';
+    const p = modelScreen({ models, current: models.some(m => m.value === cur) ? cur : 'default', effort: this.effort });
+    p.onKey = k => {
+      const a = modelKey(p, k);
+      if (!a) return;
+      this.prompt = null;
+      this.pushCommand('/model');
+      if (a.type === 'cancel') {
+        const d = models.find(x => x.value === p.current);
+        return this.pushNote(`Kept model as ${fg(C.select, shortName(d) + (p.current === 'default' ? ' (default)' : ''))}`);
+      }
+      const m = a.model, name = shortName(m);
+      this.model = m.value === 'default' ? '' : m.value; this.modelName = name;
+      this.engine.q.setModel(m.value === 'default' ? undefined : m.value).catch(() => {});
+      if (a.effortSet) { this.effort = a.effort; this.engine.q.applyFlagSettings?.({ effortLevel: a.effort }).catch(() => {}); }
+      if (a.type === 'session') return this.pushNote(`Set model to ${fg(C.select, name)} for this session only` + (a.effortSet ? ` with ${fg(C.select, a.effort)} effort` : ''));
+      try {
+        const patch = { model: m.value === 'default' ? null : m.value };
+        if (a.effortSet && a.effort !== 'max' && m.resolvedModel) {
+          const ms = S.readUserSettings().modelSettings || {};
+          patch.modelSettings = { ...ms, [m.resolvedModel]: { ...(ms[m.resolvedModel] || {}), effortLevel: a.effort } };
+        }
+        S.writeUserSettings(patch);
+      } catch {}
+      this.pushNote(`Set model to ${fg(C.select, name)} and saved as your default for new sessions` + (a.effortSet ? ` with ${fg(C.select, a.effort)} effort` : ''));
+    };
+    p.render = cols => renderModel(p, cols);
+    this.prompt = p; this.render();
+  }
+  configPanel() {
+    const p = configScreen({ settings: S.readUserSettings(), global: S.readGlobalConfig(),
+      info: { version: this.version, sessionId: this.sessionId, cwd: this.cwd, model: this.model ? this.model : `Default (${this.defaultModelId || 'claude-opus-5-5'})`, usage: this.usage } });
+    p.onKey = k => {
+      const a = configKey(p, k);
+      if (!a) return;
+      if (a.type === 'set') { try { S.writeUserSettings({ [a.key]: a.value }); this.settings = S.loadSettings(this.cwd); } catch {} return; }
+      this.prompt = null;
+      if (p.changes.length) { this.pushCommand('/config'); for (const c of p.changes) this.pushNote(`Set ${c.label} to ${bold(c.shown)}`); }
+    };
+    p.render = cols => renderConfig(p, cols);
+    this.prompt = p; this.render();
+  }
+  // Slash-command echo: only "❯ /cmd " carries the user background.
+  pushCommand(t) { this.push({ render: () => ['', bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, t) + ' ')] }); }
+  // Result line: dim "⎿" gutter, text in the default colour (styled spans allowed).
+  pushNote(text) { this.push({ render: () => [fg(C.dim, '  ⎿ \u00a0') + text] }); }
   resumePicker() {
     const sessions = S.listSessions(this.cwd);
     if (!sessions.length) return this.pushResult('No conversations found to resume');
@@ -347,7 +402,7 @@ export class App {
   }
   // ---- rendering
   header(cols) {
-    return [` ▐▛███▛█   ${bold('Claude Code')} ${fg(C.dim, 'v' + this.version)}`, `▝▜██████▀  ${fg(C.dim, [this.model ? prettyModel(this.model) : this.modelName, this.billing].filter(Boolean).join(' · '))}`, ` ▝▝   ▝▝   ${fg(C.dim, this.cwd)}`];
+    return [` ▐▛███▛█   ${bold('Claude Code')} ${fg(C.dim, 'v' + this.version)}`, `▝▜██████▀  ${fg(C.dim, [(this.modelName || prettyModel(this.model)) + (this.effort ? ` with ${this.effort} effort` : ''), this.billing].filter(Boolean).join(' · '))}`, ` ▝▝   ▝▝   ${fg(C.dim, this.cwd)}`];
   }
   spinnerLines(now) {
     if (!this.busy) return [];
@@ -396,6 +451,7 @@ export class App {
   }
   draw() {
     const cols = this.out.columns || 80, rows = this.out.rows || 24;
+    if (this.prompt) this.prompt.rows = rows;
     const { body, foot } = this.frame(cols, rows);
     const clip = l => truncate(l, cols, '');
     if (this.fullscreen) {
@@ -501,6 +557,7 @@ export class App {
       else if (k.name === 'pagedown') this.scroll = Math.max(0, this.scroll - 10);
       return this.render();
     }
+    if (this.prompt?.onKey) { this.prompt.onKey(k); return this.render(); }
     if (this.prompt) {
       const p = this.prompt;
       if (k.name === 'up') p.sel = (p.sel + p.options.length - 1) % p.options.length;
