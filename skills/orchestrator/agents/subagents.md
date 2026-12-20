@@ -27,9 +27,9 @@
 12. Ask the user only when instructions conflict or are unclear; otherwise decide, deliver, and
     report the choice.
 13. Every agent has an id: its plan node's id with role and round (`<node-id> writer r2`), else a short
-    kebab-case name unique in the session, given as the workflow label; messages to the user name it.
-    Every `agent()` passes `agentType: plaudeType('<role>')` (a plaude role: writer, critic, reader, ...)
-    so it runs as its thread's type (`♫♫-writer`); a hook refuses a workflow whose agents lack one.
+    kebab-case name unique in the session, given as the workflow label; messages name it, and a user's
+    mention of an id means that agent. Every `agent()` passes `agentType: plaudeType('<role>')` (a plaude
+    role: writer, critic, ...) so it runs as its thread's type (`♫♫-writer`); a hook refuses any other.
 
 ## Workflow code
 

@@ -249,7 +249,7 @@ async function mechanical(node, before, after, asked) {
       'writer round, each with an id, its text before and its text after. The writer was asked for these changes only:\n' + asked.map(t => '- ' + t).join('\n') +
       '\n\nReturn unasked: the ids of the changed sentences that none of the listed changes asks for. A sentence changed only as part of a requested ' +
       'change (split, merged, moved, or reworded because a neighbour changed) is asked for. Change no file.',
-      { label: 'frozen ' + node.id + ' ' + after, phase: 'Check', model: 'sonnet', effort: 'low', schema: UNASKED,
+      { label: 'frozen ' + node.id + ' ' + after, phase: 'Check', model: 'sonnet', agentRole: 'critic', effort: 'low', schema: UNASKED,
         dry: () => ({ unasked: A.dryFrozenSlip && after === 'r2' ? ['c1'] : [] }) })
     unasked = r.changed.filter(c => j.unasked.includes(c.id))
   }

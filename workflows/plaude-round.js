@@ -339,11 +339,10 @@ const spawn = async (stage, prompt, extra) => {
   if (!st.agentType) throw new Error('every spawn sets agentType')
   agents += 1
   agentsByRole[st.role] = (agentsByRole[st.role] || 0) + 1
-  const opts = Object.assign({}, extra)
-  if (st.model) opts.model = st.model
-  if (st.effort) opts.effort = st.effort
+  // The options are one plain object literal: hooks/agent-named.py checks agentType only there.
   try {
-    return await agent(`${PREAMBLE}\n\n${prompt}`, Object.assign({}, opts, { agentType: plaudeType(st.agentType) }))
+    return await agent(`${PREAMBLE}\n\n${prompt}`, { schema: extra.schema, label: extra.label, phase: extra.phase,
+      model: st.model || undefined, effort: st.effort || undefined, agentType: plaudeType(st.agentType) })
   } catch (e) {
     return null
   }

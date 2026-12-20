@@ -209,7 +209,9 @@ const spawn = async (prompt, opts) => {
   if (!opts.agentType) throw new Error('every spawn sets agentType')
   agents += 1
   try {
-    return await agent(`${PREAMBLE}\n\n${prompt}`, Object.assign({}, opts, { agentType: plaudeType(opts.agentType) }))
+    // one plain object literal: hooks/agent-named.py checks agentType only there
+    return await agent(`${PREAMBLE}\n\n${prompt}`, { schema: opts.schema, label: opts.label, phase: opts.phase,
+      model: opts.model, effort: opts.effort, agentType: plaudeType(opts.agentType) })
   } catch (e) {
     return null
   }

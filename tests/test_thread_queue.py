@@ -391,6 +391,108 @@ class WorkflowAgentTypes(Base):
         out = self.run_wf({"name": "gone", "resumeFromRunId": "wf_1", "args": {"a": 1}})
         self.assertEqual(out["updatedInput"]["args"], {"a": 1, "plaudeTypes": self.own})
 
+    def test_a_nested_workflow_is_refused(self):
+        for script in ("await workflow('other', {})\n" + "await agent('x', { agentType: 'writer' })",
+                       "const w = workflow\nawait w({ name: 'x' })",
+                       "await globalThis.workflow({ script: 's' })"):
+            self.denied(self.run_wf({"script": script}), "nested workflow")
+
+    def test_more_than_one_script_source_is_refused(self):
+        path = os.path.join(self.config, "w.js")
+        with open(path, "w") as h:
+            h.write("await agent('x', { agentType: 'novelist' })\n")
+        ok = "await agent('x', { agentType: 'writer' })"
+        for tool_input, words in (({"script": ok, "scriptPath": path}, ("script and scriptPath",)),
+                                  ({"script": ok, "name": "n"}, ("script and name",)),
+                                  ({"scriptPath": path, "name": "n"}, ("scriptPath and name",))):
+            self.denied(self.run_wf(tool_input), "exactly one", *words)
+
+    def test_scanner_gaps_are_refused(self):
+        H = self.named.PLAUDE_TYPE_HELPER + "\n"
+        for script, words in (
+                # agent other than a direct call
+                ("const a = agent\nawait a('x', { agentType: 'writer' })", ("other than as a direct call",)),
+                ("await ['x'].map(agent)", ("other than as a direct call",)),
+                ("await agent?.('x', { agentType: 'writer' })", ("other than as a direct call",)),
+                ("await agent.call(null, 'x', { agentType: 'writer' })", ("other than as a direct call",)),
+                ("await globalThis.agent('x', { agentType: 'writer' })", ("globalThis",)),
+                ("function agent(p, o) { return 1 }\nawait agent('x', { agentType: 'writer' })",
+                 ("other than as a direct call",)),
+                # options that are not one plain object literal
+                ("const o = { agentType: 'novelist' }\nawait agent('x', { ...o, agentType: 'writer' })",
+                 ("not `name: value`",)),
+                ("await agent('x', { agentType: 'writer', ...o })", ("not `name: value`",)),
+                ("await agent('x', Object.assign({ agentType: 'writer' }, o))", ("not one plain object literal",)),
+                ("await agent('x', opts)", ("not one plain object literal",)),
+                ("await agent('x', { agentType: 'writer' }, extra)", ("3 arguments",)),
+                # duplicate, quoted or computed keys
+                ("await agent('x', { agentType: 'writer', agentType: 'novelist' })", ("more than once",)),
+                ("await agent('x', { agentType: 'writer', 'agentType': 'novelist' })", ("quoted or computed",)),
+                ("await agent('x', { agentType: 'writer', ['agent' + 'Type']: 'claude' })", ("quoted or computed",)),
+                ("await agent('x', { get agentType() { return 'claude' } })", ("accessor",)),
+                # a value that is not exactly a literal role or plaudeType(<literal or name>)
+                ("await agent('x', { agentType: 'writer' + suffix })", ("cannot resolve",)),
+                ("await agent('x', { agentType: 'writer' || 'claude' })", ("cannot resolve",)),
+                (H + "await agent('x', { agentType: plaudeType('writer') || 'claude' })", ("cannot resolve",)),
+                (H + "await agent('x', { agentType: plaudeType(f()) })", ("cannot resolve",)),
+                # the helper only on comment-stripped text, once, at the top level
+                ("// " + H + "await agent('x', { agentType: plaudeType('writer') })", ("does not define it",)),
+                ("const s = `" + H.strip() + "`\nawait agent('x', { agentType: plaudeType('writer') })",
+                 ("plaudeTypes outside",)),
+                ("{ " + H + "}\nawait agent('x', { agentType: plaudeType('writer') })", ("top level",)),
+                (H + "{ const plaudeType = (t) => t\nawait agent('x', { agentType: plaudeType('claude') }) }",
+                 ("names plaudeType other than",)),
+                (H + "const p = plaudeType\nawait agent('x', { agentType: plaudeType('writer') })",
+                 ("names plaudeType other than",)),
+                # the helper's map and inputs
+                (H + "args.plaudeTypes = { writer: 'claude' }\nawait agent('x', { agentType: plaudeType('writer') })",
+                 ("plaudeTypes outside",)),
+                (H + "args['plaudeTypes'] = {}\nawait agent('x', { agentType: plaudeType('writer') })",
+                 ("plaudeTypes outside",)),
+                (H + "Object.prototype.hasOwnProperty = () => true\nawait agent('x', { agentType: plaudeType('w') })",
+                 ("prototype",)),
+                (H + "args = { plaudeTypes: 1 }\nawait agent('x', { agentType: plaudeType('w') })",
+                 ("plaudeTypes outside",)),
+                (H + "args = {}\nawait agent('x', { agentType: plaudeType('w') })", ("assigns or declares `args`",)),
+                ("const f = (args) => 1\nawait agent('x', { agentType: 'writer' })", ()),
+                ):
+            out = self.run_wf({"script": script})
+            if words:
+                self.assertIn("permissionDecision", out, script)
+                self.denied(out, *words)
+            else:  # a parameter named args shadows nothing the top-level helper reads
+                self.assertNotIn("permissionDecision", out)
+                record = threads.load(S)
+                threads.unreserve(record, "w1")
+                threads.save(S, record)
+
+    def test_good_forms_pass(self):
+        H = self.named.PLAUDE_TYPE_HELPER + "\n"
+        for n, script in enumerate((
+                H + "await agent('x', { label: 'l', agentType: plaudeType('writer'), })",
+                H + "await agent('x', { schema, agentType: plaudeType(st.agentType) })",
+                H + "await agent(`p ${a}`, {\n  agentType: plaudeType(\"critic\"),\n  model: m })",
+                "await agent('x', { agentType: 'reader' })")):
+            out = self.run_wf({"script": script}, tool="g%d" % n)
+            self.assertNotIn("permissionDecision", out, script)
+            record = threads.load(S)
+            threads.unreserve(record, "g%d" % n)
+            threads.save(S, record)
+
+    def test_resume_with_a_script_is_checked_like_a_fresh_one(self):
+        bad = "await agent('x', { agentType: 'general-purpose' })"
+        self.denied(self.run_wf({"resumeFromRunId": "wf_1", "script": bad}), "general-purpose")
+        path = os.path.join(self.config, "r.js")
+        with open(path, "w") as h:
+            h.write("await agent('x', { agentType: kind })\n")
+        self.denied(self.run_wf({"resumeFromRunId": "wf_1", "scriptPath": path}), "cannot resolve")
+        out = self.run_wf({"resumeFromRunId": "wf_1", "script": "await agent('x', { agentType: 'writer' })"})
+        self.assertIn("\u266b\u266b-writer", out["updatedInput"]["script"])
+
+    def test_a_builtin_workflow_name_is_refused_with_the_way_out(self):
+        self.denied(self.run_wf({"name": "some-builtin"}), "built-in", "cannot be checked",
+                    "plaudeType")
+
     def test_scope_reads_a_threads_type_as_its_role(self):
         sys.path.insert(0, ROOT)
         import planroles

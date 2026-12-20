@@ -26,8 +26,10 @@ async function call(prompt, opts) {
   // an agent that fails or returns nothing is asked once more; a second failure stops the step with its reason
   for (let n = 1; ; n++) {
     try {
+      // one plain object literal: hooks/agent-named.py checks agentType only there
       const r = await agent(n > 1 ? prompt + '\n\n(Second request: the first one returned no usable result.)' : prompt,
-        Object.assign({}, o, n > 1 ? { label: o.label + ' (again)' } : {}, { agentType: plaudeType(type) }))
+        { label: n > 1 ? o.label + ' (again)' : o.label, phase: o.phase, schema: o.schema, model: o.model, effort: o.effort,
+          agentType: plaudeType(type) })
       if (r == null) {
         nullRun++; waveNulls++
         // an account at its usage limit returns null for every call; stop instead of spending the budget on a dead run
