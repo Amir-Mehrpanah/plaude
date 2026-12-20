@@ -69,12 +69,17 @@ export const rowMeta = (r: FooterGapRow, now: number): string => {
 export const rowTitle = (r: FooterGapRow): string =>
   r.body !== undefined ? (r.body.split('\n')[0] ?? '') : r.label ? `${r.name}  ${r.label}` : r.name
 
-/** The hint line's words while the list has the keys. */
+/**
+ * The hint line's words while the list has the keys. The engine offers its
+ * stop-all chord only while two or more agents run (seen on 2.1.353: one
+ * running agent, or one running beside a stopped one, reads `x to stop` alone).
+ */
 export const focusedHint = (rows: readonly FooterGapRow[], selected: number): string => {
   const row = rows[selected - 1]
   if (!row) return '↑/↓ to select'
-  if (row.state === 'running') return 'enter to view · x to stop · ctrl+x ctrl+k to stop all agents'
-  return 'enter to view · x to clear'
+  if (row.state !== 'running') return 'enter to view · x to clear'
+  const running = rows.filter(r => r.state === 'running').length
+  return running >= 2 ? 'enter to view · x to stop · ctrl+x ctrl+k to stop all agents' : 'enter to view · x to stop'
 }
 
 /** What the unfocused hint line adds after the engine's words, as the engine would. */

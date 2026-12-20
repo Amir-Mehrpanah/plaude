@@ -145,8 +145,16 @@ describe('the hint line', () => {
   test('focused words follow the selection', () => {
     const rows = [row('a'), row('b', { state: 'stopped', endTime: 1 })]
     expect(focusedHint(rows, 0)).toBe('↑/↓ to select')
-    expect(focusedHint(rows, 1)).toBe('enter to view · x to stop · ctrl+x ctrl+k to stop all agents')
+    // one running beside a stopped one: no stop-all chord, as the engine words it
+    expect(focusedHint(rows, 1)).toBe('enter to view · x to stop')
     expect(focusedHint(rows, 2)).toBe('enter to view · x to clear')
+    expect(focusedHint([row('a')], 1)).toBe('enter to view · x to stop')
+  })
+
+  test('the stop-all chord is offered only while two or more agents run', () => {
+    const two = [row('a'), row('b')]
+    expect(focusedHint(two, 1)).toBe('enter to view · x to stop · ctrl+x ctrl+k to stop all agents')
+    expect(focusedHint(two, 2)).toBe('enter to view · x to stop · ctrl+x ctrl+k to stop all agents')
   })
 
   test('resting words: none with a draft or no rows, resume once one is stopped', () => {

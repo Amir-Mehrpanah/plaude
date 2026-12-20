@@ -1,6 +1,7 @@
 """The Claude Code mods plaude ships (`mods/`) reach every session it starts, via `--plugin-dir`."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,9 +28,16 @@ class ShippedMods(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(FOOTER_GAP, "hooks", "register.tsx")))
 
     def test_generated_types_are_not_shipped(self):
-        """`.claude-plugin/types/` is what the engine writes beside a mod at each load."""
-        self.assertFalse(os.path.exists(os.path.join(FOOTER_GAP, ".claude-plugin", "types",
-                                                     "claude-code")))
+        """`.claude-plugin/types/` is what the engine writes beside a mod at each load, so it
+        exists in a live checkout once a session has loaded the mod: it must be untracked and
+        ignored, not absent."""
+        types = os.path.join("mods", "footer-gap", ".claude-plugin", "types")
+        tracked = subprocess.run(["git", "-C", ROOT, "ls-files", "--", types],
+                                 stdout=subprocess.PIPE, universal_newlines=True, check=True)
+        self.assertEqual(tracked.stdout, "")
+        ignored = subprocess.run(["git", "-C", ROOT, "check-ignore", "-q", "--no-index",
+                                  os.path.join(types, "claude-code", "index.d.ts")])
+        self.assertEqual(ignored.returncode, 0)
 
     def test_mods_dir_is_beside_plantui(self):
         self.assertEqual(os.path.realpath(plantui.MODS_DIR), os.path.realpath(os.path.join(ROOT, "mods")))
