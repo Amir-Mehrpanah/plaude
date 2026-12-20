@@ -55,11 +55,11 @@ class Records(Base):
     def test_per_session_and_consumed(self):
         threads.declare("s1", 4, "widget docs")
         threads.declare("s2", 2)
-        self.assertEqual(threads.take("s1"), 4)
-        self.assertEqual(threads.take("s1"), 1)  # consumed: an undeclared turn plays 1
-        self.assertEqual(threads.take("s2"), 2)
-        self.assertEqual(threads.take("nobody"), 1)
-        self.assertEqual(threads.take(None), 1)
+        record = threads.load("s1")
+        self.assertEqual(threads.declared(record), 4)
+        threads.consume(record)
+        self.assertIsNone(threads.declared(record))  # consumed: the next turn is undeclared
+        self.assertEqual(threads.declared(threads.load("s2")), 2)
         self.assertEqual(threads.load("s1")["threads"]["4"]["label"], "widget docs")
 
     def test_label_assignment_and_reuse_past_nine(self):
@@ -243,6 +243,9 @@ class StopHook(Base):
         record = threads.load("sess-9")
         self.assertEqual((record["threads"]["3"]["state"], record["threads"]["3"]["reason"]),
                          (threads.WAIT, "approve the download"))
+        with open(os.path.join(self.config, "plaude-logs", "notify.jsonl")) as handle:
+            entry = json.loads(handle.read().splitlines()[-1])
+        self.assertEqual((entry["event"], entry["threads"]), ("Wait", [3]))  # the number
         # the same reason again: silent; another reason: rings again
         self.assertEqual(self.wait_cmd("3", "--wait", "approve the download")[1], [])
         self.assertEqual(len(self.wait_cmd("3", "--wait", "answer a question")[1]), 1)
@@ -506,6 +509,45 @@ class StopHook(Base):
                                    background_tasks=self.running("beta")), [])
         self.assertIsNone(self.out)
         self.assertRegex(self.subagent_stop("beta", [])[0], r"thread-2-")
+
+    def test_other_threads_agent_end_never_rings_an_inline_done_thread(self):
+        # Regression: thread 2's agent runs; this turn marks thread 3 done for inline
+        # work; thread 2's agent ends before the turn's Stop. Its end rang thread 3
+        # mid-turn (bypassing the short-turn rule); only the Stop may ring thread 3.
+        self.start_on_thread_2("alpha")
+        threads.declare("sess-9", 3, "demo", mark=threads.DONE)
+        self.assertEqual(self.subagent_stop("alpha", []), [])
+        self.assertEqual(self.popups, [])
+        self.assertEqual(threads.completed(threads.load("sess-9")), [3])  # still owed
+        played = self.stop(transcript_path=self.transcript(time.time() - 60),
+                           background_tasks=[], stop_hook_active=True)
+        self.assertEqual(len(played), 1)
+        self.assertRegex(played[0], r"thread-3-")
+        # in a short turn the Stop frees it silently, as for any inline done thread
+        self.setUp_clean()
+        self.start_on_thread_2("beta")
+        threads.declare("sess-9", 3, "demo", mark=threads.DONE)
+        self.assertEqual(self.subagent_stop("beta", []), [])
+        played = self.stop(transcript_path=self.transcript(time.time() - 2),
+                           background_tasks=[], stop_hook_active=True)
+        self.assertEqual((played, self.popups), ([], []))
+        self.assertEqual(threads.live(threads.load("sess-9")), [2])  # 3 freed, unheard
+
+    def test_done_thread_rings_at_its_own_agents_end_only(self):
+        # thread 2 marked done while its agent runs, thread 3 open with its own agent:
+        # thread 3's agent ending rings nothing; thread 2's agent ending rings 2 alone
+        self.start_on_thread_2("alpha")
+        threads.declare("sess-9", 3, "demo")
+        self.stop(transcript_path=self.transcript(time.time() - 60, self.launch("gamma")),
+                  background_tasks=self.running("alpha", "gamma"))
+        threads.declare("sess-9", 2, "red widgets", mark=threads.DONE)
+        self.assertEqual(self.stop(transcript_path=self.transcript(time.time() - 60),
+                                   background_tasks=self.running("alpha", "gamma")), [])
+        self.assertEqual(self.subagent_stop("gamma", self.running("alpha", "gamma")), [])
+        played = self.subagent_stop("alpha", self.running("alpha"))
+        self.assertEqual(len(played), 1)
+        self.assertRegex(played[0], r"thread-2-")
+        self.assertEqual(threads.live(threads.load("sess-9")), [3])
 
     def test_launch_seen_again_keeps_its_thread(self):
         self.start_on_thread_2()
@@ -840,13 +882,13 @@ class Reuse(Base):
         record = threads.load("s")
         threads.played(record, 3, now=time.time())
         threads.save("s", record)
-        self.assertTrue(threads.sounded_since(threads.load("s"), 3, 0))
+        self.assertIn("3", threads.load("s")["sounded"])
         threads.declare("s", 3, "new topic", since=time.time() + 1)  # a later user turn
         record = threads.load("s")
         self.assertEqual(record["threads"]["3"]["label"], "new topic")
         self.assertEqual(threads.live(record), [3])
         # a new topic on the number: its done sound is not the old one's
-        self.assertFalse(threads.sounded_since(record, 3, 0))
+        self.assertNotIn("3", record["sounded"])
         # declared again in the turn it rang (a report, any label): stays free, keeps
         # the record that it rang and its label
         threads.played(record, 3)
@@ -856,7 +898,7 @@ class Reuse(Base):
             self.assertEqual(threads.declare("s", 3, label, since=prompt), 3)
             record = threads.load("s")
             self.assertEqual(threads.live(record), [])
-            self.assertTrue(threads.sounded_since(record, 3, prompt))
+            self.assertGreaterEqual(record["sounded"]["3"], prompt)
             self.assertEqual(record["threads"]["3"]["label"], "new topic")
             self.assertEqual(record["current"], 3)  # still a declaration for the Stop
         # a label-only declaration of another topic in that turn is a new topic

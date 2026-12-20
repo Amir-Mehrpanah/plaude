@@ -358,10 +358,11 @@ def live(data):
 
 def active(data):
     """The thread numbers the cue shows, ascending: a tracked background task attributed
-    to the thread still runs (`tasks`), or the thread was declared in the current turn
-    (`decls`/`current`, cleared by each Stop) and is not free (has not rung). Numbering
-    alone (no free flag, as older records keep for every thread ever declared) is not
-    activity: a thread whose turn ended with nothing running is not shown."""
+    to the thread still runs (`tasks`); or the thread is not free (has not rung) and was
+    declared in the current turn (`decls`/`current`, cleared by each Stop) or holds a
+    state (open, done or waiting: `state`, kept across turns until it rings). Numbering
+    alone (no free flag and no state, as older records keep for every thread ever
+    declared) is not activity."""
     threads = data.get("threads") or {}
     running = {n for n in (data.get("tasks") or {}).values() if _thread_no(n)}
     declared = {_thread_no(item[0]) for item in data.get("decls") or []
@@ -531,14 +532,6 @@ def thread_at(data, when, since=None, final=None):
     return best[0] if best else final
 
 
-def latest(data):
-    """The session's most recently active thread number, else None."""
-    threads = data.get("threads") or {}
-    if not threads:
-        return None
-    return clamp(max(threads, key=lambda k: (threads[k].get("last", 0), int(k))))
-
-
 def listing(data):
     """`plaude-thread list` lines: live numbers and labels, most recently active first."""
     threads = data.get("threads") or {}
@@ -610,8 +603,10 @@ def attribute(data, launches, n, since=None):
 
 def finish(data, running=None, ended=()):
     """End the tracked tasks that are over: ids in `ended`, and, when `running` (the
-    payload's running ids) is known, every tracked id not in it. They move to `done`. Returns
-    the threads that just lost their last task, ascending: each finished now."""
+    payload's running ids) is known, every tracked id not in it. They move to `done`.
+    Returns the threads that just lost their last task, ascending. That alone never
+    finishes a thread: the SubagentStop hook rings only those of them already marked
+    done (completed()); the Stop hook and prune() ignore the result."""
     tasks = data.get("tasks") or {}
     ended = set(ended)
     gone = [i for i in tasks if i in ended or (running is not None and i not in running)]
@@ -632,16 +627,11 @@ def prune(data, keep):
     return len(data.get("tasks") or {}) != before
 
 
-def own_running(data, running, n, new=()):
-    """True when a running task id belongs to the turn's own thread: recorded under
-    the turn's final declaration n; for an undeclared turn (n None), launched by this
-    very turn (in `new`). Tasks of other threads (including ones this turn launched for
-    another thread), unattributed ones and unknown ids are not the turn's own."""
-    tasks = data.get("tasks") or {}
-    n = _thread_no(n)
-    if n is None:
-        return any(i in new for i in running)
-    return any(tasks.get(i) == n for i in running)
+def own_running(running, new=()):
+    """True when a running task id was launched by this very turn (is in `new`): an
+    undeclared turn's own work still runs. Earlier turns' tasks and unknown ids are
+    not the turn's own."""
+    return any(i in new for i in running)
 
 
 def played(data, n, now=None):
@@ -658,12 +648,6 @@ def played(data, n, now=None):
     data["sounded"][str(n)] = now
 
 
-def sounded_since(data, n, since):
-    """True when n's done sound played at or after `since` (None: at any time)."""
-    at = (data.get("sounded") or {}).get(str(_thread_no(n)))
-    return at is not None and (since is None or at >= since)
-
-
 def consume(data, since=None):
     """End the turn: drop its declarations and block mark, and done-sound times older
     than its start."""
@@ -672,24 +656,6 @@ def consume(data, since=None):
     data["decls"] = []
     if since is not None:
         data["sounded"] = {k: v for k, v in data["sounded"].items() if v >= since}
-
-
-def take(session_id, since=None, fallback=False):
-    """The thread for the turn that just ended, consumed: the declaration made since
-    `since`; else, with `fallback`, the session's most recent thread; else 1."""
-    if not session_id or not os.path.exists(state_path(session_id)):
-        return 1
-    with locked(session_id):
-        data = load(session_id)
-        n = declared(data, since)
-        if n is None and fallback:
-            n = latest(data)
-        consume(data)
-        try:
-            save(session_id, data)
-        except OSError:
-            pass
-    return n or 1
 
 
 # --- the cue ---------------------------------------------------------------------------

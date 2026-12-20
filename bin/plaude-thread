@@ -24,8 +24,9 @@ declared thread has nothing running and is neither --done nor --wait is sent bac
 the Stop hook. A number is freed once its done sound has played (hooks/notify.py), and may then carry
 a new topic. Declaring a number that rang since the last user prompt (the turn reporting
 that thread's result) is a report: it stays free and does not ring again; the prompt
-time comes from the session transcript (<config dir>/projects/*/<session id>.jsonl). The state is hooks/threads.py's. A turn that ends without a declaration
-made during it is sent back once by the Stop hook with the rule and the live list.
+time comes from the session transcript (<config dir>/projects/*/<session id>.jsonl). The state is hooks/threads.py's. A turn of at least PLAUDE_NOTIFY_MIN_SECONDS
+that made no declaration and launched nothing still running is also sent back once by the
+Stop hook, with the rule and the live list.
 Muted (~/.claude/plaude-muted) or no session id: a silent no-op (`cue` still prints).
 Always exits 0 except on a usage error (2).
 """

@@ -104,7 +104,7 @@ def log_event(event, session, muted, notices):
     notify.jsonl.1 first. Never raises."""
     entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "event": event,
              "session": session, "muted": bool(muted),
-             "threads": [n for _, n in notices.sounds]}
+             "threads": list(notices.threads)}
     if notices.played:
         entry["sounds"] = [cmd[-1] for cmd in notices.played]
     else:
@@ -149,10 +149,13 @@ class Notices:
 
     def __init__(self, quiet=False):
         self.sounds, self.popups, self.quiet = [], [], quiet
-        self.played, self.reason = [], None  # for the event log
+        self.threads, self.played, self.reason = [], [], None  # for the event log
 
-    def add(self, title, body, critical, sound, thread=1):
-        self.sounds.append((sound, thread))
+    def add(self, title, body, critical, sound, thread=1, pattern=None):
+        """Queue `sound` as pattern `pattern` (default: the thread number) and its pop-up;
+        `thread` is the number the event log records."""
+        self.sounds.append((sound, thread if pattern is None else pattern))
+        self.threads.append(thread)
         self.popups.append((title, body, critical, sound))
 
     def silent_reason(self):
@@ -192,7 +195,7 @@ def needs_you(project, n, reason, quiet=False):
     sound. Returns the Notices."""
     notices = Notices(quiet)
     notices.add("{} {} thread {} needs you".format(project, DOT, n), reason or "", True,
-                "complete")
+                "complete", n, pattern=1)
     notices.give()
     log_event("Wait", os.environ.get("CLAUDE_CODE_SESSION_ID"), quiet, notices)
     return notices
@@ -270,7 +273,7 @@ def stop_turn(data, project, session, record, start, launched, notices):
     short = (not (reentered and record.get("blocked")) and minimum > 0
              and start is not None and time.time() - start < minimum)
     undeclared = (thread_now is None and not short
-                  and not threads.own_running(record, running, None, new))
+                  and not threads.own_running(running, new))
     if (threadsound.sound_on() and session and not reentered and not unattended()
             and not notices.quiet and (stalled or undeclared)):
         record["blocked"] = time.time()  # enforced, not asked: back once, with the rule
@@ -283,7 +286,7 @@ def stop_turn(data, project, session, record, start, launched, notices):
     for n in quiet:
         threads.played(record, n)  # opened and done within a short turn: watched
     ring(project, record, [n for n in done if n not in quiet], notices)
-    if not names and not short and not threads.own_running(record, running, None, new):
+    if not names and not short and not threads.own_running(running, new):
         # A session that never declared a thread (no session id, headless, sound off):
         # the plain turn-end notice, as before threads, unless its own launches still run.
         notices.add("{} {} done".format(project, DOT), "Waiting for you", False, "complete")
@@ -325,10 +328,14 @@ def on_stop(data, project, quiet=False):
 
 
 def on_subagent_stop(data, project, quiet=False):
-    """A background agent ended: ring every thread whose last task this was. The
-    payload's background_tasks (the parent session's) also ends shells no longer
-    listed. Agents the record does not track (foreground ones, Claude Code's own,
-    ones a subagent launched) change nothing. Returns its Notices (for the event log)."""
+    """A background agent ended: the tracked tasks now over (this agent, and, from the
+    payload's background_tasks (the parent session's), shells no longer listed) end. A
+    thread rings here only when it just lost its last task and was already marked
+    `--done` (`plaude-thread N --done` while N's work ran): no other thread, whatever
+    its state, rings at an agent's end (a thread marked done for inline work rings at
+    its turn's Stop). Agents the record does not track (foreground ones, Claude Code's
+    own, ones a subagent launched) change nothing. Returns its Notices (for the event
+    log)."""
     session, agent = data.get("session_id"), data.get("agent_id")
     untracked = Notices(quiet)
     untracked.reason = "untracked agent"
@@ -341,11 +348,10 @@ def on_subagent_stop(data, project, quiet=False):
     with threads.locked(session):
         record = threads.load(session)
         before = snapshot(record)
-        tracked = set(record["tasks"])
-        threads.finish(record, (set(running) - {agent}) if listed else None, ended={agent})
-        # An agent's end rings only a thread already marked done (--done while it ran),
-        # and only when a tracked task ended here (else the turn's own Stop rings it).
-        finished = threads.completed(record) if tracked - set(record["tasks"]) else []
+        emptied = threads.finish(record, (set(running) - {agent}) if listed else None,
+                                 ended={agent})
+        # Only a thread whose own last task ended here, already marked done, rings.
+        finished = [n for n in threads.completed(record) if n in emptied]
         notices = Notices(quiet)
         ring(project, record, finished, notices)
         changed = save_if_changed(session, record, before)
