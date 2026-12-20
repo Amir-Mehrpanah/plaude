@@ -1,5 +1,6 @@
 """Every claude plaude launches for a project carries PLANS_DIR=<project dir>."""
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -34,6 +35,7 @@ def fence_of(argv):
 class Fence(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.proj = os.path.join(self.tmp, "demo")
         os.makedirs(self.proj)
 

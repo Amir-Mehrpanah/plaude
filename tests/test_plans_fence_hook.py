@@ -99,9 +99,9 @@ class Hook(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, b""))
 
 
-class Bypasses(unittest.TestCase):
-    """The verifier's bypasses, under a real-looking `~/.claude`, and the calls a
-    fenced session makes every day that must keep passing."""
+class FencedHome(unittest.TestCase):
+    """A real-looking `~/.claude` with two projects, the session fenced to alpha, and
+    the helpers; no tests of its own, so the classes below each run only theirs."""
 
     def setUp(self):
         self.home = os.path.realpath(tempfile.mkdtemp())
@@ -135,6 +135,11 @@ class Bypasses(unittest.TestCase):
     def assertPasses(self, *commands, cwd=None):
         for command in commands:
             self.assertIsNone(self.bash(command, cwd), command)
+
+
+class Bypasses(FencedHome):
+    """The verifier's bypasses, under a real-looking `~/.claude`, and the calls a
+    fenced session makes every day that must keep passing."""
 
     def test_nested_command_strings(self):
         self.assertDenied('bash -c "cat ~/.claude/plans/beta/b1.md"',
@@ -304,7 +309,7 @@ class Bypasses(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 0.5)
 
 
-class Causes(Bypasses):
+class Causes(FencedHome):
     """The fourth round: lexing, quoting, bare recursive readers, the time budget,
     extglob and Grep's hidden-directory search, each fixed at its cause."""
 

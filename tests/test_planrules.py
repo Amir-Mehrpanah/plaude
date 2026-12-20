@@ -391,11 +391,6 @@ class Gate(Tree):
         result = self.gate("Stop")
         self.assertEqual(result.stderr, "NO-GO a exit 1\nGATES NO-GO: exit 1\n")
 
-    def test_no_matching_checks_end_in_an_explicit_go(self):
-        self.write("a", "check:\n  - manual false")
-        result = self.gate("Stop")
-        self.assertEqual((result.returncode, result.stdout.splitlines()[-1]), (0, "GATES GO"))
-
     def test_no_matching_checks(self):
         self.write("a", "check:\n  - manual false")
         self.assertBareGo(self.gate("Stop"))

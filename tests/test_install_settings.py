@@ -46,14 +46,11 @@ class InstallSettings(unittest.TestCase):
         with open(self.path, encoding="utf-8") as handle:
             return handle.read()
 
-    def test_rules_added_when_absent(self):
+    def test_rules_added_when_absent_then_already_and_not_rewritten(self):
         out = self.install()
         for rule in RULES:
             self.assertIn("added          allow " + rule, out)
         self.assertEqual(json.loads(self.read())["permissions"]["allow"], RULES)
-
-    def test_second_run_reports_already_and_does_not_rewrite(self):
-        self.install()
         before = self.read()
         mtime = os.stat(self.path).st_mtime_ns
         out = self.install()
@@ -66,7 +63,17 @@ class InstallSettings(unittest.TestCase):
         return [entry["command"] for group in json.loads(self.read())["hooks"]["PreToolUse"]
                 for entry in group["hooks"]]
 
-    def test_both_hooks_added_once(self):
+    def starts(self):
+        return [entry["command"] for group in json.loads(self.read())["hooks"]["SessionStart"]
+                for entry in group["hooks"]]
+
+    def prompts(self):
+        return [entry["command"] for group in json.loads(self.read())["hooks"]["UserPromptSubmit"]
+                for entry in group["hooks"]]
+
+    def test_every_hook_added_once(self):
+        # PreToolUse, SessionStart and UserPromptSubmit hooks: added on the first run,
+        # "already" and unchanged on the second.
         # HOME is a temp dir, so the checkout is outside it and the paths stay absolute.
         out = self.install()
         self.assertIn("added          the planner hook on PreToolUse", out)
@@ -74,13 +81,23 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("added          hook agent-named.py", out)
         self.assertIn("added          hook agent-time-limit.py", out)
         self.assertIn("added          hook plans-fence.py", out)
+        self.assertIn("added          the orchestrator briefing on SessionStart", out)
+        self.assertIn("added          hook kwmatch.py on UserPromptSubmit", out)
         want = [guarded(os.path.join("hooks", s)) for s in HOOKS]
+        want_starts = [guarded("plantree.py", " brief --hook")]
+        want_prompts = [guarded("hooks/kwmatch.py")]
         self.assertEqual(self.commands(), want)
+        self.assertEqual(self.starts(), want_starts)
+        self.assertEqual(self.prompts(), want_prompts)
         out = self.install()
         self.assertIn("already        the planner hook on PreToolUse", out)
         self.assertIn("already        hook orchestrator-no-edits.py", out)
         self.assertIn("already        hook agent-time-limit.py", out)
+        self.assertIn("already        the orchestrator briefing on SessionStart", out)
+        self.assertIn("already        hook kwmatch.py on UserPromptSubmit", out)
         self.assertEqual(self.commands(), want)
+        self.assertEqual(self.starts(), want_starts)
+        self.assertEqual(self.prompts(), want_prompts)
 
     def test_hook_entry_user_edited_is_kept_and_other_hooks_survive(self):
         original = {"hooks": {"PreToolUse": [
@@ -100,32 +117,6 @@ class InstallSettings(unittest.TestCase):
             guarded("hooks/planner-owns-plans.py"), guarded("hooks/plans-fence.py"),
             guarded("hooks/agent-named.py"),
             guarded("hooks/agent-time-limit.py")])
-
-    def starts(self):
-        return [entry["command"] for group in json.loads(self.read())["hooks"]["SessionStart"]
-                for entry in group["hooks"]]
-
-    def test_one_session_start_hook_added_once(self):
-        out = self.install()
-        self.assertIn("added          the orchestrator briefing on SessionStart", out)
-        want = [guarded("plantree.py", " brief --hook")]
-        self.assertEqual(self.starts(), want)
-        out = self.install()
-        self.assertIn("already        the orchestrator briefing on SessionStart", out)
-        self.assertEqual(self.starts(), want)
-
-    def prompts(self):
-        return [entry["command"] for group in json.loads(self.read())["hooks"]["UserPromptSubmit"]
-                for entry in group["hooks"]]
-
-    def test_kwmatch_hook_added_once(self):
-        out = self.install()
-        self.assertIn("added          hook kwmatch.py on UserPromptSubmit", out)
-        want = [guarded("hooks/kwmatch.py")]
-        self.assertEqual(self.prompts(), want)
-        out = self.install()
-        self.assertIn("already        hook kwmatch.py on UserPromptSubmit", out)
-        self.assertEqual(self.prompts(), want)
 
     def test_old_orchestrator_session_start_is_replaced(self):
         # plaude's earlier role-only hook, as a script or an inline copy, gives way to
