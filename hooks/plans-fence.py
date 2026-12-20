@@ -29,10 +29,19 @@ What a Bash command is read for:
   at or above it (or run inside the fence with no path argument), Grep, and a
   `**` Glob are denied, naming the link to remove (`plans` and `git` never
   follow one and pass);
-- an attempt to lift the fence itself, wherever it sits in the command (behind
-  `timeout -s KILL 5`, `xargs -a f`, ...): `unset PLANS_DIR`, `env -u PLANS_DIR`,
-  `env -i`, `env -`, `exec -c`, `export -n`/`declare +x PLANS_DIR`, or a
-  `PLANS_DIR=` assignment naming any other directory than the fence.
+- an attempt to lift the fence itself in a command a shell runs (`unset
+  PLANS_DIR`, `env -u PLANS_DIR`, `env -i`, `exec -c`, a `PLANS_DIR=` naming
+  another directory). Defence in depth only: `plantree` takes the fence from its
+  ancestor processes too, so a lifted child is still fenced; a quoted argument
+  of a command that runs nothing (`grep 'env -u PLANS_DIR'`) is data.
+
+The command line is lexed as bash would: `#` starts a comment only at the start
+of a word, `$'...'` is decoded, `$"..."` read as `"..."`, extglob groups
+(`+(a|b)`, `!(x)`) kept in their word and matched as globs. A recursive reader
+given no path (`grep -r x`, `rg x`, `find`, `ls -R`) is judged on its working
+directory. Grep rooted above `~/.claude` is denied (Claude Code's Grep searches
+hidden directories) unless its `glob` matches no other project's file. The whole
+call has a 3 s budget; past it the call is denied, never left to the timeout.
 
 Fail-closed only where it matters: a path inside the plans root and outside the
 fence is denied, the plans root itself included (listing or searching it reaches
@@ -50,17 +59,17 @@ accident or by a plain command, not a sandbox:
 - paths computed at run time: `$(...)` output, `$VAR` set earlier in the same
   command, `printf`/`base64`/`xxd` decoding, string building in python/perl/node
   `-c` scripts, files of commands run with `sh script.sh`;
-- a process started with a fresh environment that drops `PLANS_DIR` without
-  saying so (`sudo`, `su -`, `ssh localhost`, `systemd-run`, cron, `at`);
-- recursive searches rooted at `$HOME` or above (`grep -r x ~`, `find / ...`):
-  denying every home-wide search would stop too much ordinary work, and the
-  plans live under a hidden directory that shell globs, `rg` and Glob skip by
-  default; a search rooted at `~/.claude` itself is denied;
-- symlinks created and followed inside one command (`ln -s ... l && cat l/x`);
+- a process started outside the session's process tree (`sudo`, `ssh
+  localhost`, `systemd-run`, `tmux new-window`, cron, `at`);
+- Bash recursive searches rooted at `$HOME` or above (`grep -r x ~`, `find /`):
+  denying every home-wide search would stop too much ordinary work; a search
+  rooted at `~/.claude` itself is denied;
+- symlinks outside the fence into another project, followed by a recursive
+  search of their parent, or created and followed inside one command;
 - a many-level glob outside the plans root that passes through a symlink into
   it (`cat ~/x/*/*/b1.md` with `~/x/l -> plans/beta`): matched by name only;
-- a word that merely contains `env`/`unset` next to `-u PLANS_DIR` is refused
-  even as data (`echo env -u PLANS_DIR`): the lift check does not parse roles.
+- an unquoted word that merely contains `env`/`unset` next to `-u PLANS_DIR` is
+  refused even as data (`echo env -u PLANS_DIR`).
 """
 import fnmatch
 import glob
@@ -70,6 +79,7 @@ import os
 import re
 import shlex
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import plantree  # noqa: E402
@@ -87,7 +97,15 @@ LINK = ("This session is fenced to the plan tree {fence} (PLANS_DIR): {link} is 
         "(`rm {link}`) or point the command at a path that does not contain it.")
 UNFENCE = ("This session is fenced to the plan tree {fence} (PLANS_DIR): `{word}` "
            "would lift the fence. A fenced session and its agents keep PLANS_DIR.")
-GLOB = re.compile(r"[*?\[]")
+GLOB = re.compile(r"[*?\[]|[+@!]\(")
+EXTGLOB = re.compile(r"[?*+@!]\(([^()]*)\)")
+BUDGET = 3.0  # seconds for one whole call, well under the hook's 10 s timeout
+TOO_MUCH = ("This command is too large for the plans fence to check in {budget:g} s "
+            "(PLANS_DIR is set, and every word and pattern is checked against other "
+            "projects' plans). Split it into smaller commands or narrow its globs.")
+# Commands that read the directory they run in, recursively, when given no path.
+BARE = {"rg", "ag", "ack", "find", "fd", "fdfind", "bfs", "tree", "du", "ug", "ugrep"}
+GREPS = {"grep", "egrep", "fgrep", "zgrep"}
 META = re.compile(r"\s|[;&|<>()`]|\$\(")
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", ";;", "|&"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "eval", "source", "."}
@@ -108,6 +126,18 @@ MAX_SCAN = 50000
 MAX_DEPTH = 4
 MAX_ALTERNATIVES = 64
 MAX_MATCHES = 500
+
+
+class OverBudget(Exception):
+    """The call's work budget ran out: deny rather than race the hook timeout."""
+
+
+DEADLINE = [None]
+
+
+def tick():
+    if DEADLINE[0] is not None and time.monotonic() > DEADLINE[0]:
+        raise OverBudget()
 
 
 def plans_root():
@@ -163,7 +193,25 @@ def component_match(pattern, name, dots=False):
     that match hidden names too."""
     if name.startswith(".") and not pattern.startswith(".") and not dots:
         return False
+    if EXTGLOB.search(pattern):
+        return re.fullmatch(extglob_regex(pattern), name, re.S) is not None
     return fnmatch.fnmatchcase(name, pattern)
+
+
+def extglob_regex(pattern):
+    """A regex for a component with bash extglob groups: `?(a|b)`, `*(..)`,
+    `+(..)`, `@(..)` as in bash; `!(..)` as anything (a superset, so it can
+    only deny more). Outside the groups, fnmatch's own translation."""
+    out, last = [], 0
+    for m in EXTGLOB.finditer(pattern):
+        out.append(fnmatch.translate(pattern[last:m.start()])[4:-3])
+        alts = "|".join(fnmatch.translate(a)[4:-3] for a in m.group(1).split("|"))
+        kind = m.group(0)[0]
+        out.append({"?": "(?:{})?", "*": "(?:{})*", "+": "(?:{})+", "@": "(?:{})",
+                    "!": ".*"}[kind].format(alts))
+        last = m.end()
+    out.append(fnmatch.translate(pattern[last:])[4:-3])
+    return "".join(out)
 
 
 def symbolic(prefix, rest, root, dots=False):
@@ -199,11 +247,16 @@ def symbolic(prefix, rest, root, dots=False):
 
 def matches(pattern, dots=False):
     """What `pattern` matches on disk now, resolved and capped."""
+    pattern = EXTGLOB.sub("*", pattern)  # glob has no extglob: match a superset
     try:
         found = glob.iglob(pattern, include_hidden=dots)
     except TypeError:  # before Python 3.11
         found = glob.iglob(pattern)
-    return [os.path.realpath(p) for p in itertools.islice(found, MAX_MATCHES)]
+    out = []
+    for p in itertools.islice(found, MAX_MATCHES):
+        tick()
+        out.append(os.path.realpath(p))
+    return out
 
 
 def reach(word, cwd, dots=False):
@@ -213,6 +266,7 @@ def reach(word, cwd, dots=False):
     found = []
     word = os.path.expanduser(os.path.expandvars(word))
     for alt in braces(word):
+        tick()
         alt = os.path.expanduser(alt)
         if not os.path.isabs(alt):
             alt = os.path.join(cwd, alt)
@@ -261,6 +315,7 @@ def outward_links(fence):
             entries = list(os.scandir(stack.pop()))
         except OSError:
             continue
+        tick()
         for entry in entries:
             seen += 1
             if entry.is_symlink():
@@ -382,8 +437,10 @@ class Check:
                 return UNFENCE.format(fence=self.fence, word="exec -c")
         return None
 
-    def command(self, command, cwd, depth=0):
-        """The refusal for a Bash command line, or None."""
+    def command(self, command, cwd, depth=0, lifts=True):
+        """The refusal for a Bash command line, or None. `lifts`: also refuse an
+        attempt to drop `PLANS_DIR` -- off for a quoted argument of a command that
+        does not run it (`grep 'env -u PLANS_DIR'` is a search, not a lift)."""
         if depth > MAX_DEPTH:
             return None
         command, bodies = heredocs(command)
@@ -392,12 +449,13 @@ class Check:
             if reason:
                 return reason
         for segment in segments(command):
-            reason, cwd = self.segment(segment, cwd, depth)
+            tick()
+            reason, cwd = self.segment(segment, cwd, depth, lifts)
             if reason:
                 return reason
         return None
 
-    def segment(self, tokens, cwd, depth):
+    def segment(self, tokens, cwd, depth, lifts=True):
         """The refusal for one simple command, and the directory it leaves."""
         # the environment: assignments, wrappers and `env`'s own options
         i, name = 0, None
@@ -425,9 +483,12 @@ class Check:
             name = base
             break
         args = tokens[i + 1:] if name else []
-        reason = self.lift(tokens)
+        reason = lifts and self.lift(tokens)
         if reason:
             return reason, cwd
+        # a quoted word is run as a command only by a shell or a runner on the line
+        runs = any(os.path.basename(t) in SHELLS or os.path.basename(t) in RUNNERS
+                   for t in tokens)
         for token in args:
             if re.match(r"^PLANS_DIR\+?=", token):
                 reason = self.assignment(token)
@@ -439,14 +500,14 @@ class Check:
                 for a in args)))
         follows = recursive and name not in NOFOLLOW
         here = os.path.realpath(cwd)
-        if follows and under(here, self.fence) and not any(
+        if recursive and reads_cwd(name, args) and not any(
                 os.path.lexists(os.path.join(here, os.path.expanduser(os.path.expandvars(a))))
                 for a in args if not a.startswith("-")):
-            # no path argument: it reads the directory it runs in (`grep -R x`,
-            # `rg -L x`, `find -L`), which here is inside the fence
-            link = self.link_below(here)
-            if link:
-                return self.followed(name, link), cwd
+            # no path argument: it reads the directory it runs in (`grep -r x`,
+            # `rg x`, `find`, `ls -R`), judged as if it had been named
+            reason = self.path(".", here, recursive=True, follows=follows)
+            if reason:
+                return reason, cwd
         skip = {i + 1 + k for k in git_message(name, args)}
         if name:
             skip.add(i)
@@ -459,7 +520,7 @@ class Check:
             if k in skip:
                 continue
             if META.search(token):
-                reason = self.command(token, cwd, depth + 1)
+                reason = self.command(token, cwd, depth + 1, lifts and runs)
                 if reason:
                     return reason, cwd
             for piece in re.split(r"[=:;|&<>()`\"']", token):
@@ -473,6 +534,25 @@ class Check:
                 cwd = os.path.realpath(os.path.join(
                     cwd, os.path.expanduser(os.path.expandvars(target))))
         return None, cwd
+
+
+RUNNERS = {"su", "ssh", "watch", "xargs", "parallel", "tmux", "screen", "script",
+           "nohup", "timeout", "setsid", "env", "sudo", "doas", "find", "exec", "flock",
+           "systemd-run", "chroot", "unshare", "nice", "stdbuf", "time", "command"}
+
+
+def reads_cwd(name, args):
+    """Whether `name args`, given no path, reads its working directory recursively."""
+    if name in BARE:
+        return True
+    flags = [a for a in args if a.startswith("-")]
+    if name in GREPS:
+        return any(a in ("--recursive", "--dereference-recursive", "-d")
+                   or a.startswith("--directories=rec")
+                   or re.match(r"^-[A-Za-z]*[rR]", a) for a in flags)
+    if name == "ls":
+        return any(a == "--recursive" or re.match(r"^-[A-Za-z]*R", a) for a in flags)
+    return name == "git" and args[:1] == ["grep"]
 
 
 def git_message(name, args):
@@ -543,11 +623,90 @@ def stdin_message(words):
     return False
 
 
+ANSI_C = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}"
+                    r"|c.|.)", re.S)
+ANSI_C_SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f",
+                 "v": "\v", "e": "\x1b", "E": "\x1b"}
+
+
+def ansi_c(body):
+    """The text of a `$'...'` word's body, bash's escapes decoded."""
+    def one(m):
+        code = m.group(1)
+        if code[0] in "xuU":
+            return chr(int(code[1:], 16))
+        if code[0] in "01234567":
+            return chr(int(code, 8))
+        if code[0] == "c" and len(code) == 2:
+            return chr(ord(code[1]) & 31)
+        return ANSI_C_SIMPLE.get(code, code)
+    return ANSI_C.sub(one, body)
+
+
+def single(text):
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def prepare(command):
+    """`command` as plain POSIX shell words for `shlex`: comments removed (a `#`
+    starting a word, to the end of its line -- not `a#b`, not inside quotes),
+    `$'...'` decoded into a single-quoted word, `$"..."` read as `"..."`, and
+    extglob groups (`+(a|b)`) quoted so their `(`/`|` stay in the word."""
+    out, i, n = [], 0, len(command)
+    start = True  # at the start of a word
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(command[i:i + 2])
+            i += 2
+            start = False
+            continue
+        if ch == "#" and start:
+            while i < n and command[i] != "\n":
+                i += 1
+            continue
+        if ch == "$" and command[i + 1:i + 2] == "'":
+            j, body = i + 2, []
+            while j < n and command[j] != "'":
+                body.append(command[j:j + 2] if command[j] == "\\" else command[j])
+                j += 2 if command[j] == "\\" else 1
+            out.append(single(ansi_c("".join(body))))
+            i, start = j + 1, False
+            continue
+        if ch == "$" and command[i + 1:i + 2] == '"':
+            i += 1
+            continue
+        if ch == "'":
+            j = command.find("'", i + 1)
+            j = n if j < 0 else j
+            out.append(command[i:j + 1])
+            i, start = j + 1, False
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n and command[j] != '"':
+                j += 2 if command[j] == "\\" else 1
+            out.append(command[i:j + 1])
+            i, start = j + 1, False
+            continue
+        if ch in "?*+@!" and command[i + 1:i + 2] == "(":
+            m = EXTGLOB.match(command, i)
+            if m:
+                out.append(single(m.group(0)))
+                i, start = m.end(), False
+                continue
+        out.append(ch)
+        start = ch.isspace() or ch in ";&|()<>"
+        i += 1
+    return "".join(out)
+
+
 def segments(command):
     """The simple commands of a command line, each as its list of words."""
-    command = command.replace("\n", " ; ")
+    command = prepare(command).replace("\n", " ; ")
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.commenters = ""
         lexer.whitespace_split = True
         tokens = list(lexer)
     except ValueError:
@@ -567,7 +726,53 @@ def segments(command):
 
 
 def denial(event):
-    """The refusal reason for this call, or None to let it pass."""
+    """The refusal reason for this call, or None to let it pass. The whole call
+    has one time budget; running out of it denies (fail closed) instead of
+    racing the hook's timeout."""
+    DEADLINE[0] = time.monotonic() + BUDGET
+    try:
+        return judge(event)
+    except OverBudget:
+        return TOO_MUCH.format(budget=BUDGET)
+    finally:
+        DEADLINE[0] = None
+
+
+def grep_reaches(check, base, args):
+    """The refusal for a Grep rooted above the configuration directory (`~`,
+    `/`): Claude Code's Grep runs ripgrep with `--hidden`, so it reaches
+    `~/.claude/plans`, unless its `glob` matches no file under the plans root
+    outside the fence (checked on disk, by name, within the budget)."""
+    top = os.path.realpath(plantree.claude_dir())
+    if under(base, top) or not under(top, base):
+        return None
+    pattern = args.get("glob")
+    if pattern and not pattern.startswith("!") and not args.get("type"):
+        names = braces(pattern)
+        hit = False
+        for folder, dirs, files in os.walk(check.root):
+            tick()
+            if under(os.path.realpath(folder), check.fence):
+                dirs[:] = []
+                continue
+            rel = os.path.relpath(folder, check.root)
+            for f in files:
+                path = f if rel == "." else os.path.join(rel, f)
+                if any(fnmatch.fnmatchcase(f, n) or fnmatch.fnmatchcase(path, n.lstrip("/"))
+                       or fnmatch.fnmatchcase(path, n.replace("**/", "")) for n in names):
+                    hit = True
+                    break
+            if hit:
+                break
+        if not hit:
+            return None
+    return SEARCH.format(fence=check.fence, path=base) + (
+        " Claude Code's Grep searches hidden directories, so a search rooted here "
+        "reaches every project's plans; give a narrower path, or a `glob` that "
+        "matches none of their files.")
+
+
+def judge(event):
     fence = plantree.fence()
     tool = event.get("tool_name")
     if fence is None or tool not in TOOLS:
@@ -582,8 +787,12 @@ def denial(event):
         pattern = args.get("pattern") or ""
         reason = check.path(base, cwd, recursive=tool == "Grep",
                             follows=tool == "Grep" or "**" in pattern)
-        if reason or tool == "Grep":
+        if reason:
             return reason
+        if tool == "Grep":
+            real = os.path.realpath(os.path.join(cwd, os.path.expanduser(base)))
+            return grep_reaches(check, real, args) or (
+                args.get("glob") and check.path(args["glob"], real, dots=True)) or None
         if not pattern:
             return None
         base = os.path.join(cwd, os.path.expanduser(base))

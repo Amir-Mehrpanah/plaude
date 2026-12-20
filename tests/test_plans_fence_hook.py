@@ -304,5 +304,68 @@ class Bypasses(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 0.5)
 
 
+class Causes(Bypasses):
+    """The fourth round: lexing, quoting, bare recursive readers, the time budget,
+    extglob and Grep's hidden-directory search, each fixed at its cause."""
+
+    def test_comments_do_not_hide_commands(self):
+        b1 = self.beta + "/b1.md"
+        self.assertDenied("# note\ncat " + b1, "true # x\ncat " + b1,
+                          "echo a#b; cat " + b1, "curl http://h/x#frag; cat " + b1)
+        self.assertPasses("echo '# not a comment' a#b  # cat " + b1)
+
+    def test_ansi_c_and_locale_quoting_decoded(self):
+        self.assertDenied("cat $'" + self.beta + "/b1.md'",
+                          "cat $'" + self.root + "/b\\x65ta/b1.md'",
+                          'cat $"' + self.beta + '/b1.md"')
+
+    def test_bare_recursive_reader_in_config_dir_denied(self):
+        for cwd in (self.config, self.root):
+            self.assertDenied("grep -r secret", "rg -uuu x", "ls -R", "find",
+                              "grep -rn foo --include=*.md", cwd=cwd)
+        self.assertDenied("cd ~/.claude && grep -r secret")
+        self.assertPasses("ls", "git status", "cat settings.json", "grep x settings.json",
+                          cwd=self.config)
+        self.assertPasses("grep -r x", "rg x", cwd=self.project)
+
+    def test_budget_fails_closed(self):
+        many = os.path.join(self.home, "many")
+        os.makedirs(many)
+        for k in range(300):
+            open(os.path.join(many, "f{}".format(k)), "w").close()
+        command = "ls " + " ".join([many + "/*"] * 2000)
+        with mock.patch.object(hook, "BUDGET", 0.5):
+            start = time.monotonic()
+            with mock.patch.dict(os.environ, self.env):
+                reason = hook.denial({"tool_name": "Bash", "cwd": self.project,
+                                      "tool_input": {"command": command}})
+            self.assertLess(time.monotonic() - start, 5)
+        self.assertIn("Split it", reason)
+        self.assertPasses("ls " + many + "/*")
+
+    def test_extglob(self):
+        r = "~/.claude/plans/"
+        self.assertDenied("cat " + r + "+(b)eta/b1.md", "ls " + r + "!(alpha)",
+                          "cat " + r + "@(beta|zz)/b1.md", "cat " + r + "?(b)eta/b1.md",
+                          "cat " + r + "*(b)eta/b1.md")
+        self.assertPasses("cat " + r + "+(a)lpha/a1.md")
+
+    def test_grep_tool_above_config_dir(self):
+        # Claude Code's Grep runs ripgrep with --hidden: ~ reaches ~/.claude/plans
+        self.assertEqual(self.decide("Grep", pattern="x", path=self.home), "deny")
+        self.assertEqual(self.decide("Grep", pattern="x", cwd=self.home), "deny")
+        self.assertEqual(self.decide("Grep", pattern="x", path=self.home, glob="*.md"), "deny")
+        self.assertEqual(self.decide("Grep", pattern="x", path=self.home,
+                                     glob="!*.py"), "deny")
+        self.assertIsNone(self.decide("Grep", pattern="x", path=self.home, glob="*.py"))
+        self.assertIsNone(self.decide("Grep", pattern="x", path=self.project))
+
+    def test_quoted_lift_text_is_data(self):
+        self.assertPasses("grep -rn 'env -u PLANS_DIR' tests/",
+                          'git log --grep "unset PLANS_DIR"')
+        self.assertDenied("bash -c 'env -u PLANS_DIR plans check'",
+                          "env -u PLANS_DIR plans check")
+
+
 if __name__ == "__main__":
     unittest.main()

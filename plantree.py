@@ -78,23 +78,147 @@ def default_plans_dir():
     A wall, not a suggestion: with the fence set, `resolve_plans_dir` refuses any
     `--plans-dir` or `--project` that reaches outside it. Deliberately *not*
     `plantui`'s default -- the instance argument, `-n` and `key_runner`'s "is this
-    the default tree?" test all compare against `PLANS_DIR` itself."""
+    the default tree?" test all compare against `PLANS_DIR` itself.
+
+    Under an ancestor's fence (see `ancestor_walls`) a local tree that would
+    reach past it is replaced by that fence, so `env -u PLANS_DIR plans` still
+    reads its own project only."""
     named = os.environ.get("PLANS_DIR")
-    if not named:
-        return PLANS_DIR
-    return os.path.expanduser(os.path.expandvars(named))
+    if named:
+        local = os.path.expanduser(os.path.expandvars(named))
+        return local if permitted(local) else fence()
+    return PLANS_DIR if permitted(PLANS_DIR) else fence()
 
 
 class Fenced(Exception):
     """A plans dir or project outside the session's `PLANS_DIR` fence."""
 
 
-def fence():
-    """The session's fence, symlinks and `..` resolved, or None when unfenced."""
-    named = os.environ.get("PLANS_DIR")
-    if not named:
+def _proc_env(pid):
+    """Process `pid`'s environment as it was exec'd, or None when unreadable."""
+    try:
+        with open("/proc/{}/environ".format(pid), "rb") as handle:
+            raw = handle.read()
+    except OSError:
         return None
-    return os.path.realpath(os.path.expanduser(os.path.expandvars(named)))
+    env = {}
+    for item in raw.split(b"\0"):
+        key, sep, value = item.partition(b"=")
+        if sep:
+            env[key.decode("utf-8", "replace")] = value.decode("utf-8", "replace")
+    return env
+
+
+def _proc_parent(pid):
+    try:
+        with open("/proc/{}/stat".format(pid)) as handle:
+            stat = handle.read()
+        return int(stat.rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def _is_claude(pid):
+    """Whether `pid` is a Claude Code process (native binary or node cli.js)."""
+    try:
+        with open("/proc/{}/comm".format(pid)) as handle:
+            if handle.read().strip() == "claude":
+                return True
+        with open("/proc/{}/cmdline".format(pid), "rb") as handle:
+            argv = handle.read().split(b"\0")
+    except OSError:
+        return False
+    return any(b"claude-code" in word and word.endswith(b"cli.js") for word in argv[1:3])
+
+
+def _root_of(env):
+    """The plans root the environment `env` names: `$CLAUDE_CONFIG_DIR/plans` or
+    `$HOME/.claude/plans`, resolved."""
+    config = env.get("CLAUDE_CONFIG_DIR") or os.path.join(env.get("HOME") or "/", ".claude")
+    return os.path.realpath(os.path.join(config, "plans"))
+
+
+_ANCESTOR_WALLS = None
+
+
+def ancestor_walls():
+    """The fences this process's ancestors were started with: (wall, root) pairs,
+    both resolved, from every ancestor between this process and the outermost
+    Claude Code process above it (all ancestors when there is none).
+
+    Why ancestors: a child can drop or rewrite its own `PLANS_DIR` (`env -u`,
+    `unset`, `env -S`, `read`, `printf -v`, ...) but cannot change the
+    environment its ancestors were exec'd with, which `/proc/<pid>/environ`
+    shows. Every such fence binds, so the narrowest wins; inserting a process
+    with a wider `PLANS_DIR` adds nothing. The walk stops at the *outermost*
+    claude process, because a process named `claude` can be faked below the
+    real one but not above it; fences set above the session (a terminal, a tmux
+    server) do not bind it. An ancestor of another user (unreadable) is skipped.
+    No `/proc` (macOS, BSD): no ancestor fences, the local `PLANS_DIR` alone
+    fences, as before."""
+    global _ANCESTOR_WALLS
+    if _ANCESTOR_WALLS is not None:
+        return _ANCESTOR_WALLS
+    chain, pid, seen = [], os.getppid(), set()
+    while pid > 1 and pid not in seen and os.path.isdir("/proc/{}".format(pid)):
+        seen.add(pid)
+        chain.append(pid)
+        pid = _proc_parent(pid)
+    claudes = [i for i, p in enumerate(chain) if _is_claude(p)]
+    if claudes:
+        chain = chain[:claudes[-1] + 1]
+    walls = []
+    for p in chain:
+        env = _proc_env(p)
+        named = env and env.get("PLANS_DIR")
+        if named:
+            home = env.get("HOME") or "/"
+            path = os.path.expandvars(named.replace("~", home, 1) if named.startswith("~")
+                                      else named)
+            walls.append((os.path.realpath(path), _root_of(env)))
+    _ANCESTOR_WALLS = walls
+    return walls
+
+
+def _inside(real, tree):
+    return real == tree or real.startswith(tree.rstrip(os.sep) + os.sep)
+
+
+def blocking(path):
+    """The ancestor fence `path` (resolved) reaches past, or None: a path is clear
+    of a fence when it is inside it or outside that fence's plans root. A path
+    that holds the plans root (`~/.claude`) reaches every project."""
+    real = os.path.realpath(os.path.expanduser(path))
+    for wall, root in ancestor_walls():
+        if _inside(real, wall):
+            continue
+        if _inside(real, root) or _inside(root, real):
+            return wall
+    return None
+
+
+def permitted(path):
+    """Whether `path` stays clear of every ancestor fence (see `blocking`)."""
+    return blocking(path) is None
+
+
+def fence():
+    """The session's fence, symlinks and `..` resolved, or None when unfenced.
+
+    The local `PLANS_DIR` when it is set and clear of every ancestor fence (it
+    may narrow an ancestor's fence, never widen it). Otherwise, when an ancestor
+    was fenced and the local tree (the local `PLANS_DIR`, else the plans root)
+    reaches into that ancestor's plans root, the narrowest ancestor fence: a
+    `PLANS_DIR` emptied or rewritten by a child does not lift the fence."""
+    named = os.environ.get("PLANS_DIR")
+    local = (os.path.realpath(os.path.expanduser(os.path.expandvars(named)))
+             if named else None)
+    walls = ancestor_walls()
+    if local is not None and permitted(local):
+        return local
+    if walls and (local is not None or not permitted(PLANS_DIR)):
+        return max((wall for wall, _ in walls), key=len)
+    return local
 
 
 def within(path, tree):
@@ -136,9 +260,11 @@ def resolve_plans_dir(explicit=None, project=None, default=_UNSET):
     `explicit` the fence itself is the answer."""
     wall = fence()
     if wall is None:
-        if explicit:
-            return explicit
-        return default_plans_dir() if default is _UNSET else default
+        tree = explicit or (default_plans_dir() if default is _UNSET else default)
+        if tree and not permitted(tree):
+            raise Fenced("{} reaches into another project: this process runs under a "
+                         "session fenced to {}".format(tree, blocking(tree)))
+        return tree
     if explicit:
         if not within(explicit, wall):
             raise Fenced("--plans-dir {} is outside this session's plans fence {} "
@@ -147,6 +273,9 @@ def resolve_plans_dir(explicit=None, project=None, default=_UNSET):
         tree = os.path.expanduser(explicit)
     else:
         tree = default_plans_dir()
+    if not permitted(tree):
+        raise Fenced("{} reaches outside the fence {} this session was started with"
+                     .format(tree, blocking(tree)))
     if project:
         check_project(tree, project, wall)
     return tree
@@ -155,6 +284,9 @@ def resolve_plans_dir(explicit=None, project=None, default=_UNSET):
 def require_in_fence(path):
     """Raise `Fenced` when a session is fenced and `path` lies outside the fence."""
     wall = fence()
+    if not permitted(path):
+        raise Fenced("{} is outside the fence {} this session was started with"
+                     .format(path, blocking(path)))
     if wall is not None and not within(path, wall):
         raise Fenced("{} is outside this session's plans fence {} (PLANS_DIR)"
                      .format(path, wall))
@@ -299,7 +431,7 @@ def plan_files(plans_dir):
         wall = None
 
     def inside(path):
-        return wall is None or within(path, wall)
+        return (wall is None or within(path, wall)) and permitted(path)
 
     for name in sorted(os.listdir(plans_dir)):
         path = os.path.join(plans_dir, name)
@@ -967,6 +1099,8 @@ def main():
         # behind it to keep others from, and the hook naming its tree wins.
         wall = fence()
         if wall is not None and os.path.isdir(wall) and not within(args.plans_dir, wall):
+            return 0
+        if not permitted(args.plans_dir):
             return 0
     else:
         args.plans_dir = fenced_or_exit(args.plans_dir, args.project)

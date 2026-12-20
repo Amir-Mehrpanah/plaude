@@ -5868,6 +5868,10 @@ def main():
             explicit = os.path.join(plantree.PLANS_DIR, args.instance)
             args.instance = None
         args.plans_dir = plantree.fenced_or_exit(explicit, args.project)
+    else:
+        # unfenced: only the ancestor fence (a tree reaching into a project this
+        # process's session is fenced away from) can refuse
+        plantree.fenced_or_exit(args.plans_dir, None, default=None)
     if args.list:
         if args.new or args.delete or args.instance or args.plans_dir != plantree.PLANS_DIR:
             parser.error("-l lists the trees; it takes nothing else")

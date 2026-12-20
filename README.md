@@ -712,6 +712,14 @@ instruction:
   run directly. With the fence set, a `--plans-dir` that resolves (symlinks and
   `..` followed) outside it, or a `--project` other than the fenced project, is
   refused with exit 2. `plaude -l`, `-n` and `-d` are refused in a fenced session.
+- A child cannot lift the fence by emptying its own `PLANS_DIR` (`env -u`, `unset`,
+  `env -S`, `read`, ...): on Linux `plantree` also reads the `PLANS_DIR` that each
+  ancestor process up to the outermost `claude` was started with
+  (`/proc/<pid>/environ`, which a child cannot change). Every such fence binds and
+  the narrowest wins; a local `PLANS_DIR` may narrow it, never widen it. It binds
+  paths inside its own plans root only, so a tree under another `HOME` (the test
+  suite's) is usable, with links from it into a fenced-off project skipped.
+  Without `/proc` (macOS) the local `PLANS_DIR` alone fences, as before.
 - `--project <name>` limits what is read, in any session: the tree, `path` and
   `check` load only that project's directory and report only its nodes, so
   `plans --project demo check` never reports another project's drift.
@@ -719,8 +727,14 @@ instruction:
   the plans root but outside the fence (the plans root itself included, so
   `grep -r` over every project is refused). Plan mode's scratch files at the top of
   the plans root stay readable. Everything else passes, and an unfenced session is
-  unchanged. Bash is judged on its path-like words, so `cat`, `grep` and
-  `plans --plans-dir` alike are covered. A symlink inside the fence that leads
+  unchanged. Bash is judged on its path-like words (comments, `$'...'`, braces,
+  globs and extglobs understood), so `cat`, `grep` and `plans --plans-dir` alike
+  are covered; so is a recursive reader with no path run in `~/.claude`
+  (`grep -r x`, `rg x`, `ls -R`), and Grep rooted at `~` or above, since Claude
+  Code's Grep runs ripgrep with `--hidden` (the binary's own string table carries
+  `--hidden` beside the VCS directories it excludes) unless its `glob` matches no
+  file of another project. A call too large to check in 3 s is denied, asking
+  for a smaller command. A symlink inside the fence that leads
   out of it makes recursive reads of the fence (and Grep) refused, naming the
   link to remove.
 - In a fenced session a plan whose parent is not in the fence is listed as
@@ -733,12 +747,17 @@ command, not a sandbox. Accepted gaps:
 
 - paths computed at run time (`$(...)` output, a `$VAR` set earlier in the same
   command, decoding, string building in `python -c`, `sh script.sh`);
-- a process started with a fresh environment that drops `PLANS_DIR` silently
-  (`sudo`, `su -`, `ssh localhost`, cron, `at`);
-- recursive searches rooted at `$HOME` or above (`grep -r x ~`, `find /`),
+- a process outside the session's process tree (`sudo`, `ssh localhost`,
+  `tmux new-window`, `systemd-run`, cron, `at`) has no ancestor fence, and
+  without `/proc` nothing stops `env -u PLANS_DIR plans` but the hook's text check;
+- Bash recursive searches rooted at `$HOME` or above (`grep -r x ~`, `find /`),
   unless the fence holds an outward symlink; one rooted at `~/.claude` is denied;
-- a symlink created and followed inside one command;
-- a many-level glob outside the plans root that passes through a symlink into it.
+- a symlink outside the fence pointing into another project, followed by a
+  recursive search of the directory holding it (`grep -R x ~/notes` with
+  `~/notes/l -> ~/.claude/plans/beta`), or created and followed in one command;
+- a many-level glob outside the plans root that passes through a symlink into it;
+- Grep's `type` filter is not mapped to file names, so Grep at `~` with a `type`
+  alone is denied, and `!(...)` extglobs are matched as `*` (more denials, not fewer).
 
 To look at another project, start a session in that project (or an unfenced one).
 

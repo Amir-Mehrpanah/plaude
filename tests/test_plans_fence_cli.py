@@ -192,5 +192,65 @@ class Unfenced(Base):
         self.assertNotIn("c.md", out)
 
 
+class AncestorFence(Base):
+    """A child cannot lift the fence: plans also takes it from the processes it
+    runs under (/proc/<pid>/environ), which a child cannot change. Each command
+    runs inside a `sh` started with PLANS_DIR=demo, so the sh is the ancestor."""
+
+    def under_fence(self, inner, script=PLANS):
+        env = dict(os.environ, HOME=self.home, CLAUDE_CONFIG_DIR=self.config,
+                   PLANS_DIR=self.demo)
+        line = inner.replace("@P", sys.executable + " " + script) + "; exit $?"
+        r = subprocess.run(["sh", "-c", line], env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, cwd=self.home)
+        return r.returncode, r.stdout + r.stderr
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "ancestor fence needs /proc")
+    def test_lifts_fail(self):
+        for inner in ("env -u PLANS_DIR @P --plans-dir {o} check",
+                      "unset PLANS_DIR; @P --plans-dir {o} check",
+                      "PLANS_DIR= @P --project other check",
+                      "env -i HOME={h} @P --plans-dir {o} check",
+                      "env PLANS_DIR={r} @P --plans-dir {o} check",
+                      "env -u PLANS_DIR HOME=/ @P --plans-dir {r} check"):
+            cmd = inner.format(o=self.other, r=self.root, h=self.home)
+            code, out = self.under_fence(cmd)
+            self.assertEqual(code, 2, (cmd, out))
+        for inner in ("env -u PLANS_DIR @P", "env PLANS_DIR={r} @P",
+                      "env -u PLANS_DIR @P check"):
+            cmd = inner.format(r=self.root)
+            code, out = self.under_fence(cmd)
+            self.assertNotIn("other", out, cmd)
+        code, out = self.under_fence("env -u PLANS_DIR @P",)
+        self.assertIn("demo", out)
+        script = os.path.join(TOOLS, "plantui.py")
+        code, out = self.under_fence("env -u PLANS_DIR @P -l", script=script)
+        self.assertEqual(code, 2, out)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "ancestor fence needs /proc")
+    def test_local_fence_may_narrow_and_trees_elsewhere_stay_usable(self):
+        inner = os.path.join(self.demo, "inner")
+        write(os.path.join(inner, "i.md"), plan("i", "demo"))
+        code, out = self.under_fence("env PLANS_DIR={} @P --plans-dir {} check"
+                                     .format(inner, self.demo))
+        self.assertEqual(code, 2, out)
+        # a tree outside the fence's plans root (a test suite's temporary HOME)
+        # is no other project's: usable, but a symlink from it into one is skipped
+        scratch = os.path.join(self.home, "elsewhere")
+        tree = os.path.join(scratch, "cfg", "plans")
+        write(os.path.join(tree, "s.md"), plan("s", "scratch"))
+        os.symlink(self.other, os.path.join(tree, "sneak"))
+        code, out = self.under_fence("env -u PLANS_DIR HOME={0} CLAUDE_CONFIG_DIR={0}/cfg "
+                                     "@P check".format(scratch))
+        self.assertNotEqual(code, 2, out)
+        code, out = self.under_fence("env -u PLANS_DIR HOME={0} CLAUDE_CONFIG_DIR={0}/cfg "
+                                     "@P".format(scratch))
+        self.assertIn("scratch", out)
+        self.assertNotIn("other", out)
+        code, out = self.under_fence("env -u PLANS_DIR HOME={0} CLAUDE_CONFIG_DIR={0}/cfg "
+                                     "@P --plans-dir {1}".format(scratch, self.root))
+        self.assertEqual(code, 2, out)
+
 if __name__ == "__main__":
     unittest.main()
