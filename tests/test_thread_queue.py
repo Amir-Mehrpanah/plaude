@@ -160,6 +160,38 @@ class Names(Base):
         self.assertIsNone(self.launch())
 
 
+class MutedNames(Base):
+    """Muting redraws the thread ids as braille, never the agents' names: a name is
+    what SendMessage and the installed types match, so it stays notes."""
+
+    def test_names_stay_notes_while_muted(self):
+        import threadagents
+        threads.declare(S, 3, "alpha")
+        self.launch("implementer", "t1")
+        self.posted("t1", {"isAsync": True, "status": "async_launched", "agentId": "a1"})
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.assertTrue(threads.muted())
+        record = threads.load(S)
+        self.assertEqual(record["names"], {"a1": "\u266b\u266a-implementer"})
+        self.assertEqual(threads.agent_name(3, "verifier"), "\u266b\u266a-verifier")
+        self.assertEqual(threadagents.variant(3, "verifier"), "\u266b\u266a-verifier")
+        self.assertEqual(threadagents.base_role("\u266b\u266a-verifier"), "verifier")
+        self.assertEqual(threads.find_agent(record, "\u266b\u266a-implementer"), "a1")
+        self.assertIsNone(threads.find_agent(record, "\u2807-implementer"))
+        threads.remember(record, "a1", "implementer")
+        self.assertEqual(record["roles"]["a1"], "implementer")
+        # the displays switch: the band and the list's mark; the agent line keeps its name
+        self.assertEqual(threads.cue(record, threads.muted()), "[\u2807alpha]")
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID=S)
+        out = subprocess.run([sys.executable, THREAD, "list"], env=env,
+                             stdout=subprocess.PIPE, universal_newlines=True).stdout
+        self.assertEqual(out, "3  \u2807 alpha\n     agent \u266b\u266a-implementer\n")
+        os.remove(os.path.join(self.config, "plaude-muted"))
+        out = subprocess.run([sys.executable, THREAD, "list"], env=env,
+                             stdout=subprocess.PIPE, universal_newlines=True).stdout
+        self.assertEqual(out, "3  \u266b\u266a alpha\n     agent \u266b\u266a-implementer\n")
+
+
 class ThreadTypes(Base):
     def test_model_is_required(self):
         threads.declare(S, 1, "alpha")
