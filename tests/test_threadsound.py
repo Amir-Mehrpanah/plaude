@@ -63,6 +63,33 @@ class Pattern(Base):
             self.assertEqual(threadsound.GROUPS[n], threadsound.groups(n))
             self.assertEqual(sum(threadsound.groups(n)), n)
 
+    def test_braille_while_muted(self):
+        """Muted, thread n is drawn as n braille dots; the notes come back unmuted."""
+        want = ["\u2801", "\u2803", "\u2807", "\u2847", "\u28c7", "\u28e7", "\u28f7",
+                "\u28ff", "\u28ff\u2801"]
+        self.assertEqual([threadsound.glyph(n, True) for n in range(1, 10)], want)
+        self.assertEqual([threadsound.dots(n) for n in range(1, 10)], want)
+        for n in range(1, 9):  # one cell, n dots (a braille cell's bits are its dots)
+            self.assertEqual(bin(ord(threadsound.dots(n)) - 0x2800).count("1"), n)
+        self.assertEqual([threadsound.glyph(n, False) for n in (1, 2, 3, 9)],
+                         ["\u266a", "\u266b", "\u266b\u266a", "\u266b\u266b\u266b\u266b\u266a"])
+        config = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, config)
+        saved = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = config
+        try:
+            self.assertEqual(threadsound.glyph(3), "\u266b\u266a")  # None: reads the flag
+            open(os.path.join(config, "plaude-muted"), "w").close()
+            self.assertEqual(threadsound.glyph(3), "\u2807")
+            self.assertEqual(threadsound.note(3), "\u266b\u266a")  # names never switch
+            os.remove(os.path.join(config, "plaude-muted"))
+            self.assertEqual(threadsound.glyph(3), "\u266b\u266a")
+        finally:
+            if saved is None:
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = saved
+
     def test_groups_read_the_glyph(self):
         """The sound is the glyph read aloud: ♫ a pair, ♪ a single, in the same order."""
         sys.path.insert(0, os.path.join(ROOT, "hooks"))

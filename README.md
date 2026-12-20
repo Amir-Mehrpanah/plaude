@@ -397,14 +397,16 @@ one WAV (stdlib mixing, peak-limited to the source's peak), cached in
 `~/.cache/plaude/thread-sounds/`. The source `complete.oga` is decoded with `ffmpeg`, else
 `gst-launch-1.0` (`afconvert` on macOS); without one, every thread plays the plain sound.
 `PLAUDE_THREAD_SOUND_FILE` picks another source. To listen: `python3 hooks/threadsound.py
-render /tmp/plaude-thread-sounds`. Muted, `plaude-thread` does nothing and exits 0; the
+render /tmp/plaude-thread-sounds`. Muted, `plaude-thread` does nothing and exits 0 (only
+`cue` and `list` still print); the
 hooks still end tasks and free finished threads, silently, so nothing rings late after
 unmuting.
 
 The cue: the threads being worked on (note-glyph id plus topic): from a thread's
 declaration until its done sound, including the gaps between its agents, and any thread
 whose background work still runs; a waiting thread (`--wait`) carries `?` after its id
-(`[♫?beta]`). Numbering is separate: `plaude-thread list` still shows every live number.
+(`[♫?beta]`). Numbering is separate: `plaude-thread list` still shows every live number,
+each with its glyph (`3  ♫♪ gamma`; `3  ⠇ gamma` muted) and its queue.
 A thread that rang (only an emptied queue rings) stays on the tmux band for `@plaude_linger` seconds (10 in
 `plaude.tmux.conf`), blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal
 that does not blink; VS Code's terminal blinks only with `"terminal.integrated.textBlinking": true`, off by default), then leaves. Each id is drawn as notes joined to its topic: as many
@@ -419,11 +421,21 @@ render (tmux expands and measures them; both empty in `plaude.tmux.conf`) and on
 (`@plaude_band_width`, a number, caps it lower; 0 in `plaude.tmux.conf`, no cap); a longer band marches, one cell left per second, round and
 round, its styles intact; one that fits stays put. The plaude project (the tree's
 directory name, `plaude` for the default tree; the server option `@plaude_project`) leads
-the band: `[demo: ♪alpha, ♫beta]`, `[demo]` with no active thread, `[demo: -alpha]` and
-`[demo: -]` muted. The band shows nothing else: `plaude.tmux.conf` empties `status-left`
+the band: `[demo: ♪alpha, ♫beta]`, `[demo]` with no active thread, `[demo: ⠁alpha]` and
+`[demo: ⠁]` muted. The band shows nothing else: `plaude.tmux.conf` empties `status-left`
 and the window-status formats, whose tmux defaults showed the internal session id and the
-window's command (`[plan-00-e0` `0:claude*`). Muted, every id becomes `-`: `[-alpha, -beta]`,
-`[-]`. Ids stay numbers everywhere else (`plaude-thread N`, the record). The cue is shown
+window's command (`[plan-00-e0` `0:claude*`). Muted, the notes would promise a sound that
+never plays, so every id is drawn as braille dots instead, as many dots as its number:
+
+| Thread | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|
+| Sound on | ♪ | ♫ | ♫♪ | ♫♫ | ♫♫♪ | ♫♫♫ | ♫♫♫♪ | ♫♫♫♫ | ♫♫♫♫♪ |
+| Muted | ⠁ | ⠃ | ⠇ | ⡇ | ⣇ | ⣧ | ⣷ | ⣿ | ⣿⠁ |
+
+e.g. `[⠁alpha, ⠃beta]`, `[⠁]`; unmuting brings the notes back at the toggle's sync. One
+table draws both (`hooks/threadsound.py` `glyph()`). Agent names and their installed types
+(`♫♫-implementer`) are names, not marks: they stay notes while muted. Ids stay numbers
+everywhere else (`plaude-thread N`, the record). The cue is shown
 only on the plaude tmux band, never in Claude's own status line (`statusline-command.sh`):
 the band shows the most recently active session's (records older than 12 hours are
 ignored), alone at its right: the working directory is not repeated there, since Claude's

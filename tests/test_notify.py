@@ -299,7 +299,7 @@ class Mute(Base):
         self.assertEqual(self.run_mute(), "muted")
         self.assertTrue(os.path.exists(flag))
         self.assertEqual(self.run_mute("status"), "muted")
-        self.assertEqual(self.run_mute("--icon"), "[-]")
+        self.assertEqual(self.run_mute("--icon"), "[\u2801]")
         self.assertEqual(self.run_mute(), "unmuted")
         self.assertFalse(os.path.exists(flag))
 

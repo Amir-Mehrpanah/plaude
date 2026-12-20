@@ -3,7 +3,7 @@
 Which thread finished is hooks/threads.py's business; hooks/notify.py asks it and hands
 the numbers to play() here. Pattern 1 is the plain sound.
 
-Pattern: N copies of the one sound, grouped as the thread's glyph reads (threads.glyph():
+Pattern: N copies of the one sound, grouped as the thread's glyph reads (note():
 as many ♫ as fit, then ♪ for an odd N): pairs first, then the single copy last, so
 3 = 2+1 (♫♪), 5 = 2+2+1 (♫♫♪), 6 = 2+2+2 (♫♫♫); groups() below. Inside a
 group each copy starts STEP ms after the previous one, so the copies overlap; the
@@ -58,9 +58,47 @@ SOUND_DIR = "/usr/share/sounds/freedesktop/stereo"
 MAC_SOUND = "/System/Library/Sounds/Glass.aiff"
 
 
+# --- the thread's glyph -------------------------------------------------------------------
+
+NOTE1, NOTE2 = "\u266a", "\u266b"  # ♪ one, ♫ two: the sound's single copy and pair
+# Muted, the notes would promise a sound that never plays: each id is drawn as braille
+# dots instead, as many dots as the thread's number (BRAILLE[k] has k dots; 9 = ⣿⠁).
+BRAILLE = ("", "\u2801", "\u2803", "\u2807", "\u2847",
+           "\u28c7", "\u28e7", "\u28f7", "\u28ff")  # 1 ⠁ 2 ⠃ 3 ⠇ 4 ⡇ 5 ⣇ 6 ⣧ 7 ⣷ 8 ⣿
+
+
+def is_muted():
+    """Whether plaude's sound is muted: <config dir>/plaude-muted exists (bin/plaude-mute)."""
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    return os.path.exists(os.path.join(config, "plaude-muted"))
+
+
+def note(n):
+    """Thread n as notes, whatever the mute state: as many ♫ (2 each) as fit, plus ♪ for
+    an odd n (1 ♪, 2 ♫, 3 ♫♪, 4 ♫♫, 5 ♫♫♪). The form agent names and their installed
+    types carry (threads.agent_name()): a name never changes with the mute state."""
+    n = max(1, int(n))
+    return NOTE2 * (n // 2) + NOTE1 * (n % 2)
+
+
+def dots(n):
+    """Thread n as braille: n dots, a full cell ⣿ per 8, then the rest (9 = ⣿⠁)."""
+    n = max(1, int(n))
+    return BRAILLE[8] * (n // 8) + BRAILLE[n % 8]
+
+
+def glyph(n, muted=None):
+    """Thread n as every display draws it: notes (note()), or braille dots (dots())
+    while muted. `muted` None reads the mute flag (is_muted()). Monochrome, single-width.
+    For display only: an agent name is note(), never this."""
+    if muted is None:
+        muted = is_muted()
+    return dots(n) if muted else note(n)
+
+
 def groups(n):
     """Pattern n's groups, the glyph read aloud: a pair per ♫, then 1 for the odd ♪
-    (1 = (1,), 3 = (2, 1), 4 = (2, 2), 7 = (2, 2, 2, 1)). Same rule as threads.glyph()."""
+    (1 = (1,), 3 = (2, 1), 4 = (2, 2), 7 = (2, 2, 2, 1)). Same rule as note()."""
     return (2,) * (n // 2) + (1,) * (n % 2)
 
 

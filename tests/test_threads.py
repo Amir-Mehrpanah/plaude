@@ -22,7 +22,7 @@ HOOK = os.path.join(ROOT, "hooks", "notify.py")
 THREAD = os.path.join(ROOT, "bin", "plaude-thread")
 MUTE = os.path.join(ROOT, "bin", "plaude-mute")
 SETTLE = 0.8  # the detached play queue: python start, then the stub player
-ON, OFF = "[\u266a]", "[-]"  # the empty cue: sound on, muted
+ON, OFF = "[\u266a]", "[\u2801]"  # the empty cue: sound on, muted (braille thread 1)
 
 
 class Base(unittest.TestCase):
@@ -84,7 +84,7 @@ class Command(Base):
         done = self.run_cmd("3", "the docs")
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "3\n", ""))
         self.assertEqual(threads.load("sess-1")["current"], 3)
-        self.assertEqual(self.run_cmd("list").stdout, "3  the docs\n")
+        self.assertEqual(self.run_cmd("list").stdout, "3  \u266b\u266a the docs\n")
         self.assertEqual(self.run_cmd("notes").stdout, "1\n")
         self.run_cmd("--session", "other", "7")
         self.assertEqual(threads.load("other")["current"], 7)
@@ -1043,23 +1043,26 @@ class Cue(Base):
         self.assertEqual(threads.cue(record, label_width=16),
                          "[\u266acollecting-data, \u266b\u266acleaning-tests-a, \u266b\u266b]")
         self.assertEqual(threads.cue(record, True, label_width=16),
-                         "[-collecting-data, -cleaning-tests-a, -]")
+                         "[\u2801collecting-data, \u2807cleaning-tests-a, \u2847]")
         # no label width given (no tmux band): the whole topic
         self.assertIn("\u266b\u266acleaning-tests-and-more,", threads.cue(record, width=200))
         self.assertEqual(threads.slug("  --A/b  c-- "), "a-b-c")
 
     def test_glyph_encoding(self):
-        # ids as notes: as many \u266b (2) as fit, plus \u266a for an odd id; "-" muted
+        # ids as notes: as many \u266b (2) as fit, plus \u266a for an odd id; braille muted
         self.assertEqual([threads.glyph(n) for n in range(1, 6)],
                          ["\u266a", "\u266b", "\u266b\u266a", "\u266b\u266b",
                           "\u266b\u266b\u266a"])
-        self.assertEqual({threads.glyph(n, True) for n in range(1, 10)}, {"-"})
+        self.assertEqual([threads.glyph(n, True) for n in range(1, 10)],
+                         ["\u2801", "\u2803", "\u2807", "\u2847", "\u28c7", "\u28e7",
+                          "\u28f7", "\u28ff", "\u28ff\u2801"])
         record = threads.sanitize({"threads": {str(n): {"label": "t%d" % n}
                                                for n in range(1, 6)},
                                    "decls": [[n, 1.0] for n in range(1, 6)]})
         self.assertEqual(threads.cue(record), "[\u266at1, \u266bt2, \u266b\u266at3, "
                                               "\u266b\u266bt4, \u266b\u266b\u266at5]")
-        self.assertEqual(threads.cue(record, True), "[-t1, -t2, -t3, -t4, -t5]")
+        self.assertEqual(threads.cue(record, True),
+                         "[\u2801t1, \u2803t2, \u2807t3, \u2847t4, \u28c7t5]")
         self.assertEqual((threads.cue({}), threads.cue({}, True)), (ON, OFF))
         # monochrome text glyphs only: no emoji, no variation selector
         for text in (threads.cue(record), threads.cue(record, True)):
@@ -1255,9 +1258,9 @@ class Cue(Base):
                          "[demo: \u266adocs, \u266brelease-check, "
                          "\u266b\u266aapi-tests]")
         self.assertEqual(threads.cue(record, True, project="demo", width=80),
-                         "[demo: -docs, -release-check, -api-tests]")
+                         "[demo: \u2801docs, \u2803release-check, \u2807api-tests]")
         self.assertEqual(threads.cue({}, project="demo"), "[demo]")
-        self.assertEqual(threads.cue({}, True, project="demo"), "[demo: -]")
+        self.assertEqual(threads.cue({}, True, project="demo"), "[demo: \u2801]")
         for width in (60, 30, 12, 4):
             self.assertLessEqual(len(threads.cue(record, project="demo", width=width)), width)
         threads.declare("s", 2, "docs")
@@ -1311,11 +1314,24 @@ class Cue(Base):
                          "[\u266aolder-session]")
         self.assertEqual(self.sh("sh", MUTE, "--icon"), cue)  # the most recent session
         open(os.path.join(self.config, "plaude-muted"), "w").close()
-        self.assertEqual(self.sh("sh", MUTE, "--icon"), "[-cleaning-tests]")
+        self.assertEqual(self.sh("sh", MUTE, "--icon"), "[\u2803cleaning-tests]")
+        self.assertEqual(self.sh(sys.executable, THREAD, "--session", "s", "cue"),
+                         "[\u2803cleaning-tests]")
         # a stale record shows no map
         os.utime(threads.state_path("s"), (0, 0))
         os.utime(threads.state_path("old"), (0, 0))
         self.assertEqual(self.sh("sh", MUTE, "--icon"), OFF)
+
+    def test_mute_fallback_without_threads(self):
+        # plaude-mute with no hooks/threads.py beside it (a lone copy) draws the empty
+        # cue itself: the note, or thread 1's braille dot while muted
+        lone = os.path.join(self.tmp, "lone", "bin")
+        os.makedirs(lone)
+        shutil.copy(MUTE, lone)
+        script = os.path.join(lone, "plaude-mute")
+        self.assertEqual(self.sh("sh", script, "--icon"), ON)
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.assertEqual(self.sh("sh", script, "--icon"), "[\u2801]")
 
     def test_statusline_never_shows_the_cue(self):
         # Regression: the cue belongs on the plaude tmux band only. Claude's status line

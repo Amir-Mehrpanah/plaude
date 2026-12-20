@@ -42,11 +42,11 @@ class MuteKey(unittest.TestCase):
     def test_toggle_matches_plaude_mute(self):
         flag = os.path.join(self.dir, "plaude-muted")
         self.assertEqual(plantui.mute_label(), "[\u266a]")
-        self.assertEqual(plantui.toggle_mute(), "[-]")
+        self.assertEqual(plantui.toggle_mute(), "[\u2801]")
         self.assertTrue(os.path.exists(flag))
         icon = subprocess.run([os.path.join(TOOLS, "bin", "plaude-mute"), "--icon"],
                               capture_output=True, text=True).stdout.strip()
-        self.assertEqual(icon, "[-]")
+        self.assertEqual(icon, "[\u2801]")
         self.assertEqual(plantui.toggle_mute(), "[\u266a]")
         self.assertFalse(os.path.exists(flag))
 
@@ -117,13 +117,13 @@ class MuteTmuxLabel(unittest.TestCase):
 
     def test_tui_toggle_updates_server_and_status(self):
         self.assertEqual(self.option(), "")
-        self.assertEqual(plantui.toggle_mute(), "[-]")
-        self.assertEqual(self.option(), "[-]")
-        self.assertIn("[-]", self.label())
+        self.assertEqual(plantui.toggle_mute(), "[\u2801]")
+        self.assertEqual(self.option(), "[\u2801]")
+        self.assertIn("[\u2801]", self.label())
         self.assertEqual(plantui.toggle_mute(), "[\u266a]")
         self.assertEqual(self.option(), "[\u266a]")
         self.assertIn("[\u266a]", self.label())
-        self.assertNotIn("[-]", self.label())
+        self.assertNotIn("[\u2801]", self.label())
 
     def test_cli_toggle_reaches_the_tmux_named_server_too(self):
         # A server not called plaude* is still updated when $TMUX names it (the
@@ -136,8 +136,8 @@ class MuteTmuxLabel(unittest.TestCase):
         out = subprocess.run(["sh", plantui.MUTE_SCRIPT], env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
         self.assertEqual(out, "muted")
-        self.assertEqual(self.option(socket=other), "[-]")
-        self.assertEqual(self.option(), "[-]")
+        self.assertEqual(self.option(socket=other), "[\u2801]")
+        self.assertEqual(self.option(), "[\u2801]")
 
     def test_startup_sets_label_from_the_flag(self):
         # What install_tmux_conf does as plaude starts, so the label is right at once.
@@ -149,8 +149,8 @@ class MuteTmuxLabel(unittest.TestCase):
             plantui.tmux("set-option", "-g", "@plaude_mute", plantui.mute_label())
         finally:
             plantui._SOCKET = old
-        self.assertEqual(self.option(), "[-]")
-        self.assertIn("[-]", self.label())
+        self.assertEqual(self.option(), "[\u2801]")
+        self.assertIn("[\u2801]", self.label())
 
     def test_no_tmux_still_toggles(self):
         env = dict(os.environ, PATH=tempfile.mkdtemp())  # no tmux on it
@@ -243,7 +243,7 @@ class SyncScope(unittest.TestCase):
                  for n in range(3)]
         open(os.path.join(self.dir, "plaude-muted"), "w").close()
         self.sync()
-        self.assertEqual([self.options(s)["@plaude_mute"] for s in mines], ["[-]"] * 3)
+        self.assertEqual([self.options(s)["@plaude_mute"] for s in mines], ["[\u2801]"] * 3)
 
     def test_another_checkout_is_left_alone(self):
         other_tools = self.server("tools", config=self.dir, tools=self.other)

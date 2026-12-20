@@ -3799,8 +3799,8 @@ def mute_flag():
 
 def mute_label(project=None, label_width=None):
     """The tmux status cue: the active threads (note-glyph id plus topic) of the most
-    recently active session, ids as notes, e.g. `[♪docs, ♫cleaning-tests]`, `-` for every
-    id while muted; led by `project` when given, `[demo: ♪docs]`, `[demo]` with none
+    recently active session, ids as notes, e.g. `[♪docs, ♫cleaning-tests]`, braille dots
+    (one per thread number: `[⠁docs, ⠃cleaning-tests]`) while muted; led by `project` when given, `[demo: ♪docs]`, `[demo]` with none
     (hooks/threads.py cue, the same text `plaude-mute --icon` prints)."""
     muted = os.path.exists(mute_flag())
     try:
@@ -3812,8 +3812,8 @@ def mute_label(project=None, label_width=None):
                            label_width=label_width)
     except Exception:
         if project:
-            return "[{}{}]".format(project, ": -" if muted else "")
-        return "[-]" if muted else "[\u266a]"
+            return "[{}{}]".format(project, ": \u2801" if muted else "")
+        return "[\u2801]" if muted else "[\u266a]"
 
 
 def project_name(plans_dir):

@@ -101,6 +101,9 @@ try:
 except ImportError:  # not on POSIX: no cross-process lock, best effort
     fcntl = None
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import threadsound  # noqa: E402  (the glyph table: notes, braille while muted)
+
 MAX_THREADS = 9
 MAX_TASKS = 200
 MAX_DECLS = 20
@@ -111,7 +114,7 @@ TASK_MAX = 80        # a stored own task text
 LABEL_MAX = 40       # a stored label
 CUE_WIDTH = 60       # the cue's width (cells) when the caller gives none
 CUE_FRESH_SECONDS = 12 * 3600  # the tmux cue ignores records older than this
-NOTE1, NOTE2, MUTED_ID = "\u266a", "\u266b", "-"  # the cue's ids: one, two; muted
+NOTE1, NOTE2 = threadsound.NOTE1, threadsound.NOTE2  # the cue's ids: one, two
 MARKER = "[plaude thread sound]"
 OPEN, WAIT, DONE = "open", "wait", "done"  # a live thread's state (see the module doc)
 STATES = (OPEN, WAIT, DONE)
@@ -123,7 +126,7 @@ def config_dir():
 
 
 def muted():
-    return os.path.exists(os.path.join(config_dir(), "plaude-muted"))
+    return threadsound.is_muted()
 
 
 # --- the transcript: turn start and background launches --------------------------------
@@ -547,8 +550,9 @@ PENDING_SECONDS = 600  # a reservation never confirmed by its PostToolUse lapses
 
 
 def agent_name(n, role):
-    """The visible name of a `role` agent on thread n: `<glyph>-<role>`, e.g. ♫♫-implementer."""
-    return glyph(n) + "-" + role
+    """The visible name of a `role` agent on thread n: `<glyph>-<role>`, e.g. ♫♫-implementer.
+    Always notes (threadsound.note()), muted or not: a name is not a display."""
+    return threadsound.note(n) + "-" + role
 
 
 def live_names(data, n):
@@ -609,7 +613,7 @@ def bind(data, tool, task_id, now=None):
     attribute(data, [task_id], n)
     if data["tasks"].get(task_id) == n:
         data.setdefault("names", {})[task_id] = name
-        remember(data, task_id, name[len(glyph(n)) + 1:])
+        remember(data, task_id, name[len(threadsound.note(n)) + 1:])
     return n
 
 
@@ -905,14 +909,17 @@ def thread_at(data, when, since=None, final=None):
     return best[0] if best else final
 
 
-def listing(data, queues=False):
+def listing(data, queues=False, marks=False, is_muted=None):
     """`plaude-thread list` lines: live numbers and labels, most recently active first;
-    with `queues`, each thread's live agents and own open tasks after it."""
+    with `queues`, each thread's live agents and own open tasks after it. With `marks`
+    each number is followed by its glyph as the band draws it (glyph(): notes, braille
+    while muted), `3  ♫♪ docs`; agent names stay as they are (notes: names, not marks)."""
     threads = data.get("threads") or {}
     keys = [str(n) for n in live(data)]
     out = []
     for k in sorted(keys, key=lambda k: -threads[k].get("last", 0)):
-        out.append("{}  {}".format(k, threads[k].get("label", "")))
+        mark = (glyph(int(k), is_muted) + " ") if marks else ""
+        out.append("{}  {}{}".format(k, mark, threads[k].get("label", "")))
         if queues:
             out.extend("     agent " + name for name in sorted(live_names(data, int(k))))
             out.extend("     task  " + text for text in threads[k].get("queue") or ())
@@ -1151,9 +1158,10 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     their ring (lingering(), `linger` seconds), by number, each id drawn by glyph()
     and joined to its topic slugged to `label_width` characters (None: whole):
     [♪docs, ♫cleaning-tests]; [♪] with none. A thread waiting on the user (`--wait`)
-    carries WAIT_MARK after its id: [♫?cleaning-tests]. Muted, every id is "-": [-docs], [-].
+    carries WAIT_MARK after its id: [♫?cleaning-tests]. Muted, every id is braille dots,
+    one per thread number (threadsound.glyph()): [⠁docs, ⠃cleaning-tests], [⠁].
     With `project` (the tmux band) the name leads: [demo: ♪docs], [demo] with none,
-    [demo: -] muted with none.
+    [demo: ⠁] muted with none.
 
     `style` (a tmux style, e.g. "blink"; the band passes @plaude_linger_style) wraps
     each lingering entry as #[style]...#[default], and the text becomes a tmux format
@@ -1176,7 +1184,7 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
         if entries:
             head += ": "
         elif is_muted:
-            head += ": " + MUTED_ID
+            head += ": " + glyph(1, True)
     else:
         head = "[" if entries else "[" + glyph(1, is_muted)
     cells = [(c, False) for c in head]
@@ -1228,11 +1236,10 @@ def cue(data, is_muted=False, width=None, project=None, label_width=None, linger
 
 
 def glyph(n, is_muted=False):
-    """Thread id n as the cue draws it: as many ♫ (2 each) as fit, plus ♪ for an odd n
-    (1 ♪, 2 ♫, 3 ♫♪, 4 ♫♫, 5 ♫♫♪); "-" while muted. Monochrome, single-width."""
-    if is_muted:
-        return MUTED_ID
-    return NOTE2 * (n // 2) + NOTE1 * (n % 2)
+    """Thread id n as the cue draws it (threadsound.glyph()): as many ♫ (2 each) as fit,
+    plus ♪ for an odd n (1 ♪, 2 ♫, 3 ♫♪, 4 ♫♫, 5 ♫♫♪); muted, braille dots, n of them
+    (1 ⠁, 2 ⠃, 3 ⠇, ... 8 ⣿, 9 ⣿⠁). `is_muted` None reads the flag. Display only."""
+    return threadsound.glyph(n, is_muted)
 
 
 def latest_record(max_age=CUE_FRESH_SECONDS):
