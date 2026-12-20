@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 from unittest import mock
@@ -240,6 +241,67 @@ class Bypasses(unittest.TestCase):
         self.assertIsNone(self.decide("Glob", pattern="**/*.py"))
         self.assertIsNone(self.decide("Glob", pattern="*.json", path=self.config))
         self.assertIsNone(self.decide("Glob", pattern="*.md", path=self.alpha))
+
+
+    def test_lift_behind_wrapper_options(self):
+        self.assertDenied("timeout -s KILL 5 env -u PLANS_DIR plans check",
+                          "stdbuf -o L env -i plans check",
+                          "xargs -a /dev/null env -u PLANS_DIR plans check",
+                          "nice -n 5 env --unset PLANS_DIR plans check",
+                          "timeout 5 env FOO=1 - plans check",
+                          "command -p unset -v PLANS_DIR",
+                          "builtin declare +x PLANS_DIR",
+                          "exec -c plans check")
+        self.assertPasses("timeout -s KILL 5 env -u OTHER plans check",
+                          "stdbuf -o L env FOO=1 plans check",
+                          "exec plans check")
+
+    def test_heredoc_bodies(self):
+        body = "\ncat ~/.claude/plans/beta/b1.md\nEOF"
+        self.assertDenied("cat <<'EOF' | sh" + body,
+                          "cat <<'EOF' | tee /tmp/x" + body,
+                          "cat <<'EOF' > >(sh)" + body,
+                          "x=$(cat <<'EOF'" + body + "\n) | sh",
+                          "cat <<EOF > notes.txt\n$(cat ~/.claude/plans/beta/b1.md)\nEOF",
+                          "cat <<EOF\n`cat ~/.claude/plans/beta/b1.md`\nEOF",
+                          "git commit -F - <<EOF\n$(cat ~/.claude/plans/beta/b1.md)\nEOF",
+                          "python3 - <<'EOF'" + body)
+        self.assertPasses("git commit -F - <<'EOF'\nfence: ~/.claude/plans/beta is denied\nEOF",
+                          "git commit --file=- <<'EOF'\nsee ~/.claude/plans/beta\nEOF",
+                          "cat <<'EOF' > notes.txt\nsee ~/.claude/plans/beta $(x)\nEOF",
+                          "cat > notes.txt <<EOF\nsee ~/.claude/plans/beta\nEOF")
+
+    def test_outward_symlink_in_fence(self):
+        link = os.path.join(self.alpha, "door")
+        os.symlink(self.config, link)
+        for command in ("grep -R secret " + self.alpha,
+                        "find -L ~/.claude/plans/alpha -name '*.md'",
+                        "rg -L secret $PLANS_DIR",
+                        "cp -rL $PLANS_DIR /tmp/copy",
+                        "tar -hczf /tmp/x.tgz " + self.alpha,
+                        "grep -R secret ~"):
+            self.assertEqual(self.bash(command), "deny", command)
+        with mock.patch.dict(os.environ, self.env):
+            reason = hook.denial({"tool_name": "Bash", "cwd": self.project,
+                                  "tool_input": {"command": "grep -R x " + self.alpha}})
+        self.assertIn(link, reason)
+        self.assertDenied("grep -R secret", "cd $PLANS_DIR && rg -L x", cwd=self.alpha)
+        self.assertEqual(self.decide("Grep", pattern="x", path=self.alpha), "deny")
+        self.assertEqual(self.decide("Grep", pattern="x", cwd=self.alpha), "deny")
+        self.assertEqual(self.decide("Glob", pattern="**/*.md", path=self.alpha), "deny")
+        self.assertPasses("plans check", "plans --plans-dir $PLANS_DIR tree",
+                          "git -C $PLANS_DIR status", "cat $PLANS_DIR/a1.md",
+                          "grep -r foo ~/work", "ls -la $PLANS_DIR")
+        self.assertPasses("cat a1.md", cwd=self.alpha)
+        self.assertIsNone(self.decide("Glob", pattern="*.md", path=self.alpha))
+        os.remove(link)
+        os.symlink(os.path.join(self.alpha, "a1.md"), link)  # inward: harmless
+        self.assertPasses("grep -R secret " + self.alpha)
+
+    def test_pathological_glob_is_fast(self):
+        start = time.monotonic()
+        self.assertPasses("ls /*/*/*/*/*/*/zzz", "ls ~/*/*/*/*/*/*/*/zzz")
+        self.assertLess(time.monotonic() - start, 0.5)
 
 
 if __name__ == "__main__":

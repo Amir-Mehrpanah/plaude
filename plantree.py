@@ -843,6 +843,27 @@ def project_drift(view, everything):
     return [line for line in check(*view, out=[]) if line in real]
 
 
+def outside_parents(problems):
+    """`problems` split into drift and notes for a fenced session.
+
+    A fenced session reads its own project's tree only, so a parent id it cannot
+    find may live in another project -- or nowhere. Telling the two apart would
+    mean reading the other projects, which is what the fence forbids, so the line
+    becomes a note ("parent outside this project"), neither drift nor a failing
+    `check`; an unfenced `plans check` still reports a parent that is truly
+    missing. Unfenced, or fenced to the whole plans root, nothing changes."""
+    wall = fence()
+    if wall is None or wall == os.path.realpath(PLANS_DIR):
+        return problems, []
+    drift, notes = [], []
+    for line in problems:
+        if line.startswith("  unknown parent: "):
+            notes.append("  parent outside this project: " + line[len("  unknown parent: "):])
+        else:
+            drift.append(line)
+    return drift, notes
+
+
 def refuse(message):
     """`message` on stderr and exit 2, the code a hook reads as "block"."""
     sys.stderr.write(message + "\n")
@@ -1115,6 +1136,7 @@ def main():
         import plansync
         problems = (project_drift((plans, progress, unmarked), everything) if everything
                     else check(plans, progress, unmarked, []))
+        problems, notes = outside_parents(problems)
         for sub in [tree] + [os.path.join(tree, name) for name in sorted(os.listdir(tree))]:
             if os.path.isdir(sub):
                 problems += planlock.problems(sub) + plansync.problems(sub)
@@ -1125,6 +1147,9 @@ def main():
                         sub_plans = only_project(sub_plans, {}, args.project)[0]
                     problems += planrepos.problems(sub_plans, sub, plansync.shared(sub))
         print("\n".join(problems) if problems else "plan tree is consistent")
+        if notes:
+            print("not checked (this session is fenced to its own project):")
+            print("\n".join(notes))
         # Exit 1 on drift so a script or gate can ask "is the tree consistent". The
         # default tree command prints the same drift and still exits 0.
         return 1 if problems else 0
@@ -1133,6 +1158,7 @@ def main():
     # plan was merely filtered out is not an orphan.
     problems = (project_drift((plans, progress, unmarked), everything) if everything
                 else check(plans, progress, unmarked, []))
+    problems, notes = outside_parents(problems)
     if args.live:
         # `redo` is unfinished work like `live` is -- a plan that was thought done and
         # was not. `trial` is the same case before it is known which way it goes: the
@@ -1161,6 +1187,9 @@ def main():
     if problems:
         print(paint("\ndrift:", "31", color))
         print("\n".join(problems))
+    if notes:
+        print(paint("\nnot checked (this session is fenced to its own project):", "2", color))
+        print("\n".join(notes))
 
 
 if __name__ == "__main__":

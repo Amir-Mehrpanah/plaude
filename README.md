@@ -720,7 +720,25 @@ instruction:
   `grep -r` over every project is refused). Plan mode's scratch files at the top of
   the plans root stay readable. Everything else passes, and an unfenced session is
   unchanged. Bash is judged on its path-like words, so `cat`, `grep` and
-  `plans --plans-dir` alike are covered.
+  `plans --plans-dir` alike are covered. A symlink inside the fence that leads
+  out of it makes recursive reads of the fence (and Grep) refused, naming the
+  link to remove.
+- In a fenced session a plan whose parent is not in the fence is listed as
+  "parent outside this project", a note rather than drift: telling a parent in
+  another project from a missing one would mean reading the other projects. An
+  unfenced `plans check` still reports a truly missing parent.
+
+The hook is a wall against reaching another project by accident or by a plain
+command, not a sandbox. Accepted gaps:
+
+- paths computed at run time (`$(...)` output, a `$VAR` set earlier in the same
+  command, decoding, string building in `python -c`, `sh script.sh`);
+- a process started with a fresh environment that drops `PLANS_DIR` silently
+  (`sudo`, `su -`, `ssh localhost`, cron, `at`);
+- recursive searches rooted at `$HOME` or above (`grep -r x ~`, `find /`),
+  unless the fence holds an outward symlink; one rooted at `~/.claude` is denied;
+- a symlink created and followed inside one command;
+- a many-level glob outside the plans root that passes through a symlink into it.
 
 To look at another project, start a session in that project (or an unfenced one).
 

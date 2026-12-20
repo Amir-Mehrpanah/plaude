@@ -12,18 +12,27 @@ command -- `plans --plans-dir`, `cat`, `grep -r` alike.
 What a Bash command is read for:
 
 - every word, split the way the shell splits it, and again inside quoted strings
-  (`bash -c "..."`, `sh -c '...'`, `eval`) and heredocs fed to anything but `cat`;
+  (`bash -c "..."`, `sh -c '...'`, `eval`) and heredoc bodies -- every body but a
+  `cat` or `git commit -F -` one whose output is not piped or run, and that
+  (unquoted delimiter) runs no `$(...)`/backtick substitution;
 - relative words against the directory a `cd`/`pushd` earlier in the line moved to;
 - glob and brace patterns (`plan?`, `*`, `**`, `{a,b}`) by what they can match: the
-  pattern is matched component by component against the plans root and, below
-  it, against what is on disk -- `~/.claude/*/other/x.md` is denied;
+  pattern is matched component by component against the plans root by name, and
+  on disk inside the root or when it has a single wildcard component (a
+  many-level pattern from `/` is never walked) -- `~/.claude/*/other/x.md` is
+  denied;
 - a recursive reader (`grep -r`, `rg`, `find`, `tar`, `du`, `ls -R`, `cp -r`,
   anything not on a short list of non-recursive commands) pointed at an ancestor
   of the plans root inside the configuration directory (`~/.claude`); Grep's
   `path` likewise, and a Glob pattern that can descend into the root;
-- an attempt to lift the fence itself: `unset PLANS_DIR`, `env -u PLANS_DIR`,
-  `env -i`, `export -n PLANS_DIR`, or a `PLANS_DIR=` assignment naming any other
-  directory than the fence.
+- a symlink inside the fence that resolves outside it: a recursive reader rooted
+  at or above it (or run inside the fence with no path argument), Grep, and a
+  `**` Glob are denied, naming the link to remove (`plans` and `git` never
+  follow one and pass);
+- an attempt to lift the fence itself, wherever it sits in the command (behind
+  `timeout -s KILL 5`, `xargs -a f`, ...): `unset PLANS_DIR`, `env -u PLANS_DIR`,
+  `env -i`, `env -`, `exec -c`, `export -n`/`declare +x PLANS_DIR`, or a
+  `PLANS_DIR=` assignment naming any other directory than the fence.
 
 Fail-closed only where it matters: a path inside the plans root and outside the
 fence is denied, the plans root itself included (listing or searching it reaches
@@ -31,8 +40,9 @@ every project). Everything else passes, as does every call in an unfenced
 session. Two things inside the root stay readable: Claude Code's plan-mode
 scratch files at its top level, which belong to no project, and of course the
 fence itself. A hook that cannot read its input passes the call (fail-open). A
-`git commit/tag -m` message and a heredoc fed to `cat` (how commit messages are
-written) are data, not paths, and are not read.
+`git commit/tag -m` message and a heredoc printed by `cat` or read by
+`git commit -F -` (how commit messages are written) are data, not paths, and are
+not read.
 
 Known, accepted gaps -- this is a wall against reaching another project by
 accident or by a plain command, not a sandbox:
@@ -46,7 +56,11 @@ accident or by a plain command, not a sandbox:
   denying every home-wide search would stop too much ordinary work, and the
   plans live under a hidden directory that shell globs, `rg` and Glob skip by
   default; a search rooted at `~/.claude` itself is denied;
-- symlinks created and followed inside one command (`ln -s ... l && cat l/x`).
+- symlinks created and followed inside one command (`ln -s ... l && cat l/x`);
+- a many-level glob outside the plans root that passes through a symlink into
+  it (`cat ~/x/*/*/b1.md` with `~/x/l -> plans/beta`): matched by name only;
+- a word that merely contains `env`/`unset` next to `-u PLANS_DIR` is refused
+  even as data (`echo env -u PLANS_DIR`): the lift check does not parse roles.
 """
 import fnmatch
 import glob
@@ -67,6 +81,10 @@ REASON = ("This session is fenced to the plan tree {fence} (PLANS_DIR): {path} i
 SEARCH = ("This session is fenced to the plan tree {fence} (PLANS_DIR): {path} holds "
           "every project's plans, and this command reads it recursively. Search your "
           "own tree ($PLANS_DIR) instead.")
+LINK = ("This session is fenced to the plan tree {fence} (PLANS_DIR): {link} is a "
+        "symlink inside it to {target}, outside it, and this command reads {path} "
+        "recursively and can follow that link out of the fence. Remove the link "
+        "(`rm {link}`) or point the command at a path that does not contain it.")
 UNFENCE = ("This session is fenced to the plan tree {fence} (PLANS_DIR): `{word}` "
            "would lift the fence. A fenced session and its agents keep PLANS_DIR.")
 GLOB = re.compile(r"[*?\[]")
@@ -81,6 +99,12 @@ WRAPPERS = {"sudo", "nohup", "time", "command", "exec", "nice", "ionice", "timeo
 FLAT = {"cd", "pushd", "popd", "ls", "stat", "test", "[", "[[", "echo", "printf",
         "mkdir", "realpath", "readlink", "dirname", "basename", "file", "export",
         "touch", "type", "which"}
+DECLARERS = {"export", "declare", "typeset", "local", "readonly"}
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+# Commands that never follow a symlink while recursing, or that apply the fence
+# themselves: rooting them at a fence holding an outward symlink is harmless.
+NOFOLLOW = {"plans", "plaude", "git"}
+MAX_SCAN = 50000
 MAX_DEPTH = 4
 MAX_ALTERNATIVES = 64
 MAX_MATCHES = 500
@@ -199,8 +223,15 @@ def reach(word, cwd, dots=False):
             continue
         prefix = os.path.realpath(os.sep.join(parts[:first]) or os.sep)
         rest = [p for p in parts[first:] if p]
-        found.extend(symbolic(prefix, rest, plans_root(), dots))
-        found.extend(matches(os.path.join(glob.escape(prefix), *rest), dots))
+        root = plans_root()
+        found.extend(symbolic(prefix, rest, root, dots))
+        # On disk only where it is cheap: inside the root (one project's few
+        # files), or a single wildcard component (one directory listing). A
+        # many-level pattern from `/` or `~` is judged by name alone above --
+        # `ls /*/*/*/*/*/*/zzz` would otherwise walk the whole disk.
+        if (prefix == root or prefix.startswith(root + os.sep)
+                or sum(1 for part in rest if GLOB.search(part)) <= 1):
+            found.extend(matches(os.path.join(glob.escape(prefix), *rest), dots))
     return found
 
 
@@ -219,6 +250,34 @@ def outside(real, root, fence):
     return True
 
 
+def outward_links(fence):
+    """Every symlink inside `fence` that resolves to an existing path outside it:
+    a recursive reader that follows links (`grep -R`, `find -L`, `rg -L`,
+    `cp -rL`, `tar -h`, `zip -r`) leaves the fence through one. Links are not
+    followed while scanning, and the scan is capped."""
+    found, stack, seen = [], [fence], 0
+    while stack and seen < MAX_SCAN:
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:
+            continue
+        for entry in entries:
+            seen += 1
+            if entry.is_symlink():
+                real = os.path.realpath(entry.path)
+                if (os.path.exists(real) and real != fence
+                        and not real.startswith(fence + os.sep)):
+                    found.append((entry.path, real))
+            elif entry.is_dir(follow_symlinks=False):
+                stack.append(entry.path)
+    return sorted(found)
+
+
+def under(path, top):
+    """Whether `path` is `top` or below it (both resolved)."""
+    return path == top or path.startswith(top.rstrip(os.sep) + os.sep)
+
+
 class Check:
     """One call's checks against one fence."""
 
@@ -226,9 +285,28 @@ class Check:
         self.fence = fence
         self.root = plans_root()
         self.above = ancestors(self.root)
+        self._links = None
 
-    def path(self, word, cwd, recursive=False, dots=False):
-        """The refusal for `word` used as a path, or None."""
+    def links(self):
+        """`outward_links` of the fence, scanned once per call and only when a
+        recursive read is rooted at or above part of the fence -- most calls
+        never pay for it."""
+        if self._links is None:
+            self._links = outward_links(self.fence)
+        return self._links
+
+    def link_below(self, real):
+        """The first outward symlink of the fence at or below `real`, or None."""
+        if not (under(self.fence, real) or under(real, self.fence)):
+            return None
+        return next((pair for pair in self.links() if under(pair[0], real)), None)
+
+    def followed(self, word, link):
+        return LINK.format(fence=self.fence, link=link[0], target=link[1], path=word)
+
+    def path(self, word, cwd, recursive=False, dots=False, follows=False):
+        """The refusal for `word` used as a path, or None. `recursive`: the
+        command reads below it; `follows`: and may follow symlinks while doing so."""
         if not word or word.startswith("-"):
             return None
         for real in reach(word, cwd, dots):
@@ -236,6 +314,9 @@ class Check:
                 return REASON.format(fence=self.fence, path=word)
             if recursive and real in self.above:
                 return SEARCH.format(fence=self.fence, path=word)
+            link = follows and self.link_below(real)
+            if link:
+                return self.followed(word, link)
         return None
 
     def assignment(self, token):
@@ -275,6 +356,32 @@ class Check:
                 return None, i + step
         return None, i + 1
 
+    def lift(self, tokens):
+        """The refusal for an attempt anywhere in one simple command to drop
+        `PLANS_DIR`, wherever the word sits: a wrapper's option values
+        (`timeout -s KILL 5 env -u PLANS_DIR ...`) cannot hide it."""
+        for k, token in enumerate(tokens):
+            base, rest = os.path.basename(token), tokens[k + 1:]
+            if base == "env":
+                j = k + 1
+                while j < len(tokens) and (tokens[j].startswith("-")
+                                           or ASSIGNMENT.match(tokens[j])):
+                    if not tokens[j].startswith("-"):
+                        j += 1
+                        continue
+                    reason, j = self.env_option(tokens, j)
+                    if reason:
+                        return reason
+            elif base == "unset" and "PLANS_DIR" in rest:
+                return UNFENCE.format(fence=self.fence, word="unset PLANS_DIR")
+            elif (base in DECLARERS and "PLANS_DIR" in rest
+                  and any(re.match(r"^(-[A-Za-z]*n|\+[A-Za-z]*x)", a) for a in rest)):
+                return UNFENCE.format(fence=self.fence, word=base + " -n PLANS_DIR")
+            elif base == "exec" and any(re.match(r"^-[A-Za-z]*c", a) for a in
+                                        itertools.takewhile(lambda a: a.startswith("-"), rest)):
+                return UNFENCE.format(fence=self.fence, word="exec -c")
+        return None
+
     def command(self, command, cwd, depth=0):
         """The refusal for a Bash command line, or None."""
         if depth > MAX_DEPTH:
@@ -296,7 +403,7 @@ class Check:
         i, name = 0, None
         while i < len(tokens):
             token = tokens[i]
-            if "=" in token and re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", token):
+            if ASSIGNMENT.match(token):
                 reason = (self.assignment(token)
                           or self.path(token.partition("=")[2], cwd))
                 if reason:
@@ -307,9 +414,7 @@ class Check:
             if base == "env":
                 i += 1
                 while i < len(tokens) and tokens[i].startswith("-"):
-                    reason, i = self.env_option(tokens, i)
-                    if reason:
-                        return reason, cwd
+                    i = self.env_option(tokens, i)[1]
                 continue
             if base in WRAPPERS:
                 i += 1
@@ -320,12 +425,9 @@ class Check:
             name = base
             break
         args = tokens[i + 1:] if name else []
-        if name == "unset" and "PLANS_DIR" in args:
-            return UNFENCE.format(fence=self.fence, word="unset PLANS_DIR"), cwd
-        if (name in ("export", "declare", "typeset", "local", "readonly")
-                and "PLANS_DIR" in args
-                and any(a in ("-n", "+x") or a.startswith("-n") for a in args)):
-            return UNFENCE.format(fence=self.fence, word=name + " -n PLANS_DIR"), cwd
+        reason = self.lift(tokens)
+        if reason:
+            return reason, cwd
         for token in args:
             if re.match(r"^PLANS_DIR\+?=", token):
                 reason = self.assignment(token)
@@ -335,6 +437,16 @@ class Check:
             name not in FLAT or (name == "ls" and any(
                 a.startswith("--recursive") or (re.match(r"^-[A-Za-z]*R", a))
                 for a in args)))
+        follows = recursive and name not in NOFOLLOW
+        here = os.path.realpath(cwd)
+        if follows and under(here, self.fence) and not any(
+                os.path.lexists(os.path.join(here, os.path.expanduser(os.path.expandvars(a))))
+                for a in args if not a.startswith("-")):
+            # no path argument: it reads the directory it runs in (`grep -R x`,
+            # `rg -L x`, `find -L`), which here is inside the fence
+            link = self.link_below(here)
+            if link:
+                return self.followed(name, link), cwd
         skip = {i + 1 + k for k in git_message(name, args)}
         if name:
             skip.add(i)
@@ -351,7 +463,8 @@ class Check:
                 if reason:
                     return reason, cwd
             for piece in re.split(r"[=:;|&<>()`\"']", token):
-                reason = self.path(piece.strip(), cwd, recursive and k > i)
+                reason = self.path(piece.strip(), cwd, recursive and k > i,
+                                   follows=follows and k > i)
                 if reason:
                     return reason, cwd
         if name in ("cd", "pushd"):
@@ -385,8 +498,11 @@ HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 
 def heredocs(command):
     """`command` without its heredoc bodies, and the bodies worth reading as
-    commands: those fed to anything but a plain `cat` (which only prints its text,
-    unless the line hands that text to a shell)."""
+    commands. A body is data -- not read -- only when all of these hold: it is fed
+    to a plain `cat` or is a `git commit|tag -F -` message; the heredoc's output is
+    not piped (`| sh`, `> >(sh)`) nor handed to a shell on the same line; and,
+    with an unquoted delimiter, the body runs no `$(...)` or backtick
+    substitution (which the shell would execute while expanding it)."""
     bodies, out, lines, k = [], [], command.split("\n"), 0
     while k < len(lines):
         line = lines[k]
@@ -398,12 +514,33 @@ def heredocs(command):
                 body.append(lines[k])
                 k += 1
             k += 1
+            text = "\n".join(body)
             words = re.split(r"[;&|(`]", line[:match.start()])[-1].split()
-            printed = (words and os.path.basename(words[0].strip("\"'")) == "cat"
-                       and not RUNS.search(line))
-            if not printed:
-                bodies.append("\n".join(body))
+            tail = line[match.end():]
+            if k < len(lines) and lines[k].lstrip().startswith(")"):
+                tail += lines[k]  # `$(cat <<EOF ... EOF\n) | sh`
+            data = bool(words) and (os.path.basename(words[0].strip("\"'")) == "cat"
+                                    or stdin_message(words))
+            piped = "|" in tail or ">(" in tail or RUNS.search(line)
+            runs = not match.group(1) and ("$(" in text or "`" in text)
+            if not data or piped or runs:
+                bodies.append(text)
     return "\n".join(out), bodies
+
+
+def stdin_message(words):
+    """Whether `words` is a `git commit|tag|notes|merge` taking its message from
+    stdin (`-F -`, `--file=-`, `-F /dev/stdin`)."""
+    if os.path.basename(words[0]) != "git" or not any(
+            w in ("commit", "tag", "notes", "merge") for w in words):
+        return False
+    stdin = ("-", "/dev/stdin")
+    for a, b in zip(words, words[1:] + [""]):
+        if a in ("-F", "--file") and b in stdin:
+            return True
+        if a.startswith("--file=") and a[7:] in stdin or a.startswith("-F") and a[2:] in stdin:
+            return True
+    return False
 
 
 def segments(command):
@@ -442,10 +579,11 @@ def denial(event):
         return check.command(args.get("command") or "", cwd)
     if tool in ("Grep", "Glob"):
         base = args.get("path") or cwd
-        reason = check.path(base, cwd, recursive=tool == "Grep")
+        pattern = args.get("pattern") or ""
+        reason = check.path(base, cwd, recursive=tool == "Grep",
+                            follows=tool == "Grep" or "**" in pattern)
         if reason or tool == "Grep":
             return reason
-        pattern = args.get("pattern") or ""
         if not pattern:
             return None
         base = os.path.join(cwd, os.path.expanduser(base))

@@ -136,6 +136,22 @@ class Fenced(Base):
         self.assertNotIn("ghost-parent", out)
         self.assertNotIn(" x", out)
 
+    def test_parent_in_another_project_is_a_note_not_drift(self):
+        # alpha's plan hangs under a plan of another project; the fenced session
+        # cannot (and must not) look there, so it says so instead of "unknown parent"
+        write(os.path.join(self.demo, "c.md"), plan("c", "demo", "x"))
+        code, out = self.run_plans("check", fence=self.demo)
+        self.assertEqual(code, 0, out)
+        self.assertIn("parent outside this project: c.md -> x", out)
+        self.assertNotIn("unknown parent", out)
+        code, out = self.run_plans("--color", "never", fence=self.demo)
+        self.assertEqual(code, 0, out)
+        self.assertIn("parent outside this project: c.md -> x", out)
+        self.assertNotIn("drift:", out)
+        # unfenced, the whole tree still knows the parent
+        code, out = self.run_plans("--plans-dir", self.root, "check")
+        self.assertNotIn("c.md", out)
+
 
 class Unfenced(Base):
     def test_whole_tree_still_readable(self):
