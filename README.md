@@ -217,6 +217,16 @@ desktop sound theme and would ring a second sound. Set `PLAUDE_NOTIFY_SOUND=0`
 for pop-ups only; mute silences both. Sounds go through one queue (`hooks/threadsound.py`),
 so two at once play one after the other.
 
+Sandboxes stay silent: a process whose `$HOME` is not the account's home (the password
+database's), whose `CLAUDE_CONFIG_DIR` is not a `~/.claude*` (or `~/.config/claude*`)
+directory of the real home, or whose config dir or `$XDG_STATE_HOME` lies under a temp
+dir (a test, or an agent trying the hooks out) never runs `notify-send`, `osascript` or a
+sound player: the call is logged with reason `sandbox` and nothing is sent
+(`threadsound.desktop_ok()`, checked by the pop-up, the player choice and the play queue).
+`PLAUDE_NOTIFY_SANDBOX_OK=1` (set by `tests/notifyguard.py`) lets a sandbox reach a stub
+on `PATH`, and only a stub: a program under `/usr`, `/bin`, `/snap`, `/opt` and the like
+(symlinks resolved) is still never run, so no sandbox can reach the real desktop.
+
 Event log: each `Stop`, `SubagentStop` and `Notification` call (and each prompt or session
 start that names idle threads) appends one JSON line to
 `<config dir>/plaude-logs/notify.jsonl` (`$CLAUDE_CONFIG_DIR`, default `~/.claude`): `time`,

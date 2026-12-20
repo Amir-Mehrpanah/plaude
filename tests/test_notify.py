@@ -85,6 +85,86 @@ class SuiteGuard(unittest.TestCase):
         self.assertEqual(missing, [], "add `import notifyguard` after `import unittest` in: "
                          + ", ".join(missing))
 
+class SandboxGuard(Base):
+    """hooks/threadsound.desktop_ok(): a sandbox (temp HOME / config dir) never reaches the
+    desktop; PLAUDE_NOTIFY_SANDBOX_OK=1 lets it reach a stub only. Real binaries are only
+    ever named through a mocked shutil.which, and subprocess is mocked: nothing real runs."""
+
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, os.path.join(ROOT, "hooks"))
+        self.addCleanup(sys.path.remove, os.path.join(ROOT, "hooks"))
+        import notify
+        import threadsound
+        self.notify, self.ts = notify, threadsound
+
+    def mocked(self, which, **env):
+        """Run the notices of a Notification with shutil.which -> `which` and subprocess
+        mocked; returns the argv lists that would have been spawned."""
+        from unittest import mock
+        spawned = []
+        record = lambda cmd, *a, **k: spawned.append(list(cmd)) or mock.MagicMock(returncode=0)
+        with mock.patch.dict(os.environ, env), \
+                mock.patch("shutil.which", lambda name: which.get(name)), \
+                mock.patch("subprocess.run", record), mock.patch("subprocess.Popen", record):
+            notices = self.notify.Notices()
+            notices.add("p \u00b7 needs you", "m", True, "complete")
+            notices.give()
+            self.ts.run_queue([["paplay", "/x.oga"]])
+        return spawned, notices
+
+    def test_the_suite_is_a_sandbox(self):
+        self.assertIsNotNone(self.ts.sandboxed())  # hermetic's temp HOME
+
+    def test_real_home_is_not_a_sandbox(self):
+        from unittest import mock
+        home = self.ts.real_home()
+        if home is None:
+            self.skipTest("no password database")
+        env = {"HOME": home}
+        with mock.patch.dict(os.environ, env):
+            for key in ("CLAUDE_CONFIG_DIR", "XDG_STATE_HOME"):
+                os.environ.pop(key, None)
+            self.assertIsNone(self.ts.sandboxed())
+            os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(home, ".claude-work")
+            self.assertIsNone(self.ts.sandboxed())
+            os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(home, "elsewhere")
+            self.assertIsNotNone(self.ts.sandboxed())
+            os.environ["CLAUDE_CONFIG_DIR"] = self.config  # under the temp dir
+            self.assertIsNotNone(self.ts.sandboxed())
+            os.environ.pop("CLAUDE_CONFIG_DIR")
+            os.environ["XDG_STATE_HOME"] = self.tmp
+            self.assertIsNotNone(self.ts.sandboxed())
+
+    def test_temp_home_with_real_binaries_spawns_nothing(self):
+        real = {"notify-send": "/usr/bin/notify-send", "paplay": "/usr/bin/paplay"}
+        for opt in ("0", "1"):  # opted in or not: a real binary is never run
+            spawned, notices = self.mocked(real, PLAUDE_NOTIFY_SANDBOX_OK=opt,
+                                           PLAUDE_NOTIFY_SOUND="1")
+            self.assertEqual(spawned, [], opt)
+
+    def test_sandbox_without_opt_in_logs_and_skips_the_stub(self):
+        self.hook({"hook_event_name": "Notification", "cwd": "/x/p", "message": "m"},
+                  PLAUDE_NOTIFY_SANDBOX_OK="0")
+        self.assertEqual(self.calls(), [])
+        with open(os.path.join(self.config, "plaude-logs", "notify.jsonl")) as handle:
+            entry = json.loads(handle.read().splitlines()[-1])
+        self.assertEqual((entry["sounds"], entry["reason"]), ("silent", "sandbox"))
+
+    def test_opt_in_reaches_the_stub(self):
+        self.hook({"hook_event_name": "Notification", "cwd": "/x/p", "message": "m"},
+                  PLAUDE_NOTIFY_SANDBOX_OK="1")
+        self.assertEqual(self.calls(), ["-u critical -a Claude Code p \u00b7 needs you m"])
+
+    def test_is_stub(self):
+        self.assertFalse(self.ts.is_stub("/usr/bin/notify-send"))
+        self.assertFalse(self.ts.is_stub("/snap/bin/notify-send"))
+        self.assertTrue(self.ts.is_stub(os.path.join(self.bin, "notify-send")))
+        link = os.path.join(self.tmp, "link")
+        os.symlink("/usr/bin/notify-send", link)  # a symlink to the real one is not a stub
+        self.assertFalse(self.ts.is_stub(link))
+
+
 class Sound(Base):
     def stub(self, name):
         path = os.path.join(self.bin, name)

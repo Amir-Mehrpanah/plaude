@@ -21,6 +21,11 @@ honoured, default ~/.claude): no sound, pop-up or block, but Stop and SubagentSt
 update the record (tasks end, finished threads are marked rung and freed), so a thread
 that finished while muted never rings late after unmuting. PLAUDE_NOTIFY_SOUND=0: pop-ups only.
 notify-send, else osascript on macOS, else no pop-up. Always exits 0, silently.
+Never from a sandbox (threadsound.sandboxed(): $HOME is not the account's home, or
+CLAUDE_CONFIG_DIR is not a ~/.claude* of the real home, or the config / XDG state dir is
+under a temp dir): the notice is logged with reason "sandbox" and nothing is spawned.
+PLAUDE_NOTIFY_SANDBOX_OK=1 lets a test observe its own stub notify-send / player, and
+only a stub (threadsound.is_stub(): not a system binary); a real one is never run.
 The pop-up carries no sound hint: GNOME Shell plays a notify-send `sound-name` hint from
 the desktop sound theme when the banner shows, which would ring a second sound on top of
 plaude's own player (threadsound.py, the only sound source).
@@ -158,10 +163,16 @@ def log_event(event, session, muted, notices):
 def popup(title, body, critical, sound):
     # No `-h string:sound-name:...`: GNOME Shell plays that hint itself (from the desktop
     # theme), a second sound on top of threadsound's. The sound argument is unused here.
+    # Never from a sandbox (threadsound.desktop_ok(): a temp HOME or config dir): a
+    # test or trial run must not reach the user's desktop.
     if shutil.which("notify-send"):
+        if not threadsound.desktop_ok("notify-send"):
+            return
         cmd = (["notify-send"] + (["-u", "critical"] if critical else [])
                + ["-a", "Claude Code", title, body])
     elif sys.platform == "darwin" and shutil.which("osascript"):
+        if not threadsound.desktop_ok("osascript"):
+            return
         esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
         cmd = ["osascript", "-e", 'display notification "{}" with title "{}"'.format(esc(body), esc(title))]
     else:
@@ -184,6 +195,7 @@ class Notices:
         self.idle = []  # idle threads left from earlier turns (Stop): logged, not blocked
         self.finished = []  # [{"thread", "label", "report": () -> text}]: for autosync
         self.autosync = None  # what autosync.request did, for the event log
+        self.sandbox = False  # a sandbox: nothing reaches the desktop (event log reason)
 
     def add(self, title, body, critical, sound, thread=1, pattern=None):
         """Queue `sound` as pattern `pattern` (default: the thread number) and its pop-up;
@@ -195,6 +207,8 @@ class Notices:
     def silent_reason(self):
         if self.quiet:
             return "muted"
+        if self.sandbox:
+            return "sandbox"
         if not self.sounds:
             return self.reason or "nothing to ring"
         if not threadsound.sound_on():
@@ -203,6 +217,10 @@ class Notices:
 
     def give(self):
         if self.quiet:  # muted: the record changed, nothing is heard or shown
+            return
+        if ((self.sounds or self.popups) and threadsound.sandboxed() is not None
+                and not threadsound.opted_in()):
+            self.sandbox = True  # logged with reason "sandbox"; nothing is spawned
             return
         self.played = threadsound.play(self.sounds) or []
         for args in self.popups:
