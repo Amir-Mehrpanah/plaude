@@ -268,12 +268,12 @@ class Ring(Base):
         self.assertIn("Fixed the docs index.", calls[0]["stdin"])
 
     def test_a_stop_without_a_finished_thread_does_not_sync(self):
-        # undeclared turn: blocked once, nothing finished
-        self.record(threads={})
+        # a reply-only turn in a session that used threads: not blocked, nothing finished
+        self.record(threads={"1": {"label": "docs", "last": 1.0, "free": True, "rang": 1.0}})
         out = self.hook({"hook_event_name": "Stop", "session_id": "s1", "cwd": self.project,
                          "background_tasks": []}, PLAUDE_NOTIFY_SOUND="1",
                         CLAUDE_CODE_ENTRYPOINT=None, CLAUDE_CODE_SESSION_ATTENDED=None)
-        self.assertIn('"block"', out)
+        self.assertNotIn('"block"', out)
         self.settle()
         self.assertEqual(self.calls(), [])
 

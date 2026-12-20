@@ -53,7 +53,10 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             restores its name and holds its thread (one live agent per thread).
   sounded   {"N": epoch}: when N's done sound last played; a Stop whose turn started
             before that and declares N stays silent (the completion already rang).
-  blocked   when the Stop hook last sent the turn back for a declaration.
+  blocked   when the Stop hook last sent the turn back (an idle thread the turn touched).
+  Per thread, also `ended` (when a task of it last ended, finish(): the turn that saw it
+  worked on the thread, touched()) and `nudged` (when the Stop hook rang needs-you for it
+  as idle in a later turn: once, until it is declared again).
 
 Finished: a thread is complete when its queue drains: the last of its tasks (a tracked
 background task ending, finish(); or the orchestrator closing its last own task, close_tasks
@@ -385,6 +388,9 @@ def sanitize(data):
                 entry["settled"] = True
             if _number(info.get("closed")) is not None:
                 entry["closed"] = _number(info.get("closed"))
+            for key in ("ended", "nudged"):
+                if _number(info.get(key)) is not None:
+                    entry[key] = _number(info.get(key))
             if isinstance(info.get("work"), list):
                 entry["work"] = [i for i in info["work"] if isinstance(i, str) and i][-MAX_WORK:]
             if isinstance(info.get("queue"), list):
@@ -479,11 +485,34 @@ def active(data):
 
 def idle(data):
     """The open threads with an empty queue, ascending: declared (state open), not rung,
-    no tracked task attributed to them and no own task open, not waiting. The Stop hook
-    sends a turn back while any is idle: such a thread would stall silently."""
+    no tracked task attributed to them and no own task open, not waiting. Such a thread
+    would stall silently: the Stop hook sends back the turn that touched it (stuck()) and
+    nudges about the others (hooks/notify.py)."""
     return sorted(int(k) for k, info in (data.get("threads") or {}).items()
                   if info.get("state") == OPEN and not info.get("free")
                   and empty(data, int(k)))
+
+
+def touched(data, since=None, extra=()):
+    """The threads this turn worked on, ascending: declared since `since` (the turn's
+    start; None: any unconsumed declaration, `decls` is cleared by each Stop), or whose
+    task ended since then (`ended`, set by finish()), plus `extra` (the threads of tasks
+    that ended at this very hook)."""
+    out = {_thread_no(n) for n in extra}
+    out.update(_thread_no(n) for n, at in data.get("decls") or []
+               if since is None or at >= since)
+    if since is not None:
+        out.update(int(k) for k, info in (data.get("threads") or {}).items()
+                   if (_number(info.get("ended")) or 0) >= since)
+    out.discard(None)
+    return sorted(out)
+
+
+def stuck(data, since=None, extra=()):
+    """The idle threads this turn touched (touched()): the Stop hook sends the turn back
+    once for these. An idle thread the turn did not touch is left to the nudge."""
+    mine = set(touched(data, since, extra))
+    return [n for n in idle(data) if n in mine]
 
 
 def empty(data, n):
@@ -785,6 +814,7 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
                 info.pop("work", None)
                 info["opened"] = at
             info.pop("closed", None)  # declared again: the turn closing it is a later one
+            info.pop("nudged", None)  # worked on again: left idle later, it is nudged anew
             if label:
                 info["label"] = label
             info["last"] = at
@@ -889,35 +919,52 @@ def listing(data, queues=False):
     return out
 
 
+CLOSE_RULE = ("A turn that worked on a thread (declared it, or saw one of its tasks end) "
+              "ends it, when nothing of it runs and no own task of it is open, with "
+              "`plaude-thread <N> --done` (its work is complete: it rings at this turn's "
+              "end) or `plaude-thread <N> --wait \"<what you need>\"` (parked on the user), "
+              "or launches its next step. A turn that only replies or sends a message "
+              "needs no declaration.")
+
+
+def idle_names(data, numbers):
+    names = data.get("threads") or {}
+    return ", ".join("{} ({})".format(n, (names.get(str(n)) or {}).get("label") or "-")
+                     for n in numbers)
+
+
 def block_reason(data, stalled=()):
-    """The Stop hook's block reason: the whole rule, so a session that never saw the
-    SessionStart micro skill still learns it, the idle threads (`stalled`) by name, and
-    the live numbering."""
+    """The Stop hook's block reason: the idle threads this turn touched (`stalled`) by
+    name, the rule, so a session that never saw the SessionStart micro skill still learns
+    it, and the live numbering."""
     lines = listing(data)
     known = ("Live threads (`plaude-thread list`, most recent first):\n" + "\n".join(lines)
              if lines else "No live threads in this session.")
-    names = data.get("threads") or {}
     idle_text = ""
     if stalled:
-        idle_text = ("The queue of thread(s) {} is empty: nothing runs for it, no own task "
-                     "is open, and it is not waiting. For each: launch its next step, or run "
-                     "`plaude-thread <N> --done` if its work is complete, or `plaude-thread <N> "
-                     "--wait` if it waits on the user.\n").format(", ".join(
-                         "{} ({})".format(n, (names.get(str(n)) or {}).get("label") or "-")
-                         for n in stalled))
-    return (MARKER + " " + idle_text + "Every turn declares its thread (topic) with the "
-            "Bash tool: `plaude-thread <N> <short label>` before launching that thread's "
-            "agents (an agent launch with no declaration in the turn is refused). Each "
-            "thread keeps a queue: its running agents and shells, and your own open tasks "
-            "(`plaude-thread <N> --task \"<text>\"`, closed by `--close \"<text>\"`). The "
-            "done sound (N times) plays once, when the queue goes empty; hold an own task "
-            "while you still have work for the thread after its agents end. "
-            "`plaude-thread <N> --done` closes all your own tasks (with nothing running it "
-            "rings at this turn's end); `plaude-thread <N> --wait \"<what you need>\"` "
-            "parks it on the user (the needs-you sound at once). A thread with an empty "
-            "queue that is neither done nor waiting sends the turn back. Then end the turn "
-            "with no further reply. `plaude-thread <label>` alone picks the label's live "
-            "number, else the lowest free one.\n" + known)
+        idle_text = ("This turn worked on thread(s) {} and leaves its queue empty: nothing "
+                     "runs for it, no own task is open, and it is neither done nor "
+                     "waiting.\n").format(idle_names(data, stalled))
+    return (MARKER + " " + idle_text + CLOSE_RULE + " Declare a thread with the Bash tool, "
+            "`plaude-thread <N> <short label>`, before launching its agents (a launch with "
+            "no declaration in the turn is refused). Each thread keeps a queue: its running "
+            "agents and shells, and your own open tasks (`plaude-thread <N> --task "
+            "\"<text>\"`, closed by `--close \"<text>\"`). The done sound (N times) plays "
+            "once, when the queue goes empty. Then end the turn with no further reply.\n"
+            + known)
+
+
+def nudge(data, stalled):
+    """The context line for idle threads left from earlier turns (`stalled`): handed to
+    Claude at the next prompt (UserPromptSubmit, SessionStart additionalContext), never as
+    a Stop block. None when there are none."""
+    if not stalled:
+        return None
+    return (MARKER + " Thread(s) {} are open with an empty queue: nothing runs for them, "
+            "no own task is open, and they are neither done nor waiting, so they would "
+            "stall silently. If you worked on one, close it: `plaude-thread <N> --done` if "
+            "its work is complete, `plaude-thread <N> --wait \"<what you need>\"` if it "
+            "waits on the user, or launch its next step.").format(idle_names(data, stalled))
 
 
 # --- background tasks ------------------------------------------------------------------
@@ -984,6 +1031,11 @@ def finish(data, running=None, ended=()):
     ended = set(ended)
     gone = [i for i in tasks if i in ended or (running is not None and i not in running)]
     touched = {tasks[i] for i in gone if tasks[i]}
+    now = time.time()
+    for n in touched:  # the turn that saw a thread's task end worked on it (touched())
+        info = (data.get("threads") or {}).get(str(n))
+        if info is not None:
+            info["ended"] = now
     names = data.setdefault("names", {})
     for i in gone:
         del tasks[i]
@@ -1017,7 +1069,8 @@ def played(data, n, now=None):
     info = data["threads"].setdefault(str(n), {"last": now})
     info["free"] = True
     info["rang"] = now  # the band keeps it, marked, for its linger time (lingering())
-    for key in ("state", "reason", "work", "closed", "queue", "pending", "settled"):
+    for key in ("state", "reason", "work", "closed", "queue", "pending", "settled", "ended",
+                "nudged"):
         info.pop(key, None)
     data["sounded"][str(n)] = now
 

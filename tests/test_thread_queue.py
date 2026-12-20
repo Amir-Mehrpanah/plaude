@@ -322,6 +322,29 @@ class Resumes(Base):
         self.posted("s1", {"error": "x"}, event="PostToolUseFailure", name="SendMessage")
         self.assertIn("updatedInput", self.launch("verifier", "t2"))
 
+    def test_a_reply_turn_that_resumes_an_agent_is_not_sent_back(self):
+        # thread 3 opened in an earlier turn; this turn only messages its ended agent
+        self.start(3, "gamma", "t1", "a3")
+        self.subagent_stop("a3")
+        threads.declare(S, 3, "gamma")
+        with threads.locked(S):
+            record = threads.load(S)
+            threads.consume(record)
+            threads.save(S, record)
+        self.resume("a3")
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 60))
+        path = os.path.join(self.config, "t.jsonl")
+        with open(path, "w") as handle:
+            handle.write(json.dumps({"type": "user", "timestamp": stamp,
+                                     "message": {"content": "ask it"}}) + "\n")
+        data = {"hook_event_name": "Stop", "session_id": S, "cwd": "/x/demo",
+                "transcript_path": path,
+                "background_tasks": [{"id": "a3", "type": "subagent", "status": "running"}]}
+        p = subprocess.run([sys.executable, NOTIFY], input=json.dumps(data).encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=dict(self.env, PLAUDE_NOTIFY_SOUND="1"))
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, b""))  # not sent back
+
     def test_an_unmarked_user_file_is_never_the_threads_type(self):
         agents = os.path.join(self.config, "agents")
         os.makedirs(agents)

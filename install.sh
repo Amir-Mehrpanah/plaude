@@ -318,7 +318,9 @@ fi
 # in a prompt; a second PreToolUse hook that keeps file edits out of the main
 # (orchestrating) session, so they go to agents; one SessionStart hook, `plans
 # brief --hook`, that loads the orchestrator role and the relay into every session
-# and, in a plaude project's directory, the project's orchestrator briefing; and the
+# and, in a plaude project's directory, the project's orchestrator briefing;
+# notify.py on UserPromptSubmit and SessionStart, which names idle threads to Claude as
+# context (never a Stop block); and the
 # `permissions.allow` rules `Bash(plaude-land:*)` and
 # `Bash(plaude-ff:*)`, `Bash(plaude-thread:*)` (the per-turn thread declaration) (plus `Workflow(plaude-step-loop)`, the one saved workflow plaude seeds, documented at code.claude.com/docs/en/workflows.md), appended after whatever the user already allows. Everything else in this file is the user's -- model, permissions,
 # autoMode, their own hooks -- and a rewrite that "helpfully" normalised any of it

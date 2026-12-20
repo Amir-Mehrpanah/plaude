@@ -87,12 +87,15 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("added          hook plans-fence.py", out)
         self.assertIn("added          the orchestrator briefing on SessionStart", out)
         self.assertIn("added          hook kwmatch.py on UserPromptSubmit", out)
+        # notify.py on UserPromptSubmit and SessionStart: the idle-thread reminder
+        self.assertIn("added          hook notify.py on UserPromptSubmit", out)
+        self.assertIn("added          hook notify.py on SessionStart", out)
         # notify.py on SubagentStop: a background agent's end rings its thread at once
         self.assertIn("added          hook notify.py on SubagentStop", out)
         want_subagent = [guarded("hooks/notify.py")]
         want = [guarded(os.path.join("hooks", s)) for s in HOOKS]
-        want_starts = [guarded("plantree.py", " brief --hook")]
-        want_prompts = [guarded("hooks/kwmatch.py")]
+        want_starts = [guarded("plantree.py", " brief --hook"), guarded("hooks/notify.py")]
+        want_prompts = [guarded("hooks/kwmatch.py"), guarded("hooks/notify.py")]
         self.assertEqual(self.commands(), want)
         self.assertEqual(self.starts(), want_starts)
         self.assertEqual(self.prompts(), want_prompts)
@@ -103,6 +106,8 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("already        hook agent-time-limit.py", out)
         self.assertIn("already        the orchestrator briefing on SessionStart", out)
         self.assertIn("already        hook kwmatch.py on UserPromptSubmit", out)
+        self.assertIn("already        hook notify.py on UserPromptSubmit", out)
+        self.assertIn("already        hook notify.py on SessionStart", out)
         self.assertEqual(self.commands(), want)
         self.assertEqual(self.starts(), want_starts)
         self.assertEqual(self.prompts(), want_prompts)
@@ -141,7 +146,7 @@ class InstallSettings(unittest.TestCase):
         out = self.install()
         self.assertIn("removed        the old orchestrator SessionStart hook", out)
         self.assertEqual(self.starts(), [
-            "start.sh", guarded("plantree.py", " brief --hook")])
+            "start.sh", guarded("plantree.py", " brief --hook"), guarded("hooks/notify.py")])
 
     def test_plain_entries_are_rewritten_fail_open(self):
         plain = "python3 " + os.path.join(TOOLS, "hooks", "orchestrator-no-edits.py")
@@ -172,7 +177,8 @@ class InstallSettings(unittest.TestCase):
                       "tool_input": {"file_path": "/home/x/a.txt", "content": "x"}}
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
-        self.assertEqual(len(commands), 14)  # notify.py on SubagentStop, agent-named.py on Post*
+        # notify.py on SubagentStop, UserPromptSubmit and SessionStart, agent-named.py on Post*
+        self.assertEqual(len(commands), 16)
         logged = os.path.getsize(notifyguard.LOG) if os.path.exists(notifyguard.LOG) else 0
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,

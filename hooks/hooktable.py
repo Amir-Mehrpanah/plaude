@@ -61,6 +61,13 @@ HOOKS = (
     # the project's orchestrator briefing in a plaude project's directory (planbrief.py).
     Hook("SessionStart", "plantree.py", " brief --hook", 20, None,
          "Loading the plaude briefing", "the orchestrator briefing on SessionStart"),
+    # Idle threads (open, empty queue, neither done nor waiting) left from earlier turns
+    # are named to Claude as context at the next prompt or session start, never as a Stop
+    # block.
+    Hook("UserPromptSubmit", "hooks/notify.py", "", 10, None, None,
+         "hook notify.py on UserPromptSubmit"),
+    Hook("SessionStart", "hooks/notify.py", "", 10, None, None,
+         "hook notify.py on SessionStart"),
 )
 
 

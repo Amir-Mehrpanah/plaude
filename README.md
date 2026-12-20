@@ -45,7 +45,9 @@ hands Claude the meaning of any `/kw` keyword found in a prompt (see
 [Keywords](#keywords-kw)), one `SessionStart` hook
 (`plans brief --hook`, see [The orchestrator briefing](#the-orchestrator-briefing);
 it replaces plaude's earlier role-only SessionStart entry, `orchestrator-session-start.sh`
-or an inline copy running `relay.py resolve orchestrator`), and the `permissions.allow`
+or an inline copy running `relay.py resolve orchestrator`), `hooks/notify.py` on
+`UserPromptSubmit` and `SessionStart` (it names idle threads to Claude as context; see
+[Desktop notifications](#desktop-notifications)), and the `permissions.allow`
 rules `Bash(plaude-land:*)`, `Bash(plaude-ff:*)`, `Workflow(plaude-step-loop)` and
 `Bash(plaude-thread:*)` (the per-turn thread declaration; see [Desktop notifications](#desktop-notifications)).
 A hook is recognised by its script name, so an entry pointing elsewhere is left
@@ -215,11 +217,12 @@ desktop sound theme and would ring a second sound. Set `PLAUDE_NOTIFY_SOUND=0`
 for pop-ups only; mute silences both. Sounds go through one queue (`hooks/threadsound.py`),
 so two at once play one after the other.
 
-Event log: each `Stop`, `SubagentStop` and `Notification` call appends one JSON line to
+Event log: each `Stop`, `SubagentStop` and `Notification` call (and each prompt or session
+start that names idle threads) appends one JSON line to
 `<config dir>/plaude-logs/notify.jsonl` (`$CLAUDE_CONFIG_DIR`, default `~/.claude`): `time`,
 `event`, `session`, `muted`, `threads` (the thread numbers it rang), and `sounds`, the files
 queued, or `"silent"` with a `reason` (muted, sound off, no player, short turn, wait,
-blocked, no thread done, no thread complete, subagent, untracked agent, quiet notification type, ...). Past 1 MB
+blocked, no thread declared, no thread done, no thread complete, subagent, untracked agent, quiet notification type, ...). Past 1 MB
 it moves to `notify.jsonl.1` (one old file kept), so it stays bounded.
 
 Plan autosync (`hooks/autosync.py`): background work that finishes also wakes the planner,
@@ -370,12 +373,20 @@ still rings a real reuse. A thread opened and finished at the `Stop` of a turn s
 whatever the turn's length. A session that never declared a thread gets the plain sound at
 the end of a long turn, as before threads.
 
-The contract is enforced: a main-session `Stop` answers `{"decision": "block"}` once, with
-the rule, the idle threads and the live list, when a declared thread is idle (its queue
-empty, neither `--done` nor `--wait`: it would stall silently), or when a turn of at least
-`PLAUDE_NOTIFY_MIN_SECONDS` that launched nothing made no declaration after the last user
-prompt. A blocked `Stop` rings nothing; the `Stop` that follows (`stop_hook_active`) never
-blocks and rings only threads whose queue went empty. Subagents,
+The contract: a turn that worked on a thread ends it with `--done` or `--wait` when nothing
+of it runs; a turn that only replies or sends a message needs no declaration. It is enforced
+for the threads the turn worked on only: a main-session `Stop` answers
+`{"decision": "block"}` once, with the rule, those threads and the live list, when a thread
+declared since the turn's last user prompt, or one whose task ended during the turn, is idle
+(its queue empty, neither `--done` nor `--wait`: it would stall silently). A blocked `Stop`
+rings nothing; the `Stop` that follows (`stop_hook_active`) never blocks and rings only
+threads whose queue went empty. Claude Code shows every `Stop` block as "Stop hook reported
+a problem", so nothing else blocks: a turn with no declaration is only logged ("no thread
+declared"), and an idle thread left from an earlier turn is logged (the event log's `idle`),
+rings the needs-you notice once (not every turn; again only after it is declared anew) and is
+named, with `plaude-thread <N> --done` / `--wait "<what>"`, in context Claude gets at the next
+prompt and session start (`notify.py` on `UserPromptSubmit` and `SessionStart`,
+`additionalContext`). Subagents,
 `PLAUDE_NOTIFY_SOUND=0` and unattended sessions (headless `claude -p` / SDK:
 `CLAUDE_CODE_SESSION_ATTENDED=0` or `CLAUDE_CODE_ENTRYPOINT` `sdk-*`) are never blocked. Task
 notifications, system reminders and command output do not count as user prompts. A malformed

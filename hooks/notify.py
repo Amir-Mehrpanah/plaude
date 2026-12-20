@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Stop / SubagentStop / Notification hook: desktop notifications, one per finished thread.
+"""Stop / SubagentStop / Notification hook: desktop notifications, one per finished thread;
+on UserPromptSubmit / SessionStart, a reminder of idle threads (additionalContext).
 
 Thread state (numbering, declarations, task attribution, finished detection) is
 hooks/threads.py; audio (patterns, players, the play queue) is hooks/threadsound.py.
@@ -54,16 +55,23 @@ orchestrator's own task keeps a thread from ringing between its agents:
   * A report (threads.is_report: declaring a number that rang since the prompt) neither
     revives nor rings it again.
 
-Enforced: a Stop with sound on, from a session with an id, is blocked once
-({"decision": "block"}) when a thread is idle (threads.idle(): open, nothing of it
-running, no own task open, not `--wait`: it would stall silently) or, for a turn of at least
-PLAUDE_NOTIFY_MIN_SECONDS that launched nothing of its own, when it made no declaration
-after its last user prompt. The reason carries the rule, the idle threads and the live
+Enforced, for the threads a turn worked on only: a Stop with sound on, from a session
+with an id, is blocked once ({"decision": "block"}) when a thread this turn touched
+(threads.stuck(): declared since the turn's start, or one of its tasks ended during the
+turn) is idle (threads.idle(): open, nothing of it running, no own task open, neither done
+nor `--wait`: it would stall silently). The reason carries the rule, those threads and the live
 numbering; a blocked Stop rings nothing (the turn goes on). The Stop that follows
 (stop_hook_active) never blocks. Subagents, mute, PLAUDE_NOTIFY_SOUND=0 and unattended
 sessions (CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*, where a block
 would replace the final output; not the tui/ replica's own engine, see tui_session) are never blocked. A wrongly typed record reads as no
 declaration.
+
+Not blocked: a turn that only replies or sends a message (no declaration, nothing
+launched): "no thread declared" is a log reason only. Nor idle threads from earlier turns
+(Claude Code labels every Stop block "Stop hook reported a problem"): the Stop logs them
+(the event log's `idle`) and rings the needs-you notice once for each (`nudged`, cleared
+when the thread is declared again), and the next UserPromptSubmit or SessionStart hands
+Claude their names and the commands that close them as additionalContext (on_prompt()).
 
 After a change to the record the status cue is pushed to the plaude tmux servers
 (`plaude-mute sync`, detached).
@@ -130,6 +138,8 @@ def log_event(event, session, muted, notices):
         entry["reason"] = notices.silent_reason()
     if notices.autosync:
         entry["autosync"] = notices.autosync
+    if notices.idle:
+        entry["idle"] = list(notices.idle)
     try:
         path = log_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -170,6 +180,7 @@ class Notices:
     def __init__(self, quiet=False):
         self.sounds, self.popups, self.quiet = [], [], quiet
         self.threads, self.played, self.reason = [], [], None  # for the event log
+        self.idle = []  # idle threads left from earlier turns (Stop): logged, not blocked
         self.finished = []  # [{"thread", "label", "report": () -> text}]: for autosync
         self.autosync = None  # what autosync.request did, for the event log
 
@@ -227,6 +238,26 @@ def ring(project, record, numbers, notices, data=None, closing=None, known=None,
         notices.finished.append({"thread": n, "label": label, "report": lazy(
             lambda work=work, last=last: autosync.thread_report(data, work, last, known))})
         threads.played(record, n)
+
+
+def names_of(record):
+    return record.get("threads") or {}
+
+
+def nudge_idle(project, record, older, notices):
+    """Idle threads left from earlier turns (`older`): never a block. Each rings the
+    needs-you notice once (marked `nudged`, cleared when it is declared again), muted or
+    not, so it neither repeats every turn nor rings late after unmuting; the next prompt
+    carries the reminder (on_prompt())."""
+    now = time.time()
+    for n in older:
+        info = names_of(record).get(str(n))
+        if info is None or info.get("nudged"):
+            continue
+        info["nudged"] = now
+        notices.add("{} {} thread {} needs you".format(project, DOT, n),
+                    "idle: plaude-thread {} --done, or --wait".format(n), True, "complete",
+                    n, pattern=1)
 
 
 def needs_you(project, n, reason, quiet=False):
@@ -396,9 +427,12 @@ def stop_turn(data, project, session, record, start, launched, notices):
         owners = dict(record.get("tasks") or {})  # task id -> thread, before ending any
         threads.finish(record, set(running) if listed else None)
         threads.drop_pending(record)  # every launch of the turn has returned by now
-        stalled = threads.idle(record)
+        ended = [i for i in owners if i not in (record.get("tasks") or {})]
+        # Only the idle threads this turn worked on send it back; older ones are nudged.
+        stalled = threads.stuck(record, start, [owners[i] for i in ended if owners[i]])
+        older = [n for n in threads.idle(record) if n not in stalled]
     except Exception:
-        thread_now, new, stalled = None, [item[0] for item in launched], []
+        thread_now, new, stalled, older = None, [item[0] for item in launched], [], []
     ended = [i for i in owners if i not in (record.get("tasks") or {})]
     report = lazy(lambda: autosync.stop_report(data))
     for i in ended:  # undeclared work: an agent tracked under no thread is synced alone
@@ -408,14 +442,16 @@ def stop_turn(data, project, session, record, start, launched, notices):
     # Re-entered after our own block: the turn was long enough when we blocked.
     short = (not (reentered and record.get("blocked")) and minimum > 0
              and start is not None and time.time() - start < minimum)
+    # Logged only: a turn that declared nothing and launched nothing leaves nothing behind.
     undeclared = (thread_now is None and not short
                   and not threads.own_running(running, new))
+    notices.idle = older
     if (threadsound.sound_on() and session and not reentered and not unattended()
-            and not notices.quiet and (stalled or undeclared)):
+            and not notices.quiet and stalled):
         record["blocked"] = time.time()  # enforced, not asked: back once, with the rule
-        notices.reason = ("blocked: thread {} idle".format(stalled) if stalled
-                          else "blocked: no thread declared")
+        notices.reason = "blocked: thread {} idle".format(stalled)
         return threads.block_reason(record, stalled)
+    nudge_idle(project, record, older, notices)
     closed = time.time()
     threads.close(record, closed)  # this turn's end closes the threads it marked done
     done = threads.completed(record)
@@ -433,7 +469,7 @@ def stop_turn(data, project, session, record, start, launched, notices):
         notices.finished.append({"thread": None, "label": "", "report": report})
     if not notices.sounds:
         notices.reason = ("short turn" if short else "wait: work still runs" if running
-                          else "no thread done")
+                          else "no thread declared" if undeclared else "no thread done")
     threads.consume(record, start)
     return None
 
@@ -519,6 +555,34 @@ def on_notification(data, project, quiet=False):
     return notices
 
 
+def on_prompt(data, event, quiet=False):
+    """UserPromptSubmit / SessionStart: the idle threads of the session (open, empty
+    queue, neither done nor waiting: threads.idle()) named in additionalContext with the
+    commands that close them. Context, not a block, so Claude Code shows no hook-problem
+    label. Nothing while muted or with sound off (plaude-thread is then a no-op, nothing
+    is enforced), nor without a record. Returns the Notices (event log), None when there
+    was nothing to say."""
+    session = data.get("session_id")
+    if quiet or not threadsound.sound_on() or not session or data.get("agent_id"):
+        return None
+    if not os.path.exists(threads.state_path(session)):
+        return None
+    try:
+        record = threads.load(session)
+    except Exception:
+        return None
+    stalled = threads.idle(record)
+    text = threads.nudge(record, stalled)
+    if not text:
+        return None
+    sys.stdout.write(json.dumps({"hookSpecificOutput": {
+        "hookEventName": event, "additionalContext": text}}))
+    notices = Notices(quiet)
+    notices.idle = stalled
+    notices.reason = "nudge: thread {} idle".format(stalled)
+    return notices
+
+
 def main():
     if autosync.is_child():  # the autosync planner run: never a record, sound or sync
         return
@@ -535,6 +599,8 @@ def main():
         notices = on_subagent_stop(data, project, muted)
     elif event == "Notification":
         notices = on_notification(data, project, muted)
+    elif event in ("UserPromptSubmit", "SessionStart"):
+        notices = on_prompt(data, event, muted)
     if notices is not None:
         log_event(event, data.get("session_id"), muted, notices)
 
