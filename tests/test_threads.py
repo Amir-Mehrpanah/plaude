@@ -203,7 +203,7 @@ class StopHook(Base):
         # nothing recorded at all: the plain sound
         played = self.stop(session_id="fresh", stop_hook_active=True)
         self.assertIsNone(self.out)
-        self.assertEqual(played, ["canberra-gtk-play -i complete"])
+        self.assertEqual(played, ["canberra-gtk-play -f " + self.src])
 
     def test_block_then_reentry_full_cycle(self):
         long_ago = time.time() - 60
@@ -228,7 +228,7 @@ class StopHook(Base):
             played = self.stop(hook_env=hook_env,
                                transcript_path=self.transcript(time.time() - 60))
             self.assertIsNone(self.out, hook_env)
-            self.assertEqual(played, ["canberra-gtk-play -i complete"], hook_env)
+            self.assertEqual(played, ["canberra-gtk-play -f " + self.src], hook_env)
             self.assertEqual(len(self.popups), 1)
         threads.declare("sess-9", 4, "y")
         played = self.stop(hook_env={"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"})
@@ -298,7 +298,7 @@ class StopHook(Base):
         self.assertIsNone(self.out)
 
     def test_no_session_not_blocked(self):
-        self.assertEqual(self.stop(session_id=None), ["canberra-gtk-play -i complete"])
+        self.assertEqual(self.stop(session_id=None), ["canberra-gtk-play -f " + self.src])
         self.assertIsNone(self.out)
 
     def test_skips_keep_rules(self):
@@ -453,7 +453,9 @@ class StopHook(Base):
     def test_unrenderable_falls_back_to_plain(self):
         os.environ["PLAUDE_THREAD_SOUND_FILE"] = os.path.join(self.tmp, "missing.oga")
         threads.declare("sess-9", 5)
-        self.assertEqual(self.stop(), ["canberra-gtk-play -i complete"])
+        # a missing source falls back to the freedesktop file, played by path
+        self.assertEqual(self.stop(), ["canberra-gtk-play -f "
+                                       "/usr/share/sounds/freedesktop/stereo/complete.oga"])
 
     def test_pw_play_only(self):
         os.remove(os.path.join(self.bin, "canberra-gtk-play"))
@@ -502,7 +504,7 @@ class StopHook(Base):
         self.assertIsNone(self.out)
         self.assertEqual(len(played), 1)
         self.assertRegex(played[0], r"thread-2-")
-        self.assertEqual(self.popups, ["notify-send -h string:sound-name:complete -a Claude Code "
+        self.assertEqual(self.popups, ["notify-send -a Claude Code "
                                        "p \u00b7 thread 2 done red widgets"])
         record = threads.load("sess-9")
         self.assertEqual((record["tasks"], record["done"]), ({}, ["alpha"]))
@@ -769,7 +771,8 @@ class Cue(Base):
         self.assertEqual(threads.cue({}, True), OFF)
         record = threads.sanitize({"threads": {
             "1": {"label": "Collecting data!"}, "3": {"label": "cleaning tests and more"},
-            "2": {"label": "gone", "free": True}, "4": {}}})
+            "2": {"label": "gone", "free": True}, "4": {}},
+            "decls": [[1, 1.0], [2, 1.0], [3, 1.0], [4, 1.0]]})
         self.assertEqual(threads.cue(record),
                          "[\u266acollecting-data, \u266b\u266acleaning-tests-a, \u266b\u266b]")
         self.assertEqual(threads.cue(record, True),
@@ -783,7 +786,8 @@ class Cue(Base):
                           "\u266b\u266b\u266a"])
         self.assertEqual({threads.glyph(n, True) for n in range(1, 10)}, {"-"})
         record = threads.sanitize({"threads": {str(n): {"label": "t%d" % n}
-                                               for n in range(1, 6)}})
+                                               for n in range(1, 6)},
+                                   "decls": [[n, 1.0] for n in range(1, 6)]})
         self.assertEqual(threads.cue(record), "[\u266at1, \u266bt2, \u266b\u266at3, "
                                               "\u266b\u266bt4, \u266b\u266b\u266at5]")
         self.assertEqual(threads.cue(record, True), "[-t1, -t2, -t3, -t4, -t5]")
@@ -791,6 +795,123 @@ class Cue(Base):
         # monochrome text glyphs only: no emoji, no variation selector
         for text in (threads.cue(record), threads.cue(record, True)):
             self.assertFalse([c for c in text if ord(c) >= 0x1F000 or 0xFE00 <= ord(c) <= 0xFE0F])
+
+    def test_finished_thread_leaves_the_cue(self):
+        # declared in this turn: shown; the Stop rings it and ends the turn: gone at once
+        record = threads.sanitize({})
+        record["threads"]["2"] = {"label": "docs", "last": 1.0}
+        record["decls"], record["current"], record["at"] = [[2, 1.0]], 2, 1.0
+        self.assertEqual(threads.cue(record), "[\u266bdocs]")
+        threads.played(record, 2)
+        self.assertEqual(threads.cue(record), ON)
+        # declared but the turn ended without ringing (a short turn): gone as well
+        record["threads"]["3"] = {"label": "notes", "last": 1.0}
+        record["decls"] = [[3, 2.0]]
+        threads.consume(record)
+        self.assertEqual(threads.cue(record), ON)
+
+    def test_thread_with_running_agent_stays(self):
+        record = threads.sanitize({"threads": {"4": {"label": "build", "last": 1.0}},
+                                   "tasks": {"agent-1": 4}})
+        threads.consume(record)  # the launching turn has ended
+        self.assertEqual(threads.cue(record), "[\u266b\u266bbuild]")
+        self.assertEqual(threads.finish(record, ended={"agent-1"}), [4])
+        threads.played(record, 4)
+        self.assertEqual(threads.cue(record), ON)
+
+    def test_report_does_not_bring_it_back(self):
+        threads.declare("s", 2, "docs", now=100)
+        with threads.locked("s"):
+            record = threads.load("s")
+            threads.played(record, 2, now=200)
+            threads.consume(record)
+            threads.save("s", record)
+        threads.declare("s", 2, "docs", now=300, since=150)  # the turn reporting it
+        record = threads.load("s")
+        self.assertTrue(record["threads"]["2"].get("free"))
+        self.assertEqual(threads.cue(record), ON)
+
+    def test_old_format_record_shows_nothing_stale(self):
+        # as an older hook left it: every thread ever declared, none marked free, no
+        # declaration pending; only the thread whose agent still runs is active
+        old = {"threads": {str(n): {"label": "topic %d" % n, "last": 1.0e9 + n}
+                           for n in range(1, 9)},
+               "tasks": {"a80": 2}, "decls": [], "done": [], "sounded": {}}
+        record = threads.sanitize(old)
+        self.assertEqual(threads.live(record), list(range(1, 9)))  # numbering unchanged
+        self.assertEqual(threads.active(record), [2])
+        self.assertEqual(threads.cue(record), "[\u266btopic-2]")
+        del old["tasks"]
+        self.assertEqual(threads.cue(threads.sanitize(old)), ON)
+
+    def test_cue_width_cap(self):
+        labels = ["a very long topic label number %d" % n for n in range(1, 10)]
+        record = threads.sanitize({"threads": {str(n): {"label": labels[n - 1]}
+                                               for n in range(1, 10)},
+                                   "decls": [[n, 1.0] for n in range(1, 10)]})
+        for width in (200, 120, 80, 60, 40, 25, 12, 5, 1):
+            text = threads.cue(record, width=width)
+            self.assertLessEqual(len(text), width, (width, text))
+        self.assertEqual(threads.cue(record, width=1000).count(","), 8)  # all fit
+        # labels shortened first (to 10), then the first entries and +N
+        short = threads.cue(record, width=60)
+        self.assertRegex(short, r"\+\d+\]$")
+        self.assertIn("\u266aa-very-lon,", short)
+        few = threads.sanitize({"threads": {"1": {"label": "x" * 30}, "2": {"label": "y" * 30}},
+                                "decls": [[1, 1.0], [2, 1.0]]})
+        self.assertEqual(threads.cue(few, width=26), "[\u266axxxxxxxxxx, \u266byyyyyyyyyy]")
+        self.assertLessEqual(len(threads.cue(record)), threads.CUE_WIDTH)  # default cap
+        out = self.sh(sys.executable, os.path.join(ROOT, "hooks", "threads.py"), "cue",
+                      "--width", "20")
+        self.assertLessEqual(len(out), 20)
+
+    def test_sync_fits_the_cue_to_the_band(self):
+        import socket
+        sockdir = os.path.join(os.environ["TMUX_TMPDIR"], "tmux-%d" % os.getuid())
+        os.makedirs(sockdir, exist_ok=True)
+        sockpath = os.path.join(sockdir, "plaude-widthtest-%d" % os.getpid())
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(sockpath)
+        self.addCleanup(os.remove, sockpath)
+        self.addCleanup(server.close)
+        stubs = os.path.join(self.tmp, "stubs")
+        os.makedirs(stubs)
+        log = os.path.join(self.tmp, "tmux.log")
+        with open(os.path.join(stubs, "tmux"), "w") as h:
+            h.write('#!/bin/sh\n[ "$2" = "{0}" ] || exit 0\ncase "$3" in\n'
+                    '  show-options) case "$5" in @plaude_project) echo proj ;; *) echo 160 ;; esac ;;\n'
+                    '  list-clients) printf "90\\n50\\n" ;;\n'
+                    '  set-option) printf "%s\\n" "$6" >> "{1}" ;;\nesac\n'.format(sockpath, log))
+        os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
+        for n in range(1, 10):
+            threads.declare("w", n, "a rather long topic label %d" % n)
+        e = dict(os.environ, PATH=stubs + os.pathsep + os.environ["PATH"])
+        e.pop("CLAUDE_CODE_SESSION_ID", None)
+        subprocess.run(["sh", MUTE, "sync"], env=e, stdout=subprocess.PIPE)
+        with open(log, encoding="utf-8") as h:
+            value = h.read().splitlines()[-1]
+        self.assertLessEqual(len(value), 25, value)  # half the narrowest client (50)
+        self.assertRegex(value, r"^\[proj: .*\+\d+\]$")  # led by the server's project
+
+    def test_band_format_with_project(self):
+        # the tmux band: the project, then only the threads being worked on
+        record = threads.sanitize({"threads": {
+            "1": {"label": "plan tree sync"}, "2": {"label": "double notification sound"},
+            "3": {"label": "Part II recap notes"}, "4": {"label": "finished", "free": True},
+            "5": {"label": "old topic"}},
+            "decls": [[1, 1.0], [2, 1.0], [3, 1.0], [4, 1.0]]})
+        self.assertEqual(threads.cue(record, project="ent", width=80),
+                         "[ent: \u266aplan-tree-sync, \u266bdouble-notificat, "
+                         "\u266b\u266apart-ii-recap-no]")
+        self.assertEqual(threads.cue(record, True, project="ent", width=80),
+                         "[ent: -plan-tree-sync, -double-notificat, -part-ii-recap-no]")
+        self.assertEqual(threads.cue({}, project="ent"), "[ent]")
+        self.assertEqual(threads.cue({}, True, project="ent"), "[ent: -]")
+        for width in (60, 30, 12, 4):
+            self.assertLessEqual(len(threads.cue(record, project="ent", width=width)), width)
+        threads.declare("s", 2, "docs")
+        self.assertEqual(self.sh("sh", MUTE, "--icon", "", "proj"), "[proj: \u266bdocs]")
+        self.assertEqual(self.sh("sh", MUTE, "--icon"), "[\u266bdocs]")
 
     def test_sync_reaches_only_the_suites_tmux_dir(self):
         # hermetic.py: TMUX_TMPDIR is a temp dir and TMUX is unset, for every test
@@ -845,16 +966,27 @@ class Cue(Base):
         os.utime(threads.state_path("old"), (0, 0))
         self.assertEqual(self.sh("sh", MUTE, "--icon"), OFF)
 
-    def test_statusline_shows_the_sessions_cue(self):
+    def test_statusline_never_shows_the_cue(self):
+        # Regression: the cue belongs on the plaude tmux band only. Claude's status line
+        # stays the one line it was before threads existed, live threads or not.
         if not shutil.which("jq") or not shutil.which("bash"):
             self.skipTest("no jq or bash")
         threads.declare("s", 4, "collecting data")
-        out = subprocess.run(["bash", os.path.join(ROOT, "statusline-command.sh")],
-                             input=json.dumps({"session_id": "s", "cwd": self.tmp,
-                                               "model": {"display_name": "M"}}),
-                             env=dict(os.environ), stdout=subprocess.PIPE,
-                             universal_newlines=True).stdout
-        self.assertTrue(out.endswith("[\u266b\u266bcollecting-data]"), out)
+        threads.declare("s", 1, "docs")
+        payload = json.dumps({"session_id": "s", "cwd": self.tmp, "model": {"display_name": "M"},
+                              "context_window": {"remaining_percentage": 40}})
+        for muted in (False, True):
+            if muted:
+                open(os.path.join(self.config, "plaude-muted"), "w").close()
+            out = subprocess.run(["bash", os.path.join(ROOT, "statusline-command.sh")],
+                                 input=payload, env=dict(os.environ), stdout=subprocess.PIPE,
+                                 universal_newlines=True).stdout
+            self.assertNotIn("\u266a", out)
+            self.assertNotIn("\u266b", out)
+            self.assertNotIn("[-", out)
+            self.assertNotIn("collecting", out)
+            self.assertEqual(len(out.splitlines()), 1, out)  # one line, as before
+            self.assertIn("Context left: 40%", out)
 
 
 class Injection(Base):

@@ -16,6 +16,13 @@ honoured, default ~/.claude): no sound, pop-up or block, but Stop and SubagentSt
 update the record (tasks end, finished threads are marked rung and freed), so a thread
 that finished while muted never rings late after unmuting. PLAUDE_NOTIFY_SOUND=0: pop-ups only.
 notify-send, else osascript on macOS, else no pop-up. Always exits 0, silently.
+The pop-up carries no sound hint: GNOME Shell plays a notify-send `sound-name` hint from
+the desktop sound theme when the banner shows, which would ring a second sound on top of
+plaude's own player (threadsound.py, the only sound source).
+
+Event log: one JSON line per hook call appended to <config dir>/plaude-logs/notify.jsonl
+(time, event, session, muted, threads rung, the sound files queued, or "silent" with the
+reason). Past LOG_MAX_BYTES the file is moved to notify.jsonl.1 (one old file kept).
 
 Only the user's main session notifies. A payload with `agent_id` comes from a subagent
 ("Present only when the hook fires from within a subagent"): its Stop is skipped.
@@ -88,17 +95,52 @@ DOT = "\u00b7"
 SOUND_DIR = threadsound.SOUND_DIR
 MUTE_SCRIPT = os.path.join(os.path.dirname(HERE), "bin", "plaude-mute")
 QUIET_NOTIFICATIONS = ("idle_prompt", "auth_success")
+LOG_MAX_BYTES = 1 << 20
+
+
+def config_dir():
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 
 
 def flag_path():
-    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-    return os.path.join(home, "plaude-muted")
+    return os.path.join(config_dir(), "plaude-muted")
+
+
+def log_path():
+    return os.path.join(config_dir(), "plaude-logs", "notify.jsonl")
+
+
+def log_event(event, session, muted, notices):
+    """Append one JSON line for this hook call; past LOG_MAX_BYTES the log is rotated to
+    notify.jsonl.1 first. Never raises."""
+    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "event": event,
+             "session": session, "muted": bool(muted),
+             "threads": [n for _, n in notices.sounds]}
+    if notices.played:
+        entry["sounds"] = [cmd[-1] for cmd in notices.played]
+    else:
+        entry["sounds"] = "silent"
+        entry["reason"] = notices.silent_reason()
+    try:
+        path = log_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            if os.path.getsize(path) > LOG_MAX_BYTES:
+                os.replace(path, path + ".1")
+        except OSError:
+            pass
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry) + "\n")
+    except Exception:
+        pass
 
 
 def popup(title, body, critical, sound):
+    # No `-h string:sound-name:...`: GNOME Shell plays that hint itself (from the desktop
+    # theme), a second sound on top of threadsound's. The sound argument is unused here.
     if shutil.which("notify-send"):
         cmd = (["notify-send"] + (["-u", "critical"] if critical else [])
-               + ["-h", "string:sound-name:" + sound, "-a", "Claude Code", title, body])
+               + ["-a", "Claude Code", title, body])
     elif sys.platform == "darwin" and shutil.which("osascript"):
         esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
         cmd = ["osascript", "-e", 'display notification "{}" with title "{}"'.format(esc(body), esc(title))]
@@ -111,11 +153,6 @@ def popup(title, body, critical, sound):
         pass
 
 
-def send(title, body, critical, sound, thread=1):
-    threadsound.play([(sound, thread)])
-    popup(title, body, critical, sound)
-
-
 class Notices:
     """The sounds and pop-ups one hook call owes, collected while the record is locked
     and given out after it is released (a slow notify-send never holds the lock). All
@@ -123,15 +160,25 @@ class Notices:
 
     def __init__(self, quiet=False):
         self.sounds, self.popups, self.quiet = [], [], quiet
+        self.played, self.reason = [], None  # for the event log
 
     def add(self, title, body, critical, sound, thread=1):
         self.sounds.append((sound, thread))
         self.popups.append((title, body, critical, sound))
 
+    def silent_reason(self):
+        if self.quiet:
+            return "muted"
+        if not self.sounds:
+            return self.reason or "nothing to ring"
+        if not threadsound.sound_on():
+            return "sound off (PLAUDE_NOTIFY_SOUND=0)"
+        return "no player"
+
     def give(self):
         if self.quiet:  # muted: the record changed, nothing is heard or shown
             return
-        threadsound.play(self.sounds)
+        self.played = threadsound.play(self.sounds) or []
         for args in self.popups:
             popup(*args)
 
@@ -219,22 +266,25 @@ def stop_turn(data, project, session, record, start, launched, notices):
     ring(project, record, finished, notices)
     if threads.own_running(record, running, thread_now, new):
         threads.consume(record, start)  # a wait, not the end
+        notices.reason = "wait: the turn's thread still runs"
         return None
     # Re-entered after our own block: the turn was long enough when we blocked.
     if not (reentered and record.get("blocked")):
         if minimum > 0 and start is not None and time.time() - start < minimum:
             threads.consume(record, start)
+            notices.reason = "short turn"
             return None
     sound = threadsound.sound_on()
     if (sound and session and not reentered and not unattended() and not notices.quiet
             and thread_now is None):
         record["blocked"] = time.time()  # enforced, not asked: back once, with the rule
+        notices.reason = "blocked: no thread declared"
         return threads.block_reason(record)
     n = thread_now
     if n is None and reentered:
         n = threads.latest(record)
     if n and (n in finished or (start is not None and threads.sounded_since(record, n, start))):
-        pass  # this thread already rang: at this Stop, or since the prompt (a report)
+        notices.reason = "already rang (a report)"  # at this Stop, or since the prompt
     else:
         notices.add("{} {} done".format(project, DOT), "Waiting for you", False, "complete",
                     n or 1)
@@ -245,8 +295,11 @@ def stop_turn(data, project, session, record, start, launched, notices):
 
 
 def on_stop(data, project, quiet=False):
+    """The Stop hook; returns its Notices (for the event log)."""
     if data.get("agent_id"):
-        return
+        notices = Notices(quiet)
+        notices.reason = "subagent"
+        return notices
     session = data.get("session_id")
     start, launched = None, []
     if data.get("transcript_path"):
@@ -268,18 +321,21 @@ def on_stop(data, project, quiet=False):
         sys.stdout.write(json.dumps({"decision": "block", "reason": reason}))
     if changed:
         sync_cue()
+    return notices
 
 
 def on_subagent_stop(data, project, quiet=False):
     """A background agent ended: ring every thread whose last task this was. The
     payload's background_tasks (the parent session's) also ends shells no longer
     listed. Agents the record does not track (foreground ones, Claude Code's own,
-    ones a subagent launched) change nothing."""
+    ones a subagent launched) change nothing. Returns its Notices (for the event log)."""
     session, agent = data.get("session_id"), data.get("agent_id")
+    untracked = Notices(quiet)
+    untracked.reason = "untracked agent"
     if not (session and isinstance(agent, str) and agent):
-        return
+        return untracked
     if not os.path.exists(threads.state_path(session)):
-        return
+        return untracked
     running, _ = running_tasks(data)
     listed = isinstance(data.get("background_tasks"), list)
     with threads.locked(session):
@@ -290,9 +346,23 @@ def on_subagent_stop(data, project, quiet=False):
         notices = Notices(quiet)
         ring(project, record, finished, notices)
         changed = save_if_changed(session, record, before)
+    if not finished:
+        notices.reason = "no thread finished"
     notices.give()
     if changed:
         sync_cue()
+    return notices
+
+
+def on_notification(data, project, quiet=False):
+    notices = Notices(quiet)
+    if data.get("notification_type") in QUIET_NOTIFICATIONS:
+        notices.reason = "quiet notification type " + data["notification_type"]
+        return notices
+    notices.add("{} {} needs you".format(project, DOT), data.get("message") or "", True,
+                "dialog-warning")
+    notices.give()
+    return notices
 
 
 def main():
@@ -302,14 +372,15 @@ def main():
     data = json.load(sys.stdin)
     project = os.path.basename((data.get("cwd") or os.getcwd()).rstrip("/")) or "claude"
     event = data.get("hook_event_name")
+    notices = None
     if event == "Stop":
-        on_stop(data, project, muted)
+        notices = on_stop(data, project, muted)
     elif event == "SubagentStop":
-        on_subagent_stop(data, project, muted)
+        notices = on_subagent_stop(data, project, muted)
     elif event == "Notification":
-        if muted or data.get("notification_type") in QUIET_NOTIFICATIONS:
-            return
-        send("{} {} needs you".format(project, DOT), data.get("message") or "", True, "dialog-warning")
+        notices = on_notification(data, project, muted)
+    if notices is not None:
+        log_event(event, data.get("session_id"), muted, notices)
 
 
 if __name__ == "__main__":

@@ -39,7 +39,13 @@ nor rings it again, whatever its label. A new topic on n is a declaration in a l
 user turn (its ring predates the prompt), a label-only declaration with another label,
 or a launch attributed to n; it revives n, and its own done sound plays.
 
-    python3 threads.py cue [--session ID]   the status cue, e.g. [\u266adocs, \u266btests]
+The cue shows only active threads (active()): work attributed to the thread still runs,
+or the thread was declared in the current turn (since the last Stop) and has not rung.
+A thread that rang, or whose turn ended with nothing running for it, leaves the cue at
+once; `live` (not free) only decides numbering. The cue fits a width (fit_cue()).
+
+    python3 threads.py cue [--session ID] [--width N] [--project NAME]
+                                            the status cue, e.g. [\u266adocs, \u266btests]
 """
 import contextlib
 import datetime
@@ -60,6 +66,8 @@ MAX_DECLS = 20
 MAX_DONE = 200
 LABEL_MAX = 40       # a stored label
 CUE_LABEL_MAX = 16   # a label in the cue
+CUE_LABEL_MIN = 10   # labels are shortened down to this before entries are dropped
+CUE_WIDTH = 60       # the cue's width (cells) when the caller gives none
 CUE_FRESH_SECONDS = 12 * 3600  # the tmux cue ignores records older than this
 NOTE1, NOTE2, MUTED_ID = "\u266a", "\u266b", "-"  # the cue's ids: one, two; muted
 MARKER = "[plaude thread sound]"
@@ -321,6 +329,23 @@ def live(data):
     """The live thread numbers (declared, done sound not yet played), ascending."""
     threads = data.get("threads") or {}
     return sorted(int(k) for k, info in threads.items() if not info.get("free"))
+
+
+def active(data):
+    """The thread numbers the cue shows, ascending: a tracked background task attributed
+    to the thread still runs (`tasks`), or the thread was declared in the current turn
+    (`decls`/`current`, cleared by each Stop) and is not free (has not rung). Numbering
+    alone (no free flag, as older records keep for every thread ever declared) is not
+    activity: a thread whose turn ended with nothing running is not shown."""
+    threads = data.get("threads") or {}
+    running = {n for n in (data.get("tasks") or {}).values() if _thread_no(n)}
+    declared = {_thread_no(item[0]) for item in data.get("decls") or []
+                if isinstance(item, (list, tuple)) and item}
+    declared.add(_thread_no(data.get("current")))
+    declared.discard(None)
+    shown = set(running)
+    shown.update(n for n in declared if not (threads.get(str(n)) or {}).get("free"))
+    return sorted(shown)
 
 
 def assign(data, label):
@@ -589,14 +614,50 @@ def slug(label, limit=CUE_LABEL_MAX):
     return text[:limit].rstrip("-")
 
 
-def cue(data, is_muted=False):
-    """The minimal live map, each id drawn by glyph() and joined to its slugged topic:
-    [♪docs, ♫cleaning-tests]; [♪] with no live thread. Muted, every id is "-":
-    [-docs, -cleaning-tests], [-]."""
-    threads = (data or {}).get("threads") or {}
-    items = [glyph(n, is_muted) + slug(threads[str(n)].get("label", ""))
-             for n in live(data or {})]
-    return "[" + (", ".join(items) or glyph(1, is_muted)) + "]"
+def cue(data, is_muted=False, width=None, project=None):
+    """The map of active threads (active()), each id drawn by glyph() and joined to its
+    slugged topic: [♪docs, ♫cleaning-tests]; [♪] with no active thread. Muted, every id
+    is "-": [-docs, -cleaning-tests], [-]. With `project` (the tmux band: the server's
+    plaude project) the name leads: [ent: ♪docs, ♫cleaning-tests], [ent] with no active
+    thread; muted [ent: -docs], [ent: -] with none. At most `width` cells (default
+    CUE_WIDTH), see fit_cue()."""
+    data = data or {}
+    threads = data.get("threads") or {}
+    entries = [(glyph(n, is_muted), (threads.get(str(n)) or {}).get("label", ""))
+               for n in active(data)]
+    width = CUE_WIDTH if width is None else width
+    if project:
+        if not entries:
+            text = "[" + project + (": " + MUTED_ID if is_muted else "") + "]"
+            return text if len(text) <= max(1, int(width)) else text[:max(1, int(width))]
+        return fit_cue(entries, width, project + ": ")
+    if not entries:
+        return "[" + glyph(1, is_muted) + "]"
+    return fit_cue(entries, width)
+
+
+def fit_cue(entries, width, lead=""):
+    """[lead id+label, ...] from (glyph, label) pairs in at most `width` cells (each
+    character one cell, as tmux counts the note glyphs). Labels are shortened first,
+    from CUE_LABEL_MAX down to CUE_LABEL_MIN; then the first entries are kept with a
+    "+N" count of the rest; at the last resort the text is cut. Never wider."""
+    width = max(1, int(width))
+
+    def render(limit, keep):
+        items = [g + slug(label, limit) for g, label in entries[:keep]]
+        if keep < len(entries):
+            items.append("+{}".format(len(entries) - keep))
+        return "[" + lead + ", ".join(items) + "]"
+
+    for limit in range(CUE_LABEL_MAX, CUE_LABEL_MIN - 1, -1):
+        text = render(limit, len(entries))
+        if len(text) <= width:
+            return text
+    for keep in range(len(entries) - 1, -1, -1):
+        text = render(CUE_LABEL_MIN, keep)
+        if len(text) <= width:
+            return text
+    return text[:width]
 
 
 def glyph(n, is_muted=False):
@@ -626,21 +687,34 @@ def latest_record(max_age=CUE_FRESH_SECONDS):
     return load(best[:-len(".json")])
 
 
-def session_cue(session_id=None):
-    """The cue for a session (None: the most recently active one)."""
+def session_cue(session_id=None, width=None, project=None):
+    """The cue for a session (None: the most recently active one), at most `width` cells,
+    led by `project` when given."""
     try:
         data = load(session_id) if session_id else latest_record()
     except Exception:
         data = {}
-    return cue(data, muted())
+    return cue(data, muted(), width, project)
 
 
 def main(argv):
     if argv and argv[0] == "cue":
-        session = argv[2] if len(argv) >= 3 and argv[1] == "--session" else None
-        print(session_cue(session))
-        return 0
-    sys.stderr.write("usage: threads.py cue [--session ID]\n")
+        session, width, project, rest = None, None, None, argv[1:]
+        while len(rest) >= 2 and rest[0] in ("--session", "--width", "--project"):
+            if rest[0] == "--session":
+                session = rest[1]
+            elif rest[0] == "--project":
+                project = rest[1] or None
+            else:
+                try:
+                    width = int(rest[1])
+                except ValueError:
+                    width = None
+            rest = rest[2:]
+        if not rest:
+            print(session_cue(session, width, project))
+            return 0
+    sys.stderr.write("usage: threads.py cue [--session ID] [--width N] [--project NAME]\n")
     return 2
 
 

@@ -20,13 +20,18 @@ decoded to 16-bit WAV by ffmpeg, else gst-launch-1.0), Glass.aiff on macOS (afco
 PLAUDE_THREAD_SOUND_FILE names another source; a .wav one needs no decoder. Without a
 decoder the pattern cannot be rendered and pattern 1 (the plain sound) plays.
 
+Every sound plays from a file, never a theme sound id: sound_file() resolves it for
+the plain sound and the patterns alike (the source above for `complete`, the freedesktop
+<id>.oga for any other id, e.g. dialog-warning), so thread 1 is the same bell as the
+copies in pattern N. A theme id (`canberra-gtk-play -i`) would follow the desktop sound
+theme (Yaru's two-note complete.oga on Ubuntu) and sound unlike the patterns.
+
 Playing: play() runs every sound through one detached queue process
 (`threadsound.py queue`), which holds a lock while it plays its sounds one after the
 other, so sounds from hooks that fire together (two threads finishing at once) play in
-sequence, QUEUE_GAP_SECONDS apart, never on top of each other. Player chain:
-canberra-gtk-play (-f pattern file / -i sound id, follows the desktop theme and
-volume), pw-play, paplay, afplay on macOS, else silent. PLAUDE_NOTIFY_SOUND=0 plays
-nothing.
+sequence, QUEUE_GAP_SECONDS apart, never on top of each other. Player chain, all by
+file: canberra-gtk-play -f (the desktop volume), pw-play, paplay, afplay on macOS, else
+silent. PLAUDE_NOTIFY_SOUND=0 plays nothing.
 
     python3 threadsound.py render DIR   write thread-1.wav .. thread-9.wav to DIR
     python3 threadsound.py queue JSON   play a JSON list of player commands in turn
@@ -93,13 +98,23 @@ def onsets(n, step_ms=None, gap_ms=None):
 
 # --- the source sound ---------------------------------------------------------------
 
-def source_path():
-    override = os.environ.get("PLAUDE_THREAD_SOUND_FILE")
-    if override:
-        return override
+def sound_file(sound="complete"):
+    """The file sound id `sound` plays from, for the plain sound and the patterns alike:
+    for `complete` PLAUDE_THREAD_SOUND_FILE when it names a file, else Glass.aiff on
+    macOS, else the freedesktop complete.oga; for any other id the freedesktop
+    <id>.oga (Glass.aiff on macOS). A path, never a theme id."""
+    if sound == "complete":
+        override = os.environ.get("PLAUDE_THREAD_SOUND_FILE")
+        if override and os.path.isfile(override):
+            return override
     if sys.platform == "darwin":
         return MAC_SOUND
-    return os.path.join(SOUND_DIR, "complete.oga")
+    return os.path.join(SOUND_DIR, sound + ".oga")
+
+
+def source_path():
+    """The source the patterns are rendered from (the done sound's file)."""
+    return sound_file("complete")
 
 
 def decode(src, dest):
@@ -229,22 +244,23 @@ def render(n, directory=None, src=None, step_ms=None, gap_ms=None, name=None):
 # --- playing ----------------------------------------------------------------------------
 
 def player_cmd(sound, n=1):
-    """The command that plays `sound` (a freedesktop sound id) as pattern n: the rendered
-    pattern for n > 1, else (or with no render) the plain sound. Chain: canberra-gtk-play
-    (-f file / -i id), pw-play, paplay, afplay on macOS. None when no player exists."""
+    """The command that plays `sound` (a sound id, resolved by sound_file()) as pattern
+    n: the pattern rendered from that file for n > 1, else (or with no render) the file
+    itself. Always by file path; the file is the command's last argument. Chain:
+    canberra-gtk-play -f, pw-play, paplay, afplay on macOS. None when no player exists."""
+    src = sound_file(sound)
     pattern = None
     if clamp(n) > 1:
         try:
-            pattern = render(n)
+            pattern = render(n, src=src)
         except Exception:
             pattern = None
-    path = pattern or os.path.join(SOUND_DIR, sound + ".oga")
-    first = ["canberra-gtk-play", "-f", pattern] if pattern else ["canberra-gtk-play", "-i", sound]
-    for cmd in (first, ["pw-play", path], ["paplay", path]):
+    path = pattern or src
+    for cmd in (["canberra-gtk-play", "-f", path], ["pw-play", path], ["paplay", path]):
         if shutil.which(cmd[0]):
             return cmd
     if sys.platform == "darwin" and shutil.which("afplay"):
-        return ["afplay", pattern or MAC_SOUND]
+        return ["afplay", path]
     return None
 
 
@@ -256,18 +272,20 @@ def play(sounds):
     """Play [(sound id, n), ...] one after another, never overlapping any other plaude
     sound: one detached queue process (`threadsound.py queue`) takes a lock and runs
     them in turn, so two threads finishing at once ring twice, in sequence. Never
-    waits, never raises. PLAUDE_NOTIFY_SOUND=0 plays nothing."""
+    waits, never raises. PLAUDE_NOTIFY_SOUND=0 plays nothing. Returns the player
+    commands queued (each one's last argument is the file), [] when none."""
     if not sound_on():
-        return
+        return []
     cmds = [c for c in (player_cmd(s, n) for s, n in sounds) if c]
     if not cmds:
-        return
+        return []
     try:
         subprocess.Popen([sys.executable, os.path.abspath(__file__), "queue", json.dumps(cmds)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
-        pass
+        return []
+    return cmds
 
 
 QUEUE_GAP_SECONDS = 0.35

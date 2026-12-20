@@ -143,8 +143,19 @@ class Cache(Base):
         self.assertTrue(os.path.exists(a) and os.path.exists(b))
 
     def test_unrenderable_is_none(self):
+        self.assertIsNone(threadsound.render(4, src=os.path.join(self.tmp, "missing.oga")))
+
+    def test_one_file_for_plain_and_pattern(self):
+        # the plain sound and the patterns resolve the same file; a missing override
+        # falls back to the freedesktop file, never to a theme sound id
+        self.assertEqual(threadsound.sound_file("complete"), self.src)
+        self.assertEqual(threadsound.source_path(), self.src)
         os.environ["PLAUDE_THREAD_SOUND_FILE"] = os.path.join(self.tmp, "missing.oga")
-        self.assertIsNone(threadsound.render(4))
+        if sys.platform != "darwin":
+            self.assertEqual(threadsound.sound_file("complete"),
+                             os.path.join(threadsound.SOUND_DIR, "complete.oga"))
+            self.assertEqual(threadsound.sound_file("dialog-warning"),
+                             os.path.join(threadsound.SOUND_DIR, "dialog-warning.oga"))
 
 
 class Queue(Base):
@@ -194,7 +205,7 @@ class Queue(Base):
         finally:
             os.environ["PATH"], os.environ["PLAUDE_NOTIFY_SOUND"] = saved
         self.assertEqual(len(lines), 4, lines)
-        self.assertEqual(lines[0], "start -i complete")
+        self.assertEqual(lines[0], "start -f " + self.src)  # the plain sound, by file
         self.assertRegex(lines[2], r"^start -f .*/thread-3-[0-9a-f]{12}\.wav$")
         time.sleep(0.5)
         self.assertEqual(self.lines(0), lines)  # sound off: nothing more

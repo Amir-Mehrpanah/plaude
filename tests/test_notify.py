@@ -14,6 +14,7 @@ import notifyguard  # noqa: F401  (stub notifier and sound player for every test
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOK = os.path.join(ROOT, "hooks", "notify.py")
 MUTE = os.path.join(ROOT, "bin", "plaude-mute")
+FREEDESKTOP = "/usr/share/sounds/freedesktop/stereo"
 
 
 class Base(unittest.TestCase):
@@ -33,6 +34,7 @@ class Base(unittest.TestCase):
     def env(self, **extra):
         env = dict(os.environ, CLAUDE_CONFIG_DIR=self.config, PLAUDE_NOTIFY_SOUND="0",
                    PATH=self.bin + os.pathsep + os.environ["PATH"])
+        env.pop("PLAUDE_THREAD_SOUND_FILE", None)
         env.update(extra)
         return env
 
@@ -104,10 +106,22 @@ class Sound(Base):
         self.stub("canberra-gtk-play")
         self.stub("pw-play")
         self.assertEqual(self.go({"hook_event_name": "Stop", "cwd": "/x/p"}),
-                         ["canberra-gtk-play -i complete"])
+                         ["canberra-gtk-play -f " + FREEDESKTOP + "/complete.oga"])
         os.remove(self.log + ".snd")
         self.assertEqual(self.go({"hook_event_name": "Notification", "cwd": "/x/p"}),
-                         ["canberra-gtk-play -i dialog-warning"])
+                         ["canberra-gtk-play -f " + FREEDESKTOP + "/dialog-warning.oga"])
+
+    def test_plain_sound_is_the_pattern_source_by_path(self):
+        # thread 1 plays the same file the patterns are rendered from, never a theme id
+        self.stub("canberra-gtk-play")
+        src = os.path.join(self.tmp, "bell.wav")
+        open(src, "w").close()
+        played = self.go({"hook_event_name": "Stop", "cwd": "/x/p"}, PLAUDE_THREAD_SOUND_FILE=src)
+        self.assertEqual(played, ["canberra-gtk-play -f " + src])
+        self.assertNotIn(" -i ", played[0])
+        with open(os.path.join(self.config, "plaude-logs", "notify.jsonl")) as handle:
+            entry = json.loads(handle.read().splitlines()[-1])
+        self.assertEqual((entry["event"], entry["threads"], entry["sounds"]), ("Stop", [1], [src]))
 
     def test_pw_play_fallback(self):
         self.stub("pw-play")
@@ -141,8 +155,38 @@ class Hook(Base):
         self.hook({"hook_event_name": "Stop", "cwd": "/x/proj"})
         self.hook({"hook_event_name": "Notification", "cwd": "/x/proj", "message": "pick one"})
         done, needs = self.calls()
-        self.assertEqual(done, "-h string:sound-name:complete -a Claude Code proj \u00b7 done Waiting for you")
-        self.assertEqual(needs, "-u critical -h string:sound-name:dialog-warning -a Claude Code proj \u00b7 needs you pick one")
+        # no sound-name hint: GNOME Shell would play it on top of plaude's own sound
+        self.assertEqual(done, "-a Claude Code proj \u00b7 done Waiting for you")
+        self.assertEqual(needs, "-u critical -a Claude Code proj \u00b7 needs you pick one")
+        self.assertFalse([c for c in self.calls() if "sound-name" in c])
+
+    def test_event_log_line_per_event(self):
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.hook({"hook_event_name": "Notification", "cwd": "/x/proj", "message": "m",
+                   "session_id": "s1"})
+        os.remove(os.path.join(self.config, "plaude-muted"))
+        self.hook({"hook_event_name": "Stop", "cwd": "/x/proj", "agent_id": "a"})
+        self.hook({"hook_event_name": "Notification", "cwd": "/x/proj", "message": "m"})
+        path = os.path.join(self.config, "plaude-logs", "notify.jsonl")
+        with open(path, encoding="utf-8") as handle:
+            lines = [json.loads(l) for l in handle]
+        self.assertEqual([(l["event"], l["muted"], l["sounds"], l.get("reason")) for l in lines],
+                         [("Notification", True, "silent", "muted"),
+                          ("Stop", False, "silent", "subagent"),
+                          ("Notification", False, "silent", "sound off (PLAUDE_NOTIFY_SOUND=0)")])
+        self.assertEqual(lines[0]["session"], "s1")
+        self.assertEqual(lines[2]["threads"], [1])
+        self.assertIn("time", lines[0])
+
+    def test_event_log_rotates(self):
+        logs = os.path.join(self.config, "plaude-logs")
+        os.makedirs(logs)
+        with open(os.path.join(logs, "notify.jsonl"), "w") as handle:
+            handle.write("x" * (1 << 20) + "\n")
+        self.hook({"hook_event_name": "Notification", "cwd": "/x/proj", "message": "m"})
+        self.assertEqual(os.path.getsize(os.path.join(logs, "notify.jsonl.1")), (1 << 20) + 1)
+        with open(os.path.join(logs, "notify.jsonl")) as handle:
+            self.assertEqual(len(handle.read().splitlines()), 1)
 
     def test_short_turn_skips_stop(self):
         stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()

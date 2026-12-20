@@ -164,10 +164,22 @@ with Claude's message when it wants a decision. A `Stop` after a turn shorter
 than 20 s is skipped (the time since the last user prompt in the transcript);
 set `PLAUDE_NOTIFY_MIN_SECONDS` in the environment to change it, 0 for every reply.
 
-Sound: `complete` for done, `dialog-warning` for needs-you (freedesktop theme) via
-`canberra-gtk-play`, else `pw-play`, `paplay`, or `afplay` on macOS. Set `PLAUDE_NOTIFY_SOUND=0`
+Sound: `complete.oga` for done, `dialog-warning.oga` for needs-you, played by file path
+from `/usr/share/sounds/freedesktop/stereo` (done: `PLAUDE_THREAD_SOUND_FILE` if set; Glass on
+macOS) via `canberra-gtk-play -f`, else `pw-play`, `paplay`, or `afplay` on macOS. The plain
+sound (thread 1) and the thread patterns come from the same file, never from a desktop theme
+sound id, so thread 1 is the same bell the patterns repeat. plaude's player is the only sound
+source: the pop-up carries no `sound-name` hint, since GNOME Shell plays that hint from the
+desktop sound theme and would ring a second sound. Set `PLAUDE_NOTIFY_SOUND=0`
 for pop-ups only; mute silences both. Sounds go through one queue (`hooks/threadsound.py`),
 so two at once play one after the other.
+
+Event log: each `Stop`, `SubagentStop` and `Notification` call appends one JSON line to
+`<config dir>/plaude-logs/notify.jsonl` (`$CLAUDE_CONFIG_DIR`, default `~/.claude`): `time`,
+`event`, `session`, `muted`, `threads` (the thread numbers it rang), and `sounds`, the files
+queued, or `"silent"` with a `reason` (muted, sound off, no player, short turn, wait,
+blocked, already rang, subagent, untracked agent, quiet notification type, ...). Past 1 MB
+it moves to `notify.jsonl.1` (one old file kept), so it stays bounded.
 
 Thread sounds: one chat often runs several threads (topics). While notifications are not
 muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
@@ -226,14 +238,28 @@ render /tmp/plaude-thread-sounds`. Muted, `plaude-thread` does nothing and exits
 hooks still end tasks and free finished threads, silently, so nothing rings late after
 unmuting.
 
-The cue: the live threads (note-glyph id plus topic), labels slugged to 16 characters, each id drawn as notes
+The cue: the threads actively being worked on (note-glyph id plus topic): a thread whose
+background work (an agent or shell launched for it) still runs, or one declared in the
+current turn that has not rung yet. A thread that rang, or whose turn ended with nothing
+running for it, leaves the cue at once (numbering is separate: `plaude-thread list` still
+shows every live number). Labels are slugged to 16 characters, each id drawn as notes
 joined to its topic: as many `♫` (2 each) as fit, plus a `♪` for an odd id (`♪` 1, `♫` 2,
 `♫♪` 3, `♫♫` 4, `♫♫♪` 5), e.g. `[♪docs, ♫collecting-data, ♫♪cleaning-tests]`; `[♪]` with no
-live thread. Muted, every id becomes `-`: `[-docs, -collecting-data, -cleaning-tests]`,
-`[-]`. Ids stay numbers everywhere else (`plaude-thread N`, the record). The Claude status
-line (`statusline-command.sh`) shows the session's own map; the tmux status bar shows the
-most recently active session's (records older than 12 hours are ignored), alone at its
-right: the working directory is not repeated there, since Claude's status line shows it. `plaude-thread cue` and `plaude-mute --icon` print it.
+active thread. The cue never runs past its room: `plaude-mute sync` fits each tmux server's
+cue to its `status-right-length` (less the trailing space) and to half its narrowest
+client's width (60 cells when unknown); labels shrink first, down to 10 characters, then
+only the first entries show with a `+N` count of the rest. On the tmux band the plaude
+project (the tree's directory name, `plaude` for the default tree; the server option
+`@plaude_project`) leads the cue: `[ent: ♪plan-tree-sync, ♫double-notificat]`, `[ent]` with
+no active thread, `[ent: -plan-tree-sync]` and `[ent: -]` muted. The band shows nothing else:
+`plaude.tmux.conf` empties `status-left` and the window-status formats, whose tmux defaults
+showed the internal session id and the window's command (`[plan-00-e0` `0:claude*`).
+Muted, every id becomes `-`: `[-docs, -collecting-data, -cleaning-tests]`,
+`[-]`. Ids stay numbers everywhere else (`plaude-thread N`, the record). The cue is shown
+only on the plaude tmux band, never in Claude's own status line (`statusline-command.sh`):
+the band shows the most recently active session's (records older than 12 hours are
+ignored), alone at its right: the working directory is not repeated there, since Claude's
+status line shows it. `plaude-thread cue` and `plaude-mute --icon` print it.
 
 Mute: press `u` in the plaude TUI (its bottom line shows `? for help` at the left and the 5h/7d
 quota figures at the right), click the cue at the right of the tmux status bar (tmux 3.2+), or

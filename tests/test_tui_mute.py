@@ -42,6 +42,19 @@ class MuteKey(unittest.TestCase):
         self.assertEqual(plantui.toggle_mute(), "[\u266a]")
         self.assertFalse(os.path.exists(flag))
 
+    def test_band_label_names_the_project(self):
+        self.assertEqual(plantui.mute_label("ent"), "[ent]")
+        self.assertEqual(plantui.project_name(os.path.join(self.dir, "plans", "ent")), "ent")
+        self.assertEqual(plantui.project_name(plantui.plantree.PLANS_DIR), "plaude")
+
+    def test_band_has_no_session_or_window_names(self):
+        # tmux's defaults showed "[plan-00-e0:claude*": the session id and window command
+        with open(os.path.join(TOOLS, "plaude.tmux.conf"), encoding="utf-8") as handle:
+            conf = handle.read()
+        for option in ("status-left", "window-status-format", "window-status-current-format"):
+            self.assertIn("set-option -g {} ''\n".format(option), conf)
+        self.assertIn("@plaude_project", conf)
+
     def test_bottom_hint_is_short_and_help_lists_key(self):
         self.assertEqual(plantui.hint_line(), "? for help")
         self.assertIn("u                  mute notifications", plantui.HELP)

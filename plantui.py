@@ -3542,8 +3542,9 @@ def install_tmux_conf(plans_dir):
     expand at press time. Re-read on every start because the server may predate
     the last edit -- `-f` only reaches a server as it starts."""
     tmux("set-option", "-g", "@plaude_run", key_runner(plans_dir))
-    # The status bar's mute label; `plaude-mute` keeps it current on every toggle.
-    tmux("set-option", "-g", "@plaude_mute", mute_label())
+    # The status bar's label, led by the project; `plaude-mute` keeps it current.
+    tmux("set-option", "-g", "@plaude_project", project_name(plans_dir))
+    tmux("set-option", "-g", "@plaude_mute", mute_label(project_name(plans_dir)))
     tmux("source-file", tmux_conf())
 
 
@@ -3685,9 +3686,10 @@ def mute_flag():
     return os.path.join(plantree.claude_dir(), "plaude-muted")
 
 
-def mute_label():
-    """The tmux status cue: the thread cue (note-glyph id plus topic) of the most recently active session,
-    ids as notes, e.g. `[♪docs, ♫cleaning-tests]`, `-` for every id while muted
+def mute_label(project=None):
+    """The tmux status cue: the active threads (note-glyph id plus topic) of the most
+    recently active session, ids as notes, e.g. `[♪docs, ♫cleaning-tests]`, `-` for every
+    id while muted; led by `project` when given, `[ent: ♪docs]`, `[ent]` with none
     (hooks/threads.py cue, the same text `plaude-mute --icon` prints)."""
     muted = os.path.exists(mute_flag())
     try:
@@ -3695,9 +3697,19 @@ def mute_label():
         if hooks not in sys.path:
             sys.path.insert(0, hooks)
         import threads
-        return threads.cue(threads.latest_record(), muted)
+        return threads.cue(threads.latest_record(), muted, project=project)
     except Exception:
+        if project:
+            return "[{}{}]".format(project, ": -" if muted else "")
         return "[-]" if muted else "[\u266a]"
+
+
+def project_name(plans_dir):
+    """The plaude project a server belongs to, as the tmux band names it: the tree's
+    directory name (`plaude` for the default tree)."""
+    if os.path.abspath(plans_dir) == os.path.abspath(plantree.PLANS_DIR):
+        return PLAUDE_SESSION
+    return os.path.basename(os.path.abspath(plans_dir).rstrip(os.sep)) or PLAUDE_SESSION
 
 
 MUTE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "plaude-mute")
