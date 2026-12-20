@@ -101,7 +101,8 @@ try:
 except ImportError:  # not on POSIX: no cross-process lock, best effort
     fcntl = None
 
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+if os.path.dirname(os.path.realpath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import threadsound  # noqa: E402  (the glyph table: notes, braille while muted)
 
 MAX_THREADS = 9
