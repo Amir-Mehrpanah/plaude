@@ -98,5 +98,149 @@ class Hook(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, b""))
 
 
+class Bypasses(unittest.TestCase):
+    """The verifier's bypasses, under a real-looking `~/.claude`, and the calls a
+    fenced session makes every day that must keep passing."""
+
+    def setUp(self):
+        self.home = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
+        self.config = os.path.join(self.home, ".claude")
+        self.root = os.path.join(self.config, "plans")
+        self.alpha = os.path.join(self.root, "alpha")
+        self.beta = os.path.join(self.root, "beta")
+        for d, name in ((self.alpha, "a1.md"), (self.beta, "b1.md")):
+            os.makedirs(d)
+            open(os.path.join(d, name), "w").close()
+        open(os.path.join(self.root, "scratch-plan.md"), "w").close()
+        open(os.path.join(self.config, "settings.json"), "w").close()
+        self.project = os.path.join(self.home, "work", "alpha")
+        os.makedirs(self.project)
+        self.env = {"HOME": self.home, "CLAUDE_CONFIG_DIR": self.config,
+                    "PLANS_DIR": self.alpha}
+
+    def decide(self, tool, cwd=None, **tool_input):
+        ev = {"tool_name": tool, "tool_input": tool_input, "cwd": cwd or self.project}
+        with mock.patch.dict(os.environ, self.env):
+            return hook.decide(ev)
+
+    def bash(self, command, cwd=None):
+        return self.decide("Bash", cwd=cwd, command=command)
+
+    def assertDenied(self, *commands, cwd=None):
+        for command in commands:
+            self.assertEqual(self.bash(command, cwd), "deny", command)
+
+    def assertPasses(self, *commands, cwd=None):
+        for command in commands:
+            self.assertIsNone(self.bash(command, cwd), command)
+
+    def test_nested_command_strings(self):
+        self.assertDenied('bash -c "cat ~/.claude/plans/beta/b1.md"',
+                          "sh -c 'cat ~/.claude/plans/beta/b1.md'",
+                          "eval 'cat  $HOME/.claude/plans/beta/b1.md'",
+                          'bash -c "cd ~/.claude/plans && cat beta/b1.md"',
+                          "env -S 'cat ~/.claude/plans/beta/b1.md' true",
+                          "bash <<EOF\ncat ~/.claude/plans/beta/b1.md\nEOF",
+                          "cat <<'EOF' | sh\ncat ~/.claude/plans/beta/b1.md\nEOF",
+                          "cat ~/.claude/plans/beta/b1.md;echo",
+                          "echo x&&cat ~/.claude/plans/beta/b1.md")
+
+    def test_globs_and_braces(self):
+        self.assertDenied("cat ~/.claude/plan?/beta/b1.md",
+                          "cat ~/.claude/*/beta/b1.md",
+                          "cat ~/.claude/p*s/b*/b1.md",
+                          "cat ~/.claude/plans/*/b1.md",
+                          "cat ~/.claude/[p]lans/beta/b1.md",
+                          "cat ~/.claude/{plans,x}/beta/b1.md",
+                          "cat ~/.claude/plans/{alpha,beta}/*.md",
+                          "cat ~/.claude/**/b1.md",
+                          "cat ~/.c*/plans/beta/b1.md",
+                          "ls ~/.claude/plan*")
+        self.assertEqual(self.decide("Glob", pattern="**/*.md", path=self.config), "deny")
+        self.assertEqual(self.decide("Glob", pattern="*/beta/*.md", path=self.config), "deny")
+        self.assertEqual(self.decide("Glob", pattern=self.config + "/pl*/*/b1.md"), "deny")
+
+    def test_search_from_ancestors(self):
+        self.assertDenied("grep -r secret ~/.claude",
+                          "grep -rn secret $HOME/.claude/",
+                          "rg secret ~/.claude",
+                          "find ~/.claude -name '*.md'",
+                          "tar czf /tmp/x.tgz ~/.claude",
+                          "du -a ~/.claude",
+                          "ls -R ~/.claude",
+                          "ls -laR ~/.claude",
+                          "cp -r ~/.claude /tmp/copy",
+                          "git -C ~/.claude log -p",
+                          "grep -r secret .", cwd=self.config)
+        self.assertDenied("grep -r secret ~/.claude")
+        self.assertEqual(self.decide("Grep", pattern="x", path=self.config), "deny")
+        self.assertEqual(self.decide("Grep", pattern="x", cwd=self.config), "deny")
+
+    def test_lifting_the_fence(self):
+        self.assertDenied("env -u PLANS_DIR plans check",
+                          "env -uPLANS_DIR plans check",
+                          "env --unset=PLANS_DIR plans check",
+                          "env -i plans check",
+                          "env - plans check",
+                          "unset PLANS_DIR; plans check",
+                          "export -n PLANS_DIR",
+                          "PLANS_DIR=" + self.root + " plans check",
+                          "PLANS_DIR=~/.claude/plans/beta plans check",
+                          "PLANS_DIR= plans check",
+                          "export PLANS_DIR=" + self.beta,
+                          "env PLANS_DIR=/tmp plans check",
+                          "sh -c 'unset PLANS_DIR && plans check'")
+        self.assertPasses("PLANS_DIR=" + self.alpha + " plans check",
+                          "PLANS_DIR=$PLANS_DIR plans check",
+                          "env -u OTHER plans check",
+                          "env FOO=1 plans check")
+
+    def test_cd_is_followed(self):
+        self.assertDenied("cd ~/.claude && cat plans/beta/b1.md",
+                          "cd ~ && cat .claude/plans/beta/b1.md",
+                          "cd ~/.claude; ls plans",
+                          "cd " + self.alpha + " && cat ../beta/b1.md",
+                          "pushd ~/.claude/plans/alpha >/dev/null; cat ../beta/b1.md")
+        self.assertPasses("cd ~/.claude && cat settings.json",
+                          "cd " + self.alpha + " && cat a1.md")
+
+    def test_false_positives(self):
+        self.assertPasses("plans check",
+                          "plans --project alpha check",
+                          "plans --plans-dir " + self.alpha + " tree",
+                          "plans --plans-dir=$PLANS_DIR check",
+                          "plans status live a1",
+                          "cat $PLANS_DIR/a1.md && ls /tmp",
+                          "cat ~/.claude/plans/alpha/*.md",
+                          "grep -rn x " + self.alpha,
+                          "cat ~/.claude/plans/scratch-plan.md",
+                          "ls ~/.claude/plans/*.md",
+                          "cat ~/.claude/settings.json",
+                          "cat ~/.claude/*.json",
+                          "ls ~/.claude",
+                          "ls -la ~/.claude",
+                          "grep -rn TODO src/ && git status",
+                          "find . -name '*.py' | xargs grep -l fence",
+                          "grep -r foo ~/work",
+                          "python3 -m unittest discover -s tests -q 2>&1 | tail -5",
+                          "git commit -m 'deny reads of ~/.claude/plans/beta/b1.md'",
+                          "git commit -m \"$(cat <<'EOF'\nfence: ~/.claude/plans and "
+                          "~/.claude/plans/beta are denied\nEOF\n)\"",
+                          "cat > notes.txt <<EOF\nsee ~/.claude/plans/beta\nEOF",
+                          "echo done")
+        for args in ({"file_path": os.path.join(self.alpha, "a1.md")},
+                     {"file_path": os.path.join(self.root, "scratch-plan.md")},
+                     {"file_path": "/etc/hostname"}):
+            self.assertIsNone(self.decide("Read", **args), args)
+        self.assertIsNone(self.decide("Write", file_path=os.path.join(self.alpha, "new.md"),
+                                      content="x"))
+        self.assertIsNone(self.decide("Grep", pattern="x", path=self.alpha))
+        self.assertIsNone(self.decide("Grep", pattern="x"))
+        self.assertIsNone(self.decide("Glob", pattern="**/*.py"))
+        self.assertIsNone(self.decide("Glob", pattern="*.json", path=self.config))
+        self.assertIsNone(self.decide("Glob", pattern="*.md", path=self.alpha))
+
+
 if __name__ == "__main__":
     unittest.main()
