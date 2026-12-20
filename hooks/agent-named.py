@@ -10,7 +10,7 @@ PreToolUse, every session:
   tool_input.scriptPath sets agentType to 'general-purpose' or 'claude'.
   The reason lists the named types in ~/.claude/agents (CLAUDE_CONFIG_DIR honoured).
 
-PreToolUse, the main session (a payload with a session_id and no agent_id), unless muted,
+PreToolUse, the main session (a payload with a session_id and no agent_id), unless
 unattended (CLAUDE_CODE_SESSION_ATTENDED=0, CLAUDE_CODE_ENTRYPOINT sdk-*) or inside the
 plan autosync run, where `plaude-thread` cannot declare:
   * Every launch belongs to a thread: the turn's latest `plaude-thread` declaration
@@ -18,6 +18,9 @@ plan autosync run, where `plaude-thread` cannot declare:
     the call is denied: run `plaude-thread N "<label>"` first.
   * The agent's name is `<thread glyph>-<role>` (♪ 1, ♫ 2, ♫♪ 3, ♫♫ 4, ♫♫♪ 5 ...), the
     role being subagent_type, or "workflow" for a Workflow call: e.g. ♫♫-implementer.
+    Muted, the glyph is braille dots, as on the band (⠁ 1, ⠃ 2, ⠇ 3, ⡇ 4 ...): ⡇-implementer.
+  * Muted, a launch with no declaration in the turn passes as it is (no refusal: a
+    session started muted never learnt `plaude-thread`); a declared one is named.
   * One live agent per thread: while ♫♫-implementer (or a workflow, ♫♫-workflow) runs or
     is launching on thread 4, any second Agent or Workflow launch on thread 4 is denied:
     parallel agents in a thread must run as a Workflow, whose own agents may run side by
@@ -38,7 +41,7 @@ plan autosync run, where `plaude-thread` cannot declare:
   * The thread's own agent type: when install.sh wrote <config dir>/agents/
     ♫♫-implementer.md (hooks/threadagents.py: one copy of each role per thread 1..8,
     marked as ours: threadagents.ours(); a user's unmarked file of that name is never
-    used), subagent_type becomes it, so the agent list's first column, which shows the type,
+    used; its braille twin ⡇-implementer.md while muted), subagent_type becomes it, so the agent list's first column, which shows the type,
     reads ♫♫-implementer. Without the copy (thread 9, another role) the type stays.
   * The model is a deliberate pick: an Agent call without `model` is refused (fable
     for writing, haiku or sonnet for simple tasks, opus for complex work). Agents a
@@ -76,6 +79,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import threadagents  # noqa: E402
 import threads  # noqa: E402
+
+GLYPH_CHARS = threads.threadsound.GLYPH_CHARS  # notes and braille: a name's glyph
 
 GENERIC = ("general-purpose", "claude")
 SCRIPT_GENERIC = re.compile(r"""agentType\s*:\s*(['"`])(general-purpose|claude)\1""")
@@ -130,7 +135,7 @@ def check(data):
 
 def threaded(data):
     """True when this call is held to the thread rules (see the module doc)."""
-    if data.get("agent_id") or not data.get("session_id") or threads.muted():
+    if data.get("agent_id") or not data.get("session_id"):
         return False
     if os.environ.get("PLAUDE_AUTOSYNC_CHILD", "").strip() not in ("", "0"):
         return False
@@ -156,7 +161,7 @@ def thread_type(n, role):
 
 def strip_name(text):
     """A description without a leading `<glyph>-<role>` (a retried call keeps one)."""
-    return re.sub(r"^[\u266a\u266b]+-[^\s:]+:?\s*", "", text or "").strip()
+    return re.sub("^[" + GLYPH_CHARS + r"]+-[^\s:]+:?\s*", "", text or "").strip()
 
 
 def label(name, tool_input, kind=None):
@@ -186,6 +191,8 @@ def name_launch(data):
     with threads.locked(session):
         record = threads.load(session)
         n = threads.declared(record, since)
+        if n is None and threads.muted():
+            return None, None  # muted: an undeclared launch passes unnamed
         if n is None:
             return ("Every agent launch belongs to a thread, and none is declared in this "
                     "turn. Run `plaude-thread N \"<label>\"` first (Bash; N 1..9, the thread "
@@ -262,10 +269,22 @@ def pre(data):
     why = check(data)
     if why or not threaded(data) or not isinstance(data.get("tool_input"), dict):
         return why, None
+    if threads.muted() and not declared_now(data):
+        return None, None  # muted and undeclared: passes as it is, unnamed
     why = no_model(data)
     if why:
         return why, None
     return name_launch(data)
+
+
+def declared_now(data):
+    """Whether the turn has a thread declaration (the session's record, since the turn's
+    last user prompt)."""
+    session = data["session_id"]
+    if not os.path.exists(threads.state_path(session)):
+        return False
+    since, _ = transcript_state(data)
+    return threads.declared(threads.load(session), since) is not None
 
 
 def post(data):

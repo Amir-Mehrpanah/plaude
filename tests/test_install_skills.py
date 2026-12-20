@@ -48,6 +48,17 @@ class InstallSkills(unittest.TestCase):
                                    "citation-grounding", "kw", "orchestrator", "pedagogical-explanation",
                                    "relay", "rigorous-math"])
 
+    def test_thread_agents_in_both_forms(self):
+        """Each role's per-thread copy is written as notes and as braille (used muted)."""
+        out = self.install()
+        agents = os.path.join(self.home, ".claude", "agents")
+        for name in ("\u266b\u266a-implementer", "\u2807-implementer", "\u266a-planner",
+                     "\u2801-planner", "\u28ff-auditor"):
+            path = os.path.join(agents, name + ".md")
+            self.assertTrue(os.path.isfile(path), out)
+            with open(path, encoding="utf-8") as handle:
+                self.assertIn("\nname: " + name + "\n", handle.read())
+
     def test_fresh_then_idempotent(self):
         out = self.install()
         for name in SHIPPED:

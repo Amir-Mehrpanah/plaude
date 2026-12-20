@@ -43,6 +43,9 @@ class FileTools(unittest.TestCase):
         self.assertEqual(hook.decide(ev), "deny")
         ev["agent_type"] = "planner"
         self.assertIsNone(hook.decide(ev))
+        for kind in ("\u266b\u266a-planner", "\u2807-planner"):  # a thread's copy, either form
+            ev["agent_type"] = kind
+            self.assertIsNone(hook.decide(ev), kind)
 
 
 if __name__ == "__main__":

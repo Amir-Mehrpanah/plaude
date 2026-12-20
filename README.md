@@ -397,10 +397,11 @@ one WAV (stdlib mixing, peak-limited to the source's peak), cached in
 `~/.cache/plaude/thread-sounds/`. The source `complete.oga` is decoded with `ffmpeg`, else
 `gst-launch-1.0` (`afconvert` on macOS); without one, every thread plays the plain sound.
 `PLAUDE_THREAD_SOUND_FILE` picks another source. To listen: `python3 hooks/threadsound.py
-render /tmp/plaude-thread-sounds`. Muted, `plaude-thread` does nothing and exits 0 (only
-`cue` and `list` still print); the
-hooks still end tasks and free finished threads, silently, so nothing rings late after
-unmuting.
+render /tmp/plaude-thread-sounds`. Muted, `plaude-thread` still declares, silently (no
+needs-you pop-up or sound), so the band and agent names keep their threads, drawn in braille;
+an agent launch with no declaration passes unnamed instead of being refused (a session started
+muted never loaded the micro skill). The hooks end tasks and free finished threads, silently,
+so nothing rings late after unmuting.
 
 The cue: the threads being worked on (note-glyph id plus topic): from a thread's
 declaration until its done sound, including the gaps between its agents, and any thread
@@ -433,8 +434,10 @@ never plays, so every id is drawn as braille dots instead, as many dots as its n
 | Muted | ⠁ | ⠃ | ⠇ | ⡇ | ⣇ | ⣧ | ⣷ | ⣿ | ⣿⠁ |
 
 e.g. `[⠁alpha, ⠃beta]`, `[⠁]`; unmuting brings the notes back at the toggle's sync. One
-table draws both (`hooks/threadsound.py` `glyph()`). Agent names and their installed types
-(`♫♫-implementer`) are names, not marks: they stay notes while muted. Ids stay numbers
+table draws both (`hooks/threadsound.py` `glyph()`), and agent names too: an agent launched
+while muted is `⡇-implementer`, its installed type the braille twin of `♫♫-implementer`
+(install.sh writes both forms); an agent keeps the name it launched with, and either form
+addresses it (SendMessage). Ids stay numbers
 everywhere else (`plaude-thread N`, the record). The cue is shown
 only on the plaude tmux band, never in Claude's own status line (`statusline-command.sh`):
 the band shows the most recently active session's (records older than 12 hours are

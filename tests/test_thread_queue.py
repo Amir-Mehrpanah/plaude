@@ -161,35 +161,83 @@ class Names(Base):
 
 
 class MutedNames(Base):
-    """Muting redraws the thread ids as braille, never the agents' names: a name is
-    what SendMessage and the installed types match, so it stays notes."""
+    """Muted, the glyph is braille everywhere, agent names too: an agent launched while
+    muted is named ⠇-implementer; one launched before keeps its notes. Either form names
+    the same agent (find_agent(), threadagents.base_role())."""
 
-    def test_names_stay_notes_while_muted(self):
+    def mute(self):
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.assertTrue(threads.muted())
+
+    def test_names_follow_mute_at_launch(self):
         import threadagents
         threads.declare(S, 3, "alpha")
         self.launch("implementer", "t1")
         self.posted("t1", {"isAsync": True, "status": "async_launched", "agentId": "a1"})
-        open(os.path.join(self.config, "plaude-muted"), "w").close()
-        self.assertTrue(threads.muted())
+        self.mute()
+        self.assertEqual(threads.agent_name(3, "verifier"), "\u2807-verifier")
+        self.assertEqual(threads.agent_name(3, "verifier", False), "\u266b\u266a-verifier")
+        self.assertEqual(threadagents.variant(3, "verifier", True), "\u2807-verifier")
+        for name in ("\u266b\u266a-verifier", "\u2807-verifier"):
+            self.assertEqual(threadagents.base_role(name), "verifier")
+            self.assertEqual(threads.parse_name(name), (3, "verifier"))
+        self.assertEqual(threads.parse_name("\u28ff\u2801-auditor"), (9, "auditor"))
+        self.assertIsNone(threads.parse_name("implementer"))
+        threads.declare(S, 5, "beta")
+        out = self.launch("verifier", "t2")
+        self.assertEqual(out["updatedInput"]["description"], "\u28c7-verifier: fix the parser")
+        self.posted("t2", {"isAsync": True, "status": "async_launched", "agentId": "a2"})
         record = threads.load(S)
-        self.assertEqual(record["names"], {"a1": "\u266b\u266a-implementer"})
-        self.assertEqual(threads.agent_name(3, "verifier"), "\u266b\u266a-verifier")
-        self.assertEqual(threadagents.variant(3, "verifier"), "\u266b\u266a-verifier")
-        self.assertEqual(threadagents.base_role("\u266b\u266a-verifier"), "verifier")
-        self.assertEqual(threads.find_agent(record, "\u266b\u266a-implementer"), "a1")
-        self.assertIsNone(threads.find_agent(record, "\u2807-implementer"))
-        threads.remember(record, "a1", "implementer")
-        self.assertEqual(record["roles"]["a1"], "implementer")
-        # the displays switch: the band and the list's mark; the agent line keeps its name
-        self.assertEqual(threads.cue(record, threads.muted()), "[\u2807alpha]")
+        self.assertEqual(record["names"], {"a1": "\u266b\u266a-implementer",
+                                           "a2": "\u28c7-verifier"})
+        self.assertEqual(record["roles"], {"a1": "implementer", "a2": "verifier"})
+        # either form finds either agent
+        for to, agent in (("\u266b\u266a-implementer", "a1"), ("\u2807-implementer", "a1"),
+                          ("\u28c7-verifier", "a2"), ("\u266b\u266b\u266a-verifier", "a2")):
+            self.assertEqual(threads.find_agent(record, to), agent)
+        self.assertIsNone(threads.find_agent(record, "\u2801-implementer"))
+        # a second launch on thread 5 is still refused, by the braille name
+        out = self.launch("implementer", "t3")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("\u28c7-verifier", out["permissionDecisionReason"])
+        # the displays: the band and the list's mark; each agent line keeps its name
+        self.assertEqual(threads.cue(record, threads.muted()), "[\u2807alpha, \u28c7beta]")
         env = dict(self.env, CLAUDE_CODE_SESSION_ID=S)
         out = subprocess.run([sys.executable, THREAD, "list"], env=env,
                              stdout=subprocess.PIPE, universal_newlines=True).stdout
-        self.assertEqual(out, "3  \u2807 alpha\n     agent \u266b\u266a-implementer\n")
+        self.assertEqual(out, "5  \u28c7 beta\n     agent \u28c7-verifier\n"
+                              "3  \u2807 alpha\n     agent \u266b\u266a-implementer\n")
+
+    def test_muted_launch_without_a_thread_passes(self):
+        self.mute()
+        self.assertIsNone(self.launch())  # no declaration: passes unnamed, never refused
+        self.assertIsNone(self.hook(NAMED, {  # nor for a missing model
+            "hook_event_name": "PreToolUse", "session_id": S, "tool_name": "Agent",
+            "tool_use_id": "t2", "tool_input": {"subagent_type": "implementer"}}))
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID=S)
+        p = subprocess.run([sys.executable, THREAD, "2", "beta"], env=env,
+                           stdout=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual(p.stdout, "2\n")  # declared while muted
+        self.assertEqual(self.launch()["updatedInput"]["description"],
+                         "\u2803-implementer: fix the parser")
+
+    def test_muted_launch_runs_the_braille_type(self):
+        import threadagents
+        agents = os.path.join(self.config, "agents")
+        threadagents.write(agents)
+        threads.declare(S, 4, "alpha")
+        self.mute()
+        out = self.launch("implementer", "t1")
+        self.assertEqual((out["updatedInput"]["subagent_type"], out["updatedInput"]["description"]),
+                         ("\u2847-implementer", "fix the parser"))
+        threads.declare(S, 2, "beta")  # a typed type in either form is read as its role
+        out = self.launch("\u266b-verifier", "t2", description="\u2803-verifier: x")
+        self.assertEqual((out["updatedInput"]["subagent_type"], out["updatedInput"]["description"]),
+                         ("\u2803-verifier", "x"))
         os.remove(os.path.join(self.config, "plaude-muted"))
-        out = subprocess.run([sys.executable, THREAD, "list"], env=env,
-                             stdout=subprocess.PIPE, universal_newlines=True).stdout
-        self.assertEqual(out, "3  \u266b\u266a alpha\n     agent \u266b\u266a-implementer\n")
+        threads.declare(S, 1, "gamma")
+        out = self.launch("\u2847-auditor", "t3")
+        self.assertEqual(out["updatedInput"]["subagent_type"], "\u266a-auditor")
 
 
 class ThreadTypes(Base):
@@ -206,11 +254,12 @@ class ThreadTypes(Base):
         import threadagents
         agents = os.path.join(self.config, "agents")
         written = threadagents.write(agents)
-        self.assertEqual(len(written), 32)  # 4 roles x threads 1..8
-        with open(os.path.join(agents, "\u266b\u266a-verifier.md"), encoding="utf-8") as h:
-            text = h.read()
-        self.assertIn("\nname: \u266b\u266a-verifier\n", text)
-        self.assertIn(threadagents.MARKER, text)
+        self.assertEqual(len(written), 64)  # 4 roles x threads 1..8 x notes and braille
+        for name in ("\u266b\u266a-verifier", "\u2807-verifier", "\u28ff-planner"):
+            with open(os.path.join(agents, name + ".md"), encoding="utf-8") as h:
+                text = h.read()
+            self.assertIn("\nname: " + name + "\n", text)
+            self.assertIn(threadagents.MARKER, text)
         threads.declare(S, 1, "alpha")
         out = self.launch("implementer", "t1")
         # the first column shows the name: the description is the task only
@@ -235,11 +284,14 @@ class ThreadTypes(Base):
         # a refresh prunes its own stale copies and never touches the user's files
         own = os.path.join(agents, "\u266b\u266b\u266b\u266b\u266a-implementer.md")
         shutil.copy(os.path.join(agents, "\u266a-implementer.md"), own)
+        own_dots = os.path.join(agents, "\u28ff\u2801-implementer.md")
+        shutil.copy(os.path.join(agents, "\u2801-implementer.md"), own_dots)
         mine = os.path.join(agents, "\u266a-writer.md")
         with open(mine, "w") as h:
             h.write("---\nname: x\n---\n")
         threadagents.write(agents)
-        self.assertEqual((os.path.exists(own), os.path.exists(mine)), (False, True))
+        self.assertEqual((os.path.exists(own), os.path.exists(own_dots), os.path.exists(mine)),
+                         (False, False, True))
 
     def test_sendmessage_resume_runs_on_its_thread_again(self):
         threads.declare(S, 6, "alpha")

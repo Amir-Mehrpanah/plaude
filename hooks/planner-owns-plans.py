@@ -68,7 +68,7 @@ def target(event):
     """`(refusal, tree)`: the refusal reason or None, and the tree this call may hold
     open for writing, or None."""
     tool, args = event.get("tool_name"), event.get("tool_input") or {}
-    planner = re.sub(r"^[\u266a\u266b]+-", "", event.get("agent_type") or "") == "planner"
+    planner = re.sub(r"^[\u266a\u266b\u2801-\u28ff]+-", "", event.get("agent_type") or "") == "planner"
     if tool == "Bash":
         return None, (fenced_tree() if planner else None)
     if tool not in FILE_TOOLS:
@@ -116,7 +116,7 @@ def main():
     elif tree:
         try:
             # a planner writes on the tree as the team left it, not as it was here
-            if re.sub(r"^[\u266a\u266b]+-", "", event.get("agent_type") or "") == "planner":
+            if re.sub(r"^[\u266a\u266b\u2801-\u28ff]+-", "", event.get("agent_type") or "") == "planner":
                 plansync.pull_if_stale(tree)
             planlock.hold(tree, key)
         except OSError:

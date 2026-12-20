@@ -550,10 +550,20 @@ def completed(data):
 PENDING_SECONDS = 600  # a reservation never confirmed by its PostToolUse lapses after this
 
 
-def agent_name(n, role):
-    """The visible name of a `role` agent on thread n: `<glyph>-<role>`, e.g. ♫♫-implementer.
-    Always notes (threadsound.note()), muted or not: a name is not a display."""
-    return threadsound.note(n) + "-" + role
+def agent_name(n, role, muted=None):
+    """The visible name of a `role` agent on thread n: `<glyph>-<role>`, e.g. ♫♫-implementer,
+    or ⡇-implementer while muted (threadsound.glyph(); `muted` None reads the flag). A name
+    keeps the form it was given at launch."""
+    return threadsound.glyph(n, muted) + "-" + role
+
+
+def parse_name(name):
+    """(thread, role) of an agent name in either form (♫♪-verifier, ⠇-verifier), or None."""
+    if not isinstance(name, str) or "-" not in name:
+        return None
+    head, role = name.strip().split("-", 1)
+    n = threadsound.number(head)
+    return (n, role) if n and role else None
 
 
 def live_names(data, n):
@@ -614,7 +624,7 @@ def bind(data, tool, task_id, now=None):
     attribute(data, [task_id], n)
     if data["tasks"].get(task_id) == n:
         data.setdefault("names", {})[task_id] = name
-        remember(data, task_id, name[len(threadsound.note(n)) + 1:])
+        remember(data, task_id, name.split("-", 1)[1])
     return n
 
 
@@ -695,13 +705,14 @@ def find_agent(data, to):
     known = set(data.get("tasks") or {}) | set(data.get("owners") or {}) | set(data.get("roles") or {})
     if to in known:
         return to
+    wanted = parse_name(to)  # either form names the agent: ⠇-verifier is ♫♪-verifier
     for i, name in (data.get("names") or {}).items():
-        if name == to:
+        if name == to or (wanted and parse_name(name) == wanted):
             return i
     owners = data.get("owners") or {}
     for i, role in reversed(list((data.get("roles") or {}).items())):
         k = _thread_no(owners.get(i))
-        if k and agent_name(k, role) == to:
+        if k and wanted == (k, role):
             return i
     return None
 
@@ -914,7 +925,7 @@ def listing(data, queues=False, marks=False, is_muted=None):
     """`plaude-thread list` lines: live numbers and labels, most recently active first;
     with `queues`, each thread's live agents and own open tasks after it. With `marks`
     each number is followed by its glyph as the band draws it (glyph(): notes, braille
-    while muted), `3  ♫♪ docs`; agent names stay as they are (notes: names, not marks)."""
+    while muted), `3  ♫♪ docs`; agent names as given at launch (braille if muted then)."""
     threads = data.get("threads") or {}
     keys = [str(n) for n in live(data)]
     out = []

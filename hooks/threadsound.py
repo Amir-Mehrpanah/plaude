@@ -43,6 +43,7 @@ import array
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -75,8 +76,7 @@ def is_muted():
 
 def note(n):
     """Thread n as notes, whatever the mute state: as many ♫ (2 each) as fit, plus ♪ for
-    an odd n (1 ♪, 2 ♫, 3 ♫♪, 4 ♫♫, 5 ♫♫♪). The form agent names and their installed
-    types carry (threads.agent_name()): a name never changes with the mute state."""
+    an odd n (1 ♪, 2 ♫, 3 ♫♪, 4 ♫♫, 5 ♫♫♪)."""
     n = max(1, int(n))
     return NOTE2 * (n // 2) + NOTE1 * (n % 2)
 
@@ -90,10 +90,25 @@ def dots(n):
 def glyph(n, muted=None):
     """Thread n as every display draws it: notes (note()), or braille dots (dots())
     while muted. `muted` None reads the mute flag (is_muted()). Monochrome, single-width.
-    For display only: an agent name is note(), never this."""
+    Agent names use it too (threads.agent_name()): an agent named while muted is ⠇-role."""
     if muted is None:
         muted = is_muted()
     return dots(n) if muted else note(n)
+
+
+# Any glyph character, notes or braille, for a pattern's character class.
+GLYPH_CHARS = "\u266a\u266b\u2801-\u28ff"
+GLYPH_RE = re.compile("^(?:[\u266a\u266b]+|[\u2801-\u28ff]+)$")
+
+
+def number(text):
+    """The thread number a glyph draws (note() or dots()), or None: ♫ counts 2 and ♪ 1;
+    each braille cell counts its dots (⣿⠁ = 9). Notes and braille never mix."""
+    if not isinstance(text, str) or not GLYPH_RE.match(text):
+        return None
+    if text[0] in (NOTE1, NOTE2):
+        return 2 * text.count(NOTE2) + text.count(NOTE1)
+    return sum(bin(ord(c) - 0x2800).count("1") for c in text)
 
 
 def groups(n):

@@ -81,7 +81,7 @@ class Pattern(Base):
             self.assertEqual(threadsound.glyph(3), "\u266b\u266a")  # None: reads the flag
             open(os.path.join(config, "plaude-muted"), "w").close()
             self.assertEqual(threadsound.glyph(3), "\u2807")
-            self.assertEqual(threadsound.note(3), "\u266b\u266a")  # names never switch
+            self.assertEqual(threadsound.note(3), "\u266b\u266a")  # note() is always notes
             os.remove(os.path.join(config, "plaude-muted"))
             self.assertEqual(threadsound.glyph(3), "\u266b\u266a")
         finally:
@@ -89,6 +89,13 @@ class Pattern(Base):
                 os.environ.pop("CLAUDE_CONFIG_DIR", None)
             else:
                 os.environ["CLAUDE_CONFIG_DIR"] = saved
+
+    def test_number_reads_either_form(self):
+        for n in range(1, 10):
+            self.assertEqual(threadsound.number(threadsound.note(n)), n)
+            self.assertEqual(threadsound.number(threadsound.dots(n)), n)
+        for bad in ("", "x", "\u266b\u2801", "\u2800", None, "3"):
+            self.assertIsNone(threadsound.number(bad), bad)
 
     def test_groups_read_the_glyph(self):
         """The sound is the glyph read aloud: ♫ a pair, ♪ a single, in the same order."""

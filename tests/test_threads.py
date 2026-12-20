@@ -89,11 +89,13 @@ class Command(Base):
         self.run_cmd("--session", "other", "7")
         self.assertEqual(threads.load("other")["current"], 7)
 
-    def test_muted_is_silent_noop(self):
+    def test_muted_declares_silently(self):
+        # muted, the thread is still declared (its agents are named in braille)
         open(os.path.join(self.config, "plaude-muted"), "w").close()
         done = self.run_cmd("5", "x")
-        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
-        self.assertFalse(os.path.exists(threads.state_path("sess-1")))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "5\n", ""))
+        self.assertEqual(threads.load("sess-1")["current"], 5)
+        self.assertEqual(self.run_cmd("list").stdout, "5  \u28c7 x\n")
 
     def test_no_session_noop(self):
         done = self.run_cmd("5", CLAUDE_CODE_SESSION_ID="")
@@ -373,9 +375,10 @@ class StopHook(Base):
         threads.declare("sess-9", 3, "green gizmos", mark=threads.DONE)
         self.assertRegex(self.stop(transcript_path=self.transcript(time.time() - 60))[0],
                          r"thread-3-")
-        # muted: --wait is a silent no-op
+        # muted: --wait parks the thread, silently
         open(os.path.join(self.config, "plaude-muted"), "w").close()
-        self.assertEqual(self.wait_cmd("5", "--wait", "x"), ("", []))
+        self.assertEqual(self.wait_cmd("5", "--wait", "x"), ("5\n", []))
+        self.assertEqual(threads.load("sess-9")["threads"]["5"]["state"], threads.WAIT)
 
     def test_previous_turn_declaration_does_not_count(self):
         threads.declare("sess-9", 3, "x", now=time.time() - 120)
@@ -1539,6 +1542,29 @@ class BandOnTmux(Base):
                 return True
             time.sleep(0.1)
         return check()
+
+    def test_band_follows_mute(self):
+        """Muted, a thread declared through plaude-thread is on the band in braille; the
+        toggle's own sync brings the notes back, and muting again the dots."""
+        conf = os.path.join(ROOT, "plaude.tmux.conf")
+        self.assertEqual(self.tmux(self.inner, "-f", conf, "new-session", "-d", "-s", "demo",
+                                   "-x", "80", "-y", "10").returncode, 0)
+        self.addCleanup(self.tmux, self.inner, "kill-server")
+        self.tmux(self.inner, "set-option", "-g", "@plaude_project", "demo")
+        mute = os.path.join(ROOT, "bin", "plaude-mute")
+        toggle = lambda: subprocess.run(["sh", mute], env=self.env, stdout=subprocess.PIPE,
+                                        universal_newlines=True).stdout.strip()
+        self.assertEqual(toggle(), "muted")
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="band-s")
+        self.assertEqual(subprocess.run([sys.executable, THREAD, "3", "gamma"], env=env,
+                                        stdout=subprocess.PIPE, universal_newlines=True
+                                        ).stdout, "3\n")
+        self.assertTrue(self.wait(lambda: self.option("@plaude_mute") == "[demo: \u2807gamma]"),
+                        self.option("@plaude_mute"))
+        self.assertEqual(toggle(), "unmuted")
+        self.assertEqual(self.option("@plaude_mute"), "[demo: \u266b\u266agamma]")
+        self.assertEqual(toggle(), "muted")
+        self.assertEqual(self.option("@plaude_mute"), "[demo: \u2807gamma]")
 
     def test_linger_blinks_then_leaves_and_ticking_stops(self):
         conf = os.path.join(ROOT, "plaude.tmux.conf")

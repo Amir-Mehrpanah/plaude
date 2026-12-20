@@ -37,9 +37,10 @@ from an earlier turn rings needs-you once and is named at the next prompt. Decla
 rang since the last user prompt (the turn reporting that thread's result) is a report: it
 stays free and does not ring again; the prompt time comes from the session transcript
 (<config dir>/projects/*/<session id>.jsonl). The state is hooks/threads.py's.
-Muted (~/.claude/plaude-muted), no session id, or inside a plan autosync run
-(PLAUDE_AUTOSYNC_CHILD=1): a silent no-op (`cue` still prints, and `list` too, outside
-autosync).
+Muted (~/.claude/plaude-muted) it still declares, silently: no needs-you pop-up or
+sound, and the band and agent names draw N as braille dots (hooks/threadsound.py glyph).
+No session id, or inside a plan autosync run (PLAUDE_AUTOSYNC_CHILD=1): a silent no-op
+(`cue` still prints, and `list` too, outside autosync).
 Always exits 0 except on a usage error (2).
 """
 import os
@@ -67,12 +68,12 @@ def main(argv):
         return 0
     if os.environ.get("PLAUDE_AUTOSYNC_CHILD", "").strip() not in ("", "0"):
         return 0  # the plan autosync's planner run (hooks/autosync.py) has no threads
-    if argv == ["list"]:  # read-only: lists muted too, its ids then drawn as braille
+    if argv == ["list"]:  # read-only; muted, its ids are drawn as braille
         if session:
             for line in threads.listing(threads.load(session), queues=True, marks=True):
                 print(line)
         return 0
-    if threads.muted() or not session:
+    if not session:
         return 0
     given = [a for a in argv if a in FLAGS]
     if len(given) > 1:
@@ -121,7 +122,7 @@ def main(argv):
             import notify
             name = os.path.basename(os.getcwd().rstrip("/")) or "claude"
             notify.needs_you(name, n, reason or threads.load(session)["threads"]
-                             .get(str(n), {}).get("label", ""))
+                             .get(str(n), {}).get("label", ""), quiet=threads.muted())
         except Exception:
             pass
     sync()
