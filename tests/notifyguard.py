@@ -6,7 +6,10 @@ tests/.  On first import it
 
 1. prepends a temp dir of stub notify-send, canberra-gtk-play, pw-play, paplay, afplay and
    osascript to PATH; each stub only appends its argv to the file in PLAUDE_TEST_NOTIFY_LOG;
-2. sets PLAUDE_NOTIFY_SOUND=0.
+2. sets PLAUDE_NOTIFY_SOUND=0;
+3. sets PLAUDE_NOTIFY_SANDBOX_OK=1: the suite runs in a sandbox (hermetic's temp HOME), where
+   hooks/threadsound.desktop_ok() runs no notifier or player at all; the opt-in lets the
+   tests observe these stubs, and only stubs: a real system binary is still never run.
 
 tmux isolation (TMUX_TMPDIR, no TMUX) is hermetic.py's, imported first.
 
@@ -40,3 +43,4 @@ else:
     BIN = os.environ["PLAUDE_TEST_NOTIFY_GUARD"]
     LOG = os.environ["PLAUDE_TEST_NOTIFY_LOG"]
 os.environ["PLAUDE_NOTIFY_SOUND"] = "0"
+os.environ["PLAUDE_NOTIFY_SANDBOX_OK"] = "1"

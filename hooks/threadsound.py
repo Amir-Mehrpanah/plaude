@@ -303,13 +303,101 @@ def render(n, directory=None, src=None, step_ms=None, gap_ms=None, name=None):
     return path
 
 
+# --- the sandbox guard ------------------------------------------------------------------
+
+SANDBOX_OPT_IN = "PLAUDE_NOTIFY_SANDBOX_OK"
+SYSTEM_PREFIXES = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/snap", "/opt", "/nix",
+                   "/var/lib/flatpak", "/home/linuxbrew", "/System", "/Library",
+                   "/Applications")
+
+
+def _real(path):
+    return os.path.realpath(os.path.expanduser(path))
+
+
+def _inside(path, root):
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def real_home():
+    """The account's home from the password database (not $HOME); None when unknown."""
+    try:
+        import pwd
+        return _real(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, OSError):
+        return None
+
+
+def temp_roots():
+    roots = {_real(tempfile.gettempdir())}
+    for path in ("/tmp", "/var/tmp", "/dev/shm", os.environ.get("TMPDIR") or ""):
+        if path and os.path.isdir(path):
+            roots.add(_real(path))
+    return roots
+
+
+def sandboxed():
+    """Why this process runs in a sandbox (a test or an agent's trial run of the hooks),
+    else None. Sandboxed: $HOME is not the account's home; CLAUDE_CONFIG_DIR is set and
+    is not a ~/.claude* (or ~/.config/claude*) directory of the real home; or the config
+    dir or $XDG_STATE_HOME lies under a temp dir. A sandbox never reaches the real
+    desktop: no pop-up, no sound (desktop_ok())."""
+    home = real_home()
+    if home is not None and _real("~") != home:
+        return "HOME is not the account's home"
+    config = os.environ.get("CLAUDE_CONFIG_DIR")
+    roots = temp_roots()
+    if config:
+        path = _real(config)
+        if home is None or not any(
+                os.path.dirname(path) == base and os.path.basename(path).startswith(prefix)
+                for base, prefix in ((home, ".claude"),
+                                     (os.path.join(home, ".config"), "claude"))):
+            return "CLAUDE_CONFIG_DIR outside the real ~/.claude"
+        if any(_inside(path, root) for root in roots):
+            return "config dir under a temp dir"
+    state = os.environ.get("XDG_STATE_HOME")
+    if state and any(_inside(_real(state), root) for root in roots):
+        return "XDG_STATE_HOME under a temp dir"
+    return None
+
+
+def opted_in():
+    return os.environ.get(SANDBOX_OPT_IN, "").strip() == "1"
+
+
+def is_stub(path):
+    """A test stand-in, not a real program: outside the system prefixes, and outside
+    the real home unless under a temp dir (resolved through symlinks)."""
+    path = _real(path)
+    if any(_inside(path, prefix) for prefix in SYSTEM_PREFIXES):
+        return False
+    if any(_inside(path, root) for root in temp_roots()):
+        return True
+    home = real_home()
+    return home is None or not _inside(path, home)
+
+
+def desktop_ok(program):
+    """Whether `program` (notify-send, osascript, a sound player) may be run: always
+    outside a sandbox; inside one only with PLAUDE_NOTIFY_SANDBOX_OK=1 and only when the
+    `program` on PATH is a stub (is_stub()), so a sandbox can never reach the desktop."""
+    path = shutil.which(program)
+    if not path:
+        return False
+    if sandboxed() is None:
+        return True
+    return opted_in() and is_stub(path)
+
+
 # --- playing ----------------------------------------------------------------------------
 
 def player_cmd(sound, n=1):
     """The command that plays `sound` (a sound id, resolved by sound_file()) as pattern
     n: the pattern rendered from that file for n > 1, else (or with no render) the file
     itself. Always by file path; the file is the command's last argument. Chain:
-    canberra-gtk-play -f, pw-play, paplay, afplay on macOS. None when no player exists."""
+    canberra-gtk-play -f, pw-play, paplay, afplay on macOS. None when no player exists,
+    or when the first one found may not run here (a sandbox: desktop_ok())."""
     src = sound_file(sound)
     pattern = None
     if clamp(n) > 1:
@@ -320,9 +408,9 @@ def player_cmd(sound, n=1):
     path = pattern or src
     for cmd in (["canberra-gtk-play", "-f", path], ["pw-play", path], ["paplay", path]):
         if shutil.which(cmd[0]):
-            return cmd
+            return cmd if desktop_ok(cmd[0]) else None
     if sys.platform == "darwin" and shutil.which("afplay"):
-        return ["afplay", path]
+        return ["afplay", path] if desktop_ok("afplay") else None
     return None
 
 
@@ -367,6 +455,8 @@ def run_queue(cmds):
         for i, cmd in enumerate(cmds):
             if i:
                 time.sleep(QUEUE_GAP_SECONDS)
+            if not cmd or not desktop_ok(cmd[0]):  # checked again: never a sandbox's
+                continue
             try:
                 subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, timeout=30)
