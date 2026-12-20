@@ -245,11 +245,55 @@ def load(session_id):
         with open(state_path(session_id), encoding="utf-8") as handle:
             data = json.load(handle)
         if isinstance(data, dict):
-            data.setdefault("threads", {})
-            return data
+            return sanitize(data)
     except (OSError, ValueError):
         pass
     return {"threads": {}}
+
+
+def _number(value):
+    """value as a float when it is a real number (not bool), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _thread_no(value):
+    """value as a thread number 1..9 (int or digit string), else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, int) and 1 <= value <= MAX_THREADS:
+        return value
+    return None
+
+
+def sanitize(data):
+    """A record with every field well typed: a wrongly typed field degrades to absent
+    (no declaration, no thread), never to an exception that would silence the Stop."""
+    threads = data.get("threads")
+    clean = {}
+    if isinstance(threads, dict):
+        for key, info in threads.items():
+            n = _thread_no(key)
+            if n is None or not isinstance(info, dict):
+                continue
+            label = info.get("label")
+            entry = {"last": _number(info.get("last")) or 0.0}
+            if isinstance(label, str):
+                entry["label"] = label
+            clean[str(n)] = entry
+    data["threads"] = clean
+    current, at = _thread_no(data.get("current")), _number(data.get("at"))
+    if current is None or at is None:
+        data.pop("current", None)
+        data.pop("at", None)
+    else:
+        data["current"], data["at"] = current, at
+    if _number(data.get("blocked")) is None:
+        data.pop("blocked", None)
+    return data
 
 
 def save(session_id, data):
@@ -295,12 +339,12 @@ def declare(session_id, n=None, label="", now=None):
 def declared(data, since=None):
     """The thread declared in `data` since epoch `since` (the turn's start), else None.
     `since` None (turn start unknown): any unconsumed declaration counts."""
-    n = data.get("current")
-    if n is None:
+    n, at = _thread_no(data.get("current")), _number(data.get("at"))
+    if n is None or at is None:
         return None
-    if since is not None and float(data.get("at") or 0) < since:
+    if since is not None and at < since:
         return None
-    return clamp(n)
+    return n
 
 
 def latest(data):

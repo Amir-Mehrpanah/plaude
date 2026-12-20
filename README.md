@@ -171,8 +171,12 @@ that would notify (sound on, not muted, no background work running, turn past
 rule and the current `plaude-thread list`, so sessions that started before the install, or
 never got the SessionStart text, learn it there. The session declares and stops again; that
 `Stop` (`stop_hook_active`) never blocks and plays the thread declared now, else the session's
-most recently active thread, else the plain sound. Subagents and `PLAUDE_NOTIFY_SOUND=0` are
-never blocked. The hook is the existing `notify.py` `Stop` registration, read fresh on every
+most recently active thread, else the plain sound. Subagents, `PLAUDE_NOTIFY_SOUND=0` and
+unattended sessions (headless `claude -p` / SDK: `CLAUDE_CODE_SESSION_ATTENDED=0` or
+`CLAUDE_CODE_ENTRYPOINT` `sdk-*`, where a block would replace the final output) are never
+blocked. The turn start is the last prompt the user typed: task notifications, system
+reminders and command output the harness writes as user entries do not count. A malformed
+thread record reads as no declaration and still notifies. The hook is the existing `notify.py` `Stop` registration, read fresh on every
 call, so nothing needs re-installing. Within a group each copy starts
 `PLAUDE_THREAD_STEP_MS` (default 130) after the previous one, overlapping; the next group
 starts `PLAUDE_THREAD_GAP_MS` (default 450) after the last copy of the group before. Each

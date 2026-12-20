@@ -213,9 +213,13 @@ class StopHook(Base):
                 h.write('#!/bin/sh\nprintf "%s %s\\n" "{}" "$*" >> "{}"\n'.format(name, self.snd))
             os.chmod(path, stat.S_IRWXU)
 
-    def stop(self, sound="1", **payload):
+    def stop(self, sound="1", hook_env=None, **payload):
         data = dict({"hook_event_name": "Stop", "cwd": "/x/p", "session_id": "sess-9"}, **payload)
         env = dict(os.environ, PATH=self.bin, PLAUDE_NOTIFY_SOUND=sound)
+        # The suite itself may run inside a headless session: start from an attended one.
+        env.pop("CLAUDE_CODE_SESSION_ATTENDED", None)
+        env.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        env.update(hook_env or {})
         p = subprocess.run([sys.executable, HOOK], input=json.dumps(data), env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
         self.assertEqual((p.returncode, p.stderr), (0, ""))
@@ -308,6 +312,71 @@ class StopHook(Base):
         self.assertIsNone(self.out)
         self.assertRegex(played[0], r"thread-3-")
         self.assertNotIn("blocked", threadsound.load("sess-9"))
+
+    def test_unattended_never_blocks(self):
+        for hook_env in ({"CLAUDE_CODE_SESSION_ATTENDED": "0"},
+                         {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"},
+                         {"CLAUDE_CODE_ENTRYPOINT": "sdk-py", "CLAUDE_CODE_SESSION_ATTENDED": "1"},
+                         {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CLAUDE_CODE_SESSION_ATTENDED": "0"}):
+            played = self.stop(hook_env=hook_env,
+                               transcript_path=self.transcript(time.time() - 60))
+            self.assertIsNone(self.out, hook_env)
+            self.assertEqual(played, ["canberra-gtk-play -i complete"], hook_env)
+            self.assertEqual(len(self.popups), 1)
+        threadsound.declare("sess-9", 4, "y")
+        played = self.stop(hook_env={"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"})
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-4-")  # a declaration still plays
+        # attended interactive sessions are still enforced
+        self.stop(hook_env={"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1"})
+        self.assertEqual(self.out["decision"], "block")
+
+    def test_harness_entries_are_not_turn_starts(self):
+        now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        injected = [{"type": "user", "timestamp": now, "message": {"content": text}}
+                    for text in ("<task-notification>\n<task-id>a1</task-id> done"
+                                 "</task-notification>",
+                                 "<system-reminder>x</system-reminder>",
+                                 "[Request interrupted by user]")]
+        injected.append({"type": "user", "timestamp": now, "message": {"content": [
+            {"type": "text", "text": "<task-notification>shell done</task-notification>"}]}})
+        path = self.transcript(time.time() - 60, *injected)
+        notify = __import__("importlib").import_module("notify")
+        self.assertLess(notify.turn_start(path), time.time() - 50)
+        # declared after the real prompt but before the notifications: the turn's own
+        # declaration plays (counted from a notification, the turn would read as short
+        # and stay silent, or the declaration as stale)
+        threadsound.declare("sess-9", 2, "x", now=time.time() - 30)
+        played = self.stop(transcript_path=path)
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-2-")
+        # a real prompt typed after them is the turn start
+        typed = {"type": "user", "timestamp": now, "message": {"content": "next please"}}
+        path = self.transcript(time.time() - 60, *(injected + [typed]))
+        self.assertGreater(notify.turn_start(path), time.time() - 10)
+
+    def test_bad_record_fields_degrade_to_no_declaration(self):
+        path = threadsound.state_path("sess-9")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        bad = [{"current": 3, "at": "bogus", "threads": {"3": {"label": "x", "last": "bogus"}}},
+               {"current": "seven", "at": time.time(), "threads": ["odd"]},
+               {"current": 3, "at": None, "blocked": "yes", "threads": {"x": 1, "4": "odd"}},
+               {"current": [3], "at": {}, "threads": "odd"}]
+        for record in bad:
+            with open(path, "w") as h:
+                json.dump(record, h)
+            self.stop()
+            self.assertEqual(self.out["decision"], "block", record)  # no declaration
+            self.assertEqual(self.lines, [])
+            with open(path, "w") as h:
+                json.dump(record, h)
+            played = self.stop(stop_hook_active=True)  # never loops, still sounds
+            self.assertIsNone(self.out, record)
+            self.assertEqual(len(played), 1, record)
+            self.assertEqual(len(self.popups), 1, record)
+        with open(path, "w") as h:
+            json.dump({"current": 3, "at": "bogus", "threads": {"5": {"label": "x", "last": 9}}}, h)
+        self.assertRegex(self.stop(stop_hook_active=True)[0], r"thread-5-")  # most recent
 
     def test_short_turn_not_blocked(self):
         played = self.stop(transcript_path=self.transcript(time.time() - 2))

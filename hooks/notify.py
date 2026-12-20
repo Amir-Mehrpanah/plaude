@@ -44,7 +44,11 @@ blocked once ({"decision": "block"}); the reason carries the whole rule and the
 `plaude-thread list` numbering, so no SessionStart context is needed. The Stop that
 follows (stop_hook_active) never blocks: it plays the thread declared now, else the
 session's most recent thread, else the plain sound. Subagents, background work in
-flight, short turns, mute and PLAUDE_NOTIFY_SOUND=0 are never blocked.
+flight, short turns, mute, PLAUDE_NOTIFY_SOUND=0 and unattended sessions (headless
+`claude -p` / SDK: CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*,
+where a block would replace the final output) are never blocked. The turn start skips
+harness-injected user entries (task notifications, system reminders, command output).
+A wrongly typed thread record reads as no declaration and still notifies.
 """
 import datetime
 import json
@@ -65,9 +69,27 @@ def flag_path():
     return os.path.join(home, "plaude-muted")
 
 
+# User entries the harness writes, not the user: background-task notifications, system
+# reminders, local slash-command output, `!` shell output, interrupt notes and Stop-hook
+# feedback (our own block reason). Matched at the start of the entry's text.
+HARNESS_PREFIXES = ("<task-notification>", "<system-reminder>", "<local-command-stdout>",
+                    "<local-command-stderr>", "<local-command-caveat>", "<bash-stdout>",
+                    "<bash-stderr>", "[Request interrupted by user", "Stop hook feedback")
+
+
+def entry_text(content):
+    """The text of a user entry's content: the string, or its text parts joined."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(p.get("text") or "" for p in content
+                         if isinstance(p, dict) and p.get("type") == "text")
+    return ""
+
+
 def turn_start(path):
     """Epoch seconds of the last user prompt in the transcript, or None. Tool results,
-    meta entries and Stop-hook feedback (our own block reason) are not prompts."""
+    meta entries and harness-injected entries (HARNESS_PREFIXES) are not prompts."""
     with open(path, "rb") as handle:
         handle.seek(0, os.SEEK_END)
         size = handle.tell()
@@ -84,8 +106,8 @@ def turn_start(path):
         if isinstance(content, list):
             if any(isinstance(p, dict) and p.get("type") == "tool_result" for p in content):
                 continue
-        text = json.dumps(content) if not isinstance(content, str) else content
-        if threadsound.MARKER in text or text.lstrip().startswith("Stop hook feedback"):
+        text = entry_text(content).lstrip()
+        if threadsound.MARKER in text or text.startswith(HARNESS_PREFIXES):
             continue
         stamp = entry.get("timestamp")
         if not stamp:
@@ -157,6 +179,13 @@ def work_in_flight(data):
     return any(isinstance(t, dict) and t.get("status") == "running" for t in tasks)
 
 
+def unattended():
+    """True for a headless session (`claude -p`, the SDK): no one to hear the sound, and a
+    block would replace the session's final output with the reply to it."""
+    return (os.environ.get("CLAUDE_CODE_SESSION_ATTENDED", "").strip() == "0"
+            or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").strip().startswith("sdk"))
+
+
 def main():
     if os.path.exists(flag_path()):
         return
@@ -177,16 +206,25 @@ def main():
             minimum = float(os.environ.get("PLAUDE_NOTIFY_MIN_SECONDS", "20"))
         except ValueError:
             minimum = 20.0
-        record = threadsound.load(session) if session else {}
+        try:
+            record = threadsound.load(session) if session else {"threads": {}}
+        except Exception:
+            record = {"threads": {}}
         reentered = bool(data.get("stop_hook_active"))
         # Re-entered after our own block: the turn was long enough when we blocked.
         if not (reentered and record.get("blocked")):
             if minimum > 0 and start is not None and time.time() - start < minimum:
-                threadsound.take(session)
+                try:
+                    threadsound.take(session)
+                except Exception:
+                    pass
                 return
         sound = os.environ.get("PLAUDE_NOTIFY_SOUND", "1").strip() != "0"
-        if (sound and session and not reentered
-                and threadsound.declared(record, start) is None):
+        try:
+            undeclared = threadsound.declared(record, start) is None
+        except Exception:
+            undeclared = True
+        if (sound and session and not reentered and not unattended() and undeclared):
             # Enforced, not asked: the turn goes back to the session once, with the rule.
             try:
                 threadsound.mark_blocked(session, record)
@@ -195,7 +233,10 @@ def main():
             sys.stdout.write(json.dumps({"decision": "block",
                                          "reason": threadsound.block_reason(record)}))
             return
-        thread = threadsound.take(session, start, fallback=reentered)
+        try:
+            thread = threadsound.take(session, start, fallback=reentered)
+        except Exception:
+            thread = 1  # a broken record still notifies, with the plain sound
         send("{} {} done".format(project, DOT), "Waiting for you", False, "complete", thread)
     elif event == "Notification":
         if data.get("notification_type") in QUIET_NOTIFICATIONS:
