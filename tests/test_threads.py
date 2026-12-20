@@ -138,6 +138,7 @@ class StopHook(Base):
         # The suite itself may run inside a headless session: start from an attended one.
         env.pop("CLAUDE_CODE_SESSION_ATTENDED", None)
         env.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        env.pop("CLAUDE_TUI", None)
         env.update(hook_env or {})
         p = subprocess.run([sys.executable, HOOK], input=json.dumps(data), env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
@@ -326,6 +327,12 @@ class StopHook(Base):
         # attended interactive sessions are still enforced
         self.stop(hook_env={"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1"})
         self.assertEqual(self.out["decision"], "block")
+        # so is the tui/ replica, whose CLI reports sdk-cli but which marks CLAUDE_TUI=1
+        self.stop(hook_env={"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CLAUDE_TUI": "1"})
+        self.assertEqual(self.out["decision"], "block")
+        self.stop(hook_env={"CLAUDE_TUI": "1", "CLAUDE_CODE_SESSION_ATTENDED": "0"},
+                  transcript_path=self.transcript(time.time() - 60))
+        self.assertIsNone(self.out)
 
     def test_harness_entries_are_not_turn_starts(self):
         now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())

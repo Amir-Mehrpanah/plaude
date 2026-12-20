@@ -10,8 +10,13 @@ status/mode rows and the background-agent list** (upstream #83402, #60850).
     node /path/to/claude-tui/bin/claude-tui.js            # in place of `claude`
     alias claude-tui='node /path/to/claude-tui/bin/claude-tui.js'
 
+Part of plaude (`tui/`): `install.sh` runs the npm install, and plaude starts its
+sessions here when `PLAUDE_UI=tui` or the tmux option `@plaude_ui tui` is set (see
+plaude's README).
+
 Flags passed through: `-r/--resume [id]`, `-c/--continue`, `--model`,
-`--permission-mode`, `--dangerously-skip-permissions`, a positional first prompt.
+`--permission-mode`, `--dangerously-skip-permissions`, `-n/--name <name>`,
+`--chrome`/`--no-chrome`, a positional first prompt.
 `--inline` (or `CLAUDE_CODE_NO_FLICKER=0`) uses normal (non-fullscreen) mode.
 `-p`, `--version`, `--help` and subcommands (`mcp`, `plugin`, `doctor`...) go
 straight to the real `claude`.
@@ -74,7 +79,7 @@ TUI only renders SDK messages and answers `canUseTool` with its own prompt.
 | /config screen | partial | Config tab rows 3-32 identical to capture; search, scrolling, tab order and the autoCompactEnabled/verbose toggles confirmed. Missing: 12 rows after "Output style" (real shows ↓ 17 more, ours ↓ 5), unknown settings keys for several toggles (`key: null`), `›`/enum sub-menus, Status tab rows, Usage tab data (shows zeros), Stats tab heatmap/totals |
 | Other built-in interactive screens | missing | not implemented; their text forms go to the CLI |
 | Header/logo details | differs | logo not coloured (174 on 16); blank rows around the header differ (real 1 before, 2 after; ours 0 and 1); prompt uses `❯ ` where real uses `❯` + no-break space; real hides "(shift+tab to cycle)" after a slash command |
-| `entrypoint` field in transcripts | differs | the CLI records `sdk-ts` instead of `cli`; tools that filter on it need to accept both |
+| `entrypoint` field in transcripts | differs | the CLI records `sdk-*` instead of `cli` and hooks see `CLAUDE_CODE_ENTRYPOINT=sdk-*`; the engine also gets `CLAUDE_TUI=1` so hooks can tell an attended replica session from a headless one |
 | Token counts on agent rows | partial | same formula as Claude Code (`task_progress` total_tokens = latest usage input + cache + output), fed by `task_progress`/`task_notification` and by `forwardSubagentText` subagent messages. While a subagent's first response is still streaming the SDK forwards nothing, so the row shows 0 where Claude Code shows the request's input tokens (100 on the fake API) |
 
 ## Tests

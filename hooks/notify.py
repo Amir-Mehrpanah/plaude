@@ -58,7 +58,7 @@ after its last user prompt. The reason carries the rule, the idle threads and th
 numbering; a blocked Stop rings nothing (the turn goes on). The Stop that follows
 (stop_hook_active) never blocks. Subagents, mute, PLAUDE_NOTIFY_SOUND=0 and unattended
 sessions (CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*, where a block
-would replace the final output) are never blocked. A wrongly typed record reads as no
+would replace the final output; not the tui/ replica, CLAUDE_TUI=1) are never blocked. A wrongly typed record reads as no
 declaration.
 
 After a change to the record the status cue is pushed to the plaude tmux servers
@@ -294,9 +294,14 @@ def running_tasks(data):
 
 def unattended():
     """True for a headless session (`claude -p`, the SDK): no one to hear the sound, and a
-    block would replace the session's final output with the reply to it."""
-    return (os.environ.get("CLAUDE_CODE_SESSION_ATTENDED", "").strip() == "0"
-            or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").strip().startswith("sdk"))
+    block would replace the session's final output with the reply to it.
+    The Claude Code replica in tui/ drives the CLI over the SDK, so its hooks see an
+    `sdk-*` entrypoint, but a person is at it: it sets CLAUDE_TUI=1 and counts as attended."""
+    if os.environ.get("CLAUDE_CODE_SESSION_ATTENDED", "").strip() == "0":
+        return True
+    if os.environ.get("CLAUDE_TUI", "").strip() == "1":
+        return False
+    return os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").strip().startswith("sdk")
 
 
 def snapshot(record):

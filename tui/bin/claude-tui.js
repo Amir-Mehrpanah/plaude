@@ -12,7 +12,7 @@ if (!process.stdin.isTTY || argv.some((a, i) => passthrough.includes(a) && (a.st
   const r = spawnSync(resolveClaude() || 'claude', argv, { stdio: 'inherit' });
   process.exit(r.status ?? 1);
 }
-const opts = { cwd: process.cwd(), fullscreen: process.env.CLAUDE_CODE_NO_FLICKER !== '0' };
+const opts = { cwd: process.cwd(), fullscreen: process.env.CLAUDE_CODE_NO_FLICKER !== '0', extraArgs: {} };
 const prompt = [];
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -21,6 +21,10 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--model') opts.model = argv[++i];
   else if (a === '--permission-mode') opts.permissionMode = argv[++i];
   else if (a === '--dangerously-skip-permissions') opts.permissionMode = 'bypassPermissions';
+  // Handed to the CLI as-is: the session's display name (plaude's `-n`, shown by
+  // `claude --resume`) and Claude in Chrome (plaude's `s c` chord).
+  else if (a === '-n' || a === '--name') opts.extraArgs.name = argv[++i];
+  else if (a === '--chrome' || a === '--no-chrome') opts.extraArgs[a.slice(2)] = null;
   else if (a === '--no-fullscreen' || a === '--inline') opts.fullscreen = false;
   else if (a === '--fullscreen') opts.fullscreen = true;
   else if (!a.startsWith('-')) prompt.push(a);

@@ -13,6 +13,7 @@ On first import it puts into os.environ, which every subprocess inherits or copi
 - a git identity in $HOME/.gitconfig (not GIT_CONFIG_GLOBAL: many tests strip GIT_*
   from the environment they hand to git), so commits work on a machine without one;
 - PLAUDE_INSTALL_NO_DOCTOR=1: install.sh skips its closing `plans doctor`;
+- PLAUDE_INSTALL_NO_NPM=1: install.sh skips `npm ci` for tui/ (no network in tests);
 - TMUX_TMPDIR: a temp dir, and no TMUX: `plaude-mute sync` (run by the notify hook and
   plaude-thread on every thread change) sets @plaude_mute on every plaude tmux server in
   tmux's socket dir and on the one $TMUX names, and any test tmux server lands there too,
@@ -53,7 +54,9 @@ if "PLAUDE_TEST_HERMETIC" not in os.environ:
     os.environ["PATH"] = _BIN + os.pathsep + os.environ.get("PATH", os.defpath)
 os.environ.pop("PLANS_DIR", None)
 os.environ.pop("XDG_CONFIG_HOME", None)
+os.environ.pop("CLAUDE_TUI", None)  # set by the tui/ replica: hooks under test would read it as attended
 os.environ["PLAUDE_TOOLS"] = TOOLS
 os.environ["PLAUDE_INSTALL_NO_DOCTOR"] = "1"
+os.environ["PLAUDE_INSTALL_NO_NPM"] = "1"
 os.environ["TMUX_TMPDIR"] = os.environ["PLAUDE_TEST_TMUX_TMPDIR"]
 os.environ.pop("TMUX", None)

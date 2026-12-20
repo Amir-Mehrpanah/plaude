@@ -156,6 +156,36 @@ your own lines stay. Re-running install changes nothing.
 The bindings call back through `#{@plaude_run}`, which plaude sets on each
 server as it starts.
 
+## The Claude Code interface replica (`tui/`)
+
+`tui/` is a reimplementation of Claude Code's interactive interface (as of 2.1.353)
+that plaude controls down to the byte; it currently differs from the stock one in
+having no blank row above the background-agent list. The engine is still the
+installed `claude`, driven over the Agent SDK, so hooks, settings, skills, agents,
+plugins, permissions and the transcript in `~/.claude/projects` are Claude Code's
+own. Its feature checklist, what is still partial, and its tests are in
+`tui/README.md`.
+
+It is off by default. To have plaude start its sessions in it, either set the tmux
+option in `~/.tmux-plaude.conf` (after the `source-file` line) and restart plaude:
+
+    set -g @plaude_ui tui
+
+or start plaude with `PLAUDE_UI=tui plaude` (the environment variable wins over the
+option; `PLAUDE_UI=claude` forces the stock interface). Sessions then run
+`node <tools>/tui/bin/claude-tui.js` with the same arguments `claude` would get
+(`--permission-mode`, `--model`, `--chrome`, `-n <name>`, the seed prompt), under
+the same `PLANS_DIR` fence. `install.sh` installs its one dependency, the Agent SDK,
+from `tui/package-lock.json` into `tui/node_modules` (`npm ci --ignore-scripts`);
+with no `node`, or without that install, plaude falls back to `claude`.
+
+Differences that reach plaude: the CLI reports `CLAUDE_CODE_ENTRYPOINT=sdk-cli`
+to hooks and records `entrypoint: sdk-*` in transcripts, so the replica also
+sets `CLAUDE_TUI=1`, and the notify hook counts such a session as attended (the
+thread rule is enforced as in `claude`). Headless runs (`plans` probes, autosync's
+planner) still use `claude -p`. A plain `claude --resume <id>` and
+`node tui/bin/claude-tui.js --resume <id>` open the same sessions.
+
 ## Desktop notifications
 
 `hooks/notify.py`, registered by `install.sh` on `Stop`, `SubagentStop` and `Notification`,
@@ -393,7 +423,7 @@ reason to pay for `subprocess`.
 
 ## Tests
 
-Run `tests/run.sh` from any cwd; it runs the unit suite with stdin from `/dev/null` and exits with the suite's status. The pre-push gate runs the same suite. The round's behavioural tests need a JS engine (`PLAUDE_NODE`, or `node` on `PATH`); without one they are skipped and the skip prints its reason. Tests work under `tempfile.mkdtemp()` and never touch the real tree.
+Run `tests/run.sh` from any cwd; it runs the unit suite with stdin from `/dev/null` and exits with the suite's status. The pre-push gate runs the same suite. The round's behavioural tests need a JS engine (`PLAUDE_NODE`, or `node` on `PATH`); without one they are skipped and the skip prints its reason. Tests work under `tempfile.mkdtemp()` and never touch the real tree. With `node` on `PATH` it then runs the replica's unit tests (`node --test tui/test/*.test.js`; a test that needs `tui/node_modules` is skipped by name when it is missing). The replica's side-by-side end-to-end check, `tui/test/e2e.sh`, is manual: it needs tmux and the real `claude` (against a local fake API, in private tmux servers, with a throwaway `CLAUDE_CONFIG_DIR`).
 
 ## What's not here
 

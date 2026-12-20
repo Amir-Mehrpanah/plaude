@@ -114,6 +114,7 @@ export class App {
     this.engine = startEngine({
       cwd: this.cwd, resume: this.sessionId || undefined, continueSession: this.opts.continueSession,
       permissionMode: this.permissionMode, model: this.opts.model,
+      extraArgs: this.opts.extraArgs,
       canUseTool: (name, input, o) => this.askPermission(name, input, o),
       onMessage: m => this.onMessage(m),
       onExit: e => { if (e && !this.exiting) this.pushText(`Engine error: ${e.message}`, { dotColour: C.red }); this.busy = false; this.render(); },

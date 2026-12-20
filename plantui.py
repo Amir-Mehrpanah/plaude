@@ -4776,8 +4776,36 @@ def held_by_session(node):
         session_name(node["plan"]))
 
 
+TUI_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tui", "bin", "claude-tui.js")
+TUI_SDK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tui", "node_modules",
+                       "@anthropic-ai", "claude-agent-sdk")
+
+
+def ui_choice():
+    """Which interface a session starts: `claude` (default) or `tui`, the Claude Code
+    replica in tui/. PLAUDE_UI in plaude's environment wins; else the tree's tmux
+    server option `@plaude_ui` (set it in ~/.tmux-plaude.conf)."""
+    choice = os.environ.get("PLAUDE_UI", "").strip()
+    if not choice:
+        choice = tmux("show-options", "-gqv", "@plaude_ui")[1].strip()
+    return "tui" if choice == "tui" else "claude"
+
+
+def claude_program():
+    """The argv prefix that runs a session's claude. The replica takes the same flags
+    and runs the installed `claude` as its engine, so everything after this prefix is
+    the same either way. Chosen but not runnable -- no node, or install.sh has not put
+    the SDK in tui/node_modules -- falls back to `claude`: a session that does not
+    start is worse than one in the stock interface."""
+    if ui_choice() == "tui":
+        node = shutil.which("node")
+        if node and os.path.isfile(TUI_SCRIPT) and os.path.isdir(TUI_SDK):
+            return [node, TUI_SCRIPT]
+    return ["claude"]
+
+
 def claude_base(model, flags=()):
-    argv = ["claude", "--permission-mode", PERMISSION_MODE] + list(flags)
+    argv = claude_program() + ["--permission-mode", PERMISSION_MODE] + list(flags)
     return argv + ["--model", model] if model else argv
 
 

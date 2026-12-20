@@ -31,6 +31,10 @@ export function startEngine({ cwd, resume, continueSession, permissionMode, mode
   const exe = resolveClaude();
   const env = { ...process.env };
   delete env.CLAUDECODE;
+  // The CLI runs in stream-json mode and so tells hooks CLAUDE_CODE_ENTRYPOINT=sdk-cli
+  // whatever is set here, which hooks read as headless. CLAUDE_TUI=1 tells them
+  // (and anything they run) that a person is at this session.
+  env.CLAUDE_TUI = '1';
   const q = query({
     prompt: input,
     options: {
