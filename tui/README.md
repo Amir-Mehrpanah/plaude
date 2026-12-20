@@ -66,7 +66,14 @@ TUI only renders SDK messages and answers `canUseTool` with its own prompt.
 | Images | done | ctrl+v from clipboard (wl-paste/xclip), pasted image paths |
 | Key bindings: esc interrupt, ctrl+c x2 exit, ctrl+d, ctrl+a/e/u/k/w, PgUp/PgDn | done | |
 | Messaging a running subagent from its view | missing | 2.1.353 queues the text on the viewed task in-process (`viewingAgentTaskId`); SDK 0.3.353 has no control request or user-message field that targets a task (control subtypes checked: none besides `stop_task`), so the input still goes to main |
-| ctrl+o transcript mode, ctrl+r history search, vim mode, /config, /model pickers and other built-in interactive screens | missing | these are Claude Code UI screens, not engine features; `/model`, `/config` text forms go to the CLI |
+| ctrl+o transcript mode (scroll, `v` opens transcript in $EDITOR, `?` shortcuts panel) | partial | implemented; not checked against a 2.1.353 capture: the shortcuts panel text is our own, what `v` opens is unconfirmed, per-message timestamp/model headers and the fuller transcript detail are missing |
+| ctrl+r prompt search (ctrl+s scope everywhere / this project) | partial | implemented; the "this project" scope label is unconfirmed by capture |
+| vim editor mode (`editorMode: "vim"`) | partial | NORMAL/INSERT, motions, d/c/y/x/u, i/a/A/I/o, D/C; unit tests in test/vim.test.js; no capture against the real one and no e2e step |
+| End-of-turn summary `✻ Crunched for <dur> · done HH:MM` | partial | wording from the brief; no capture reached the summary line, so the verb is unconfirmed |
+| /model picker | done | rows 5-35 of model.ansi byte-identical to the 2.1.353 capture; result line and header identical; saves `model` and `modelSettings[...].effortLevel` like the real one. Unconfirmed: `s` (session-only) result text, "Effort not supported" wording, ←/→ wrap at ends, no `max` |
+| /config screen | partial | Config tab rows 3-32 identical to capture; search, scrolling, tab order and the autoCompactEnabled/verbose toggles confirmed. Missing: 12 rows after "Output style" (real shows ↓ 17 more, ours ↓ 5), unknown settings keys for several toggles (`key: null`), `›`/enum sub-menus, Status tab rows, Usage tab data (shows zeros), Stats tab heatmap/totals |
+| Other built-in interactive screens | missing | not implemented; their text forms go to the CLI |
+| Header/logo details | differs | logo not coloured (174 on 16); blank rows around the header differ (real 1 before, 2 after; ours 0 and 1); prompt uses `❯ ` where real uses `❯` + no-break space; real hides "(shift+tab to cycle)" after a slash command |
 | `entrypoint` field in transcripts | differs | the CLI records `sdk-ts` instead of `cli`; tools that filter on it need to accept both |
 | Token counts on agent rows | partial | same formula as Claude Code (`task_progress` total_tokens = latest usage input + cache + output), fed by `task_progress`/`task_notification` and by `forwardSubagentText` subagent messages. While a subagent's first response is still streaming the SDK forwards nothing, so the row shows 0 where Claude Code shows the request's input tokens (100 on the fake API) |
 
