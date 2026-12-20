@@ -1058,12 +1058,6 @@ def cwd_parts(owner, default):
     return short_path(default), " (launch dir)"
 
 
-def cwd_label(owner, default):
-    """The `cwd:` item of the bottom row, whole."""
-    path, suffix = cwd_parts(owner, default)
-    return "cwd: " + path + suffix
-
-
 def apply_session_cwd(owner, text):
     """Saves what the user typed for `W` as the plan's `cwd:`; returns the message.
     A path (`~` expanded) must be an existing directory, a repo name must resolve to
@@ -4245,28 +4239,52 @@ def kill_live_sessions(stdscr, live, queue, group_ids):
 
 
 def hint_line():
-    """The bottom line's own text: only the pointer to `HELP`. The keys
-    themselves live there, the mute label in the tmux status bar, the row's cwd
-    in the footer above. It shares its row with the cwd and the quota figures -- see
-    `bottom_row`."""
+    """The bottom row's own text: only the pointer to `HELP`. The keys
+    themselves live there and the mute label in the tmux status bar. It shares
+    its row with the selected plan's path, the cwd item and the quota figures --
+    see `bottom_row`."""
     return "? for help"
 
 
-CWD_MIN = 4   # fewest path columns worth showing once the path is cut
+CWD_MIN = 4   # fewest path columns worth showing once a path is cut
 
 
-def bottom_row(width, quota, now, where=None):
+def fit_items(items, left):
+    """Labels for `items` (`(prefix, path, suffix)`) when they fit in `left`
+    columns, each costing two columns of gap before it; `None` when they cannot.
+    Paths give way from the last item backwards, each cut from the left to
+    `…tail` but no shorter than `CWD_MIN` columns."""
+    paths = [path for _prefix, path, _suffix in items]
+    over = sum(2 + len(p) + len(path) + len(s) for p, path, s in items) - left
+    for i in reversed(range(len(paths))):
+        if over <= 0:
+            break
+        spare = len(paths[i]) - CWD_MIN
+        if spare <= 0:
+            continue
+        cut = min(spare, over)
+        shown = len(paths[i]) - cut
+        paths[i] = "…" + paths[i][len(paths[i]) - (shown - 1):]
+        over -= cut
+    if over > 0:
+        return None
+    return [p + path + s for (p, _path, s), path in zip(items, paths)]
+
+
+def bottom_row(width, quota, now, where=None, path=None):
     """The bottom row as `(x, text, level)` pieces, in this order: `hint_line`,
-    the cwd item (`where` is `cwd_parts`' `(path, suffix)`), then the quota
-    figures right-aligned. `level` is `"hint"` for the hint, `"where"` for the
-    cwd item, else the figure's `pace_level` (`None` when it has no pace).
+    the selected plan's path (`path`, already `short_path`ed), the cwd item
+    (`where` is `cwd_parts`' `(path, suffix)`), then the quota figures
+    right-aligned. `level` is `"hint"`, `"path"` or `"where"` for those, else
+    the figure's `pace_level` (`None` when it has no pace).
 
     Everything fits in `width - 1` columns, never a second line, items two
-    columns apart. When it is narrow the cwd path gives way first, cut from the
-    left to `…tail` down to `CWD_MIN` columns; then the budget, a whole figure
-    at a time from the right (a cut `7d 4` would read as a different number);
-    then the cwd item altogether. The hint is clipped only once nothing else is
-    left. Pure, so it is checkable without curses."""
+    columns apart. When it is narrow the paths give way first, the cwd's then
+    the plan's, cut from the left to `…tail` down to `CWD_MIN` columns; then
+    the budget, a whole figure at a time from the right (a cut `7d 4` would
+    read as a different number); then the cwd item, then the plan path,
+    altogether. The hint is clipped only once nothing else is left. Pure, so it
+    is checkable without curses."""
     room = max(width - 1, 0)
     hint = hint_line()
     pieces = [(0, hint[:room], "hint")] if room else []
@@ -4280,26 +4298,29 @@ def bottom_row(width, quota, now, where=None):
     def usage():
         return len("  ".join(text for text, _ in figures))
 
-    label = None
-    while True:
-        left = room - len(hint) - 2 - (usage() + 2 if figures else 0)
-        if where:
-            path, suffix = where
-            fixed = len("cwd: ") + len(suffix)
-            if left >= fixed + len(path):
-                label = "cwd: " + path + suffix
-                break
-            if left >= fixed + CWD_MIN and len(path) > CWD_MIN:
-                label = "cwd: …" + path[len(path) - (left - fixed - 1):] + suffix
-                break
-        if not figures or not where:
+    items, levels = [], []
+    if path:
+        items.append(("", path, ""))
+        levels.append("path")
+    if where:
+        items.append(("cwd: ", where[0], where[1]))
+        levels.append("where")
+    labels = []
+    while items or figures:
+        left = room - len(hint) - (usage() + 2 if figures else 0)
+        found = fit_items(items, left)
+        if found is not None:
+            labels = found
             break
-        figures.pop()
-    if not where:
-        while figures and len(hint) + 2 + usage() > room:
+        if figures:
             figures.pop()
-    if label:
-        pieces.append((len(hint) + 2, label, "where"))
+        else:
+            items.pop()
+            levels.pop()
+    x = len(hint)
+    for label, level in zip(labels, levels):
+        pieces.append((x + 2, label, level))
+        x += 2 + len(label)
     if figures:
         x = room - usage()
         for text, level in figures:
@@ -4424,11 +4445,13 @@ def draw_session_columns(stdscr, line, width, block, widths, sessions,
 
 def footer_for(message, rows, selected, states, drafting, plans, progress, queue,
                default_cwd=None):
-    """The footer line's text and attribute. A key just pressed still wins
-    (`message`); below that, the cue that outranks the plain path, because it
-    is the one thing here you cannot see anywhere else -- writing > own >
-    handing off > limited > queued job > path. No curses calls, so `draw` just
-    paints whatever this returns.
+    """The footer line's text and attribute, `""` when there is nothing to say.
+    A key just pressed still wins (`message`); below that, the cue for the
+    selected row, because it is the one thing here you cannot see anywhere
+    else -- writing > own > handing off > limited > queued job. The plain path
+    is not one of them: it lives on the bottom row (`bottom_row`), so with no
+    message and no cue `draw` gives this line back to the tree. No curses
+    calls, so `draw` just paints whatever this returns.
 
     A hand-off outranks a limit because it subsumes one: the poll writes
     `handoff` over whatever state the session was in, so a session handed off
@@ -4490,11 +4513,8 @@ def footer_for(message, rows, selected, states, drafting, plans, progress, queue
                       if clock else "⚠ waiting out a session limit")
         cue = limited["state"]
     elif node_job:
-        # Outranks the path the same way `writing`/`own` do: it is the one
-        # thing about this row nothing else on screen says.
+        # It is the one thing about this row nothing else on screen says.
         footer, cue = queue_footer(node_job)
-    else:
-        footer, cue = short_path(current["path"]) if current else "", None
     if cue:
         pair, extra = WRITING_COLORS.get(cue, WRITING_COLORS["needs"])
         attr = curses.color_pair(pair) | extra
@@ -4548,24 +4568,31 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
     stdscr.erase()
     height, width = stdscr.getmaxyx()
     if pane is not None:
-        # The events pane replaces the tree for this pass; the footer and the
-        # hint-and-quota row below are shared, and with no tree rows the footer is just
-        # `message`.
-        draw_pane(stdscr, pane, height - 2, width)
         rows = []
+    # The footer line holds only a message or the selected row's cue, and only
+    # while there is one; otherwise that line goes back to the tree. The plan's
+    # path, the cwd and the quota all live on the one bottom row.
+    footer, footer_attr = footer_for(message, rows, selected, states, drafting,
+                                     plans, progress, queue, default_cwd)
+    body = height - 2 if footer else height - 1
+    if pane is not None:
+        # The events pane replaces the tree for this pass; the footer and the
+        # bottom row are shared, and with no tree rows the footer is just
+        # `message`.
+        draw_pane(stdscr, pane, body, width)
     elif not rows:
         for i, line in enumerate(("no plans in " + plans_dir,
                                   "",
                                   "a writes one -- a root plan starts a project.",
                                   "a plan is a .md file whose frontmatter declares",
                                   "`plan:` and `project:`; omit `parent:` for a root.")):
-            if i < height - 2:
+            if i < body:
                 stdscr.addnstr(i, 0, line, width - 1, curses.A_DIM)
     widths, block = session_layout(width)
     room = width - block - 1
     tree_width = max(int(room * TREE_SHARE), 10)
     queued_nodes = {job["node"] for job in queue}
-    for i in range(height - 2):
+    for i in range(body):
         index = top + i
         if index >= len(rows):
             break
@@ -4597,20 +4624,20 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
         draw_session_columns(stdscr, i, width, block, widths, sessions,
                              index == selected, scroll, row["key"],
                              has_queue=row["key"] in queued_nodes)
-    footer, attr = footer_for(message, rows, selected, states, drafting, plans,
-                              progress, queue, default_cwd)
-    stdscr.addnstr(height - 2, 0, (footer or "")[: width - 1], width - 1, attr)
-    where = None
+    if footer:
+        stdscr.addnstr(height - 2, 0, footer[: width - 1], width - 1, footer_attr)
+    where = path = None
     if 0 <= selected < len(rows) and (rows[selected]["plan"] or rows[selected]["report"]):
         current = rows[selected]["plan"] or rows[selected]["report"]
+        path = short_path(current["path"])
         where = cwd_parts(owning_plan(plans, rows[selected]["plan"], current),
                           default_cwd or "")
     elif default_cwd:
         where = cwd_parts({}, default_cwd)
-    for x, text, level in bottom_row(width, quota, time.time(), where):
+    for x, text, level in bottom_row(width, quota, time.time(), where, path):
         # Each figure is its own `addnstr` so each can wear its own pace
         # colour (see `pace_level`); one without a pace, and the hint, stay dim.
-        attr = (curses.A_DIM if level in (None, "hint", "where")
+        attr = (curses.A_DIM if level in (None, "hint", "path", "where")
                 else curses.color_pair(CONTEXT_PAIRS[level]))
         stdscr.addnstr(height - 1, x, text, len(text), attr)
     for y, start, end in marked:
