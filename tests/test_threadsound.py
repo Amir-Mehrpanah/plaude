@@ -253,6 +253,8 @@ class StopHook(Base):
         reason = self.out["reason"]
         self.assertIn("plaude-thread <N> <short label>", reason)
         self.assertIn("5  notify sound\n2  course posts", reason)
+        self.assertIn("before launching it", reason)
+        self.assertIn("declare the thread this turn finished last", reason)
         self.assertEqual((played, self.popups), ([], []))  # the turn is not over: no notice
 
     def test_nothing_recorded_blocks(self):
@@ -404,11 +406,12 @@ class StopHook(Base):
         open(os.path.join(self.config, "plaude-muted"), "w").close()
         self.assertEqual(self.stop(), [])
 
-    def launch(self, task_id, shell=False):
+    def launch(self, task_id, shell=False, at=None):
         """The user entry Claude Code writes when a background agent (or shell) starts."""
         result = ({"stdout": "", "backgroundTaskId": task_id} if shell else
                   {"isAsync": True, "status": "async_launched", "agentId": task_id})
-        return {"type": "user", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+        return {"type": "user",
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at)),
                 "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_x",
                                          "content": "Async agent launched successfully."}]},
                 "toolUseResult": result}
@@ -481,6 +484,64 @@ class StopHook(Base):
         played = self.stop(transcript_path=self.transcript(time.time() - 60),
                            background_tasks=self.running("gamma"))
         self.assertRegex(played[0], r"thread-5-")
+
+    def test_one_turn_launches_for_two_threads(self):
+        # declare 4, launch red; declare 6, launch blue; finish thread 3 last
+        now = time.time()
+        threadsound.declare("sess-9", 4, "red widgets", now=now - 100)
+        threadsound.declare("sess-9", 6, "blue gadgets", now=now - 80)
+        threadsound.declare("sess-9", 3, "green gizmos", now=now - 60)
+        path = self.transcript(now - 120, self.launch("red", at=now - 90),
+                               self.launch("blue", shell=True, at=now - 70))
+        played = self.stop(transcript_path=path, background_tasks=self.running("red", "blue"))
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-3-")  # neither launch is thread 3's
+        self.assertEqual(threadsound.load("sess-9")["tasks"], {"red": 4, "blue": 6})
+        self.assertEqual(threadsound.load("sess-9")["decls"], [])  # consumed
+        # a later sub-turn finishing thread 4 while red runs waits on it
+        threadsound.declare("sess-9", 4, "red widgets")
+        self.assertEqual(self.stop(transcript_path=path,
+                                   background_tasks=self.running("red", "blue")), [])
+        self.assertEqual(self.popups, [])
+
+    def test_finish_one_thread_launch_another(self):
+        # thread 3's task reported; the same turn launches thread 5 work and declares 3 last
+        now = time.time()
+        threadsound.declare("sess-9", 5, "gray gears", now=now - 50)
+        threadsound.declare("sess-9", 3, "blue gadgets", now=now - 30)
+        path = self.transcript(now - 120, self.launch("five", at=now - 40))
+        done = [{"id": "three", "type": "subagent", "status": "completed"}]
+        played = self.stop(transcript_path=path, background_tasks=done + self.running("five"))
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-3-")
+        self.assertEqual(len(self.popups), 1)
+        self.assertEqual(threadsound.load("sess-9")["tasks"], {"five": 5})
+
+    def test_launch_before_any_declaration_falls_back_to_final(self):
+        now = time.time()
+        threadsound.declare("sess-9", 7, "teal tools", now=now - 50)
+        path = self.transcript(now - 120, self.launch("early", at=now - 90))
+        self.assertEqual(self.stop(transcript_path=path,
+                                   background_tasks=self.running("early")), [])
+        self.assertEqual((self.out, self.popups), (None, []))  # its own thread: a wait
+        self.assertEqual(threadsound.load("sess-9")["tasks"], {"early": 7})
+
+    def test_finished_launch_not_recorded(self):
+        threadsound.declare("sess-9", 2, "red widgets")
+        path = self.transcript(time.time() - 60, self.launch("quick"))
+        done = [{"id": "quick", "type": "subagent", "status": "completed"}]
+        played = self.stop(transcript_path=path, background_tasks=done)
+        self.assertRegex(played[0], r"thread-2-")
+        self.assertEqual(threadsound.load("sess-9")["tasks"], {})
+
+    def test_thread_at(self):
+        data = {"decls": [[4, 100.0], [6, 200.0], [3, 300.0]]}
+        self.assertEqual([threadsound.thread_at(data, t, final=3)
+                          for t in (50, 100, 150, 250, 350, None)], [3, 4, 4, 6, 3, 3])
+        self.assertEqual(threadsound.thread_at(data, 150, since=120, final=3), 3)
+        self.assertEqual(threadsound.sanitize({"decls": [[4, 1.0], ["x", 2], [5], "odd"]})["decls"],
+                         [[4, 1.0]])
+        self.assertEqual(threadsound.sanitize({"decls": "odd"})["decls"], [])
 
     def test_unrenderable_falls_back_to_plain(self):
         os.environ["PLAUDE_THREAD_SOUND_FILE"] = os.path.join(self.tmp, "missing.oga")

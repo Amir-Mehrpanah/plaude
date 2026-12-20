@@ -25,10 +25,14 @@ decoder the pattern cannot be rendered and pattern 1 (the plain sound) plays.
 Thread records: <config dir>/plaude-threads/<session id>.json, keyed by the Stop
 payload's `session_id`, which is the CLAUDE_CODE_SESSION_ID Claude Code puts in the
 environment of the session's Bash commands. `current` is the declaration the next Stop
-consumes, `at` its time (it counts only if made after the turn's last user prompt); `threads` maps each number to its label and last activity, for `list` and
-for the reuse rule: a new label past 9 threads takes the least recently active number.
+consumes, `at` its time (it counts only if made after the turn's last user prompt);
+`decls` lists the turn's declarations as [n, at] pairs, oldest first (a turn may declare
+several times; the Stop consumes them with `current`); `threads` maps each number to its
+label and last activity, for `list` and for the reuse rule: a new label past 9 threads
+takes the least recently active number.
 `tasks` maps each background task id (the `id` of a Stop payload's background_tasks
-entry) to the thread whose turn launched it, 0 when that turn declared none; notify.py
+entry) to the thread it was launched for: the latest declaration made before the launch
+in the same turn, else the turn's final declaration, else 0 (unattributed); notify.py
 fills it from the transcript and stays silent while the declared thread's own task runs.
 
     python3 threadsound.py render DIR   write thread-1.wav .. thread-9.wav to DIR
@@ -296,6 +300,14 @@ def sanitize(data):
         data["current"], data["at"] = current, at
     if _number(data.get("blocked")) is None:
         data.pop("blocked", None)
+    decls = data.get("decls")
+    data["decls"] = []
+    if isinstance(decls, list):
+        for item in decls:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                n, at = _thread_no(item[0]), _number(item[1])
+                if n is not None and at is not None:
+                    data["decls"].append([n, at])
     tasks = data.get("tasks")
     data["tasks"] = {}
     if isinstance(tasks, dict):
@@ -341,6 +353,9 @@ def declare(session_id, n=None, label="", now=None):
     data["threads"][str(n)] = info
     data["current"] = n
     data["at"] = info["last"]
+    decls = data.setdefault("decls", [])
+    decls.append([n, info["last"]])
+    del decls[:-MAX_DECLS]
     save(session_id, data)
     return n
 
@@ -354,6 +369,20 @@ def declared(data, since=None):
     if since is not None and at < since:
         return None
     return n
+
+
+def thread_at(data, when, since=None, final=None):
+    """The thread a launch at epoch `when` belongs to: the latest declaration (`decls`)
+    made at or before `when` and not before `since` (the turn's start), else `final`
+    (the turn's final declaration). `when` None (no timestamp): `final`."""
+    if when is None:
+        return final
+    best = None
+    for n, at in data.get("decls") or []:
+        if at <= when and (since is None or at >= since):
+            if best is None or at >= best[1]:
+                best = (n, at)
+    return best[0] if best else final
 
 
 def latest(data):
@@ -385,21 +414,32 @@ def block_reason(data):
             "turn with no further reply. Number threads 1-9 in order of first appearance "
             "and keep each number; past 9, a new thread takes the number of the least "
             "recently active one (`plaude-thread <label>` alone picks it). The Stop sound "
-            "plays N times.\n" + known)
+            "plays N times. Background work belongs to the thread declared before it was "
+            "launched: in a turn that launches work, run `plaude-thread <M>` for that work's "
+            "thread before launching it, and declare the thread this turn finished last. "
+            "The Stop stays silent only while work of the finished thread still runs.\n"
+            + known)
 
 
 MAX_TASKS = 200
+MAX_DECLS = 20
 
 
-def attribute(data, ids, n):
-    """Record each background task id in `ids` not seen before under thread n (0 when the
-    turn declared none: unattributed). Returns the newly seen ids. An id keeps the
-    thread of the turn that first saw it launch, so a later turn whose window spans the
-    launch never re-attributes it."""
+def attribute(data, launches, n, since=None):
+    """Record each launch not seen before under the thread it was launched for.
+    `launches` holds (id, epoch or None) pairs (a bare id has no time); each goes to
+    thread_at(): the latest declaration made before it in the turn (since `since`), else
+    the turn's final declaration n, else 0 (unattributed). Returns the newly seen ids.
+    An id keeps the thread it was first recorded under, so a later turn whose window
+    spans the launch never re-attributes it."""
     tasks = data.setdefault("tasks", {})
-    new = [i for i in ids if i not in tasks]
-    for i in new:
-        tasks[i] = _thread_no(n) or 0
+    new = []
+    for item in launches:
+        i, when = (item, None) if isinstance(item, str) else item
+        if i in tasks:
+            continue
+        tasks[i] = _thread_no(thread_at(data, when, since, n)) or 0
+        new.append(i)
     while len(tasks) > MAX_TASKS:
         tasks.pop(next(iter(tasks)))
     return new
@@ -417,11 +457,14 @@ def prune(data, keep):
 
 def own_running(data, running, n, new=()):
     """True when a running task id belongs to the turn's own thread: recorded under
-    declared thread n, or launched by this very turn (in `new`, whatever it declared).
-    Tasks of other threads, unattributed ones and unknown ids are not the turn's own."""
+    the turn's final declaration n; for an undeclared turn (n None), launched by this
+    very turn (in `new`). Tasks of other threads (including ones this turn launched for
+    another thread), unattributed ones and unknown ids are not the turn's own."""
     tasks = data.get("tasks") or {}
     n = _thread_no(n)
-    return any(i in new or (n is not None and tasks.get(i) == n) for i in running)
+    if n is None:
+        return any(i in new for i in running)
+    return any(tasks.get(i) == n for i in running)
 
 
 def mark_blocked(session_id, data, now=None):
@@ -440,6 +483,7 @@ def take(session_id, since=None, fallback=False):
     if n is None and fallback:
         n = latest(data)
     consumed = [data.pop(key, None) for key in ("current", "blocked")]
+    consumed.append(data.pop("decls", None) or None)
     if any(v is not None for v in consumed):
         try:
             save(session_id, data)

@@ -203,6 +203,17 @@ class Hook(Base):
                    "background_tasks": [dict(agent, status="completed")]})
         self.assertEqual(len(self.calls()), 2)
 
+    def test_scan_turn_launches_in_order_once(self):
+        sys.path.insert(0, os.path.join(ROOT, "hooks"))
+        import notify
+        path = self.launch_transcript({"backgroundTaskId": "b1"},
+                                      {"isAsync": True, "agentId": "a2"},
+                                      {"backgroundTaskId": "b1"})
+        start, launches = notify.scan_turn(path)
+        self.assertIsNotNone(start)
+        self.assertEqual([i for i, _ in launches], ["b1", "a2"])
+        self.assertTrue(all(isinstance(t, float) for _, t in launches))
+
     def test_unattributed_running_work_notifies(self):
         # running work this turn did not launch (or with no id) does not silence the Stop
         for tasks in ([{"id": "a77", "type": "subagent", "status": "running"}],

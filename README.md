@@ -165,8 +165,12 @@ set `PLAUDE_NOTIFY_MIN_SECONDS` in the environment to change it, 0 for every rep
 declared unless that thread still has background work of its own running. The hook
 attributes background work by code: each `Stop` reads the turn's launches from the
 transcript (an async Agent's `agentId`, a background shell's `backgroundTaskId`, the same ids
-the payload's `background_tasks` carry) and records them under the thread the turn declared.
-Running work of other threads, or work that cannot be attributed, never silences a `Stop`.
+the payload's `background_tasks` carry) and records each still running one under the latest
+`plaude-thread` declaration made in the turn before that launch's timestamp, else under the
+turn's final declaration. The `Stop`'s own thread is the final declaration, so a turn that
+finishes thread 3 and launches thread 5 work runs `plaude-thread 5` before the launch and
+`plaude-thread 3` last. Running work of other threads, or work that cannot be attributed,
+never silences a `Stop`.
 
 Sound: Stop plays `complete`, Notification plays `dialog-warning` (freedesktop theme) via
 `canberra-gtk-play`, else `pw-play`, `paplay`, or `afplay` on macOS. Set `PLAUDE_NOTIFY_SOUND=0`

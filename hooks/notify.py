@@ -23,14 +23,17 @@ Work for other threads never silences it.
     an Agent run with run_in_background, `toolUseResult.backgroundTaskId` for a shell
     run in (or moved to) the background; the tool_result text is the fallback. These
     ids are the `id` of the payload's `background_tasks` entries (type "subagent" /
-    "shell", status "running" / "completed" ...). An id not seen before is recorded in
-    the session's thread record under the thread the turn declared, else as
-    unattributed (0); an id keeps the thread it was first recorded under. Ids no longer
-    running are dropped.
+    "shell", status "running" / "completed" ...). A still running id not seen before is
+    recorded in the session's thread record per launch: under the latest `plaude-thread`
+    declaration made in the turn before the launch's transcript timestamp, else under the
+    turn's final declaration, else as unattributed (0). So a turn that launches work for
+    thread 5 and finishes thread 3 runs `plaude-thread 5` before the launch and
+    `plaude-thread 3` last. An id keeps the thread it was first recorded under. Ids no
+    longer running are dropped; finished ids are not recorded again.
   * Stop is skipped, with no block, while a running task belongs to the turn's own
-    thread: recorded under the thread it declared, or launched by this very turn (an
-    undeclared turn that just spawned work is waiting on it too). The declaration is
-    consumed. The Stop of a later turn that declares that thread, once its task has
+    thread, its final declaration; an undeclared turn that just spawned work is waiting
+    on it too. Work this turn launched for another thread does not silence it. The
+    declarations are consumed. The Stop of a later turn that declares that thread, once its task has
     finished, notifies. Running tasks of other threads, unattributed ones (launched by
     an undeclared turn, or before this version) and entries without an id never
     silence a Stop: a spurious ping is cheaper than the silence this rule exists to end.
@@ -159,11 +162,22 @@ def launched_ids(entry):
     return out
 
 
+def epoch(stamp):
+    """Epoch seconds of a transcript ISO timestamp, else None."""
+    if not isinstance(stamp, str) or not stamp:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def scan_turn(path):
-    """(start, ids): epoch seconds of the last user prompt in the transcript (None when
-    none is found or it has no timestamp) and the background task ids launched after it
-    (from the whole read tail when no prompt is found)."""
-    ids = []
+    """(start, launches): epoch seconds of the last user prompt in the transcript (None
+    when none is found or it has no timestamp) and the background launches after it (from
+    the whole read tail when no prompt is found), as (id, epoch or None) pairs, oldest
+    first, each id once at its first launch."""
+    found = []
     for line in reversed(tail_lines(path)):
         try:
             entry = json.loads(line)
@@ -172,13 +186,18 @@ def scan_turn(path):
         if not isinstance(entry, dict):
             continue
         if is_prompt(entry):
-            stamp = entry.get("timestamp")
-            if not stamp:
-                return None, ids
-            start = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
-            return start, ids
-        ids.extend(i for i in launched_ids(entry) if i not in ids)
-    return None, ids
+            start = epoch(entry.get("timestamp"))
+            break
+        when = epoch(entry.get("timestamp"))
+        found.extend((i, when) for i in reversed(launched_ids(entry)))
+    else:
+        start = None
+    seen, launches = set(), []
+    for i, when in reversed(found):
+        if i not in seen:
+            seen.add(i)
+            launches.append((i, when))
+    return start, launches
 
 
 def turn_start(path):
@@ -290,21 +309,25 @@ def main():
         except Exception:
             record = {"threads": {}}
         reentered = bool(data.get("stop_hook_active"))
-        # Attribute this turn's background launches to the thread it declared, then stay
-        # silent while the thread's own work runs: this turn is a wait, not its end.
+        # Attribute each of this turn's background launches to the thread declared before
+        # it (else the turn's final declaration), then stay silent while the final
+        # declared thread's own work runs: this turn is a wait, not its end.
         try:
             thread_now = threadsound.declared(record, start)
         except Exception:
             thread_now = None
         running, _ = running_tasks(data)
+        listed = isinstance(data.get("background_tasks"), list)
+        if listed:  # finished work needs no record: it can silence nothing
+            live = set(running)
+            launched = [item for item in launched if item[0] in live]
         try:
-            new = threadsound.attribute(record, launched, thread_now)
-            pruned = (isinstance(data.get("background_tasks"), list)
-                      and threadsound.prune(record, running + new))
+            new = threadsound.attribute(record, launched, thread_now, start)
+            pruned = listed and threadsound.prune(record, running)
             if session and (new or pruned):
                 threadsound.save(session, record)
         except Exception:
-            new = list(launched)
+            new = [item[0] for item in launched]
         if threadsound.own_running(record, running, thread_now, new):
             try:
                 threadsound.take(session)
