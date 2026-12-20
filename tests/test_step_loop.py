@@ -78,7 +78,9 @@ class ScriptRules(unittest.TestCase):
     def test_every_agent_call_sets_agent_type(self):
         code = strip_comments(source())
         calls = len(re.findall(r"\bagent\(", code))
-        self.assertEqual(calls, 1, "all spawns go through one counting helper")
+        # one literal with a model, one without (a judge keeps the planner's own)
+        self.assertEqual(calls, 2)
+        self.assertEqual(len(re.findall(r"\bstart\(", code)), 1, "all spawns go through one counting helper")
         spawns = re.findall(r"spawn\(\s*(?:`|shellBrief)", code)
         types = re.findall(r"agentType: '", code)
         self.assertEqual(len(spawns), 6)

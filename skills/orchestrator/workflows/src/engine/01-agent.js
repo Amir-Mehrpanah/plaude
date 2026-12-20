@@ -1,5 +1,11 @@
 // ---------------------------------------------------------------- agent wrapper, budget, dry stubs
 
+// The agent's thread type: hooks/agent-named.py fills args.plaudeTypes when a plaude main session starts this workflow
+// (♫♫-writer, ...) and accepts plaudeType only as this exact line; elsewhere the type passes unchanged.
+const plaudeType = (type) => { const own = args && typeof args === 'object' && args.plaudeTypes; if (!own) return type; const role = String(type || '').replace(/^[\u266a\u266b]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: ${Object.keys(own).join(', ')}`); return own[role] }
+
+// opts.agentRole: the plaude role the agent runs as (writer, critic, reader, outliner; role() in 03-relay.js sets it);
+// a call without one is a command runner.
 // opts.always: runs after a halt and past the cap (the release of the run's locks); opts.live: a dry run calls the
 // agent hook for it all the same (args.dryRealLocks, the lock tests)
 async function call(prompt, opts) {
@@ -16,10 +22,12 @@ async function call(prompt, opts) {
   if (opts.schema) o.schema = opts.schema
   if (opts.model) o.model = opts.model
   if (opts.effort) o.effort = opts.effort
+  const type = opts.agentRole || 'runner'
   // an agent that fails or returns nothing is asked once more; a second failure stops the step with its reason
   for (let n = 1; ; n++) {
     try {
-      const r = await agent(n > 1 ? prompt + '\n\n(Second request: the first one returned no usable result.)' : prompt, n > 1 ? Object.assign({}, o, { label: o.label + ' (again)' }) : o)
+      const r = await start(n > 1 ? prompt + '\n\n(Second request: the first one returned no usable result.)' : prompt,
+        n > 1 ? o.label + ' (again)' : o.label, o.phase, o.schema, o.model, o.effort, type)
       if (r == null) {
         nullRun++; waveNulls++
         // an account at its usage limit returns null for every call; stop instead of spending the budget on a dead run
@@ -35,6 +43,22 @@ async function call(prompt, opts) {
       spent++
     }
   }
+}
+
+// One plain object literal per agent() call (hooks/agent-named.py checks agentType only there), one per combination
+// of the optional schema, model and effort, so none is ever passed as undefined: an omitted one keeps its default
+// (a text result, the agent type's own model and effort).
+function start(prompt, label, phase, schema, model, effort, type) {
+  if (schema) {
+    if (model && effort) return agent(prompt, { label, phase, schema, model, effort, agentType: plaudeType(type) })
+    if (model) return agent(prompt, { label, phase, schema, model, agentType: plaudeType(type) })
+    if (effort) return agent(prompt, { label, phase, schema, effort, agentType: plaudeType(type) })
+    return agent(prompt, { label, phase, schema, agentType: plaudeType(type) })
+  }
+  if (model && effort) return agent(prompt, { label, phase, model, effort, agentType: plaudeType(type) })
+  if (model) return agent(prompt, { label, phase, model, agentType: plaudeType(type) })
+  if (effort) return agent(prompt, { label, phase, effort, agentType: plaudeType(type) })
+  return agent(prompt, { label, phase, agentType: plaudeType(type) })
 }
 
 // consecutive agent calls that returned null before the run halts; a wave with calls and no result halts it too (11-walk.js)

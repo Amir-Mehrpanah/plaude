@@ -13,6 +13,11 @@ carries the exact `relay.py resolve <descriptor>` command the script fixed, and 
 | `write-paragraph.js` | one paragraph, from its goal |
 | `revise-paragraph.js` | existing paragraphs, one or several (no angle step) |
 
+Every agent runs as a plaude thread role (`hooks/threadagents.py`), through the `plaudeType` helper in
+`src/engine/01-agent.js`: the planner is an `outliner`; the writer, set-up agent and reporter are `writer`s; the
+critic, filter, comparer, orchestrating judge and classifier are `critic`s; the blind reader is a `reader`; every
+command, file-write and copy call is a `runner`. In a plaude thread they show as `♫♫-writer` and so on.
+
 The five are generated from `src/engine/*.js` (one file per concern, joined in name order) by `node build.mjs`;
 a script cannot import, and `workflow()` nests one level only, so each level script carries the whole engine.
 Edit the files in `src/engine/`, then rebuild and run `node test/dry-run.mjs`.

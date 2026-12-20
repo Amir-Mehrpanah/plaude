@@ -38,8 +38,11 @@ class Static(unittest.TestCase):
             text = read(path)
             self.assertEqual(text.count(PREAMBLE.split(";")[0][:40]), 1, path)
             self.assertIn("const PREAMBLE =", text)
-            self.assertIn("agent(`${PREAMBLE}\\n\\n${prompt}`", text, path)
-            self.assertEqual(len(re.findall(r"\bagent\(", re.sub(r"(?m)^\s*//.*$", "", text))), 1)
+            # spawn is the one caller of start, whose agent() literals differ only in their optional keys
+            self.assertIn("await start(`${PREAMBLE}\\n\\n${prompt}`", text, path)
+            code = re.sub(r"(?m)^\s*//.*$", "", text)
+            self.assertEqual(len(re.findall(r"\bstart\(", code)), 1, path)
+            self.assertEqual(len(re.findall(r"\bagent\(prompt, \{", code)), len(re.findall(r"\bagent\(", code)), path)
 
     def test_no_bare_plans_command_in_a_brief(self):
         # every `plans <subcommand>` a brief tells an agent to run goes through ${PLANS}
@@ -130,6 +133,23 @@ class Behaviour(unittest.TestCase):
         for call in out["calls"]:
             self.assertTrue(call["prompt"].startswith(PREAMBLE), call["opts"]["label"])
             self.assertNotIn("isolation", call["opts"])
+
+    def test_plaude_types_in_args_name_every_agent(self):
+        """args.plaudeTypes (filled by hooks/agent-named.py) turns each role into the
+        thread's own type; without it the type passes as given."""
+        own = {r: "\u266b\u266b-" + r for r in ("auditor", "implementer", "planner", "verifier", "outliner",
+                                                  "writer", "critic", "reader", "runner")}
+        out = self.loop(plaudeTypes=own)
+        self.assertEqual(len(out["calls"]), 6)
+        for call in out["calls"]:
+            self.assertTrue(call["opts"]["agentType"].startswith("\u266b\u266b-"), call["opts"])
+        self.assertEqual({c["opts"]["agentType"] for c in self.loop()["calls"]},
+                         {"planner", "implementer", "verifier"})
+        stages = {s: {"role": "r", "agentType": "\u266a-" + t, "model": "m", "effort": "low"}
+                  for s, t in (("implement", "implementer"), ("verify", "verifier"))}
+        out = self.run_script(ROUND, self.round_args(stages=stages, plaudeTypes=own), round=True)
+        self.assertEqual(sorted(c["opts"]["agentType"] for c in out["calls"]),
+                         ["\u266b\u266b-implementer", "\u266b\u266b-verifier"])
 
     def plans_commands(self, prompt):
         return re.findall(r"`(plans[^`]*)`", prompt)

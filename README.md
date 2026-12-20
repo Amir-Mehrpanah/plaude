@@ -38,7 +38,7 @@ inside its own `PLANS_DIR`), a third `PreToolUse` hook,
 `hooks/agent-named.py` on `Agent|Workflow`, which refuses an agent with a generic
 name (no `subagent_type`, `general-purpose` or `claude`, or a workflow script that
 sets such an `agentType`) and, in the main session, names each launch after its thread
-and allows one live agent per thread (on `PostToolUse` and `PostToolUseFailure` too: it
+(a workflow's agents too) and allows one live agent per thread (on `PostToolUse` and `PostToolUseFailure` too: it
 puts the launched agent on its thread's queue; see
 [Desktop notifications](#desktop-notifications)), a `UserPromptSubmit` hook, `hooks/kwmatch.py`, which
 hands Claude the meaning of any `/kw` keyword found in a prompt (see
@@ -316,18 +316,37 @@ muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
   launch while one is live on the thread is refused; parallel agents in a thread run as a
   Workflow, which is one task on the queue until its last agent ends. Its PostToolUse puts
   the launched agent on the queue; a refused or failed launch's reservation lapses.
-- Thread agent types: `install.sh` writes one copy of each role agent (implementer,
-  verifier, auditor, planner) per thread 1..8 into the agents directory
+- Thread agent types: `install.sh` writes one copy of each role agent (the code roles
+  implementer, verifier, auditor, planner, and the writing workflows' outliner, writer,
+  critic, reader, runner) per thread 1..8 into the agents directory
   (`hooks/threadagents.py`): `♪-implementer.md`, `♫-implementer.md`, ... with `name:` set
   to that and the body unchanged, marked as plaude's, refreshed and pruned on every
   install (a file of the same name without the mark is left alone). The naming hook
   rewrites a launch's `subagent_type` to its thread's copy, so the agent list's first
   column, which shows the type, reads `♫♫-implementer`. Claude Code accepts these names
   (measured: a session given `♪-implementer.md` lists it among its agent types). The
-  planner hook treats `♪-planner` as the planner.
+  planner hook treats `♪-planner` as the planner, and `plans probe scope` reads a
+  thread's copy as the type it copies.
+- A thread's Workflow runs its agents as the thread's own types too, so every agent in it
+  shows as `♫♫-<role>` (several of one role are fine). The naming hook reads the script
+  (inline `script`, `scriptPath`, or a saved workflow by `name` from
+  `<cwd>/.claude/workflows/` then `~/.claude/workflows/`) and every `agent()` call must
+  pass an `agentType` that is either a literal plaude role (`'implementer'`, or another
+  thread's `'♪-implementer'`), which it rewrites to the thread's own type in an inline
+  script (a saved workflow or a `scriptPath` script with literal types is refused: a
+  rewrite would drop its name, and swapping `scriptPath` for `script` is not measured), or
+  `plaudeType(<role>)`, with the script carrying the exact helper line
+  `workflows/plaude-step-loop.js`, `plaude-round.js` and the writing workflows carry. The
+  hook sets `args.plaudeTypes` to the thread's types, from which the helper maps the role;
+  any other type throws at the spawn. A call without `agentType`, with a role plaude does
+  not know (one of the nine above), or with a type it cannot resolve is refused with the
+  call's line, as is a script it cannot find, and every Workflow when the check itself
+  cannot run (it fails closed); `plaude-round`'s
+  `args.stages.*.agentType` must be plaude roles too. Exempt sessions (muted, unattended,
+  subagents, autosync) are left alone, and there `plaudeType` returns its argument.
 - The model is a deliberate pick: a main-session `Agent` call without `model` is refused
-  (fable for writing, haiku or sonnet for simple tasks, opus for complex work). Agents a
-  Workflow script starts are not `Agent` calls and are not checked.
+  (fable for writing, haiku or sonnet for simple tasks, opus for complex work). The model
+  of an agent a Workflow script starts is not checked.
 - A `SendMessage` that resumes an ended agent (`resumedAgentId`) puts it back on the
   thread it first ran for (else the turn's declaration) until its `SubagentStop`, under
   its `<glyph>-<role>` name, so it holds the thread like a launch. A resume onto a thread
@@ -901,6 +920,9 @@ session's repo. Each implementer makes its own worktree in the node's `cwd:` rep
 and removes it after a landing; on failure it stays and its path is returned for the verifier.
 Every brief begins with one constant preamble telling the agent that the launching session's
 latest user message, which workflow subagents are relayed, is not addressed to it.
+Both take every spawn's type through `plaudeType(...)` (one exact helper line), which maps a
+role to the launching thread's own type from `args.plaudeTypes`, filled by the naming hook
+(see Desktop notifications, thread agent types); without it the type passes unchanged.
 
 ## Round script lint
 

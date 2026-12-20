@@ -99,7 +99,7 @@ link "$TOOLS/bin/plaude-mute"      "$BIN/plaude-mute"      || exit 1
 link "$TOOLS/bin/plaude-thread"    "$BIN/plaude-thread"    || exit 1
 # Not optional and it fails silently: every seed string tells the session to use
 # the planner agent, and the agent-named hook refuses generic agents, so the named
-# role agents (implementer, verifier, auditor) must exist too. Every agents/*.md.
+# role agents (implementer, verifier, auditor, and the writing roles) must exist too. Every agents/*.md.
 for agent in "$TOOLS"/agents/*.md; do
     link "$agent" "$CONFIG/agents/$(basename "$agent")" || exit 1
 done

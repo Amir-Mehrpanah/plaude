@@ -82,7 +82,7 @@ def absolute(path, cwd):
 def agent_known(name, cwd):
     if name in BUILTIN_AGENTS:
         return True
-    # plaude's own agents/ (planner, implementer, verifier, auditor): install.sh
+    # plaude's own agents/ (planner, implementer, verifier, auditor, ...): install.sh
     # links every one of them into the config dir.
     if os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                    "agents", name + ".md")):
@@ -168,9 +168,11 @@ def scope_for(map_, agent_type):
     type, and the union of their edit scopes. The scope is None when no role
     matches or none of the matching ones declares `edit=` (nothing to enforce); a
     list otherwise, in which `none` contributes nothing -- so `edit=none` alone is
-    the empty list, a role that may write nowhere."""
+    the empty list, a role that may write nowhere. A thread's own copy of a type
+    (`♫♫-implementer`, hooks/threadagents.py) is read as the type it copies."""
+    bare = re.sub("^[\u266a\u266b]+-", "", agent_type or "")
     names = sorted(n for n, role in map_.items()
-                   if agent_type and role["agent"] == agent_type)
+                   if agent_type and role["agent"] in (agent_type, bare))
     scoped = [map_[n]["edit"] for n in names if map_[n]["edit"] is not None]
     if not scoped:
         return None, names
