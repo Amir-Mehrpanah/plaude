@@ -25,6 +25,13 @@ export function loadHistory(cwd) {
       .filter(e => e && e.project === cwd && typeof e.display === 'string').map(e => e.display);
   } catch { return []; }
 }
+// All prompts (every project), oldest first, for ctrl+r search.
+export function loadHistoryEntries() {
+  try {
+    return fs.readFileSync(historyFile(), 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } })
+      .filter(e => e && typeof e.display === 'string').map(e => ({ display: e.display, timestamp: e.timestamp || 0, project: e.project }));
+  } catch { return []; }
+}
 export function appendHistory(cwd, display, sessionId) {
   try { fs.appendFileSync(historyFile(), JSON.stringify({ display, pastedContents: {}, timestamp: Date.now(), project: cwd, sessionId }) + '\n'); } catch {}
 }

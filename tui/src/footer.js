@@ -65,7 +65,7 @@ export function hintLine(st) {
   if (st.busy) parts.push('esc to stop');
   if (agentCount > 0) parts.push('↓ to manage');
   else parts.push(null);
-  let s = fg(col, label);
+  let s = (st.vimMode === 'INSERT' ? fg(C.dim, '-- INSERT -- ') : '') + fg(col, label);
   if (agentCount === 0) s += fg(C.dim, ' (shift+tab to cycle)');
   const extra = parts.filter(Boolean);
   if (extra.length) s += fg(C.dim, ' · ' + extra.join(' · '));

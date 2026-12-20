@@ -2,11 +2,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
-import { C, fg, bg, bold, faint, width, truncate, wrap, strip } from './ansi.js';
+import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd } from './ansi.js';
 import { footer, fmtDuration, fmtTokens } from './footer.js';
 import { startEngine, resolveClaude, engineVersion } from './engine.js';
 import * as S from './settings.js';
 import { Editor } from './editor.js';
+import { Vim } from './vim.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
 const VERBS = ['Infusing', 'Churning', 'Pondering', 'Brewing', 'Cogitating', 'Musing', 'Simmering', 'Percolating', 'Mulling', 'Noodling', 'Conjuring', 'Crafting'];
@@ -34,6 +35,8 @@ export class App {
     this.viewing = 'main';
     this.busy = false; this.turnStart = 0; this.turnTokens = 0; this.verb = VERBS[0];
     this.editor = new Editor(S.loadHistory(this.cwd));
+    this.vim = this.settings.editorMode === 'vim' ? new Vim(this.editor) : null;
+    this.transcriptMode = false; this.search = null;
     this.prompt = null; this.statusLine = [];
     this.sessionId = opts.resume || null;
     this.commands = [...LOCAL_CMDS];
@@ -49,7 +52,7 @@ export class App {
     return { input: this.editor.view(), focus: this.focus, agentSel: this.agentSel, viewing: this.viewing, agents: this.agents,
       permissionMode: this.permissionMode, busy: this.busy, statusLine: this.statusLine, prompt: this.prompt,
       bashMode: this.editor.text.startsWith('!'), suggestions: this.suggestions(), suggestionSel: this.sugSel || 0,
-      agentOrder: () => self.agentOrder() };
+      agentOrder: () => self.agentOrder(), vimMode: this.vim?.mode };
   }
   agentOrder() {
     const ids = [...this.agents.values()].sort((a, b) => b.seq - a.seq).map(a => a.id);
@@ -368,6 +371,13 @@ export class App {
     return out;
   }
   frame(cols, rows, now = Date.now()) {
+    if (this.search) return { body: [...this.header(cols), ...this.lines.flatMap(it => it.render(cols))], foot: this.searchFooter(cols, rows) };
+    if (this.transcriptMode) {
+      const body = [...this.header(cols), ...this.lines.flatMap(it => it.render(cols, true)), ...this.spinnerLines(now)];
+      const left = '  Showing detailed transcript · ctrl+o to toggle · ↑/↓ to scroll · v to open in code · ? for shortcuts';
+      const hint = fg(C.dim, left) + ' '.repeat(Math.max(1, cols - width(left) - 'verbose'.length - 1)) + fg(C.dim, 'verbose');
+      return { body, foot: [fg(C.border, '─'.repeat(cols)), hint] };
+    }
     const foot = footer(this.st, cols, now);
     let body;
     if (this.viewing !== 'main' && this.agents.has(this.viewing)) body = [...this.header(cols), '', ...this.agentView(cols, now)];
@@ -410,8 +420,63 @@ export class App {
     }
   }
 
+  // ---- ctrl+r history search (Claude Code's "Search prompts" screen)
+  openSearch() {
+    const all = S.loadHistoryEntries();
+    // Prompts submitted this session are in history.jsonl too; newest last.
+    this.search = { all, q: '', sel: 0, draft: this.editor.text };
+    this.render();
+  }
+  searchMatches() {
+    const q = this.search.q.toLowerCase();
+    return this.search.all.filter(e => e.display.toLowerCase().includes(q)).reverse(); // newest first
+  }
+  searchFooter(cols, rows) {
+    const m = this.searchMatches(); const sr = this.search;
+    const listH = 8, boxW = Math.max(20, cols - 28);
+    const shown = m.slice(0, listH).reverse(); // newest at the bottom
+    const selIdx = shown.length - 1 - sr.sel;
+    const listW = cols - boxW - 2;
+    const left = shown.map((e, i) => {
+      const lead = i === selIdx ? fg(C.select, '❯') + ' ' : '  ';
+      const age = padEnd(ago(e.timestamp), 7);
+      const t = truncate(e.display.replace(/\s+/g, ' '), Math.max(4, listW - 13));
+      return padEnd('  ' + lead + (i === selIdx ? fg(C.select, age + '  ' + t) : fg(C.dim, age) + '  ' + t), listW);
+    });
+    while (left.length < listH) left.unshift(' '.repeat(listW));
+    const pick = m[sr.sel];
+    const prev = pick ? wrap(pick.display, boxW - 4).slice(0, listH - 2) : [];
+    const box = [fg(C.dim, '╭' + '─'.repeat(boxW - 2) + '╮')];
+    for (let i = 0; i < listH - 2; i++) box.push(fg(C.dim, '│') + ' ' + padEnd(prev[i] || '', boxW - 3) + fg(C.dim, '│'));
+    box.push(fg(C.dim, '╰' + '─'.repeat(boxW - 2) + '╯'));
+    return [fg(C.border, '─'.repeat(cols)), '  ' + bold('Search prompts') + fg(C.dim, ' · everywhere'),
+      ...left.map((l, i) => l + box[i]),
+      '  ' + fg(C.dim, '⌕ ') + (sr.q ? sr.q : fg(C.dim, 'Filter history…')),
+      '  ' + fg(C.dim, '↑/↓ to navigate · ctrl+s to change scope · enter to use · esc to cancel')];
+  }
+  onSearchKey(k) {
+    const sr = this.search, n = this.searchMatches().length;
+    if (k.name === 'escape' || (k.ctrl && k.name === 'c')) this.search = null;
+    else if (k.name === 'return') { const e = this.searchMatches()[sr.sel]; this.search = null; if (e) this.editor.set(e.display); }
+    else if (k.name === 'up' || (k.ctrl && k.name === 'r')) sr.sel = Math.min(Math.max(0, n - 1), sr.sel + 1);
+    else if (k.name === 'down') sr.sel = Math.max(0, sr.sel - 1);
+    else if (k.name === 'backspace') { sr.q = sr.q.slice(0, -1); sr.sel = 0; }
+    else if (k.paste !== undefined) { sr.q += k.paste; sr.sel = 0; }
+    else if (k.seq && !k.ctrl && !k.meta && k.seq >= ' ' && k.seq.length === 1) { sr.q += k.seq; sr.sel = 0; }
+    this.render();
+  }
+
   // ---- keys
   onKey(k) {
+    if (this.search) return this.onSearchKey(k);
+    if (this.transcriptMode) {
+      if ((k.ctrl && k.name === 'o') || k.name === 'escape' || (k.ctrl && k.name === 'c') || k.seq === 'q') { this.transcriptMode = false; this.scroll = 0; }
+      else if (k.name === 'up' || k.seq === 'k') this.scroll++;
+      else if (k.name === 'down' || k.seq === 'j') this.scroll = Math.max(0, this.scroll - 1);
+      else if (k.name === 'pageup') this.scroll += 10;
+      else if (k.name === 'pagedown') this.scroll = Math.max(0, this.scroll - 10);
+      return this.render();
+    }
     if (this.prompt) {
       const p = this.prompt;
       if (k.name === 'up') p.sel = (p.sel + p.options.length - 1) % p.options.length;
@@ -428,6 +493,8 @@ export class App {
       this._ctrlC = Date.now(); return;
     }
     if (k.ctrl && k.name === 'd' && !this.editor.text) return this.exit();
+    if (k.ctrl && k.name === 'o') { this.transcriptMode = true; this.scroll = 0; return this.render(); }
+    if (k.ctrl && k.name === 'r' && !this.prompt) return this.openSearch();
     if (k.ctrl && k.name === 'x') { this._ctrlX = Date.now(); return; }
     if (k.ctrl && k.name === 'k' && this._ctrlX && Date.now() - this._ctrlX < 1500) {
       for (const a of this.agents.values()) if (a.status === 'running') this.engine.q.stopTask(a.id).catch(() => {});
@@ -452,6 +519,7 @@ export class App {
       this.sugSel = 0; return this.render();
     }
     if (sugs.length && (k.name === 'up' || k.name === 'down')) { this.sugSel = ((this.sugSel || 0) + (k.name === 'up' ? -1 : 1) + sugs.length) % sugs.length; return this.render(); }
+    if (this.vim && this.focus === 'input' && !(k.name === 'escape' && this.vim.mode === 'NORMAL') && this.vim.key(k)) { this.sugSel = 0; return this.render(); }
     if (k.name === 'escape') {
       if (this.busy) this.engine.q.interrupt().catch(() => {});
       else if (this.viewing !== 'main') this.viewing = 'main';
@@ -491,6 +559,12 @@ export class App {
   }
 }
 
+function ago(ts) {
+  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (s < 60) return `${s}s ago`; const m = Math.floor(s / 60); if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60); if (h < 24) return `${h}h ago`; const d = Math.floor(h / 24); if (d < 30) return `${d}d ago`;
+  if (d < 365) return `${Math.floor(d / 30)}mo ago`; return `${Math.floor(d / 365)}y ago`;
+}
 function toolTitle(b) {
   const i = b.input || {};
   const arg = i.file_path || i.command || i.pattern || i.description || i.url || i.query || i.skill || '';
