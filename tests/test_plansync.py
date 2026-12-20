@@ -57,10 +57,39 @@ class ShareWithoutIdentity(unittest.TestCase):
             git(tree, "config", "user.useConfigOnly", "true")
             with self.assertRaises(ValueError) as caught:
                 plansync.share(tree, remote)
-        message = str(caught.exception)
-        self.assertIn("user.name", message)
-        self.assertNotIn("refspec", message)
-        self.assertEqual(git(remote, "branch", "--list"), "")
+            message = str(caught.exception)
+            self.assertIn("user.name", message)
+            self.assertNotIn("refspec", message)
+            self.assertEqual(git(remote, "branch", "--list"), "")
+            # the advice holds: with an identity set, sharing again goes through
+            git(tree, "config", "user.name", "x")
+            git(tree, "config", "user.email", "x@x")
+            self.assertTrue(plansync.share(tree, remote).startswith("shared "))
+        self.assertIn("main", git(remote, "branch", "--list"))
+
+    def test_failed_push_leaves_no_remote(self):
+        root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        remote = os.path.join(root, "remote.git")
+        git(root, "init", "-q", "--bare", "-b", "main", remote)
+        hook = os.path.join(remote, "hooks", "pre-receive")
+        with open(hook, "w") as handle:
+            handle.write("#!/bin/sh\nexit 1\n")
+        os.chmod(hook, 0o755)
+        tree = os.path.join(root, "t")
+        os.makedirs(tree)
+        with open(os.path.join(tree, "t.md"), "w") as handle:
+            handle.write(plan("t", "live"))
+        git(tree, "init", "-q", "-b", "main")
+        git(tree, "config", "user.name", "x")
+        git(tree, "config", "user.email", "x@x")
+        with self.assertRaises(ValueError) as caught:
+            plansync.share(tree, remote)
+        self.assertIn("push failed", str(caught.exception))
+        self.assertFalse(plansync.shared(tree))
+        os.remove(hook)
+        self.assertTrue(plansync.share(tree, remote).startswith("shared "))
+        self.assertIn("main", git(remote, "branch", "--list"))
 
 
 class Team(unittest.TestCase):

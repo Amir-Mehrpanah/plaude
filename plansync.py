@@ -285,7 +285,8 @@ def share(tree, url):
             if code != 0:
                 raise ValueError("git init failed: " + err)
         write_ignore(tree)
-        git(tree, "remote", "add", "origin", url)
+        # The remote is added only after the commit, and removed again if the push
+        # fails: `shared()` keys on origin, so a half-done share must not leave it.
         git(tree, "add", "-A")
         code, _, err = git(tree, "commit", "-q", "-m", "plans: the tree, shared")
         # A failed commit leaves no HEAD, and the push would only say "src refspec
@@ -296,9 +297,11 @@ def share(tree, url):
                                  "them (git config --global user.name ...; user.email ...) "
                                  "and share again")
             raise ValueError("commit failed: " + err)
+        git(tree, "remote", "add", "origin", url)
         code, _, err = git(tree, "push", "-q", "-u", "origin", "HEAD:main", timeout=120)
         if code != 0:
-            raise ValueError("push failed: " + err)
+            git(tree, "remote", "remove", "origin")
+            raise ValueError("push failed: {} (fix it and share again)".format(err))
     return "shared {} with {}".format(tree, url)
 
 
