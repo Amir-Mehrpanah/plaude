@@ -79,7 +79,8 @@ cannot run at all, so a broken checkout never blocks tool calls.
 use: academic-critique, academic-presentation, academic-writing,
 citation-grounding, orchestrator, pedagogical-explanation, relay and
 rigorous-math, each with its
-micro-skill files, `routing.json`, scripts and tests. `install.sh` links each one
+micro-skill files, `routing.json`, scripts and tests, plus the small `kw`
+skill below. `install.sh` links each one
 as `~/.claude/skills/<name>` -> `skills/<name>`, so an edit through the familiar
 `~/.claude/skills/...` path is an edit to this checkout, and `git pull` updates
 them. A link, not a copy, for two reasons: a copy would take every agent's
@@ -95,6 +96,19 @@ differs, or a link pointing elsewhere, is left and reported. Routed skill files
 stay at 40 lines or fewer; check them with
 
     python3 ~/.claude/skills/relay/scripts/relay.py check --strict
+
+### Keywords (`/kw`)
+
+`skills/kw` is a small plain skill (no `routing.json`) for the shortcut words
+you define in chat ("when I say *data collection*, do ..."). `/kw` lists them
+grouped by scope, `/kw <word>` shows one in full (with the file its `ref`
+points to), `/kw add <word> --meaning ... [--alias ...] [--scope <project>]
+[--ref <file>]` and `/kw remove <word>` edit them, and Claude records a new
+keyword by itself when you define one. The list is yours, not the repo's: it
+lives in `~/.claude/keywords.md` (or `$PLAUDE_KEYWORDS`), plain markdown with
+one `## <keyword>` section each, written atomically by
+`skills/kw/scripts/kw.py`. The skill's `allowed-tools` lets it run that script
+without a new permission rule.
 
 ## Key bindings
 
