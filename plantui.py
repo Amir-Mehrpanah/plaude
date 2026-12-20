@@ -4838,8 +4838,31 @@ def held_by_session(node):
         session_name(node["plan"]))
 
 
+# Claude Code mods plaude ships (`mods/<name>`, each a plugin folder), loaded into
+# every session started here by `--plugin-dir`. A mod written in a session lives in
+# that session's own `~/.claude/dev-mods/<session id>/` and loads there alone -- a
+# new session has a new id, so it never sees it. `--plugin-dir` names the folder in
+# this checkout instead: it loads in each session plaude starts, from wherever the
+# tools live, and a `git pull` here updates it. An interactive session watches the
+# folder and hot-reloads it on a save.
+MODS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mods")
+MODS = ("footer-gap",)
+
+
+def mod_flags(mods_dir=None):
+    """`--plugin-dir <folder>` for each shipped mod whose folder holds a manifest;
+    a mod missing from this checkout is left out rather than failing the launch."""
+    base = mods_dir or MODS_DIR
+    argv = []
+    for name in MODS:
+        folder = os.path.join(base, name)
+        if os.path.isfile(os.path.join(folder, ".claude-plugin", "plugin.json")):
+            argv += ["--plugin-dir", folder]
+    return argv
+
+
 def claude_base(model, flags=()):
-    argv = ["claude", "--permission-mode", PERMISSION_MODE] + list(flags)
+    argv = ["claude", "--permission-mode", PERMISSION_MODE] + mod_flags() + list(flags)
     return argv + ["--model", model] if model else argv
 
 

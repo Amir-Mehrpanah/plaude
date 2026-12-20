@@ -376,6 +376,31 @@ explicitly; `$PLAUDE_TOOLS` points at a checkout somewhere other than
 `~/.claude/tools`. When nothing qualifies, the shim says what it tried and why
 each candidate was rejected rather than failing as a traceback.
 
+## Mods
+
+`mods/` holds the Claude Code mods plaude ships, one plugin folder each, and
+every claude plaude starts (`claude_base` in `plantui.py`, which every plan,
+record and new-plan session goes through) gets `--plugin-dir <tools>/mods/<name>`
+for each one listed in `MODS`. A mod missing from the checkout is left out, not
+fatal. Nothing is registered in `~/.claude`: no marketplace, no `enabledPlugins`
+entry, no `CLAUDE_CODE_PLUGIN_DIRS`. The folder loads from this checkout, so a
+`git pull` updates it, and an interactive session watches it and reloads on a
+save. A claude you start yourself, outside plaude, does not load them; for that,
+pass the same `--plugin-dir` by hand.
+
+A mod written in a session sits in `~/.claude/dev-mods/<session id>/` and loads
+in that session alone. A new session has a new id, so it never sees that folder,
+and a restart loses the mod. To keep one, copy it here under `mods/<name>/` and
+add it to `MODS`.
+`.claude-plugin/types/` is left out: the engine writes it beside the mod at each
+load, along with a `.gitignore` that ignores it.
+
+- `footer-gap`: in a fullscreen terminal, it draws the background-agent list under the
+  hint line without the blank row the engine puts above it, and drops the blank
+  row an empty status line keeps. Check it with `claude plugin validate
+  mods/footer-gap` and `claude plugin test mods/footer-gap` (its tests are in
+  `mods/footer-gap/tests/`).
+
 ## Checking an install
 
 `plans doctor` names every external thing plaude needs with a verdict and what
