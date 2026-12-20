@@ -56,20 +56,36 @@ class Base(unittest.TestCase):
 
 class Pattern(Base):
     def test_grouping_table(self):
-        self.assertEqual({n: threadsound.GROUPS[n] for n in range(1, 10)},
-                         {1: (1,), 2: (2,), 3: (3,), 4: (2, 2), 5: (2, 3), 6: (3, 3),
-                          7: (3, 2, 2), 8: (3, 3, 2), 9: (3, 3, 3)})
+        self.assertEqual({n: threadsound.groups(n) for n in range(1, 10)},
+                         {1: (1,), 2: (2,), 3: (2, 1), 4: (2, 2), 5: (2, 2, 1), 6: (2, 2, 2),
+                          7: (2, 2, 2, 1), 8: (2, 2, 2, 2), 9: (2, 2, 2, 2, 1)})
         for n in range(1, 10):
-            self.assertEqual(sum(threadsound.GROUPS[n]), n)
-            self.assertTrue(all(g <= 3 for g in threadsound.GROUPS[n]))
+            self.assertEqual(threadsound.GROUPS[n], threadsound.groups(n))
+            self.assertEqual(sum(threadsound.groups(n)), n)
+
+    def test_groups_read_the_glyph(self):
+        """The sound is the glyph read aloud: ♫ a pair, ♪ a single, in the same order."""
+        sys.path.insert(0, os.path.join(ROOT, "hooks"))
+        import threads
+        sound = {2: threads.NOTE2, 1: threads.NOTE1}
+        for n in range(1, 13):
+            self.assertEqual("".join(sound[g] for g in threadsound.groups(n)),
+                             threads.glyph(n), n)
 
     def test_onsets(self):
         self.assertEqual(threadsound.onsets(1, 100, 300), [0])
-        self.assertEqual(threadsound.onsets(3, 100, 300), [0, 100, 200])
+        self.assertEqual(threadsound.onsets(3, 100, 300), [0, 100, 400])
         self.assertEqual(threadsound.onsets(4, 100, 300), [0, 100, 400, 500])
-        self.assertEqual(threadsound.onsets(7, 100, 300), [0, 100, 200, 500, 600, 900, 1000])
+        self.assertEqual(threadsound.onsets(7, 100, 300), [0, 100, 400, 500, 800, 900, 1200])
         self.assertEqual(threadsound.onsets(9, 10, 50),
-                         [0, 10, 20, 70, 80, 90, 140, 150, 160])
+                         [0, 10, 60, 70, 120, 130, 180, 190, 240])
+
+    def test_cache_key_carries_pattern_version(self):
+        old = threadsound.cache_key(self.src, 100, 300)
+        saved = threadsound.FORMAT_VERSION
+        self.addCleanup(setattr, threadsound, "FORMAT_VERSION", saved)
+        threadsound.FORMAT_VERSION = "1"
+        self.assertNotEqual(threadsound.cache_key(self.src, 100, 300), old)
 
     def test_onsets_defaults_and_env(self):
         step, gap = threadsound.DEFAULT_STEP_MS, threadsound.DEFAULT_GAP_MS
@@ -136,7 +152,8 @@ class Cache(Base):
         third = threadsound.render(3)
         self.assertNotIn(third, (first, second))
         with wave.open(third, "rb") as handle:
-            self.assertEqual(handle.getnframes(), 154 * RATE // 1000 + 900)
+            last = 77 + threadsound.DEFAULT_GAP_MS  # 3 = a pair, then one copy a gap later
+            self.assertEqual(handle.getnframes(), last * RATE // 1000 + 900)
 
     def test_other_n_kept(self):
         a, b = threadsound.render(2), threadsound.render(5)

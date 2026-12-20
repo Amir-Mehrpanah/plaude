@@ -7,11 +7,11 @@ This hook reads the payload, asks the one, and hands the result to the other.
 
 Stop: "<project> . thread N done" for each thread complete at this Stop
 (threads.completed(): marked `plaude-thread N --done`, nothing of it running), with
-pattern N (the sound N times, grouped in threes). A thread opened and finished within a
-turn shorter than PLAUDE_NOTIFY_MIN_SECONDS (default 20, from the last real user prompt in
-the transcript; 0 notifies every time; an unreadable transcript notifies) is freed
-silently. `plaude-thread N --wait <reason>` plays the needs-you notice itself, at once
-(needs_you()). A session that never declared a
+pattern N (the sound N times, in pairs then a single, as its glyph reads). A thread
+opened and finished within a turn shorter than PLAUDE_NOTIFY_MIN_SECONDS (default 20,
+from the last real user prompt in the transcript; 0 notifies every time; an unreadable
+transcript notifies) is freed silently. `plaude-thread N --wait <reason>` plays the
+needs-you notice itself, at once (needs_you()). A session that never declared a
 thread gets the plain "<project> . done" at a long turn's end. Notification: a
 critical "<project> . needs you" carrying the message, except notification_type
 "idle_prompt" (the 60 s idle reminder) and "auth_success".

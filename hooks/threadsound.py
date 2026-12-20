@@ -3,7 +3,9 @@
 Which thread finished is hooks/threads.py's business; hooks/notify.py asks it and hands
 the numbers to play() here. Pattern 1 is the plain sound.
 
-Pattern: N copies of the one sound, in groups of at most 3 (GROUPS below). Inside a
+Pattern: N copies of the one sound, grouped as the thread's glyph reads (threads.glyph():
+as many ♫ as fit, then ♪ for an odd N): pairs first, then the single copy last, so
+3 = 2+1 (♫♪), 5 = 2+2+1 (♫♫♪), 6 = 2+2+2 (♫♫♫); groups() below. Inside a
 group each copy starts STEP ms after the previous one, so the copies overlap; the
 first copy of the next group starts GAP ms after the last copy of the group before.
 Timings (milliseconds, onset to onset), tunable through the environment:
@@ -12,8 +14,9 @@ Timings (milliseconds, onset to onset), tunable through the environment:
 The copies are mixed into one WAV per N (one playback, gapless and timing-exact),
 cached under $XDG_CACHE_HOME/plaude/thread-sounds (default ~/.cache/...). The cache
 file name carries a hash of the source sound (path, size, mtime) and the timings, so a
-changed sound or timing renders afresh. The mix is scaled so its peak never exceeds the
-source's peak: no clipping, and as loud as one copy.
+changed sound or timing renders afresh; FORMAT_VERSION, also in the hash, changes
+with the grouping so renders of an older pattern are never reused. The mix is scaled
+so its peak never exceeds the source's peak: no clipping, and as loud as one copy.
 
 The source is the sound plaude already plays: freedesktop `complete.oga` (Ogg Vorbis,
 decoded to 16-bit WAV by ffmpeg, else gst-launch-1.0), Glass.aiff on macOS (afconvert).
@@ -50,12 +53,18 @@ import wave
 MAX_THREADS = 9
 DEFAULT_STEP_MS = 130
 DEFAULT_GAP_MS = 450
-FORMAT_VERSION = "1"
+FORMAT_VERSION = "2"  # 2: glyph order, pairs then the single copy
 SOUND_DIR = "/usr/share/sounds/freedesktop/stereo"
 MAC_SOUND = "/System/Library/Sounds/Glass.aiff"
 
-GROUPS = {1: (1,), 2: (2,), 3: (3,), 4: (2, 2), 5: (2, 3), 6: (3, 3),
-          7: (3, 2, 2), 8: (3, 3, 2), 9: (3, 3, 3)}
+
+def groups(n):
+    """Pattern n's groups, the glyph read aloud: a pair per ♫, then 1 for the odd ♪
+    (1 = (1,), 3 = (2, 1), 4 = (2, 2), 7 = (2, 2, 2, 1)). Same rule as threads.glyph()."""
+    return (2,) * (n // 2) + (1,) * (n % 2)
+
+
+GROUPS = {n: groups(n) for n in range(1, MAX_THREADS + 1)}
 
 
 def clamp(n):
