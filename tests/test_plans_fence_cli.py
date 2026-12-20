@@ -104,6 +104,38 @@ class Fenced(Base):
             self.assertEqual(code, 2, (argv, out))
             self.assertNotIn("other/", out.replace(self.demo, ""))
 
+    def test_gate_outside_fence_is_quiet_and_runs_nothing(self):
+        marker = os.path.join(self.home, "ran")
+        write(os.path.join(self.other, "g.md"),
+              "---\nplan: g\nproject: other\nstatus: live\n"
+              "cwd: {}\ncheck:\n  - 'Stop touch {}; echo leaked-output; exit 1'\n---\n"
+              .format(self.home, marker))
+        # unfenced, the same gate runs the check and blocks: the test can fail
+        code, out = self.run_plans("gate", "Stop", "--plans-dir", self.other)
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue(os.path.exists(marker))
+        os.remove(marker)
+        for tree in (self.other, self.root):
+            code, out = self.run_plans("gate", "Stop", "--plans-dir", tree, fence=self.demo)
+            self.assertEqual((code, out), (0, ""), tree)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_gate_inside_fence_still_gates(self):
+        code, out = self.run_plans("gate", "Stop", "--plans-dir", self.demo, fence=self.demo)
+        self.assertEqual(code, 0, out)
+        code, out = self.run_plans("gate", "NoSuchEvent", "--plans-dir", self.demo,
+                                   fence=self.demo)
+        self.assertEqual(code, 2, out)
+
+    def test_symlink_inside_fence_out_of_it_skipped(self):
+        os.symlink(os.path.join(self.other, "x.md"), os.path.join(self.demo, "link.md"))
+        os.symlink(self.other, os.path.join(self.demo, "sub"))
+        code, out = self.run_plans("check", fence=self.demo)
+        self.assertEqual((code, out), (0, "plan tree is consistent\n"))
+        code, out = self.run_plans("--color", "never", fence=self.demo)
+        self.assertNotIn("ghost-parent", out)
+        self.assertNotIn(" x", out)
+
 
 class Unfenced(Base):
     def test_whole_tree_still_readable(self):
@@ -125,6 +157,23 @@ class Unfenced(Base):
         self.assertIn("demo", out)
         self.assertNotIn("ghost-parent", out)
         self.assertNotIn("other", out)
+
+    def test_project_parent_in_another_project_is_not_drift(self):
+        flat = os.path.join(self.home, "flat")
+        write(os.path.join(flat, "r.md"), plan("r", "x"))
+        write(os.path.join(flat, "c.md"), plan("c", "y", "r"))
+        self.assertEqual(self.run_plans("--plans-dir", flat, "check"),
+                         (0, "plan tree is consistent\n"))
+        self.assertEqual(self.run_plans("--plans-dir", flat, "--project", "y", "check"),
+                         (0, "plan tree is consistent\n"))
+        code, out = self.run_plans("--plans-dir", flat, "--project", "y", "--color", "never")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("unknown parent", out)
+        write(os.path.join(flat, "d.md"), plan("d", "y", "nowhere"))
+        code, out = self.run_plans("--plans-dir", flat, "--project", "y", "check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("unknown parent: d.md -> nowhere", out)
+        self.assertNotIn("c.md", out)
 
 
 if __name__ == "__main__":

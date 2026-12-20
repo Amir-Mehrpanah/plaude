@@ -290,14 +290,26 @@ def plan_files(plans_dir):
 
     `file` stays the bare filename rather than the path relative to the tree: it
     is what a trashed copy is named after and what a plan's reports are keyed by,
-    and neither wants a directory in it. `path` is what says where the file is."""
+    and neither wants a directory in it. `path` is what says where the file is.
+
+    In a fenced session a tree inside the fence yields nothing that resolves
+    outside it: a symlink in the project's tree is not a door to another's."""
+    wall = fence()
+    if wall is not None and not within(plans_dir, wall):
+        wall = None
+
+    def inside(path):
+        return wall is None or within(path, wall)
+
     for name in sorted(os.listdir(plans_dir)):
         path = os.path.join(plans_dir, name)
+        if not inside(path):
+            continue
         if name.endswith(".md"):
             yield path, name
         elif not name.startswith(".") and os.path.isdir(path):
             for inner in sorted(os.listdir(path)):
-                if inner.endswith(".md"):
+                if inner.endswith(".md") and inside(os.path.join(path, inner)):
                     yield os.path.join(path, inner), inner
 
 
@@ -820,6 +832,17 @@ def only_project(plans, progress, project):
     return kept, reports
 
 
+def project_drift(view, everything):
+    """`check` on a `--project` view, keeping only what holds on the whole tree too.
+
+    `view` and `everything` are `(plans, progress, unmarked)`. Checked alone, the
+    view reports a plan whose parent lives in another project as an unknown
+    parent; checked alone, the whole tree reports other projects' drift. A line
+    both say is drift of this project."""
+    real = set(check(*everything, out=[]))
+    return [line for line in check(*view, out=[]) if line in real]
+
+
 def refuse(message):
     """`message` on stderr and exit 2, the code a hook reads as "block"."""
     sys.stderr.write(message + "\n")
@@ -840,8 +863,8 @@ def main():
     # on the line must stay inside `PLANS_DIR` when it is set, whichever module the
     # word hands the rest to.
     # `gate` alone is exempt: it is what a project's settings run as a hook, naming
-    # its tree, and it prints only GO/NO-GO per rule; a refusal there would block
-    # every tool call. An agent typing it is caught by hooks/plans-fence.py.
+    # its tree, and a refusal there would block every tool call. Instead a gate
+    # naming a tree outside the fence exits 0 having read and run nothing (below).
     if word != "gate":
         explicit = option_values(argv, "--plans-dir")
         projects = option_values(argv, "--project")
@@ -915,6 +938,15 @@ def main():
         parser.error("unrecognized arguments: " + " ".join(extra))
     if args.command == "gate":
         args.plans_dir = args.plans_dir or default_plans_dir()
+        # A gate naming a tree outside the fence gates nothing here, silently:
+        # running another project's checks would leak their ids, commands and
+        # output, and a refusal (exit 2) would block every tool call the
+        # project's settings hook guards. The fence's own tree is still gated, and
+        # so is any tree when PLANS_DIR names no directory: there is no project
+        # behind it to keep others from, and the hook naming its tree wins.
+        wall = fence()
+        if wall is not None and os.path.isdir(wall) and not within(args.plans_dir, wall):
+            return 0
     else:
         args.plans_dir = fenced_or_exit(args.plans_dir, args.project)
 
@@ -1027,8 +1059,12 @@ def main():
     # neither the tree, `path` nor `check` reports on another project.
     tree = project_dir(args.plans_dir, args.project) if args.project else args.plans_dir
     plans, progress, unmarked = load(tree)
+    everything = None
     if args.project:
         plans, progress = only_project(plans, progress, args.project)
+        # Drift is judged on the whole tree this session may read (a parent in
+        # another project is not missing), then shown for this project only.
+        everything = load(args.plans_dir)
 
     if args.command == "path":
         if not args.target:
@@ -1077,7 +1113,8 @@ def main():
     if args.command == "check":
         import planlock
         import plansync
-        problems = check(plans, progress, unmarked, [])
+        problems = (project_drift((plans, progress, unmarked), everything) if everything
+                    else check(plans, progress, unmarked, []))
         for sub in [tree] + [os.path.join(tree, name) for name in sorted(os.listdir(tree))]:
             if os.path.isdir(sub):
                 problems += planlock.problems(sub) + plansync.problems(sub)
@@ -1094,7 +1131,8 @@ def main():
 
     # Drift is always evaluated against the unfiltered set: a progress report whose
     # plan was merely filtered out is not an orphan.
-    problems = check(plans, progress, unmarked, [])
+    problems = (project_drift((plans, progress, unmarked), everything) if everything
+                else check(plans, progress, unmarked, []))
     if args.live:
         # `redo` is unfinished work like `live` is -- a plan that was thought done and
         # was not. `trial` is the same case before it is known which way it goes: the
