@@ -1,7 +1,8 @@
 // The TUI: state, rendering (fullscreen alt-screen or inline), key handling.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import os from 'node:os';
 import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd } from './ansi.js';
 import { footer, fmtDuration, fmtTokens } from './footer.js';
 import { startEngine, resolveClaude, engineVersion } from './engine.js';
@@ -10,6 +11,7 @@ import { Editor } from './editor.js';
 import { Vim } from './vim.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
+const TRANSCRIPT_SHORTCUTS = ['↑/↓ or j/k to scroll · PgUp/PgDn to page', 'v to open in $EDITOR', 'ctrl+o, esc or q to exit transcript', 'any key to close this help'];
 const VERBS = ['Infusing', 'Churning', 'Pondering', 'Brewing', 'Cogitating', 'Musing', 'Simmering', 'Percolating', 'Mulling', 'Noodling', 'Conjuring', 'Crafting'];
 const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
 const LOCAL_CMDS = [
@@ -163,9 +165,11 @@ export class App {
         this.busy = false;
         if (m.subtype !== 'success' && m.errors?.length) this.pushText(m.errors.join('\n'), { dotColour: C.red });
         const waiting = [...this.agents.values()].filter(a => a.status === 'running').length;
+        const done = new Date(); const hhmm = `${String(done.getHours()).padStart(2, '0')}:${String(done.getMinutes()).padStart(2, '0')}`;
+        const summary = `✻ Crunched for ${fmtDuration(secs * 1000)} · done ${hhmm}`;
         if (waiting) this.push({ render: () => { const n = [...this.agents.values()].filter(a => a.status === 'running').length;
-          return ['', fg(C.dim, n ? `✻ Waiting for ${n} background agent${n > 1 ? 's' : ''} to finish` : `✻ Churned for ${fmtDuration(secs * 1000)}`)]; } });
-        else this.push({ render: () => ['', fg(C.dim, `✻ Churned for ${fmtDuration(secs * 1000)}`)] });
+          return ['', fg(C.dim, n ? `✻ Waiting for ${n} background agent${n > 1 ? 's' : ''} to finish` : summary)]; } });
+        else this.push({ render: () => ['', fg(C.dim, summary)] });
         this.flushQueued();
         return;
       }
@@ -376,6 +380,7 @@ export class App {
       const body = [...this.header(cols), ...this.lines.flatMap(it => it.render(cols, true)), ...this.spinnerLines(now)];
       const left = '  Showing detailed transcript · ctrl+o to toggle · ↑/↓ to scroll · v to open in code · ? for shortcuts';
       const hint = fg(C.dim, left) + ' '.repeat(Math.max(1, cols - width(left) - 'verbose'.length - 1)) + fg(C.dim, 'verbose');
+      if (this.shortcuts) return { body, foot: [fg(C.border, '─'.repeat(cols)), ...TRANSCRIPT_SHORTCUTS.map(l => fg(C.dim, '  ' + l))] };
       return { body, foot: [fg(C.border, '─'.repeat(cols)), hint] };
     }
     const foot = footer(this.st, cols, now);
@@ -420,16 +425,31 @@ export class App {
     }
   }
 
+  // ctrl+o then v: write the plain transcript to a temp file and open it in $VISUAL/$EDITOR.
+  openTranscriptInEditor() {
+    const cols = this.out.columns || 80;
+    const text = this.lines.flatMap(it => it.render(cols, true)).map(l => l.replace(/\x1b\[[0-9;]*m/g, '')).join('\n') + '\n';
+    const file = path.join(os.tmpdir(), `claude-transcript-${process.pid}.txt`);
+    fs.writeFileSync(file, text);
+    const ed = process.env.VISUAL || process.env.EDITOR || 'vi';
+    if (this.inp.setRawMode) this.inp.setRawMode(false);
+    if (this.fullscreen) this.out.write('\x1b[?1049l');
+    try { spawnSync(ed, [file], { stdio: 'inherit', shell: false }); } catch {}
+    if (this.fullscreen) this.out.write('\x1b[?1049h');
+    if (this.inp.setRawMode) this.inp.setRawMode(true);
+    this.render();
+  }
+
   // ---- ctrl+r history search (Claude Code's "Search prompts" screen)
   openSearch() {
     const all = S.loadHistoryEntries();
     // Prompts submitted this session are in history.jsonl too; newest last.
-    this.search = { all, q: '', sel: 0, draft: this.editor.text };
+    this.search = { all, q: '', sel: 0, draft: this.editor.text, scope: 'everywhere' };
     this.render();
   }
   searchMatches() {
     const q = this.search.q.toLowerCase();
-    return this.search.all.filter(e => e.display.toLowerCase().includes(q)).reverse(); // newest first
+    return this.search.all.filter(e => (this.search.scope === 'everywhere' || e.project === this.cwd) && e.display.toLowerCase().includes(q)).reverse(); // newest first
   }
   searchFooter(cols, rows) {
     const m = this.searchMatches(); const sr = this.search;
@@ -449,7 +469,7 @@ export class App {
     const box = [fg(C.dim, '╭' + '─'.repeat(boxW - 2) + '╮')];
     for (let i = 0; i < listH - 2; i++) box.push(fg(C.dim, '│') + ' ' + padEnd(prev[i] || '', boxW - 3) + fg(C.dim, '│'));
     box.push(fg(C.dim, '╰' + '─'.repeat(boxW - 2) + '╯'));
-    return [fg(C.border, '─'.repeat(cols)), '  ' + bold('Search prompts') + fg(C.dim, ' · everywhere'),
+    return [fg(C.border, '─'.repeat(cols)), '  ' + bold('Search prompts') + fg(C.dim, ' · ' + sr.scope),
       ...left.map((l, i) => l + box[i]),
       '  ' + fg(C.dim, '⌕ ') + (sr.q ? sr.q : fg(C.dim, 'Filter history…')),
       '  ' + fg(C.dim, '↑/↓ to navigate · ctrl+s to change scope · enter to use · esc to cancel')];
@@ -458,6 +478,7 @@ export class App {
     const sr = this.search, n = this.searchMatches().length;
     if (k.name === 'escape' || (k.ctrl && k.name === 'c')) this.search = null;
     else if (k.name === 'return') { const e = this.searchMatches()[sr.sel]; this.search = null; if (e) this.editor.set(e.display); }
+    else if (k.ctrl && k.name === 's') { sr.scope = sr.scope === 'everywhere' ? 'this project' : 'everywhere'; sr.sel = 0; }
     else if (k.name === 'up' || (k.ctrl && k.name === 'r')) sr.sel = Math.min(Math.max(0, n - 1), sr.sel + 1);
     else if (k.name === 'down') sr.sel = Math.max(0, sr.sel - 1);
     else if (k.name === 'backspace') { sr.q = sr.q.slice(0, -1); sr.sel = 0; }
@@ -470,7 +491,10 @@ export class App {
   onKey(k) {
     if (this.search) return this.onSearchKey(k);
     if (this.transcriptMode) {
+      if (this.shortcuts) { this.shortcuts = false; return this.render(); }
       if ((k.ctrl && k.name === 'o') || k.name === 'escape' || (k.ctrl && k.name === 'c') || k.seq === 'q') { this.transcriptMode = false; this.scroll = 0; }
+      else if (k.seq === '?') this.shortcuts = true;
+      else if (k.seq === 'v') return this.openTranscriptInEditor();
       else if (k.name === 'up' || k.seq === 'k') this.scroll++;
       else if (k.name === 'down' || k.seq === 'j') this.scroll = Math.max(0, this.scroll - 1);
       else if (k.name === 'pageup') this.scroll += 10;
