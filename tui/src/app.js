@@ -265,6 +265,7 @@ export class App {
     if (t === '/exit' || t === '/quit') return this.exit();
     if (t === '/clear') { this.engine.close(); this.lines = []; this.agents.clear(); this.sessionId = null; this.opts.continueSession = false; this.start(); return this.render(); }
     if (t === '/resume') return this.resumePicker();
+    if (t === '/model') return this.modelPicker();
     if (t === '/help') { this.pushUser(t); this.pushResult(this.commands.map(c => `${c.name}  ${c.description || ''}`).join('\n')); return; }
     if (t.startsWith('!')) return this.runBash(t.slice(1).trim());
     this.pushUser(t);
@@ -294,6 +295,38 @@ export class App {
       this.engineContext = (this.engineContext || '') + `<bash-input>${cmd}</bash-input>\n<bash-stdout>${out}</bash-stdout><bash-stderr>${err}</bash-stderr>\n`;
       this.pendingBash = this.engineContext;
     });
+  }
+  // /model: same layout as Claude Code 2.1.353's picker; choice applied via the SDK's setModel.
+  async modelPicker() {
+    let models = [];
+    try { models = await this.engine.q.supportedModels(); } catch {}
+    if (!models.length) return this.pushResult('No models available');
+    const cur = this.model || 'default';
+    const self = this;
+    const nameW = Math.max(...models.map(m => (m.value === 'default' ? 'Default (recommended)' : m.displayName).length + 4));
+    const label = m => m.value === 'default' ? 'Default (recommended)' : m.displayName;
+    const p = { sel: Math.max(0, models.findIndex(m => m.value === cur)), options: models.map(m => ({ label: label(m), r: () => m })),
+      done: m => {
+        self.prompt = null;
+        if (!m) { const d = models.find(x => x.value === cur); const n = (d?.description || '').match(/currently ([^)]+)\)/)?.[1] || d?.displayName || self.modelName;
+          self.pushResult(`Kept model as ${fg(C.select, n + (cur === 'default' ? ' (default)' : ''))}`); }
+        else { self.model = m.value; self.modelName = m.displayName; try { self.engine.q.setModel(m.value === 'default' ? undefined : m.value); } catch {}
+          self.pushResult(`Set model to ${fg(C.select, label(m))}`); }
+        self.render();
+      },
+      render(cols) {
+        const l = [fg(C.border, '▔'.repeat(cols)), '  ' + bold('Select model'), '  ' + fg(C.dim, 'Your pick is the default for new sessions. For other models, use --model.')];
+        models.forEach((m, i) => {
+          const on = i === p.sel, isCur = m.value === cur;
+          const name = label(m), col = isCur ? C.green : on ? C.select : null;
+          const nm = (col ? fg(col, name) : name) + (isCur ? ' ' + fg(C.green, '✔') : '');
+          const pad = ' '.repeat(Math.max(1, nameW - name.length - (isCur ? 2 : 0)));
+          l.push(truncate('  ' + (on ? fg(C.select, '❯') : ' ') + ' ' + fg(C.dim, `${i + 1}. `) + nm + pad + fg(C.dim, m.description || ''), cols));
+        });
+        l.push('  ' + fg(C.dim, '↑/↓ to navigate · enter to save · esc to cancel'));
+        return l;
+      } };
+    this.prompt = p; this.render();
   }
   resumePicker() {
     const sessions = S.listSessions(this.cwd);
