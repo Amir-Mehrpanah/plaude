@@ -16,7 +16,7 @@ import notifyguard  # noqa: F401  (stub notifier and sound player for every test
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RULES = ["Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)",
          "Bash(plaude-thread:*)"]
-HOOKS = ["planner-owns-plans.py", "orchestrator-no-edits.py", "agent-named.py", "agent-time-limit.py"]
+HOOKS = ["planner-owns-plans.py", "plans-fence.py", "orchestrator-no-edits.py", "agent-named.py", "agent-time-limit.py"]
 
 
 def guarded(script, args=""):
@@ -73,6 +73,7 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("added          hook orchestrator-no-edits.py", out)
         self.assertIn("added          hook agent-named.py", out)
         self.assertIn("added          hook agent-time-limit.py", out)
+        self.assertIn("added          hook plans-fence.py", out)
         want = [guarded(os.path.join("hooks", s)) for s in HOOKS]
         self.assertEqual(self.commands(), want)
         out = self.install()
@@ -96,7 +97,8 @@ class InstallSettings(unittest.TestCase):
         self.assertEqual(data["hooks"]["SessionStart"][:1], original["hooks"]["SessionStart"])
         self.assertEqual(self.commands(), [
             "mine.sh", "python3.11 /elsewhere/orchestrator-no-edits.py",
-            guarded("hooks/planner-owns-plans.py"), guarded("hooks/agent-named.py"),
+            guarded("hooks/planner-owns-plans.py"), guarded("hooks/plans-fence.py"),
+            guarded("hooks/agent-named.py"),
             guarded("hooks/agent-time-limit.py")])
 
     def starts(self):
@@ -169,7 +171,7 @@ class InstallSettings(unittest.TestCase):
                       "tool_input": {"file_path": "/home/x/a.txt", "content": "x"}}
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
-        self.assertEqual(len(commands), 10)
+        self.assertEqual(len(commands), 11)
         logged = os.path.getsize(notifyguard.LOG) if os.path.exists(notifyguard.LOG) else 0
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,

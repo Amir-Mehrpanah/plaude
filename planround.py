@@ -694,7 +694,7 @@ def table_main(argv):
     if not parents:
         sys.stderr.write(usage)
         return 2
-    plans_dir = plans_dir or plantree.default_plans_dir()
+    plans_dir = plantree.fenced_or_exit(plans_dir)
     if not os.path.isdir(plans_dir):
         sys.stderr.write("no plans directory: {}\n".format(plans_dir))
         return 2

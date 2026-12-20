@@ -5838,7 +5838,7 @@ def main():
                         help="the tree to open, a directory under the plans "
                              "directory; omit for every project at once")
     parser.add_argument("--project", help="show only this project's roots")
-    parser.add_argument("--plans-dir", default=plantree.PLANS_DIR)
+    parser.add_argument("--plans-dir", default=None)
     parser.add_argument("--key", choices=DETACH_KEYS,
                         help="what the tmux bindings call: decide this key's fate")
     parser.add_argument("--pane", help="with --key: the pane it was pressed in")
@@ -5852,6 +5852,22 @@ def main():
                                           "is about to kill, or the one "
                                           "--session-ended has lost its claude")
     args = parser.parse_args()
+    explicit = args.plans_dir
+    args.plans_dir = explicit or plantree.PLANS_DIR
+    if plantree.fence() is not None:
+        # A fenced session (PLANS_DIR set) sees its own project only: no listing,
+        # making or deleting of trees, and every tree it opens resolved through the
+        # one fence check `plans` uses.
+        if args.list or args.new or args.delete:
+            parser.error("this session is fenced to {} (PLANS_DIR): -l, -n and -d reach "
+                         "other projects".format(plantree.fence()))
+        if args.instance:
+            if explicit:
+                parser.error("give an instance or --plans-dir, not both")
+            # not `resolve_instance`: its refusal lists every other tree
+            explicit = os.path.join(plantree.PLANS_DIR, args.instance)
+            args.instance = None
+        args.plans_dir = plantree.fenced_or_exit(explicit, args.project)
     if args.list:
         if args.new or args.delete or args.instance or args.plans_dir != plantree.PLANS_DIR:
             parser.error("-l lists the trees; it takes nothing else")

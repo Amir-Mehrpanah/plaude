@@ -99,17 +99,11 @@ not in it -- neither in `plans`, nor in `plans check`, nor findable by `plans
 path`. That is deliberate: reading every project's tree to place one plan spends
 context on plans you will never touch.
 
-It is a fence, not a wall. **When you are asked outright to look at another
-project**, name its tree:
-
-```
-plans --plans-dir ~/.claude/plans --project nfl-xai   # another project's tree
-plans --plans-dir ~/.claude/plans                     # every project at once
-plans path <plan-id> --plans-dir ~/.claude/plans      # then Read the file
-```
-
-Do that when the user asks for it, not on your own initiative -- and write plans
-into the fenced tree unless they said otherwise.
+It is a wall, enforced in code: in a fenced session `plans` refuses a
+`--plans-dir` or `--project` that reaches outside the fence (exit 2), and the
+file tools and Bash are denied on another project's plan files. Another project's
+plans are read from a session started in that project, not from this one. Write
+plans into the fenced tree.
 
 `plans` prints a `drift:` section automatically when something is inconsistent.
 Fix drift when you see it; do not report it and move on.

@@ -234,7 +234,7 @@ def main(argv):
             event = {}
         cwd = cwd or event.get("cwd")
     cwd = cwd or os.getcwd()
-    fence = args.plans_dir or os.environ.get("PLANS_DIR")
+    fence = plantree.fenced_or_exit(args.plans_dir, args.project, default=None)
     texts = []
     for part in (lambda: brief(cwd, fence), role, threads):
         try:

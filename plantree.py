@@ -71,23 +71,113 @@ def default_plans_dir():
 
     This is how a *session* is fenced to one project. The SessionStart hook scopes
     what a session is handed, but an agent spawned inside it runs `plans` for
-    itself, and a bare `plans` used to print every project -- 97 lines against 29,
-    of which two thirds are another project's plans the agent will never touch.
-    A directory's own `.claude/settings.json` sets the variable, so the fence is a
-    static marker in the directory rather than a rule this tool derives from the
-    working directory, which is the same shape the SessionStart hook already uses
-    and the reason cwd-based selection stayed declined.
+    itself, and a bare `plans` used to print every project. A directory's own
+    `.claude/settings.json` sets the variable, so the fence is a static marker in
+    the directory rather than a rule this tool derives from the working directory.
 
-    A fence, not a wall: an agent asked outright to look at another project passes
-    `--plans-dir` and gets the whole tree back. Deliberately *not* `plantui`'s
-    default -- the instance argument, `-n` and `key_runner`'s "is this the default
-    tree?" test all compare against `PLANS_DIR` itself, and a default that moved
-    with the environment would bake a tree into a tmux binding that outlives the
-    process that set it."""
+    A wall, not a suggestion: with the fence set, `resolve_plans_dir` refuses any
+    `--plans-dir` or `--project` that reaches outside it. Deliberately *not*
+    `plantui`'s default -- the instance argument, `-n` and `key_runner`'s "is this
+    the default tree?" test all compare against `PLANS_DIR` itself."""
     named = os.environ.get("PLANS_DIR")
     if not named:
         return PLANS_DIR
     return os.path.expanduser(os.path.expandvars(named))
+
+
+class Fenced(Exception):
+    """A plans dir or project outside the session's `PLANS_DIR` fence."""
+
+
+def fence():
+    """The session's fence, symlinks and `..` resolved, or None when unfenced."""
+    named = os.environ.get("PLANS_DIR")
+    if not named:
+        return None
+    return os.path.realpath(os.path.expanduser(os.path.expandvars(named)))
+
+
+def within(path, tree):
+    """Whether `path`, resolved, is `tree` or under it (`tree` already resolved)."""
+    real = os.path.realpath(os.path.expanduser(path))
+    return real == tree or real.startswith(tree.rstrip(os.sep) + os.sep)
+
+
+_UNSET = object()
+
+
+def check_project(tree, project, wall):
+    """Refuse a `--project` that names anything but a project of the fenced tree."""
+    if (not project or os.sep in project or "/" in project
+            or project in (".", "..") or project.startswith(".")):
+        raise Fenced("--project {!r} is not a project name".format(project))
+    named = os.path.join(tree, project)
+    if os.path.isdir(named):
+        if within(named, wall):
+            return
+        raise Fenced("--project {} resolves to {}, outside this session's plans fence {}"
+                     .format(project, os.path.realpath(named), wall))
+    if project == os.path.basename(wall):
+        return
+    if os.path.isdir(tree) and any(p.get("project") == project
+                                   for p in load(tree)[0].values()):
+        return
+    raise Fenced("--project {} is not this session's project: the session is fenced to "
+                 "the plans tree {}".format(project, wall))
+
+
+def resolve_plans_dir(explicit=None, project=None, default=_UNSET):
+    """The one place a plans directory is chosen, for every entry point.
+
+    Unfenced (no `PLANS_DIR`): `explicit` when given, else `default` (when passed)
+    or `default_plans_dir()` -- exactly the old behaviour. Fenced: `explicit` must
+    resolve (symlinks and `..` followed) to the fence or a directory under it, and
+    `project` must name the fenced project; anything else raises `Fenced`. With no
+    `explicit` the fence itself is the answer."""
+    wall = fence()
+    if wall is None:
+        if explicit:
+            return explicit
+        return default_plans_dir() if default is _UNSET else default
+    if explicit:
+        if not within(explicit, wall):
+            raise Fenced("--plans-dir {} is outside this session's plans fence {} "
+                         "(PLANS_DIR); a fenced session reads its own project only"
+                         .format(explicit, wall))
+        tree = os.path.expanduser(explicit)
+    else:
+        tree = default_plans_dir()
+    if project:
+        check_project(tree, project, wall)
+    return tree
+
+
+def require_in_fence(path):
+    """Raise `Fenced` when a session is fenced and `path` lies outside the fence."""
+    wall = fence()
+    if wall is not None and not within(path, wall):
+        raise Fenced("{} is outside this session's plans fence {} (PLANS_DIR)"
+                     .format(path, wall))
+
+
+def fenced_or_exit(explicit=None, project=None, default=_UNSET):
+    """`resolve_plans_dir`, a refusal printed and exit 2 instead of an exception."""
+    try:
+        return resolve_plans_dir(explicit, project, default)
+    except Fenced as error:
+        sys.stderr.write("plans: {}\n".format(error))
+        sys.exit(2)
+
+
+def option_values(argv, name):
+    """Every value given to `--name` in `argv`, as `--name V` or `--name=V`."""
+    values = []
+    for i, word in enumerate(argv):
+        if word == name and i + 1 < len(argv):
+            values.append(argv[i + 1])
+        elif word.startswith(name + "="):
+            values.append(word[len(name) + 1:])
+    return values
 
 STATUS_STYLE = {
     "live": ("●", "1;32"),   # filled circle, bright green
@@ -718,6 +808,18 @@ def check(plans, progress, unmarked, out):
     return out
 
 
+def only_project(plans, progress, project):
+    """The plans of `project`, and the progress reports aimed at them or declaring
+    that project: what `--project` leaves for every listing and for `check`."""
+    kept = {n: p for n, p in plans.items() if p.get("project") == project}
+    reports = {}
+    for target, items in progress.items():
+        mine = [r for r in items if target in kept or r.get("project") == project]
+        if mine:
+            reports[target] = mine
+    return kept, reports
+
+
 def refuse(message):
     """`message` on stderr and exit 2, the code a hook reads as "block"."""
     sys.stderr.write(message + "\n")
@@ -734,6 +836,18 @@ def main():
     while first < len(argv) and argv[first].startswith("-"):
         first += 2 if argv[first] in ("--plans-dir", "--project", "--cwd", "--color", "--timeout", "--after", "--note") else 1
     word = argv[first] if first < len(argv) else None
+    # The fence, before any dispatch: every `--plans-dir` and `--project` anywhere
+    # on the line must stay inside `PLANS_DIR` when it is set, whichever module the
+    # word hands the rest to.
+    # `gate` alone is exempt: it is what a project's settings run as a hook, naming
+    # its tree, and it prints only GO/NO-GO per rule; a refusal there would block
+    # every tool call. An agent typing it is caught by hooks/plans-fence.py.
+    if word != "gate":
+        explicit = option_values(argv, "--plans-dir")
+        projects = option_values(argv, "--project")
+        for value in explicit or [None]:
+            for project in projects or [None]:
+                fenced_or_exit(value, project)
     if word == "brief":
         import planbrief
         return planbrief.main(argv[first + 1:] + argv[:first])
@@ -773,7 +887,7 @@ def main():
     parser.add_argument("--note", help="`record`: set the node's `note:` in the same write")
     parser.add_argument("--dry-run", action="store_true",
                         help="`rollup`: print the changes without writing them")
-    parser.add_argument("--plans-dir", default=default_plans_dir())
+    parser.add_argument("--plans-dir", default=None)
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto")
     parser.add_argument("--cwd", help="`gate`: only plans whose cwd: is this directory")
     parser.add_argument("--timeout", type=float, default=None,
@@ -799,6 +913,10 @@ def main():
     args, extra = parser.parse_known_args()
     if extra and args.command not in ("gate", "event", "status"):
         parser.error("unrecognized arguments: " + " ".join(extra))
+    if args.command == "gate":
+        args.plans_dir = args.plans_dir or default_plans_dir()
+    else:
+        args.plans_dir = fenced_or_exit(args.plans_dir, args.project)
 
     color = args.color == "always" or (args.color == "auto" and sys.stdout.isatty())
 
@@ -904,7 +1022,13 @@ def main():
         import plantui
         return plantui.run(args.plans_dir, args.project)
 
-    plans, progress, unmarked = load(args.plans_dir)
+    # `--project` narrows what is *read*, not only what is drawn: the project's own
+    # directory when the tree has one, and only that project's nodes either way, so
+    # neither the tree, `path` nor `check` reports on another project.
+    tree = project_dir(args.plans_dir, args.project) if args.project else args.plans_dir
+    plans, progress, unmarked = load(tree)
+    if args.project:
+        plans, progress = only_project(plans, progress, args.project)
 
     if args.command == "path":
         if not args.target:
@@ -954,14 +1078,15 @@ def main():
         import planlock
         import plansync
         problems = check(plans, progress, unmarked, [])
-        for tree in [args.plans_dir] + [os.path.join(args.plans_dir, name) for name in
-                                        sorted(os.listdir(args.plans_dir))]:
-            if os.path.isdir(tree):
-                problems += planlock.problems(tree) + plansync.problems(tree)
-                if any(name.endswith(".md") for name in os.listdir(tree)):
+        for sub in [tree] + [os.path.join(tree, name) for name in sorted(os.listdir(tree))]:
+            if os.path.isdir(sub):
+                problems += planlock.problems(sub) + plansync.problems(sub)
+                if any(name.endswith(".md") for name in os.listdir(sub)):
                     import planrepos
-                    problems += planrepos.problems(load(tree)[0], tree,
-                                                   plansync.shared(tree))
+                    sub_plans = load(sub)[0]
+                    if args.project:
+                        sub_plans = only_project(sub_plans, {}, args.project)[0]
+                    problems += planrepos.problems(sub_plans, sub, plansync.shared(sub))
         print("\n".join(problems) if problems else "plan tree is consistent")
         # Exit 1 on drift so a script or gate can ask "is the tree consistent". The
         # default tree command prints the same drift and still exits 0.
@@ -970,8 +1095,6 @@ def main():
     # Drift is always evaluated against the unfiltered set: a progress report whose
     # plan was merely filtered out is not an orphan.
     problems = check(plans, progress, unmarked, [])
-    if args.project:
-        plans = {n: p for n, p in plans.items() if p.get("project") == args.project}
     if args.live:
         # `redo` is unfinished work like `live` is -- a plan that was thought done and
         # was not. `trial` is the same case before it is known which way it goes: the

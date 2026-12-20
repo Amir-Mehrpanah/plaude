@@ -1,0 +1,131 @@
+"""A session fenced by PLANS_DIR reads its own project only, enforced in code:
+`--plans-dir` or `--project` reaching outside the fence is refused, and `--project`
+limits `check` and the tree to that project in any session."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
+
+TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PLANS = os.path.join(TOOLS, "plantree.py")
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def plan(pid, project, parent=None):
+    return "---\nplan: {}\nproject: {}\n{}status: live\n---\n".format(
+        pid, project, "parent: {}\n".format(parent) if parent else "")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.home)
+        self.config = os.path.join(self.home, "cfg")
+        self.root = os.path.join(self.config, "plans")
+        self.demo = os.path.join(self.root, "demo")
+        self.other = os.path.join(self.root, "other")
+        write(os.path.join(self.demo, "a.md"), plan("a", "demo"))
+        write(os.path.join(self.demo, "b.md"), plan("b", "demo", "a"))
+        write(os.path.join(self.other, "x.md"), plan("x", "other", "ghost-parent"))
+
+    def run_plans(self, *argv, fence=None, script=PLANS):
+        env = dict(os.environ, HOME=self.home, CLAUDE_CONFIG_DIR=self.config)
+        env.pop("PLANS_DIR", None)
+        if fence:
+            env["PLANS_DIR"] = fence
+        r = subprocess.run([sys.executable, script] + list(argv), env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, universal_newlines=True, cwd=self.home)
+        return r.returncode, r.stdout + r.stderr
+
+
+class Fenced(Base):
+    def test_plans_dir_above_fence_refused(self):
+        code, out = self.run_plans("--plans-dir", self.root, "--project", "demo", "check",
+                                   fence=self.demo)
+        self.assertEqual(code, 2, out)
+        self.assertIn("outside", out)
+        self.assertNotIn("ghost-parent", out)
+
+    def test_plans_dir_dotdot_and_symlink_refused(self):
+        code, out = self.run_plans("--plans-dir", os.path.join(self.demo, "..", "other"),
+                                   "check", fence=self.demo)
+        self.assertEqual(code, 2, out)
+        link = os.path.join(self.home, "link")
+        os.symlink(self.other, link)
+        code, out = self.run_plans("--plans-dir=" + link, "tree", fence=self.demo)
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("ghost-parent", out)
+
+    def test_project_of_another_project_refused(self):
+        for project in ("other", "../other", ".."):
+            code, out = self.run_plans("--project", project, "check", fence=self.demo)
+            self.assertEqual(code, 2, (project, out))
+            self.assertNotIn("ghost-parent", out)
+
+    def test_own_project_and_bare_check_pass(self):
+        self.assertEqual(self.run_plans("--project", "demo", "check", fence=self.demo),
+                         (0, "plan tree is consistent\n"))
+        self.assertEqual(self.run_plans("check", fence=self.demo),
+                         (0, "plan tree is consistent\n"))
+        code, out = self.run_plans("--plans-dir", self.demo, "path", "a", fence=self.demo)
+        self.assertEqual((code, out.strip()), (0, os.path.join(self.demo, "a.md")))
+
+    def test_dispatched_words_refused(self):
+        for argv in (["--plans-dir", self.root, "round", "table", "a"],
+                     ["round", "table", "a", "--plans-dir", self.root],
+                     ["brief", "--plans-dir", self.root],
+                     ["repo", "--plans-dir", self.root],
+                     ["init", "--print", "--plans-dir", self.root],
+                     ["--plans-dir", self.root, "probe", "scope"],
+                     ["--plans-dir", self.root, "tui"],
+                     ["--project", "other", "tree"]):
+            code, out = self.run_plans(*argv, fence=self.demo)
+            self.assertEqual(code, 2, (argv, out))
+            self.assertIn("fence", out, argv)
+
+    def test_path_cannot_reach_another_project(self):
+        code, out = self.run_plans("path", "x", fence=self.demo)
+        self.assertNotEqual(code, 0)
+        self.assertNotIn(self.other, out)
+
+    def test_plaude_refuses_outside_fence(self):
+        script = os.path.join(TOOLS, "plantui.py")
+        for argv in (["-l"], ["other"], ["--plans-dir", self.root]):
+            code, out = self.run_plans(*argv, fence=self.demo, script=script)
+            self.assertEqual(code, 2, (argv, out))
+            self.assertNotIn("other/", out.replace(self.demo, ""))
+
+
+class Unfenced(Base):
+    def test_whole_tree_still_readable(self):
+        code, out = self.run_plans("--plans-dir", self.root, "check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("unknown parent: x.md -> ghost-parent", out)
+
+    def test_project_limits_check(self):
+        self.assertEqual(self.run_plans("--plans-dir", self.root, "--project", "demo", "check"),
+                         (0, "plan tree is consistent\n"))
+        code, out = self.run_plans("--plans-dir", self.root, "--project", "other", "check")
+        self.assertEqual(code, 1)
+        self.assertIn("ghost-parent", out)
+
+    def test_project_limits_tree_drift(self):
+        code, out = self.run_plans("--plans-dir", self.root, "--project", "demo",
+                                   "--color", "never")
+        self.assertEqual(code, 0, out)
+        self.assertIn("demo", out)
+        self.assertNotIn("ghost-parent", out)
+        self.assertNotIn("other", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

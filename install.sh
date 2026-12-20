@@ -411,6 +411,18 @@ for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
         say("added", "the planner hook on " + event)
         changed = True
 
+# A fenced session (PLANS_DIR) and its agents read and write their own project's
+# plans only: file tools and Bash reaching another project's tree are refused.
+fence_hook = "hooks/plans-fence.py"
+guard("PreToolUse", fence_hook)
+if entries("PreToolUse", os.path.basename(fence_hook)):
+    say("already", "hook plans-fence.py")
+else:
+    append("PreToolUse", command_for(fence_hook), 10,
+           "Read|Grep|Glob|Edit|Write|NotebookEdit|MultiEdit|Bash")
+    say("added", "hook plans-fence.py")
+    changed = True
+
 # The main session hands every file edit to an agent.
 no_edits = "hooks/orchestrator-no-edits.py"
 guard("PreToolUse", no_edits)

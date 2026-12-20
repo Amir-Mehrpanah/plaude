@@ -852,6 +852,10 @@ def join_tree(args):
         raise Refused("--join needs --project: the name of the tree to clone into")
     tree = os.path.join(plantree.PLANS_DIR, args.project)
     try:
+        plantree.require_in_fence(tree)
+    except plantree.Fenced as problem:
+        raise Refused(str(problem))
+    try:
         say(plansync.join(args.join, tree))
     except ValueError as problem:
         raise Refused(str(problem))
@@ -995,7 +999,10 @@ def run(args):
             "plans init --write needs a terminal on stdin: a plan tree is written by a "
             "person at one or by the planner. Run --print and hand its output to the planner.")
     write = args.write or (tty and not args.show)
-    plans_dir = args.plans_dir or plantree.default_plans_dir()
+    try:
+        plans_dir = plantree.resolve_plans_dir(args.plans_dir, args.project)
+    except plantree.Fenced as problem:
+        raise Refused(str(problem))
     if not os.path.isdir(plans_dir):
         raise Refused("no plans directory: {}".format(plans_dir))
     plans = plantree.load(plans_dir)[0]

@@ -28,7 +28,9 @@ log, the trash — and prints that list. It patches exactly these entries in
 `~/.claude/settings.json` — `statusLine`, the planner hook
 (`hooks/planner-owns-plans.py`, on PreToolUse, PostToolUse and PostToolUseFailure),
 which refuses plan-tree edits from anyone but the planner agent and holds a locked
-tree open for its writes, a second `PreToolUse` hook, `hooks/orchestrator-no-edits.py`,
+tree open for its writes, the project fence hook (`hooks/plans-fence.py`, PreToolUse
+on `Read|Grep|Glob|Edit|Write|NotebookEdit|MultiEdit|Bash`; see
+[The project fence](#the-project-fence)), a second `PreToolUse` hook, `hooks/orchestrator-no-edits.py`,
 which refuses file edits
 and file-writing Bash in the main session: calls with `agent_id` pass, as does a
 session started with `CLAUDE_ALLOW_DIRECT_EDITS=1`, a third `PreToolUse` hook,
@@ -696,6 +698,31 @@ reversible calls are not questions. The text is `templates/orchestrator-brief.md
 filled with the project's roles, landing config, lock and sharing, then the live tree
 (unless the project's own SessionStart hook prints it), before the role. Anywhere
 else it prints only the role. `s` on a root starts a session seeded as the orchestrator.
+
+## The project fence
+
+A session whose environment sets `PLANS_DIR` (a project's `.claude/settings.json`
+sets it; plaude exports it into every session it launches) is fenced to that tree,
+and so is every subagent it spawns. The fence is enforced in code, not by
+instruction:
+
+- Every entry point resolves its plans directory through one function,
+  `plantree.resolve_plans_dir`: `plans` (each word, including `brief`, `repo`,
+  `probe`, `round`, `init` before they are dispatched), `plaude`, and the modules
+  run directly. With the fence set, a `--plans-dir` that resolves (symlinks and
+  `..` followed) outside it, or a `--project` other than the fenced project, is
+  refused with exit 2. `plaude -l`, `-n` and `-d` are refused in a fenced session.
+- `--project <name>` limits what is read, in any session: the tree, `path` and
+  `check` load only that project's directory and report only its nodes, so
+  `plans --project demo check` never reports another project's drift.
+- `hooks/plans-fence.py` denies file-tool and Bash calls that reach a path inside
+  the plans root but outside the fence (the plans root itself included, so
+  `grep -r` over every project is refused). Plan mode's scratch files at the top of
+  the plans root stay readable. Everything else passes, and an unfenced session is
+  unchanged. Bash is judged on its path-like words, so `cat`, `grep` and
+  `plans --plans-dir` alike are covered.
+
+To look at another project, start a session in that project (or an unfenced one).
 
 ## A tree shared by a team
 

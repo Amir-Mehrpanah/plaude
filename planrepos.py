@@ -133,7 +133,7 @@ def main(argv):
     parser.add_argument("--plans-dir", default=None)
     parser.add_argument("--project", default=None)
     args = parser.parse_args(argv)
-    plans_dir = args.plans_dir or plantree.default_plans_dir()
+    plans_dir = plantree.fenced_or_exit(args.plans_dir, args.project)
     tree = plantree.project_dir(plans_dir, args.project) if args.project else plans_dir
     plans = plantree.load(tree)[0]
     names = declared(plans)
