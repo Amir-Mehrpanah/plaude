@@ -1,0 +1,35 @@
+
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   /tmp/tui-e2e-uXEr/proj
+
+
+› From main
+❯ SLOW task number 2
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+✽ Puttering… (17s · ↓ 104 tokens)
+  ⎿  Tip: Start small, ask Claude for a plan, and check its edits
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────── Sleeper 2 ─
+❯ Message @general-purpose…
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  STATUS-LINE-OK
+  enter to view · x to clear
+
+  ◯ main
+  ● general-purpose  Sleeper 2                                                                      17s · ↑ 104 tokens
+❯ ◯ general-purpose  Sleeper 1                                                            stopped · 15s · ↑ 104 tokens

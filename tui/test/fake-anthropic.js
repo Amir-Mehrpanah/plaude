@@ -1,0 +1,85 @@
+#!/usr/bin/env node
+// Fake Anthropic Messages API for offline testing. Scripted by keywords in the
+// last user text: "spawn agents" -> two background Agent tool calls,
+// "write file" -> a Write tool call (permission prompt), "SLOW" -> a reply
+// streamed slowly (keeps a subagent running), otherwise a short text reply.
+import http from 'node:http';
+import fs from 'node:fs';
+
+const port = Number(process.argv[2] || process.env.FAKE_PORT || 8765);
+const log = process.env.FAKE_LOG;
+let n = 0;
+
+function lastUser(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== 'user') continue;
+    if (typeof m.content === 'string') return { text: m.content, toolResult: false };
+    const texts = m.content.filter(b => b.type === 'text').map(b => b.text).join('\n');
+    const tr = m.content.some(b => b.type === 'tool_result');
+    return { text: texts, toolResult: tr };
+  }
+  return { text: '', toolResult: false };
+}
+
+function plan(body) {
+  const { text, toolResult } = lastUser(body.messages || []);
+  const toolNames = (body.tools || []).map(t => t.name);
+  const agentTool = toolNames.includes('Agent') ? 'Agent' : 'Task';
+  const sys = JSON.stringify(body.system || '');
+  if ((!body.tools || body.tools.length === 0) && !/SLOW/.test(text)) {
+    return { blocks: [{ type: 'text', text: 'Fake title' }] };
+  }
+  if (toolResult) return { blocks: [{ type: 'text', text: 'Done.' }] };
+  if (/SLOW/.test(text)) return { blocks: [{ type: 'text', text: 'working slowly. '.repeat(12) }], slow: Number(process.env.FAKE_SLOW_MS || 60000) };
+  if (/spawn agents/i.test(text)) {
+    return { blocks: [1, 2].map(i => ({ type: 'tool_use', id: `toolu_ag${Date.now()}${i}`, name: agentTool,
+      input: { description: `Sleeper ${i}`, prompt: `SLOW task number ${i}`, subagent_type: 'general-purpose', run_in_background: true } })) };
+  }
+  if (/write file/i.test(text)) {
+    return { blocks: [{ type: 'tool_use', id: `toolu_w${Date.now()}`, name: 'Write', input: { file_path: process.env.FAKE_WRITE_PATH || '/tmp/fake-out.txt', content: 'hello\n' } }] };
+  }
+  return { blocks: [{ type: 'text', text: 'Hello from the fake model.' }] };
+}
+
+function sse(res, ev, data) { res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`); }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const server = http.createServer(async (req, res) => {
+  let raw = '';
+  for await (const c of req) raw += c;
+  if (log) fs.appendFileSync(log, `${req.method} ${req.url}\n`);
+  if (!req.url.startsWith('/v1/messages')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{}'); }
+  const body = raw ? JSON.parse(raw) : {};
+  if (req.url.startsWith('/v1/messages/count_tokens')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"input_tokens":100}'); }
+  const p = plan(body);
+  const id = `msg_fake${++n}`;
+  const stopReason = p.blocks.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
+  const usage = { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  if (!body.stream) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ id, type: 'message', role: 'assistant', model: body.model, content: p.blocks, stop_reason: stopReason, stop_sequence: null, usage }));
+  }
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+  sse(res, 'message_start', { type: 'message_start', message: { id, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage } });
+  for (let i = 0; i < p.blocks.length; i++) {
+    const b = p.blocks[i];
+    if (b.type === 'text') {
+      sse(res, 'content_block_start', { type: 'content_block_start', index: i, content_block: { type: 'text', text: '' } });
+      const chunks = b.text.match(/.{1,16}/gs) || [''];
+      for (const c of chunks) {
+        if (p.slow) await sleep(p.slow / chunks.length);
+        if (res.destroyed) return;
+        sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: c } });
+      }
+    } else {
+      sse(res, 'content_block_start', { type: 'content_block_start', index: i, content_block: { type: 'tool_use', id: b.id, name: b.name, input: {} } });
+      sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } });
+    }
+    sse(res, 'content_block_stop', { type: 'content_block_stop', index: i });
+  }
+  sse(res, 'message_delta', { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 10 } });
+  sse(res, 'message_stop', { type: 'message_stop' });
+  res.end();
+});
+server.listen(port, '127.0.0.1', () => { if (process.env.FAKE_READY) console.log(`fake-anthropic listening on ${port}`); });

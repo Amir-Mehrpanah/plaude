@@ -1,0 +1,35 @@
+
+● Done.
+
+✻ Waiting for 1 background agent to finish
+
+● Agent "Sleeper 1" was stopped by user
+
+● Hello from the fake model.
+
+✻ Waiting for 1 background agent to finish
+
+❯ write file please
+
+● Write(/tmp/tui-e2e-uXEr/fake/proj/fake-out.txt)
+  ⎿  The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the
+     new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.
+
+● [ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use
+
+✻ Waiting for 1 background agent to finish
+
+❯ /ping
+
+● Done.
+
+✻ Waiting for 1 background agent to finish
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  STATUS-LINE-OK
+  ⏸ manual mode on · ↓ to manage
+  ● main
+  ◯ general-purpose  Sleeper 2                                                                        32s · ↑ 5 tokens
+  ◯ general-purpose  Sleeper 1                                                              stopped · 15s · ↑ 5 tokens

@@ -1,0 +1,663 @@
+// The TUI: state, rendering (fullscreen alt-screen or inline), key handling.
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import os from 'node:os';
+import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd } from './ansi.js';
+import { footer, fmtDuration, fmtTokens, usageTotal } from './footer.js';
+import { startEngine, resolveClaude, engineVersion } from './engine.js';
+import * as S from './settings.js';
+import { Editor } from './editor.js';
+import { Vim } from './vim.js';
+import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
+
+const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
+const TRANSCRIPT_SHORTCUTS = ['↑/↓ or j/k to scroll · PgUp/PgDn to page', 'v to open in $EDITOR', 'ctrl+o, esc or q to exit transcript', 'any key to close this help'];
+const VERBS = ['Infusing', 'Churning', 'Pondering', 'Brewing', 'Cogitating', 'Musing', 'Simmering', 'Percolating', 'Mulling', 'Noodling', 'Conjuring', 'Crafting'];
+const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
+const LOCAL_CMDS = [
+  { name: '/clear', description: 'Clear conversation history and free up context' },
+  { name: '/exit', description: 'Exit the REPL' },
+  { name: '/resume', description: 'Resume a conversation' },
+  { name: '/help', description: 'Show help and available commands' },
+];
+
+export class App {
+  constructor(opts) {
+    this.opts = opts;
+    this.cwd = opts.cwd;
+    this.out = opts.stdout || process.stdout;
+    this.inp = opts.stdin || process.stdin;
+    this.fullscreen = opts.fullscreen;
+    this.settings = S.loadSettings(this.cwd);
+    this.permissionMode = opts.permissionMode || this.settings.permissions?.defaultMode || 'default';
+    this.lines = []; // committed transcript items: {lines(cols)=>string[]}
+    this.agents = new Map();
+    this.focus = 'input';
+    this.agentSel = 0;
+    this.viewing = 'main';
+    this.busy = false; this.turnStart = 0; this.turnTokens = 0; this.verb = VERBS[0];
+    this.editor = new Editor(S.loadHistory(this.cwd));
+    this.vim = this.settings.editorMode === 'vim' ? new Vim(this.editor) : null;
+    this.transcriptMode = false; this.search = null;
+    this.prompt = null; this.statusLine = [];
+    this.sessionId = opts.resume || null;
+    this.commands = [...LOCAL_CMDS];
+    this.scroll = 0; this.liveHeight = 0; this.printed = 0;
+    this.streamText = new Map(); this.toolBlocks = new Map();
+    this.model = opts.model || this.settings.model || '';
+    this.version = engineVersion(resolveClaude());
+  }
+
+  // ---- state facade used by footer.js
+  get st() {
+    const self = this;
+    return { input: this.editor.view(), focus: this.focus, agentSel: this.agentSel, viewing: this.viewing, agents: this.agents,
+      permissionMode: this.permissionMode, busy: this.busy, statusLine: this.statusLine, prompt: this.prompt,
+      bashMode: this.editor.text.startsWith('!'), suggestions: this.suggestions(), suggestionSel: this.sugSel || 0,
+      agentOrder: () => self.agentOrder(), vimMode: this.vim?.mode };
+  }
+  agentOrder() {
+    const ids = [...this.agents.values()].sort((a, b) => b.seq - a.seq).map(a => a.id);
+    return ids.length ? ['main', ...ids] : [];
+  }
+  suggestions() {
+    if (this.focus !== 'input' || this.prompt) return [];
+    const t = this.editor.text;
+    if (/^\/\S*$/.test(t)) return this.commands.filter(c => c.name.startsWith(t)).slice(0, 8);
+    const m = /(?:^|\s)@(\S*)$/.exec(t);
+    if (m) return this.fileMatches(m[1]).map(f => ({ name: '@' + f, description: '' }));
+    return [];
+  }
+  fileMatches(q) {
+    if (!this._files) {
+      try { this._files = execFileSync('git', ['ls-files'], { cwd: this.cwd, encoding: 'utf8', timeout: 3000 }).split('\n').filter(Boolean); }
+      catch { try { this._files = fs.readdirSync(this.cwd); } catch { this._files = []; } }
+    }
+    const ql = q.toLowerCase();
+    return this._files.filter(f => f.toLowerCase().includes(ql)).slice(0, 8);
+  }
+
+  // ---- transcript items
+  push(item) { this.lines.push(item); this.render(); }
+  pushText(text, opts = {}) {
+    const dot = opts.dot ?? '●';
+    const col = opts.dotColour;
+    this.push({ render: cols => {
+      const w = wrap(text, cols - 2);
+      return ['', ...w.map((l, i) => (i === 0 ? (col ? fg(col, dot) : dot) + ' ' : '  ') + (opts.dim ? fg(C.dim, l) : l))];
+    } });
+  }
+  pushUser(text) {
+    this.push({ render: cols => ['', ...wrap(text, cols - 2).map((l, i) => {
+      const s = (i === 0 ? fg(C.dim, '❯') + ' ' : '  ') + fg(C.userFg, l);
+      return bg(C.userBg, s + ' '.repeat(Math.max(0, cols - width(s))));
+    })] });
+  }
+  addLaunch(b) {
+    (this.launchIds ||= new Set()).add(b.id);
+    if (!this.launchGroup || this.launchGroup.turn !== this.turnStart) {
+      const g = { turn: this.turnStart, names: [] };
+      this.launchGroup = g;
+      this.push({ render: () => ['', `● ${g.names.length} background agent${g.names.length > 1 ? 's' : ''} launched ${fg(C.dim, '(↓ to manage)')}`,
+        ...g.names.map((n, i) => '   ' + fg(C.dim, i === g.names.length - 1 ? '└' : '├') + ' ' + n)] });
+    }
+    this.launchGroup.names.push(b.input.description || 'agent');
+    this.render();
+  }
+  pushResult(text, colour = C.dim) {
+    this.push({ render: cols => wrap(text, cols - 6).slice(0, 6).map((l, i) => (i === 0 ? '  ⎿  ' : '     ') + fg(colour, l)) });
+  }
+
+  // ---- engine
+  start() {
+    this.engine = startEngine({
+      cwd: this.cwd, resume: this.sessionId || undefined, continueSession: this.opts.continueSession,
+      permissionMode: this.permissionMode, model: this.opts.model,
+      canUseTool: (name, input, o) => this.askPermission(name, input, o),
+      onMessage: m => this.onMessage(m),
+      onExit: e => { if (e && !this.exiting) this.pushText(`Engine error: ${e.message}`, { dotColour: C.red }); this.busy = false; this.render(); },
+    });
+    this.engine.q.initializationResult?.().then(r => {
+      const m = r.models?.find(x => x.value === this.model || x.value === 'default') || r.models?.[0];
+      this.modelName = shortName(m) || this.modelName; this.defaultModelId = r.models?.find(x => x.value === 'default')?.resolvedModel;
+      this.billing = r.account?.apiKeySource || r.account?.tokenSource ? (process.env.ANTHROPIC_API_KEY ? 'API Usage Billing' : (r.account?.subscriptionType || '')) : '';
+      this.render();
+    }).catch(() => {});
+    this.engine.q.supportedCommands?.().then(cmds => {
+      const seen = new Set(LOCAL_CMDS.map(c => c.name));
+      for (const c of cmds) if (!seen.has('/' + c.name)) this.commands.push({ name: '/' + c.name, description: c.description });
+      this.commands.sort((a, b) => a.name.localeCompare(b.name));
+    }).catch(() => {});
+  }
+  onMessage(m) {
+    if (process.env.CLAUDE_TUI_DEBUG) fs.appendFileSync(process.env.CLAUDE_TUI_DEBUG, `MSG ${m.type}/${m.subtype || ''} ${m.type === 'system' ? JSON.stringify(m).slice(0, 300) : ''}\n`);
+    if (m.session_id && !this.sessionId) this.sessionId = m.session_id;
+    if (m.session_id) this.sessionId = m.session_id;
+    switch (m.type) {
+      case 'system': return this.onSystem(m);
+      case 'stream_event': {
+        if (m.parent_tool_use_id) return;
+        const ev = m.event;
+        if (ev.type === 'message_delta' && ev.usage) this.turnTokens += ev.usage.output_tokens || 0;
+        if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') this.turnTokens += Math.ceil(ev.delta.text.length / 4);
+        return this.render();
+      }
+      case 'assistant': {
+        // Subagent messages (forwardSubagentText): their usage gives the row's
+        // token count the way Claude Code computes it (task_progress total_tokens).
+        if (m.agent_id && this.agents.has(m.agent_id) && m.message?.usage) { this.agents.get(m.agent_id).tokens = usageTotal(m.message.usage); this.render(); }
+        if (m.parent_tool_use_id) return;
+        for (const b of m.message.content || []) {
+          if (b.type === 'text' && b.text.trim()) this.pushText(b.text.trim());
+          else if (b.type === 'tool_use' && (b.name === 'Agent' || b.name === 'Task') && b.input?.run_in_background) this.addLaunch(b);
+          else if (b.type === 'tool_use') { this.toolBlocks.set(b.id, b); this.pushText(toolTitle(b), { dotColour: C.green }); }
+        }
+        return;
+      }
+      case 'user': {
+        if (m.parent_tool_use_id) return;
+        const c = m.message?.content;
+        if (Array.isArray(c)) for (const b of c) if (b.type === 'tool_result' && !this.launchIds?.has(b.tool_use_id)) {
+          const txt = Array.isArray(b.content) ? b.content.filter(x => x.type === 'text').map(x => x.text).join('\n') : String(b.content ?? '');
+          this.pushResult(summarise(txt), b.is_error ? C.red : C.dim);
+        }
+        return;
+      }
+      case 'result': {
+        const secs = Math.round((Date.now() - this.turnStart) / 1000);
+        this.busy = false;
+        if (m.subtype !== 'success' && m.errors?.length) this.pushText(m.errors.join('\n'), { dotColour: C.red });
+        const waiting = [...this.agents.values()].filter(a => a.status === 'running').length;
+        const done = new Date(); const hhmm = `${String(done.getHours()).padStart(2, '0')}:${String(done.getMinutes()).padStart(2, '0')}`;
+        const summary = `✻ Crunched for ${fmtDuration(secs * 1000)} · done ${hhmm}`;
+        if (waiting) this.push({ render: () => { const n = [...this.agents.values()].filter(a => a.status === 'running').length;
+          return ['', fg(C.dim, n ? `✻ Waiting for ${n} background agent${n > 1 ? 's' : ''} to finish` : summary)]; } });
+        else this.push({ render: () => ['', fg(C.dim, summary)] });
+        this.flushQueued();
+        return;
+      }
+    }
+  }
+  onSystem(m) {
+    switch (m.subtype) {
+      case 'init':
+        this.model = m.model; if (m.permissionMode) this.permissionMode = m.permissionMode;
+        this.refreshStatusLine(); return this.render();
+      case 'status': if (m.permissionMode) this.permissionMode = m.permissionMode; return this.render();
+      case 'compact_boundary': return this.pushText('Conversation compacted · ctrl+o for history', { dot: '✻', dim: true });
+      case 'local_command_output': return this.pushResult(m.content || '');
+      case 'task_started': {
+        if (m.ambient || m.skip_transcript) return;
+        if (m.task_type && m.task_type !== 'local_agent' && !m.is_backgrounded) return;
+        this.agents.set(m.task_id, { id: m.task_id, description: m.description, subagent_type: m.subagent_type, task_type: m.task_type,
+          startTime: Date.now(), seq: (this._seq = (this._seq || 0) + 1), tokens: 0, status: 'running', toolUseId: m.tool_use_id });
+        return this.render();
+      }
+      case 'task_progress': {
+        const a = this.agents.get(m.task_id); if (!a) return;
+        a.tokens = m.usage?.total_tokens ?? a.tokens; return this.render();
+      }
+      case 'task_updated': {
+        const a = this.agents.get(m.task_id); if (!a) return;
+        const s = m.patch?.status; if (s && s !== 'running' && s !== 'pending') { a.status = s === 'killed' ? 'stopped' : s; a.endTime = Date.now(); }
+        return this.render();
+      }
+      case 'task_notification': {
+        const a = this.agents.get(m.task_id); if (!a) return;
+        a.status = m.status; a.endTime = a.endTime || Date.now();
+        if (m.usage) a.tokens = m.usage.total_tokens;
+        const verb = m.status === 'stopped' ? 'was stopped by user' : m.status === 'failed' ? 'failed' : 'completed';
+        this.pushText(`Agent "${a.description}" ${verb}`);
+        return;
+      }
+      case 'hook_response': case 'hook_started': return;
+    }
+  }
+
+  // ---- permission prompts (canUseTool)
+  askPermission(name, input, o) {
+    return new Promise(resolve => {
+      if (name === 'AskUserQuestion' && Array.isArray(input.questions)) return this.askQuestion(input, resolve);
+      const opts = [{ label: 'Yes', r: () => ({ behavior: 'allow', updatedInput: input }) }];
+      if (o.suggestions?.length && !o.suppressAlwaysAllowRule) {
+        const what = name === 'Bash' ? `don't ask again for: ${input.command?.split(' ')[0] ?? ''} commands in ${this.cwd}`
+          : ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(name) ? 'allow all edits during this session (shift+tab)'
+          : `don't ask again for ${name}`;
+        opts.push({ label: `Yes, ${what}`, r: () => ({ behavior: 'allow', updatedInput: input, updatedPermissions: o.suggestions }) });
+      }
+      opts.push({ label: 'No', r: () => ({ behavior: 'deny', message: 'The user doesn\'t want to proceed with this tool use. The tool use was rejected.', interrupt: true }) });
+      const file = input.file_path ? path.relative(this.cwd, String(input.file_path)) || String(input.file_path) : '';
+      const head = name === 'Bash' ? ['Bash command', '', '  ' + String(input.command ?? ''), '  ' + fg(C.dim, String(input.description ?? ''))]
+        : name === 'Write' ? ['Create file', ' ' + file]
+        : name === 'Edit' || name === 'MultiEdit' ? ['Edit file', ' ' + file]
+        : [o.title || name, ' ' + fg(C.dim, truncate(JSON.stringify(input), 200))];
+      const question = name === 'Write' ? `Do you want to create ${path.basename(file)}?` : name === 'Edit' ? `Do you want to make this edit to ${path.basename(file)}?` : 'Do you want to proceed?';
+      this.openPrompt(head, question, opts, r => resolve(r ?? { behavior: 'deny', message: 'User cancelled', interrupt: true }), o.signal);
+    });
+  }
+  askQuestion(input, resolve) {
+    const answers = {}; let i = 0;
+    const next = () => {
+      if (i >= input.questions.length) return resolve({ behavior: 'allow', updatedInput: { ...input, answers } });
+      const q = input.questions[i];
+      this.openPrompt([q.header || 'Question'], q.question, (q.options || []).map(op => ({ label: op.label, r: () => op.label })), r => {
+        if (r === null) return resolve({ behavior: 'deny', message: 'User declined to answer', interrupt: true });
+        answers[q.question] = r; i++; next();
+      });
+    };
+    next();
+  }
+  openPrompt(head, question, options, done, signal) {
+    const self = this;
+    const p = { sel: 0, options, done: v => { self.prompt = null; done(v); self.render(); },
+      render(cols) {
+        const l = [fg(C.border, '─'.repeat(cols))];
+        head.forEach((h, i) => l.push(i === 0 ? ' ' + bold(h) : h));
+        l.push(' ' + question);
+        options.forEach((op, i) => {
+          const lab = `${i + 1}. ${op.label}`;
+          l.push(i === p.sel ? ' ' + fg(C.select, '❯ ' + lab) : '   ' + lab);
+        });
+        l.push('', ' ' + fg(C.dim, 'esc to cancel'));
+        return l;
+      } };
+    signal?.addEventListener?.('abort', () => { if (this.prompt === p) { this.prompt = null; this.render(); } });
+    this.prompt = p; this.render();
+  }
+
+  // ---- input submission
+  submit() {
+    const raw = this.editor.text;
+    if (!raw.trim()) return;
+    this.editor.commit();
+    S.appendHistory(this.cwd, raw, this.sessionId);
+    const t = raw.trim();
+    if (t === '/exit' || t === '/quit') return this.exit();
+    if (t === '/clear') { this.engine.close(); this.lines = []; this.agents.clear(); this.sessionId = null; this.opts.continueSession = false; this.start(); return this.render(); }
+    if (t === '/resume') return this.resumePicker();
+    if (t === '/model') return this.modelPicker();
+    if (t === '/config' || t === '/settings') return this.configPanel();
+    if (t === '/help') { this.pushUser(t); this.pushResult(this.commands.map(c => `${c.name}  ${c.description || ''}`).join('\n')); return; }
+    if (t.startsWith('!')) return this.runBash(t.slice(1).trim());
+    this.pushUser(t);
+    const ctx = this.pendingBash; this.pendingBash = null; this.engineContext = '';
+    this.send(this.withImages(ctx ? ctx + '\n' + t : t));
+  }
+  withImages(t) {
+    const imgs = this.editor.takeImages();
+    if (!imgs.length) return t;
+    return [...imgs.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mime, data: i.data } })), { type: 'text', text: t }];
+  }
+  send(content) {
+    if (this.busy) { (this.queued ||= []).push(content); this.render(); return; }
+    this.busy = true; this.turnStart = Date.now(); this.turnTokens = 0; this.verb = VERBS[Math.floor(Math.random() * VERBS.length)];
+    this.engine.send(content);
+    this.render();
+  }
+  flushQueued() { const q = this.queued?.shift(); if (q) this.send(q); }
+  runBash(cmd) {
+    this.push({ render: cols => ['', bg(C.userBg, fg(204, '!') + ' ' + truncate(cmd, cols - 3))] });
+    const ch = spawn(process.env.SHELL || 'bash', ['-c', cmd], { cwd: this.cwd });
+    let out = '', err = '';
+    ch.stdout.on('data', d => out += d); ch.stderr.on('data', d => err += d);
+    ch.on('close', () => {
+      this.pushResult((out + err).trim() || '(No content)');
+      // Same envelope Claude Code uses so the model sees the shell turn.
+      this.engineContext = (this.engineContext || '') + `<bash-input>${cmd}</bash-input>\n<bash-stdout>${out}</bash-stdout><bash-stderr>${err}</bash-stderr>\n`;
+      this.pendingBash = this.engineContext;
+    });
+  }
+  // /model and /config: full-height screens from screens.js (layout from Claude Code 2.1.353 captures).
+  async modelPicker() {
+    let models = [];
+    try { models = await this.engine.q.supportedModels(); } catch {}
+    if (!models.length) return this.pushResult('No models available');
+    this.models = models;
+    const cur = this.model || 'default';
+    const p = modelScreen({ models, current: models.some(m => m.value === cur) ? cur : 'default', effort: this.effort });
+    p.onKey = k => {
+      const a = modelKey(p, k);
+      if (!a) return;
+      this.prompt = null;
+      this.pushCommand('/model');
+      if (a.type === 'cancel') {
+        const d = models.find(x => x.value === p.current);
+        return this.pushNote(`Kept model as ${fg(C.select, shortName(d) + (p.current === 'default' ? ' (default)' : ''))}`);
+      }
+      const m = a.model, name = shortName(m);
+      this.model = m.value === 'default' ? '' : m.value; this.modelName = name;
+      this.engine.q.setModel(m.value === 'default' ? undefined : m.value).catch(() => {});
+      if (a.effortSet) { this.effort = a.effort; this.engine.q.applyFlagSettings?.({ effortLevel: a.effort }).catch(() => {}); }
+      if (a.type === 'session') return this.pushNote(`Set model to ${fg(C.select, name)} for this session only` + (a.effortSet ? ` with ${fg(C.select, a.effort)} effort` : ''));
+      try {
+        const patch = { model: m.value === 'default' ? null : m.value };
+        if (a.effortSet && a.effort !== 'max' && m.resolvedModel) {
+          const ms = S.readUserSettings().modelSettings || {};
+          patch.modelSettings = { ...ms, [m.resolvedModel]: { ...(ms[m.resolvedModel] || {}), effortLevel: a.effort } };
+        }
+        S.writeUserSettings(patch);
+      } catch {}
+      this.pushNote(`Set model to ${fg(C.select, name)} and saved as your default for new sessions` + (a.effortSet ? ` with ${fg(C.select, a.effort)} effort` : ''));
+    };
+    p.render = cols => renderModel(p, cols);
+    this.prompt = p; this.render();
+  }
+  configPanel() {
+    const p = configScreen({ settings: S.readUserSettings(), global: S.readGlobalConfig(),
+      info: { version: this.version, sessionId: this.sessionId, cwd: this.cwd, model: this.model ? this.model : `Default (${this.defaultModelId || 'claude-opus-5-5'})`, usage: this.usage } });
+    p.onKey = k => {
+      const a = configKey(p, k);
+      if (!a) return;
+      if (a.type === 'set') { try { S.writeUserSettings({ [a.key]: a.value }); this.settings = S.loadSettings(this.cwd); } catch {} return; }
+      this.prompt = null;
+      if (p.changes.length) { this.pushCommand('/config'); for (const c of p.changes) this.pushNote(`Set ${c.label} to ${bold(c.shown)}`); }
+    };
+    p.render = cols => renderConfig(p, cols);
+    this.prompt = p; this.render();
+  }
+  // Slash-command echo: only "❯ /cmd " carries the user background.
+  pushCommand(t) { this.push({ render: () => ['', bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, t) + ' ')] }); }
+  // Result line: dim "⎿" gutter, text in the default colour (styled spans allowed).
+  pushNote(text) { this.push({ render: () => [fg(C.dim, '  ⎿ \u00a0') + text] }); }
+  resumePicker() {
+    const sessions = S.listSessions(this.cwd);
+    if (!sessions.length) return this.pushResult('No conversations found to resume');
+    this.openPrompt(['Resume Session'], 'Pick a conversation:', sessions.map(s => ({ label: `${new Date(s.mtime).toLocaleString()}  ${s.first}`, r: () => s.id })), id => {
+      if (!id) return;
+      this.engine.close(); this.lines = []; this.agents.clear(); this.sessionId = id; this.start();
+      this.pushText(`Resumed ${id}`, { dim: true });
+    });
+  }
+
+  // ---- status line command from settings
+  refreshStatusLine() {
+    const sl = this.settings.statusLine;
+    if (!sl?.command || this._slRunning) return;
+    this._slRunning = true;
+    const payload = JSON.stringify({ hook_event_name: 'Status', session_id: this.sessionId, transcript_path: this.sessionId ? S.transcriptPath(this.cwd, this.sessionId) : null,
+      cwd: this.cwd, model: { id: this.model, display_name: this.model }, workspace: { current_dir: this.cwd, project_dir: this.cwd }, version: this.version,
+      output_style: { name: 'default' }, permission_mode: this.permissionMode });
+    const ch = spawn('sh', ['-c', sl.command], { cwd: this.cwd, stdio: ['pipe', 'pipe', 'ignore'] });
+    let out = '';
+    ch.stdout.on('data', d => out += d);
+    ch.on('close', () => { this._slRunning = false; this.statusLine = out.replace(/\n$/, '').split('\n').filter((l, i, a) => l !== '' || a.length > 1); this.render(); });
+    ch.on('error', () => { this._slRunning = false; });
+    ch.stdin.on('error', () => {});
+    ch.stdin.end(payload);
+  }
+
+  // Agent token counts from the subagent transcript the CLI writes: the last
+  // assistant usage, same formula as task_progress total_tokens.
+  pollAgentTokens() {
+    if (!this.sessionId) return;
+    for (const a of this.agents.values()) {
+      if (a.status !== 'running') continue;
+      const f = S.findAgentTranscript(this.cwd, this.sessionId, a.id);
+      if (!f) continue;
+      let t = 0;
+      for (const e of S.readJsonl(f)) if (e.type === 'assistant' && e.message?.usage) t = usageTotal(e.message.usage);
+      a.tokens = Math.max(a.tokens || 0, t);
+    }
+  }
+  // ---- rendering
+  header(cols) {
+    return [` ▐▛███▛█   ${bold('Claude Code')} ${fg(C.dim, 'v' + this.version)}`, `▝▜██████▀  ${fg(C.dim, [(this.modelName || prettyModel(this.model)) + (this.effort ? ` with ${this.effort} effort` : ''), this.billing].filter(Boolean).join(' · '))}`, ` ▝▝   ▝▝   ${fg(C.dim, this.cwd)}`];
+  }
+  spinnerLines(now) {
+    if (!this.busy) return [];
+    const f = SPIN[Math.floor(now / 120) % SPIN.length];
+    const el = fmtDuration(now - this.turnStart);
+    return ['', fg(C.spinner, `${f} ${this.verb}… `) + fg(C.dim, `(${el} · ↓ ${fmtTokens(this.turnTokens)} tokens)`), ''];
+  }
+  agentView(cols, now) {
+    const a = this.agents.get(this.viewing);
+    const file = this.sessionId && S.findAgentTranscript(this.cwd, this.sessionId, a.id);
+    const out = [];
+    for (const e of file ? S.readJsonl(file) : []) {
+      const c = e.message?.content;
+      if (e.type === 'user' && (typeof c === 'string' || c?.some?.(b => b.type === 'text'))) {
+        const t = typeof c === 'string' ? c : c.filter(b => b.type === 'text').map(b => b.text).join('\n');
+        out.push('', fg(C.dim, '›') + ' ' + fg(C.dim, 'From main'), bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, truncate(t, cols - 2))));
+      } else if (e.type === 'assistant') for (const b of c || []) {
+        if (b.type === 'text' && b.text.trim()) out.push('', ...wrap(b.text.trim(), cols - 2).map((l, i) => (i ? '  ' : '● ') + l));
+        if (b.type === 'tool_use') out.push('', fg(C.green, '●') + ' ' + toolTitle(b));
+      }
+    }
+    if (!out.length) out.push('', fg(C.dim, '›') + ' ' + fg(C.dim, 'From main'), bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, a.description)));
+    if (a.status === 'running') out.push('', fg(C.spinner, `${SPIN[Math.floor(now / 120) % SPIN.length]} ${this.verb}… `) + fg(C.dim, `(${fmtDuration(now - a.startTime)} · ↓ ${fmtTokens(a.tokens)} tokens)`), '');
+    else out.push('', fg(C.dim, `Agent ${a.status}`), '');
+    return out;
+  }
+  frame(cols, rows, now = Date.now()) {
+    if (this.search) return { body: [...this.header(cols), ...this.lines.flatMap(it => it.render(cols))], foot: this.searchFooter(cols, rows) };
+    if (this.transcriptMode) {
+      const body = [...this.header(cols), ...this.lines.flatMap(it => it.render(cols, true)), ...this.spinnerLines(now)];
+      const left = '  Showing detailed transcript · ctrl+o to toggle · ↑/↓ to scroll · v to open in code · ? for shortcuts';
+      const hint = fg(C.dim, left) + ' '.repeat(Math.max(1, cols - width(left) - 'verbose'.length - 1)) + fg(C.dim, 'verbose');
+      if (this.shortcuts) return { body, foot: [fg(C.border, '─'.repeat(cols)), ...TRANSCRIPT_SHORTCUTS.map(l => fg(C.dim, '  ' + l))] };
+      return { body, foot: [fg(C.border, '─'.repeat(cols)), hint] };
+    }
+    const foot = footer(this.st, cols, now);
+    let body;
+    if (this.viewing !== 'main' && this.agents.has(this.viewing)) body = [...this.header(cols), '', ...this.agentView(cols, now)];
+    else body = [...this.header(cols), ...this.lines.flatMap(it => it.render(cols)), ...this.spinnerLines(now)];
+    if (!this.busy && this.viewing === 'main') body.push('');
+    return { body, foot };
+  }
+  render() {
+    if (this._rq) return;
+    this._rq = setImmediate(() => { this._rq = null; this.draw(); });
+  }
+  draw() {
+    const cols = this.out.columns || 80, rows = this.out.rows || 24;
+    if (this.prompt) this.prompt.rows = rows;
+    const { body, foot } = this.frame(cols, rows);
+    const clip = l => truncate(l, cols, '');
+    if (this.fullscreen) {
+      const avail = Math.max(1, rows - foot.length);
+      const maxScroll = Math.max(0, body.length - avail);
+      this.scroll = Math.min(this.scroll, maxScroll);
+      const start = Math.max(0, body.length - avail - this.scroll);
+      const shown = body.slice(start, start + avail);
+      while (shown.length < avail) shown.push('');
+      const screen = [...shown, ...foot].slice(0, rows);
+      let s = '\x1b[?2026h\x1b[H';
+      screen.forEach((l, i) => { if (this._prev?.[i] !== l) s += `\x1b[${i + 1};1H\x1b[2K` + clip(l); });
+      this.out.write(s + '\x1b[?2026l');
+      this._prev = screen;
+    } else {
+      // Inline mode: committed transcript goes to scrollback once; live region redrawn.
+      const committedCount = this.viewing === 'main' ? body.length - this.spinnerLines(Date.now()).length - (this.busy ? 0 : 1) : 0;
+      let s = this.liveHeight ? `\x1b[${this.liveHeight}F\x1b[J` : '\x1b[1G\x1b[J';
+      if (this.printed > committedCount) this.printed = committedCount;
+      for (const l of body.slice(this.printed, committedCount)) s += clip(l) + '\n';
+      this.printed = committedCount;
+      const live = [...body.slice(committedCount), ...foot].slice(-(rows - 1));
+      s += live.map(clip).join('\n');
+      this.liveHeight = live.length - 1;
+      this.out.write(s + '\x1b[1G');
+      if (this.liveHeight === 0) this.liveHeight = 0;
+    }
+  }
+
+  // ctrl+o then v: write the plain transcript to a temp file and open it in $VISUAL/$EDITOR.
+  openTranscriptInEditor() {
+    const cols = this.out.columns || 80;
+    const text = this.lines.flatMap(it => it.render(cols, true)).map(l => l.replace(/\x1b\[[0-9;]*m/g, '')).join('\n') + '\n';
+    const file = path.join(os.tmpdir(), `claude-transcript-${process.pid}.txt`);
+    fs.writeFileSync(file, text);
+    const ed = process.env.VISUAL || process.env.EDITOR || 'vi';
+    if (this.inp.setRawMode) this.inp.setRawMode(false);
+    if (this.fullscreen) this.out.write('\x1b[?1049l');
+    try { spawnSync(ed, [file], { stdio: 'inherit', shell: false }); } catch {}
+    if (this.fullscreen) this.out.write('\x1b[?1049h');
+    if (this.inp.setRawMode) this.inp.setRawMode(true);
+    this.render();
+  }
+
+  // ---- ctrl+r history search (Claude Code's "Search prompts" screen)
+  openSearch() {
+    const all = S.loadHistoryEntries();
+    // Prompts submitted this session are in history.jsonl too; newest last.
+    this.search = { all, q: '', sel: 0, draft: this.editor.text, scope: 'everywhere' };
+    this.render();
+  }
+  searchMatches() {
+    const q = this.search.q.toLowerCase();
+    return this.search.all.filter(e => (this.search.scope === 'everywhere' || e.project === this.cwd) && e.display.toLowerCase().includes(q)).reverse(); // newest first
+  }
+  searchFooter(cols, rows) {
+    const m = this.searchMatches(); const sr = this.search;
+    const listH = 8, boxW = Math.max(20, cols - 28);
+    const shown = m.slice(0, listH).reverse(); // newest at the bottom
+    const selIdx = shown.length - 1 - sr.sel;
+    const listW = cols - boxW - 2;
+    const left = shown.map((e, i) => {
+      const lead = i === selIdx ? fg(C.select, '❯') + ' ' : '  ';
+      const age = padEnd(ago(e.timestamp), 7);
+      const t = truncate(e.display.replace(/\s+/g, ' '), Math.max(4, listW - 13));
+      return padEnd('  ' + lead + (i === selIdx ? fg(C.select, age + '  ' + t) : fg(C.dim, age) + '  ' + t), listW);
+    });
+    while (left.length < listH) left.unshift(' '.repeat(listW));
+    const pick = m[sr.sel];
+    const prev = pick ? wrap(pick.display, boxW - 4).slice(0, listH - 2) : [];
+    const box = [fg(C.dim, '╭' + '─'.repeat(boxW - 2) + '╮')];
+    for (let i = 0; i < listH - 2; i++) box.push(fg(C.dim, '│') + ' ' + padEnd(prev[i] || '', boxW - 3) + fg(C.dim, '│'));
+    box.push(fg(C.dim, '╰' + '─'.repeat(boxW - 2) + '╯'));
+    return [fg(C.border, '─'.repeat(cols)), '  ' + bold('Search prompts') + fg(C.dim, ' · ' + sr.scope),
+      ...left.map((l, i) => l + box[i]),
+      '  ' + fg(C.dim, '⌕ ') + (sr.q ? sr.q : fg(C.dim, 'Filter history…')),
+      '  ' + fg(C.dim, '↑/↓ to navigate · ctrl+s to change scope · enter to use · esc to cancel')];
+  }
+  onSearchKey(k) {
+    const sr = this.search, n = this.searchMatches().length;
+    if (k.name === 'escape' || (k.ctrl && k.name === 'c')) this.search = null;
+    else if (k.name === 'return') { const e = this.searchMatches()[sr.sel]; this.search = null; if (e) this.editor.set(e.display); }
+    else if (k.ctrl && k.name === 's') { sr.scope = sr.scope === 'everywhere' ? 'this project' : 'everywhere'; sr.sel = 0; }
+    else if (k.name === 'up' || (k.ctrl && k.name === 'r')) sr.sel = Math.min(Math.max(0, n - 1), sr.sel + 1);
+    else if (k.name === 'down') sr.sel = Math.max(0, sr.sel - 1);
+    else if (k.name === 'backspace') { sr.q = sr.q.slice(0, -1); sr.sel = 0; }
+    else if (k.paste !== undefined) { sr.q += k.paste; sr.sel = 0; }
+    else if (k.seq && !k.ctrl && !k.meta && k.seq >= ' ' && k.seq.length === 1) { sr.q += k.seq; sr.sel = 0; }
+    this.render();
+  }
+
+  // ---- keys
+  onKey(k) {
+    if (this.search) return this.onSearchKey(k);
+    if (this.transcriptMode) {
+      if (this.shortcuts) { this.shortcuts = false; return this.render(); }
+      if ((k.ctrl && k.name === 'o') || k.name === 'escape' || (k.ctrl && k.name === 'c') || k.seq === 'q') { this.transcriptMode = false; this.scroll = 0; }
+      else if (k.seq === '?') this.shortcuts = true;
+      else if (k.seq === 'v') return this.openTranscriptInEditor();
+      else if (k.name === 'up' || k.seq === 'k') this.scroll++;
+      else if (k.name === 'down' || k.seq === 'j') this.scroll = Math.max(0, this.scroll - 1);
+      else if (k.name === 'pageup') this.scroll += 10;
+      else if (k.name === 'pagedown') this.scroll = Math.max(0, this.scroll - 10);
+      return this.render();
+    }
+    if (this.prompt?.onKey) { this.prompt.onKey(k); return this.render(); }
+    if (this.prompt) {
+      const p = this.prompt;
+      if (k.name === 'up') p.sel = (p.sel + p.options.length - 1) % p.options.length;
+      else if (k.name === 'down' || k.name === 'tab') p.sel = (p.sel + 1) % p.options.length;
+      else if (k.name === 'return') p.done(p.options[p.sel].r());
+      else if (k.name === 'escape' || (k.ctrl && k.name === 'c')) p.done(null);
+      else if (/^[1-9]$/.test(k.seq || '') && p.options[Number(k.seq) - 1]) p.done(p.options[Number(k.seq) - 1].r());
+      return this.render();
+    }
+    if (k.ctrl && k.name === 'c') {
+      if (this.busy) { this.engine.q.interrupt().catch(() => {}); return; }
+      if (this.editor.text) { this.editor.clear(); return this.render(); }
+      if (this._ctrlC && Date.now() - this._ctrlC < 1500) return this.exit();
+      this._ctrlC = Date.now(); return;
+    }
+    if (k.ctrl && k.name === 'd' && !this.editor.text) return this.exit();
+    if (k.ctrl && k.name === 'o') { this.transcriptMode = true; this.scroll = 0; return this.render(); }
+    if (k.ctrl && k.name === 'r' && !this.prompt) return this.openSearch();
+    if (k.ctrl && k.name === 'x') { this._ctrlX = Date.now(); return; }
+    if (k.ctrl && k.name === 'k' && this._ctrlX && Date.now() - this._ctrlX < 1500) {
+      for (const a of this.agents.values()) if (a.status === 'running') this.engine.q.stopTask(a.id).catch(() => {});
+      return;
+    }
+    if (k.name === 'pageup') { this.scroll += 10; return this.render(); }
+    if (k.name === 'pagedown') { this.scroll = Math.max(0, this.scroll - 10); return this.render(); }
+    if (k.shift && k.name === 'tab') {
+      const i = MODES.indexOf(this.permissionMode);
+      this.permissionMode = MODES[(i + 1) % MODES.length];
+      this.engine.q.setPermissionMode(this.permissionMode).catch(() => {});
+      this.refreshStatusLine();
+      return this.render();
+    }
+    if (this.focus === 'agents') return this.onAgentKey(k);
+    const sugs = this.suggestions();
+    if (sugs.length && (k.name === 'tab' || (k.name === 'return' && sugs[this.sugSel || 0]))) {
+      const pick = sugs[Math.min(this.sugSel || 0, sugs.length - 1)];
+      if (pick.name.startsWith('@')) this.editor.replaceToken(pick.name + ' ');
+      else if (k.name === 'tab' || this.editor.text !== pick.name) { this.editor.set(pick.name + ' '); this.sugSel = 0; return this.render(); }
+      else { this.sugSel = 0; this.submit(); return this.render(); }
+      this.sugSel = 0; return this.render();
+    }
+    if (sugs.length && (k.name === 'up' || k.name === 'down')) { this.sugSel = ((this.sugSel || 0) + (k.name === 'up' ? -1 : 1) + sugs.length) % sugs.length; return this.render(); }
+    if (this.vim && this.focus === 'input' && !(k.name === 'escape' && this.vim.mode === 'NORMAL') && this.vim.key(k)) { this.sugSel = 0; return this.render(); }
+    if (k.name === 'escape') {
+      if (this.busy) this.engine.q.interrupt().catch(() => {});
+      else if (this.viewing !== 'main') this.viewing = 'main';
+      return this.render();
+    }
+    if (k.name === 'down' && this.editor.atLastRow() && !this.editor.browsingHistory() && this.agentOrder().length) {
+      this.focus = 'agents'; this.agentSel = Math.max(0, this.agentOrder().indexOf(this.viewing)); return this.render();
+    }
+    if (k.name === 'return' && !k.shift && !k.meta) {
+      if (this.editor.text.endsWith('\\')) { this.editor.backspace(); this.editor.insert('\n'); return this.render(); }
+      if (this.viewing !== 'main') { this.viewing = 'main'; }
+      this.sugSel = 0; this.submit(); return this.render();
+    }
+    if (k.ctrl && k.name === 'v') { this.editor.pasteImage(); return this.render(); }
+    this.sugSel = 0;
+    this.editor.key(k);
+    this.render();
+  }
+  onAgentKey(k) {
+    const order = this.agentOrder();
+    if (k.name === 'up') { if (this.agentSel === 0) this.focus = 'input'; else this.agentSel--; }
+    else if (k.name === 'down') this.agentSel = Math.min(order.length - 1, this.agentSel + 1);
+    else if (k.name === 'escape') this.focus = 'input';
+    else if (k.name === 'return') { this.viewing = order[this.agentSel]; this.focus = 'input'; this.scroll = 0; }
+    else if (k.seq === 'x') {
+      const id = order[this.agentSel];
+      const a = this.agents.get(id);
+      if (a?.status === 'running') { this.engine.q.stopTask(id).catch(() => {}); a.status = 'stopped'; a.endTime = Date.now(); }
+      else if (a) { this.agents.delete(id); if (this.viewing === id) this.viewing = 'main'; this.agentSel = Math.min(this.agentSel, this.agentOrder().length - 1); if (this.agentOrder().length === 0) this.focus = 'input'; }
+    } else if (k.seq && !k.ctrl && k.seq.length === 1 && k.seq >= ' ') { this.focus = 'input'; this.editor.key(k); }
+    this.render();
+  }
+  exit() {
+    this.exiting = true;
+    try { this.engine?.close(); } catch {}
+    this.opts.onExit?.();
+  }
+}
+
+function ago(ts) {
+  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (s < 60) return `${s}s ago`; const m = Math.floor(s / 60); if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60); if (h < 24) return `${h}h ago`; const d = Math.floor(h / 24); if (d < 30) return `${d}d ago`;
+  if (d < 365) return `${Math.floor(d / 30)}mo ago`; return `${Math.floor(d / 365)}y ago`;
+}
+function toolTitle(b) {
+  const i = b.input || {};
+  const arg = i.file_path || i.command || i.pattern || i.description || i.url || i.query || i.skill || '';
+  return `${bold(b.name)}(${String(arg).split('\n')[0].slice(0, 100)})`;
+}
+function summarise(t) {
+  const lines = String(t).split('\n');
+  return lines.length > 4 ? lines.slice(0, 3).join('\n') + `\n… +${lines.length - 3} lines` : t;
+}
+
+export function prettyModel(id = '') {
+  const m = /claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?/.exec(id);
+  if (!m) return id;
+  return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] && m[3].length <= 2 ? '.' + m[3] : ''}`;
+}

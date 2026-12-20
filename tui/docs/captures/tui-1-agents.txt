@@ -1,0 +1,35 @@
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   /tmp/tui-e2e-uXEr/proj
+
+❯ spawn agents now
+
+● 2 background agents launched (↓ to manage)
+   ├ Sleeper 1
+   └ Sleeper 2
+
+● Done.
+
+✻ Waiting for 2 background agents to finish
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  STATUS-LINE-OK
+  ⏸ manual mode on · ↓ to manage
+  ● main
+  ◯ general-purpose  Sleeper 2                                                                         9s · ↑ 5 tokens
+  ◯ general-purpose  Sleeper 1                                                                         9s · ↑ 5 tokens
