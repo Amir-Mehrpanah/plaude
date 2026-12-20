@@ -58,7 +58,7 @@ after its last user prompt. The reason carries the rule, the idle threads and th
 numbering; a blocked Stop rings nothing (the turn goes on). The Stop that follows
 (stop_hook_active) never blocks. Subagents, mute, PLAUDE_NOTIFY_SOUND=0 and unattended
 sessions (CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*, where a block
-would replace the final output; not the tui/ replica, CLAUDE_TUI=1) are never blocked. A wrongly typed record reads as no
+would replace the final output; not the tui/ replica's own engine, see tui_session) are never blocked. A wrongly typed record reads as no
 declaration.
 
 After a change to the record the status cue is pushed to the plaude tmux servers
@@ -292,16 +292,71 @@ def running_tasks(data):
     return ids, anonymous
 
 
+def _proc_parent(pid):
+    try:
+        with open("/proc/{}/stat".format(pid)) as handle:
+            return int(handle.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def _proc_is_claude(pid):
+    """A Claude Code process: the native binary, or node running its cli.js."""
+    try:
+        with open("/proc/{}/comm".format(pid)) as handle:
+            if handle.read().strip() == "claude":
+                return True
+        with open("/proc/{}/cmdline".format(pid), "rb") as handle:
+            argv = handle.read().split(b"\0")
+    except OSError:
+        return False
+    return any(b"claude-code" in word and word.endswith(b"cli.js") for word in argv[1:3])
+
+
+def _proc_exe(pid):
+    try:
+        return os.readlink("/proc/{}/exe".format(pid))
+    except OSError:
+        return None
+
+
+def tui_session():
+    """Whether this hook runs for the tui/ replica's own engine. The replica puts its pid
+    in CLAUDE_TUI, and its engine is that pid's direct child: attended when the engine
+    is an ancestor of this hook with no other Claude Code process in between. Tool
+    shells inherit CLAUDE_TUI too (the SDK has no per-tool env), so a `claude -p` run
+    from a Bash tool sees it -- but it stands between its hooks and the engine (same
+    executable, or named `claude`), so it stays headless. The engine itself is the
+    resolved binary (`versions/<n>`), not named `claude`. No /proc: trusted as attended."""
+    marker = os.environ.get("CLAUDE_TUI", "").strip()
+    if not marker.isdigit():
+        return False
+    if not os.path.isdir("/proc/self"):
+        return True
+    chain, pid = [], os.getppid()
+    while pid > 1 and pid not in chain:
+        chain.append(pid)
+        pid = _proc_parent(pid)
+    engines = [i for i, p in enumerate(chain) if _proc_parent(p) == int(marker)]
+    if not engines:
+        return False
+    engine = chain[engines[0]]
+    exe = _proc_exe(engine)
+    return not any(_proc_is_claude(p) or (exe and _proc_exe(p) == exe)
+                   for p in chain[:engines[0]])
+
+
 def unattended():
     """True for a headless session (`claude -p`, the SDK): no one to hear the sound, and a
     block would replace the session's final output with the reply to it.
     The Claude Code replica in tui/ drives the CLI over the SDK, so its hooks see an
-    `sdk-*` entrypoint, but a person is at it: it sets CLAUDE_TUI=1 and counts as attended."""
-    if os.environ.get("CLAUDE_CODE_SESSION_ATTENDED", "").strip() == "0":
-        return True
-    if os.environ.get("CLAUDE_TUI", "").strip() == "1":
+    `sdk-*` entrypoint, but a person is at it: its engine counts as attended
+    (tui_session), ahead of CLAUDE_CODE_SESSION_ATTENDED, which the CLI itself sets to 0
+    for every SDK session -- the replica's included (measured on 2.1.353)."""
+    if tui_session():
         return False
-    return os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").strip().startswith("sdk")
+    return (os.environ.get("CLAUDE_CODE_SESSION_ATTENDED", "").strip() == "0"
+            or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").strip().startswith("sdk"))
 
 
 def snapshot(record):

@@ -179,12 +179,17 @@ the same `PLANS_DIR` fence. `install.sh` installs its one dependency, the Agent 
 from `tui/package-lock.json` into `tui/node_modules` (`npm ci --ignore-scripts`);
 with no `node`, or without that install, plaude falls back to `claude`.
 
-Differences that reach plaude: the CLI reports `CLAUDE_CODE_ENTRYPOINT=sdk-cli`
-to hooks and records `entrypoint: sdk-*` in transcripts, so the replica also
-sets `CLAUDE_TUI=1`, and the notify hook counts such a session as attended (the
-thread rule is enforced as in `claude`). Headless runs (`plans` probes, autosync's
-planner) still use `claude -p`. A plain `claude --resume <id>` and
-`node tui/bin/claude-tui.js --resume <id>` open the same sessions.
+Differences that reach plaude: the CLI reports `CLAUDE_CODE_ENTRYPOINT=sdk-cli` and
+`CLAUDE_CODE_SESSION_ATTENDED=0` to hooks and records `entrypoint: sdk-*` in
+transcripts, as for any SDK session. So the replica puts its pid in `CLAUDE_TUI`, and
+the notify hook counts a session as attended when its engine is that pid's direct
+child with no other Claude Code process in between (the thread rule is then
+enforced as in `claude`). A `claude -p` run from a tool shell inherits `CLAUDE_TUI`
+(the SDK has no per-tool environment) but stands between its hooks and the engine,
+so it stays headless. Headless runs (`plans` probes, autosync's planner) still use
+`claude -p`. `--resume <id>` and `-c` draw the earlier conversation from the
+transcript, and every flag the replica does not use itself is passed on to the
+engine, so flags plaude adds later work in both.
 
 ## Desktop notifications
 

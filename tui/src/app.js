@@ -7,6 +7,7 @@ import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd } from './
 import { footer, fmtDuration, fmtTokens, usageTotal } from './footer.js';
 import { startEngine, resolveClaude, engineVersion } from './engine.js';
 import * as S from './settings.js';
+import { replaySteps } from './replay.js';
 import { Editor } from './editor.js';
 import { Vim } from './vim.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
@@ -111,10 +112,18 @@ export class App {
 
   // ---- engine
   start() {
+    // -c: the most recent conversation here, by id, so the engine resumes the one
+    // whose transcript is drawn below.
+    let continueSession = this.opts.continueSession;
+    if (continueSession && !this.sessionId) {
+      const last = S.listSessions(this.cwd, 1)[0];
+      if (last) { this.sessionId = last.id; continueSession = false; }
+    }
+    if (this.sessionId) this.replay(this.sessionId);
     this.engine = startEngine({
-      cwd: this.cwd, resume: this.sessionId || undefined, continueSession: this.opts.continueSession,
+      cwd: this.cwd, resume: this.sessionId || undefined, continueSession,
       permissionMode: this.permissionMode, model: this.opts.model,
-      extraArgs: this.opts.extraArgs,
+      pass: this.opts.pass,
       canUseTool: (name, input, o) => this.askPermission(name, input, o),
       onMessage: m => this.onMessage(m),
       onExit: e => { if (e && !this.exiting) this.pushText(`Engine error: ${e.message}`, { dotColour: C.red }); this.busy = false; this.render(); },
@@ -130,6 +139,26 @@ export class App {
       for (const c of cmds) if (!seen.has('/' + c.name)) this.commands.push({ name: '/' + c.name, description: c.description });
       this.commands.sort((a, b) => a.name.localeCompare(b.name));
     }).catch(() => {});
+  }
+  // The resumed conversation, drawn as Claude Code does on --resume / --continue.
+  replay(id) {
+    const steps = replaySteps(S.readJsonl(S.transcriptPath(this.cwd, id)));
+    const render = this.render;
+    this.render = () => {};
+    try {
+      for (const st of steps) {
+        if (st.kind === 'compact') { this.lines = []; this.pushText('Conversation compacted · ctrl+o for history', { dot: '✻', dim: true }); }
+        else if (st.kind === 'user') this.pushUser(st.text);
+        else if (st.kind === 'command') this.pushCommand(st.text);
+        else if (st.kind === 'turn') {
+          const at = new Date(st.at || Date.now());
+          const hhmm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+          const summary = `✻ Crunched for ${fmtDuration(Math.round(st.ms / 1000) * 1000)} · done ${hhmm}`;
+          this.push({ render: () => ['', fg(C.dim, summary)] });
+        }
+        else this.onMessage(st.message);
+      }
+    } finally { this.render = render; }
   }
   onMessage(m) {
     if (process.env.CLAUDE_TUI_DEBUG) fs.appendFileSync(process.env.CLAUDE_TUI_DEBUG, `MSG ${m.type}/${m.subtype || ''} ${m.type === 'system' ? JSON.stringify(m).slice(0, 300) : ''}\n`);

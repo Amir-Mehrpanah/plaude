@@ -132,7 +132,7 @@ class StopHook(Base):
                 h.write('#!/bin/sh\nprintf "%s %s\\n" "{}" "$*" >> "{}"\n'.format(name, self.snd))
             os.chmod(path, stat.S_IRWXU)
 
-    def stop(self, sound="1", hook_env=None, **payload):
+    def stop(self, sound="1", hook_env=None, via=(), **payload):
         data = dict({"hook_event_name": "Stop", "cwd": "/x/p", "session_id": "sess-9"}, **payload)
         env = dict(os.environ, PATH=self.bin, PLAUDE_NOTIFY_SOUND=sound)
         # The suite itself may run inside a headless session: start from an attended one.
@@ -140,7 +140,7 @@ class StopHook(Base):
         env.pop("CLAUDE_CODE_ENTRYPOINT", None)
         env.pop("CLAUDE_TUI", None)
         env.update(hook_env or {})
-        p = subprocess.run([sys.executable, HOOK], input=json.dumps(data), env=env,
+        p = subprocess.run(list(via) + [sys.executable, HOOK], input=json.dumps(data), env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
         self.assertEqual((p.returncode, p.stderr), (0, ""))
         self.out = json.loads(p.stdout) if p.stdout else None
@@ -327,12 +327,25 @@ class StopHook(Base):
         # attended interactive sessions are still enforced
         self.stop(hook_env={"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1"})
         self.assertEqual(self.out["decision"], "block")
-        # so is the tui/ replica, whose CLI reports sdk-cli but which marks CLAUDE_TUI=1
-        self.stop(hook_env={"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CLAUDE_TUI": "1"})
+        # so is the tui/ replica's engine: a `claude` whose parent is the pid in CLAUDE_TUI
+        fake = os.path.join(tempfile.mkdtemp(), "claude")
+        self.addCleanup(shutil.rmtree, os.path.dirname(fake))
+        with open(fake, "w") as h:
+            h.write('#!/bin/sh\n"$@"\nexit $?\n')  # comm "claude"; no exec, so it stays the parent
+        os.chmod(fake, stat.S_IRWXU)
+        # (the CLI sets CLAUDE_CODE_SESSION_ATTENDED=0 for it, as for any SDK session)
+        tui = {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CLAUDE_CODE_SESSION_ATTENDED": "0",
+               "CLAUDE_TUI": str(os.getpid())}
+        self.stop(hook_env=tui, via=[fake])
         self.assertEqual(self.out["decision"], "block")
-        self.stop(hook_env={"CLAUDE_TUI": "1", "CLAUDE_CODE_SESSION_ATTENDED": "0"},
-                  transcript_path=self.transcript(time.time() - 60))
-        self.assertIsNone(self.out)
+        # ...but not a `claude -p` that inherited the marker through a tool shell, a stale
+        # marker, or a hook with no engine above it
+        for hook_env, via in ((tui, [fake, "/bin/sh", "-c", '"$@"; exit $?', "sh", fake]),
+                              (dict(tui, CLAUDE_TUI=str(os.getpid() + 999999)), [fake]),
+                              (tui, [])):
+            self.stop(hook_env=hook_env, via=via,
+                      transcript_path=self.transcript(time.time() - 60))
+            self.assertIsNone(self.out, (hook_env, via))
 
     def test_harness_entries_are_not_turn_starts(self):
         now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())

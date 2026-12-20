@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Drop-in replacement for `claude` (interactive mode). Non-interactive uses
 // (-p, subcommands, --version, --help) are handed straight to the real CLI.
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { parseArgs } from '../src/args.js';
 import { App } from '../src/app.js';
 import { parseKeys } from '../src/keys.js';
 import { resolveClaude } from '../src/engine.js';
@@ -12,23 +13,10 @@ if (!process.stdin.isTTY || argv.some((a, i) => passthrough.includes(a) && (a.st
   const r = spawnSync(resolveClaude() || 'claude', argv, { stdio: 'inherit' });
   process.exit(r.status ?? 1);
 }
-const opts = { cwd: process.cwd(), fullscreen: process.env.CLAUDE_CODE_NO_FLICKER !== '0', extraArgs: {} };
-const prompt = [];
-for (let i = 0; i < argv.length; i++) {
-  const a = argv[i];
-  if (a === '-r' || a === '--resume') { const n = argv[i + 1]; if (n && !n.startsWith('-')) { opts.resume = n; i++; } else opts.resumePicker = true; }
-  else if (a === '-c' || a === '--continue') opts.continueSession = true;
-  else if (a === '--model') opts.model = argv[++i];
-  else if (a === '--permission-mode') opts.permissionMode = argv[++i];
-  else if (a === '--dangerously-skip-permissions') opts.permissionMode = 'bypassPermissions';
-  // Handed to the CLI as-is: the session's display name (plaude's `-n`, shown by
-  // `claude --resume`) and Claude in Chrome (plaude's `s c` chord).
-  else if (a === '-n' || a === '--name') opts.extraArgs.name = argv[++i];
-  else if (a === '--chrome' || a === '--no-chrome') opts.extraArgs[a.slice(2)] = null;
-  else if (a === '--no-fullscreen' || a === '--inline') opts.fullscreen = false;
-  else if (a === '--fullscreen') opts.fullscreen = true;
-  else if (!a.startsWith('-')) prompt.push(a);
-}
+// Everything not consumed here is passed through to the engine (src/args.js).
+const parsed = parseArgs(argv, () => { try { return execFileSync(resolveClaude() || 'claude', ['--help'], { encoding: 'utf8', timeout: 10000 }); } catch { return ''; } });
+const opts = { cwd: process.cwd(), fullscreen: process.env.CLAUDE_CODE_NO_FLICKER !== '0', ...parsed.opts, pass: parsed.pass };
+const prompt = parsed.prompt;
 const out = process.stdout;
 const restore = () => {
   if (opts.fullscreen) out.write('\x1b[?1049l');

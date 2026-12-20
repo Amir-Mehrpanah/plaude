@@ -4,6 +4,7 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { engineSpawner } from './args.js';
 
 export function resolveClaude() {
   if (process.env.CLAUDE_TUI_ENGINE) return process.env.CLAUDE_TUI_ENGINE;
@@ -26,15 +27,18 @@ class Queue {
   }
 }
 
-export function startEngine({ cwd, resume, continueSession, permissionMode, model, canUseTool, onMessage, onExit, extraArgs = {} }) {
+export function startEngine({ cwd, resume, continueSession, permissionMode, model, canUseTool, onMessage, onExit, extraArgs = {}, pass = [] }) {
   const input = new Queue();
   const exe = resolveClaude();
   const env = { ...process.env };
   delete env.CLAUDECODE;
   // The CLI runs in stream-json mode and so tells hooks CLAUDE_CODE_ENTRYPOINT=sdk-cli
-  // whatever is set here, which hooks read as headless. CLAUDE_TUI=1 tells them
-  // (and anything they run) that a person is at this session.
-  env.CLAUDE_TUI = '1';
+  // whatever is set here, which hooks read as headless. CLAUDE_TUI=<this pid> lets a
+  // hook tell that a person is at this session: it is attended when the nearest
+  // `claude` above the hook is a direct child of this pid. Only the engine's env gets
+  // it; the CLI hands its env on to tool shells (the SDK has no per-tool env), so a
+  // nested `claude -p` inherits the value but fails the parent check.
+  env.CLAUDE_TUI = String(process.pid);
   const q = query({
     prompt: input,
     options: {
@@ -50,7 +54,8 @@ export function startEngine({ cwd, resume, continueSession, permissionMode, mode
       permissionMode, model,
       env,
       extraArgs,
-      stderr: d => { if (process.env.CLAUDE_TUI_DEBUG) fs.appendFileSync(process.env.CLAUDE_TUI_DEBUG, d); },
+      // Every argument claude-tui does not consume goes on the engine's command line.
+      spawnClaudeCodeProcess: engineSpawner(pass, process.env.CLAUDE_TUI_DEBUG),
     },
   });
   (async () => {
