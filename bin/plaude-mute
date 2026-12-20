@@ -17,8 +17,9 @@
 #                        Each server gets a label led by its project (the server
 #                        option @plaude_project, which plaude sets as it starts) and
 #                        fitted to the room it gives the label: status-right-length less
-#                        the trailing space, and at most half its narrowest client's
-#                        width, so it never runs off screen. Labels are cut to the
+#                        the trailing space, and no more than its narrowest client leaves
+#                        after status-left and the window list, so it never runs off
+#                        screen; the server's @plaude_band_width (a number) caps it lower. Labels are cut to the
 #                        server's @plaude_label_width; a thread that rang stays for
 #                        @plaude_linger seconds in @plaude_linger_style (blink); a band
 #                        longer than its room marches (hooks/threads.py band). While
@@ -59,19 +60,30 @@ label() {
     fallback
 }
 
-# The cells a server's status-right gives the label: status-right-length less the
-# trailing space, at most half its narrowest client; empty when unknown.
+# The cells a server's status-right gives the band: status-right-length less the
+# trailing space (status-right draws only the band and that space), and no more than
+# the narrowest client leaves after status-left (at most status-left-length cells) and
+# a few cells for the window list. @plaude_band_width, a number, caps it lower still;
+# empty when unknown.
 room() {
     length=$($run tmux -S "$1" show-options -gv status-right-length 2>/dev/null </dev/null)
     case "$length" in ''|*[!0-9]*) length="" ;; *) length=$((length - 1)) ;; esac
     client=$($run tmux -S "$1" list-clients -F '#{client_width}' 2>/dev/null </dev/null |
         sort -n | head -n 1)
-    case "$client" in ''|*[!0-9]*) client="" ;; *) client=$((client / 2)) ;; esac
+    case "$client" in ''|*[!0-9]*) client="" ;; *)
+        left=$($run tmux -S "$1" show-options -gv status-left-length 2>/dev/null </dev/null)
+        case "$left" in ''|*[!0-9]*) left=10 ;; esac
+        client=$((client - left - 4)) ;;
+    esac
     if [ -n "$length" ] && [ -n "$client" ]; then
         [ "$client" -lt "$length" ] && length=$client
     elif [ -n "$client" ]; then
         length=$client
     fi
+    cap=$(option "$1" @plaude_band_width)
+    case "$cap" in ''|*[!0-9]*|0) ;; *)
+        if [ -z "$length" ] || [ "$cap" -lt "$length" ]; then length=$cap; fi ;;
+    esac
     [ -n "$length" ] && [ "$length" -lt 3 ] && length=3
     printf '%s' "$length"
 }
