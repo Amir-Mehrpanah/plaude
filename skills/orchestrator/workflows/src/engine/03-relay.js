@@ -67,6 +67,10 @@ function brief(name, rules, slots, output) {
 
 // One role agent: its brief, its output schema with relay_hash added, and the hash check. The hash is not in the
 // brief, so only an agent that ran the command can return it; a different hash halts the run.
+// The plaude role (thread agent type) of each role agent: the planner of angles and decompositions is an outliner, not
+// plaude's plan-tree planner; the judging roles are critics; the blind reader is a reader.
+const AGENT_ROLE = { planner: 'outliner', writer: 'writer', 'set-up agent': 'writer', reporter: 'writer', critic: 'critic',
+  filter: 'critic', comparer: 'critic', 'orchestrating agent': 'critic', reader: 'reader' }
 const RELAY_HASH = { type: 'string', description: 'the hash= value of the manifest line the resolve command printed' }
 async function role(name, rules, slots, output, opts) {
   const schema = Object.assign({}, opts.schema, { required: (opts.schema.required || []).concat('relay_hash'),
@@ -75,7 +79,8 @@ async function role(name, rules, slots, output, opts) {
     const r = opts.dry ? opts.dry(p) : stub(opts.schema)
     return r == null ? r : Object.assign({ relay_hash: A.dryRunWrongHash === opts.label ? '0'.repeat(16) : rules.hash }, r)
   }
-  const r = await call(brief(name, rules, slots, output), Object.assign({}, opts, { schema, dry }))
+  if (!AGENT_ROLE[name]) throw new Error('no plaude role for the role agent ' + JSON.stringify(name))
+  const r = await call(brief(name, rules, slots, output), Object.assign({}, opts, { schema, dry, agentRole: AGENT_ROLE[name] }))
   if (r == null) return r
   if (r.relay_hash !== rules.hash) {
     halt('the rules of "' + opts.label + '" are not the resolved ones: the agent returned relay hash ' + JSON.stringify(r.relay_hash) +
@@ -119,7 +124,7 @@ async function classify(request, ctxText) {
   if (DRY) { spent += 2; log('[dry ' + spent + '] classify'); return A.dryRunDescriptor || {} }
   const st = await relayStatic()
   const r = await call(st.instructions + '\n\nSKILLS:\n' + st.skills + '\n\nREQUEST:\n' + request + '\n\nCONTEXT:\n' + ctxText,
-    { label: 'classify', phase: 'Load', model: 'haiku', schema: { type: 'object', required: ['result'], properties: { result: st.classifySchema } } })
+    { label: 'classify', phase: 'Load', model: 'haiku', agentRole: 'critic', schema: { type: 'object', required: ['result'], properties: { result: st.classifySchema } } })
   if (r.result.unclassifiable) { notes.push('classifier: ' + r.result.unclassifiable); return {} }
   const aw = (r.result.requests || []).find(x => x.skill === 'academic-writing')
   return aw ? aw.descriptor : {}

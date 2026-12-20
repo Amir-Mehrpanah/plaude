@@ -316,8 +316,9 @@ muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
   launch while one is live on the thread is refused; parallel agents in a thread run as a
   Workflow, which is one task on the queue until its last agent ends. Its PostToolUse puts
   the launched agent on the queue; a refused or failed launch's reservation lapses.
-- Thread agent types: `install.sh` writes one copy of each role agent (implementer,
-  verifier, auditor, planner) per thread 1..8 into the agents directory
+- Thread agent types: `install.sh` writes one copy of each role agent (the code roles
+  implementer, verifier, auditor, planner, and the writing workflows' outliner, writer,
+  critic, reader, runner) per thread 1..8 into the agents directory
   (`hooks/threadagents.py`): `♪-implementer.md`, `♫-implementer.md`, ... with `name:` set
   to that and the body unchanged, marked as plaude's, refreshed and pruned on every
   install (a file of the same name without the mark is left alone). The naming hook
@@ -331,14 +332,16 @@ muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
   (inline `script`, `scriptPath`, or a saved workflow by `name` from
   `<cwd>/.claude/workflows/` then `~/.claude/workflows/`) and every `agent()` call must
   pass an `agentType` that is either a literal plaude role (`'implementer'`, or another
-  thread's `'♪-implementer'`), which it rewrites to the thread's own type (a `scriptPath`
-  script is then sent inline; a saved workflow with literal types is refused, since
-  rewriting it would drop its name), or `plaudeType(<role>)`, with the script carrying
-  the exact helper line `workflows/plaude-step-loop.js` and `plaude-round.js` carry. The
+  thread's `'♪-implementer'`), which it rewrites to the thread's own type in an inline
+  script (a saved workflow or a `scriptPath` script with literal types is refused: a
+  rewrite would drop its name, and swapping `scriptPath` for `script` is not measured), or
+  `plaudeType(<role>)`, with the script carrying the exact helper line
+  `workflows/plaude-step-loop.js`, `plaude-round.js` and the writing workflows carry. The
   hook sets `args.plaudeTypes` to the thread's types, from which the helper maps the role;
   any other type throws at the spawn. A call without `agentType`, with a role plaude does
-  not know (auditor, implementer, planner, verifier), or with a type it cannot resolve is
-  refused with the call's line, as is a script it cannot find; `plaude-round`'s
+  not know (one of the nine above), or with a type it cannot resolve is refused with the
+  call's line, as is a script it cannot find, and every Workflow when the check itself
+  cannot run (it fails closed); `plaude-round`'s
   `args.stages.*.agentType` must be plaude roles too. Exempt sessions (muted, unattended,
   subagents, autosync) are left alone, and there `plaudeType` returns its argument.
 - The model is a deliberate pick: a main-session `Agent` call without `model` is refused

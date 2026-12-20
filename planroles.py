@@ -82,7 +82,7 @@ def absolute(path, cwd):
 def agent_known(name, cwd):
     if name in BUILTIN_AGENTS:
         return True
-    # plaude's own agents/ (planner, implementer, verifier, auditor): install.sh
+    # plaude's own agents/ (planner, implementer, verifier, auditor, ...): install.sh
     # links every one of them into the config dir.
     if os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                    "agents", name + ".md")):

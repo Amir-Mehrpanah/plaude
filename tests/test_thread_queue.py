@@ -174,7 +174,7 @@ class ThreadTypes(Base):
         import threadagents
         agents = os.path.join(self.config, "agents")
         written = threadagents.write(agents)
-        self.assertEqual(len(written), 32)  # 4 roles x threads 1..8
+        self.assertEqual(len(written), 8 * len(threadagents.ROLES))  # each role x threads 1..8
         with open(os.path.join(agents, "\u266b\u266a-verifier.md"), encoding="utf-8") as h:
             text = h.read()
         self.assertIn("\nname: \u266b\u266a-verifier\n", text)
@@ -203,7 +203,7 @@ class ThreadTypes(Base):
         # a refresh prunes its own stale copies and never touches the user's files
         own = os.path.join(agents, "\u266b\u266b\u266b\u266b\u266a-implementer.md")
         shutil.copy(os.path.join(agents, "\u266a-implementer.md"), own)
-        mine = os.path.join(agents, "\u266a-writer.md")
+        mine = os.path.join(agents, "\u266a-novelist.md")
         with open(mine, "w") as h:
             h.write("---\nname: x\n---\n")
         threadagents.write(agents)
@@ -248,7 +248,7 @@ class WorkflowAgentTypes(Base):
         self.named = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.named)
         threads.declare(S, 4, "alpha")
-        self.own = {r: "\u266b\u266b-" + r for r in ("auditor", "implementer", "planner", "verifier")}
+        self.own = {r: "\u266b\u266b-" + r for r in threadagents.ROLES}
 
     def run_wf(self, tool_input, tool="w1", cwd=None, env=None):
         payload = {"hook_event_name": "PreToolUse", "session_id": S, "tool_name": "Workflow",
@@ -277,21 +277,37 @@ class WorkflowAgentTypes(Base):
         self.assertEqual([p["name"] for p in threads.load(S)["threads"]["4"]["pending"]],
                          ["\u266b\u266b-workflow"])
 
-    def test_script_path_runs_rewritten_inline_and_helper_scripts_keep_their_path(self):
+    def test_script_path_needs_the_helper_and_keeps_its_path(self):
         path = os.path.join(self.config, "w.js")
         with open(path, "w") as h:
             h.write("await agent('x', { agentType: 'auditor' })\n")
-        out = self.run_wf({"scriptPath": path})
-        self.assertNotIn("scriptPath", out["updatedInput"])
-        self.assertIn("agentType: '\u266b\u266b-auditor'", out["updatedInput"]["script"])
+        # swapping scriptPath for an inline script is not measured: literal types are refused
+        self.denied(self.run_wf({"scriptPath": path}), "plaudeType", "w.js")
         with open(path, "w") as h:
             h.write(self.named.PLAUDE_TYPE_HELPER + "\n" + HELPER_USE)
-        record = threads.load(S)
-        threads.unreserve(record, "w1")
-        threads.save(S, record)
         out = self.run_wf({"scriptPath": path}, tool="w2")
         # the shipped helper reads the types from args: nothing in the script changes
         self.assertEqual(out["updatedInput"], {"scriptPath": path, "args": {"plaudeTypes": self.own}})
+
+    def test_the_check_fails_closed(self):
+        # a hooks copy with no planround.py beside it: the scan cannot be imported
+        copy = os.path.join(tempfile.mkdtemp(), "hooks")
+        self.addCleanup(shutil.rmtree, os.path.dirname(copy), True)
+        shutil.copytree(os.path.join(ROOT, "hooks"), copy)
+        payload = {"hook_event_name": "PreToolUse", "session_id": S, "tool_name": "Workflow",
+                   "tool_use_id": "w1", "tool_input": {"script": HELPER_USE}}
+        self.denied(self.hook(os.path.join(copy, "agent-named.py"), payload),
+                    "could not run", "ModuleNotFoundError")
+
+    def test_the_writing_workflows_pass(self):
+        writing = os.path.join(ROOT, "skills", "orchestrator", "workflows")
+        for n, name in enumerate(("write-document", "write-part", "write-section",
+                                  "write-paragraph", "revise-paragraph")):
+            out = self.run_wf({"scriptPath": os.path.join(writing, name + ".js")}, tool="p%d" % n)
+            self.assertEqual(out["updatedInput"]["args"], {"plaudeTypes": self.own}, name)
+            record = threads.load(S)
+            threads.unreserve(record, "p%d" % n)
+            threads.save(S, record)
 
     def test_named_workflow_resolves_and_the_shipped_ones_pass(self):
         project = tempfile.mkdtemp()
@@ -310,17 +326,17 @@ class WorkflowAgentTypes(Base):
         os.makedirs(local)
         with open(os.path.join(local, "plaude-round.js"), "w") as h:  # the project's own first
             h.write("await agent('x', { agentType: 'implementer' })\n")
-        self.denied(self.run_wf({"name": "plaude-round"}, cwd=project), "plaudeType", "scriptPath")
+        self.denied(self.run_wf({"name": "plaude-round"}, cwd=project), "plaudeType", "inline")
         self.denied(self.run_wf({"name": "nowhere"}, cwd=project), "nowhere.js")
         out = self.run_wf({"name": "plaude-round", "args": {"stages": {
-            "implement": {"role": "r", "agentType": "writer"}}}})
-        self.denied(out, "args.stages.implement.agentType", "'writer'")
+            "implement": {"role": "r", "agentType": "novelist"}}}})
+        self.denied(out, "args.stages.implement.agentType", "'novelist'")
 
     def test_missing_unknown_or_unresolvable_types_are_refused(self):
         for script, words in (
                 ("await agent('x', { label: 'y' })", ("line 1", "no agentType")),
                 ("\nawait agent('x')", ("line 2", "no agentType")),
-                ("await agent('x', { agentType: 'writer' })", ("'writer'", "not a plaude role")),
+                ("await agent('x', { agentType: 'novelist' })", ("'novelist'", "not a plaude role")),
                 ("await agent('x', { agentType: 'general-purpose' })", ("Generic",)),
                 ("await agent('x', { agentType: kind })", ("cannot resolve",)),
                 ("await agent('x', { agentType })", ("variable",)),

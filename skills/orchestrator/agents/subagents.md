@@ -26,10 +26,10 @@
     refuses the main session's edits. Design, diagnosis, critique and writing keep the session's model.
 12. Ask the user only when instructions conflict or are unclear; otherwise decide, deliver, and
     report the choice.
-13. Every agent has an id: its plan node's id with role and round (`<node-id> writer r2`), else a
-    short kebab-case task name unique in the session. Agents are launched through a workflow with the
-    id as label, since a direct spawn is displayed by type. Messages to the user name an agent by its
-    id, and the user's mention of an id refers to that agent.
+13. Every agent has an id: its plan node's id with role and round (`<node-id> writer r2`), else a short
+    kebab-case name unique in the session, given as the workflow label; messages to the user name it.
+    Every `agent()` passes `agentType: plaudeType('<role>')` (a plaude role: writer, critic, reader, ...)
+    so it runs as its thread's type (`♫♫-writer`); a hook refuses a workflow whose agents lack one.
 
 ## Workflow code
 

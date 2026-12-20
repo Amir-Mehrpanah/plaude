@@ -39,13 +39,15 @@ plan autosync run, where `plaude-thread` cannot declare:
     `name`: <cwd>/.claude/workflows/<name>.js, then <config dir>/workflows/<name>.js);
     every agent() call in it (planround.scan()/agent_calls(), a text heuristic) must
     pass an agentType that is
-      - a literal plaude role (auditor, implementer, planner, verifier; a type of
+      - a literal plaude role (threadagents.ROLES: the code roles auditor,
+        implementer, planner, verifier, and the writing roles outliner, writer,
+        critic, reader, runner; a type of
         another thread, ♪-verifier, reads as its role): rewritten to the thread's own
-        type, ♫♫-verifier. An inline script is rewritten in place; a scriptPath script
-        is sent inline (updatedInput drops scriptPath for the rewritten script); a
-        saved workflow cannot be rewritten without losing its name (and the
-        `Workflow(<name>)` permission rule), so a named one with literal types is
-        refused: it must use plaudeType;
+        type, ♫♫-verifier. Only an inline script is rewritten: a saved workflow would
+        lose its name (and the `Workflow(<name>)` permission rule), and whether Claude
+        Code takes an updatedInput that swaps scriptPath for script is not measured, so
+        a named or scriptPath script with literal types is refused: it must use
+        plaudeType;
       - or `plaudeType(<anything>)`, with the script carrying PLAUDE_TYPE_HELPER byte
         for byte, once (workflows/plaude-step-loop.js and plaude-round.js do). It maps
         a role, or another thread's type, through args.plaudeTypes and throws on any
@@ -54,7 +56,8 @@ plan autosync run, where `plaude-thread` cannot declare:
     Anything else is refused with the line of the call: no agentType (the generic
     workflow subagent), a role plaude does not know, or a type from a variable or an
     expression the hook cannot resolve. A script the hook cannot find or read is
-    refused too. Every passing call gets args.plaudeTypes = {role: the thread's own
+    refused too, and so is every Workflow when the check itself fails (the planround
+    import or the scan raises): it fails closed, unlike the rest of this hook. Every passing call gets args.plaudeTypes = {role: the thread's own
     type, or the bare role where none is installed} (a caller's own value is replaced),
     and args.stages.*.agentType (plaude-round's role map) must be plaude roles. Several
     agents of one role in one workflow are fine: they all show as ♫♫-<role>. A resume
@@ -319,16 +322,23 @@ def workflow_input(data, n):
         if why:
             return "Workflow refused: " + why + ".", None
         if src is not None:
-            why, new = agent_types_in(src, types)
+            try:
+                why, new = agent_types_in(src, types)
+            except Exception as exc:  # fail closed: an unchecked script would run unnamed agents
+                return ("Workflow refused: the agent-type check of the workflow script could not "
+                        "run ({}: {}), so its agents' types are unknown.".format(
+                            type(exc).__name__, exc)), None
             if why:
                 return "Workflow refused: " + why, None
             if new != src:
-                if how == "name":
-                    return ("Workflow refused: the saved workflow {!r} sets literal agent types, "
-                            "which this hook can only rewrite in a script it is given. Have it "
-                            "take them from plaudeType(role), or pass the script as scriptPath."
-                            .format(tool_input.get("name"))), None
-                out.pop("scriptPath", None)  # the rewritten text runs inline
+                if how != "script":
+                    what = ("the saved workflow {!r}".format(tool_input.get("name")) if how == "name"
+                            else "the script at {}".format(tool_input.get("scriptPath")))
+                    return ("Workflow refused: {} sets literal agent types, which this hook can "
+                            "only rewrite in an inline script. Have it take them from "
+                            "plaudeType(role) with the helper line of "
+                            "workflows/plaude-step-loop.js, or pass the script inline."
+                            .format(what)), None
                 out["script"] = new
     args = out.get("args")
     if isinstance(args, str) and args.strip():
