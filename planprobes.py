@@ -54,7 +54,16 @@ def seven_day_used(path):
     return used
 
 
-REFRESH_TIMEOUT = 10
+REFRESH_TIMEOUT = 10  # seconds; PLANS_PROBE_REFRESH_TIMEOUT overrides it (the tests)
+
+
+def refresh_timeout():
+    """REFRESH_TIMEOUT, or the positive number of seconds PLANS_PROBE_REFRESH_TIMEOUT names."""
+    try:
+        value = float(os.environ.get("PLANS_PROBE_REFRESH_TIMEOUT", ""))
+    except ValueError:
+        return REFRESH_TIMEOUT
+    return value if value > 0 else REFRESH_TIMEOUT
 REFRESH_CMD = ["claude", "-p", ".", "--model", "haiku", "--tools", "",
                "--system-prompt", "x", "--setting-sources", "",
                "--disable-slash-commands", "--output-format", "stream-json",
@@ -94,7 +103,8 @@ def write_cache(used, now):
 
 def refresh():
     """(used %, None) from one trimmed `claude -p` call, else (None, why).
-    Runs in a fresh temp cwd outside any project, killed after REFRESH_TIMEOUT."""
+    Runs in a fresh temp cwd outside any project, killed after `refresh_timeout()`."""
+    timeout = refresh_timeout()
     cwd = tempfile.mkdtemp()
     try:
         with open(os.devnull) as devnull:
@@ -106,14 +116,14 @@ def refresh():
             except OSError as exc:
                 return None, "refresh could not run: %s" % exc.strerror
             try:
-                out, _ = proc.communicate(timeout=REFRESH_TIMEOUT)
+                out, _ = proc.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except OSError:
                     pass
                 proc.communicate()
-                return None, "refresh timed out after %gs" % REFRESH_TIMEOUT
+                return None, "refresh timed out after %gs" % timeout
     finally:
         shutil.rmtree(cwd, ignore_errors=True)
     if proc.returncode != 0:

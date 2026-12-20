@@ -554,9 +554,12 @@ class Running(Watch):
         """A plan `g` declaring `gate Stop` and a Stop check that exits by the
         flag file `flag` (0 when it is absent)."""
         self.flag = os.path.join(self.root, "flag")
+        self.ran = os.path.join(self.root, "ran")
         script = os.path.join(self.root, "check.sh")
+        shebang, rest = script_body.split("\n", 1)
         with open(script, "w") as handle:
-            handle.write(script_body.replace("FLAG", self.flag))
+            handle.write("{}\necho x >> {}\n{}".format(shebang, self.ran,
+                                                     rest.replace("FLAG", self.flag)))
         os.chmod(script, 0o755)
         path = self.write("g", "watch:\n  - gate Stop\ncheck:\n  - Stop " + script)
         if status != "live":
@@ -568,19 +571,34 @@ class Running(Watch):
     def changes(self):
         return [line.split(" ", 1)[1] for line in self.events() if " GATE_CHANGE " in line]
 
+    def runs(self):
+        """How many times the gated check has run (one line per run)."""
+        try:
+            with open(self.ran) as handle:
+                return len(handle.readlines())
+        except IOError:
+            return 0
+
+    def more_samples(self, count=3):
+        """Wait until the check runs `count` more times: at least `count - 1` whole
+        samples finish, which a fixed pause only hoped for."""
+        start = self.runs()
+        self.assertTrue(self.until(lambda: self.runs() >= start + count),
+                        "the watch stopped sampling")
+
     def test_gate_change_once_per_flip(self):
         self.gated('#!/bin/sh\nif [ -e FLAG ]; then echo blocked by flag; exit 1; fi\n')
         self.ensure()
         self.assertTrue(self.until(lambda: len(self.changes()) == 1))
         self.assertEqual(self.changes(), ["GATE_CHANGE Stop GO"])
-        time.sleep(0.5)  # several more samples, no more lines
+        self.more_samples()  # several more samples, no more lines
         self.assertEqual(len(self.changes()), 1)
         open(self.flag, "w").close()
         self.assertTrue(self.until(lambda: len(self.changes()) == 2))
         self.assertEqual(self.changes()[1], "GATE_CHANGE Stop NO-GO blocked by flag")
         os.remove(self.flag)
         self.assertTrue(self.until(lambda: len(self.changes()) == 3))
-        time.sleep(0.5)
+        self.more_samples()
         self.assertEqual(self.changes()[2], "GATE_CHANGE Stop GO")
         self.assertEqual(len(self.changes()), 3)
 
@@ -598,9 +616,9 @@ class Running(Watch):
         open(os.path.join(self.root, "flag"), "w").close()
         self.gated('#!/bin/sh\n[ -e FLAG ] && exit 1\nexit 0\n', status="done")
         self.ensure()
-        time.sleep(0.8)
         self.assertTrue(self.until(lambda: len(self.changes()) == 1))
         self.assertEqual(self.changes(), ["GATE_CHANGE Stop GO"])
+        self.assertEqual(self.runs(), 0)
 
     def test_restart_announces_the_current_state_once(self):
         self.gated('#!/bin/sh\nexit 0\n')
@@ -609,7 +627,7 @@ class Running(Watch):
         self.run_plans("watch", "--stop")
         self.ensure()
         self.assertTrue(self.until(lambda: len(self.changes()) == 2))
-        time.sleep(0.5)
+        self.more_samples()
         self.assertEqual(self.changes(), ["GATE_CHANGE Stop GO"] * 2)
 
     def test_hanging_check_is_no_go_with_the_timeout_reason(self):

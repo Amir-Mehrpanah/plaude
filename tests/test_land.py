@@ -18,6 +18,23 @@ LAND = os.path.join(TOOLS, "bin", "plaude-land")
 FF = os.path.join(TOOLS, "bin", "plaude-ff")
 
 
+def flock_child(pid):
+    """Whether a `flock` process whose parent is `pid` is running (Linux /proc)."""
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open("/proc/{}/stat".format(entry)) as handle:
+                stat = handle.read()
+        except OSError:
+            continue
+        name = stat[stat.find("(") + 1:stat.rfind(")")]
+        fields = stat[stat.rfind(")") + 2:].split()
+        if name == "flock" and fields and fields[1] == str(pid):
+            return True
+    return False
+
+
 def run(cmd, cwd, env=None):
     e = clean_environ()
     e.update(env or {})
@@ -153,8 +170,12 @@ class LandTests(LandCase):
         proc = subprocess.Popen(["sh", LAND], cwd=self.wt1, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(proc.kill)
-        time.sleep(1.0)
+        # Not a fixed pause: wait until land sits in its `flock` on the held lock.
+        deadline = time.monotonic() + 30
+        while not flock_child(proc.pid) and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
         self.assertIsNone(proc.poll(), "land did not wait for the lock")
+        self.assertTrue(flock_child(proc.pid), "land never reached its flock")
         self.assertIsNone(self.origin_sha("backup/one"))
         fcntl.flock(handle, fcntl.LOCK_UN)
         out, _ = proc.communicate(timeout=60)

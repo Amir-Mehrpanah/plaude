@@ -10,8 +10,12 @@ import tempfile
 import time
 import unittest
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
+from unittest import mock
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, TOOLS)
+
+import planprobes  # noqa: E402
 
 
 class QuotaTest(unittest.TestCase):
@@ -195,10 +199,19 @@ class QuotaTest(unittest.TestCase):
     def test_timeout_is_no_go(self):
         self.fake("slow")
         start = time.time()
-        rc, out = self.run_probe("--max", "80")
+        with mock.patch.dict(os.environ, PLANS_PROBE_REFRESH_TIMEOUT="0.5"):
+            rc, out = self.run_probe("--max", "80")
         self.assertEqual((rc, out),
-                         (1, "7d quota unknown (refresh timed out after 10s)\n"))
-        self.assertLess(time.time() - start, 20)
+                         (1, "7d quota unknown (refresh timed out after 0.5s)\n"))
+        self.assertLess(time.time() - start, 10)
+
+    def test_refresh_timeout_default_and_override(self):
+        for value, want in ((None, 10), ("", 10), ("x", 10), ("0", 10), ("-1", 10), ("2.5", 2.5)):
+            env = {} if value is None else {"PLANS_PROBE_REFRESH_TIMEOUT": value}
+            with self.subTest(value=value), mock.patch.dict(os.environ, env):
+                if value is None:
+                    os.environ.pop("PLANS_PROBE_REFRESH_TIMEOUT", None)
+                self.assertEqual(planprobes.refresh_timeout(), want)
 
     def test_logged_out(self):
         self.fake("logged_out")
