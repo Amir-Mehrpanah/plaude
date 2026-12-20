@@ -11,7 +11,9 @@ PreToolUse, every session:
   The reason lists the named types in ~/.claude/agents (CLAUDE_CONFIG_DIR honoured).
 
 PreToolUse, the main session (a payload with a session_id and no agent_id), unless
-unattended (CLAUDE_CODE_SESSION_ATTENDED=0, CLAUDE_CODE_ENTRYPOINT sdk-*) or inside the
+unattended (threads.unattended(), the same test hooks/notify.py uses:
+CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*, except the tui/ replica's
+own engine, which reports sdk-cli but is attended: threads.tui_session()) or inside the
 plan autosync run, where `plaude-thread` cannot declare:
   * Every launch belongs to a thread: the turn's latest `plaude-thread` declaration
     (hooks/threads.py declared(), since the transcript's last user prompt). Without one
@@ -108,12 +110,21 @@ past its end, threads.remember()) until its SubagentStop, so it holds the thread
 launch; the Stop reads the same from the transcript (threads.resumes()).
 
 PostToolUse (main session): an async launch (the response's agentId, or a workflow's
-"Task ID") joins its thread's queue under its name (threads.bind()); a foreground call has
-ended already and only lapses its reservation. PostToolUseFailure lapses it. A reservation
+"Task ID") joins its thread's queue under its name (threads.bind()); a foreground call
+that has ended (its reply's status completed, failed, ...: threads.ended_response()) only
+lapses its reservation. Any other reply, one naming no task id this hook can read, keeps
+the reservation on its thread as a running launch (threads.keep()): it holds the thread
+and shows on the band until the turn's Stop settles it (threads.adopt_kept(): the running
+ids still untracked join that thread). PostToolUseFailure lapses it. A reservation
 whose call returned without a PostToolUse (refused by another hook or the user) lapses at
 the next launch on the thread, and every one lapses at the turn's Stop.
 
-Any error fails open (exit 0, no output).
+PreToolUse waits at most LOCK_WAIT (3 s) for the session record's lock, well inside the
+hook's 10 s timeout (a hook Claude Code kills counts as no answer, and the launch would run
+unrecorded): a lock held longer refuses the launch (or the SendMessage) with BUSY_REASON.
+Any other error in a main-session Agent or Workflow PreToolUse refuses the launch too
+(failed()): a launch this hook could not record never runs. Every other error fails open
+(exit 0, no output).
 """
 import io
 import json
@@ -184,8 +195,7 @@ def threaded(data):
         return False
     if os.environ.get("PLAUDE_AUTOSYNC_CHILD", "").strip() not in ("", "0"):
         return False
-    return not (os.environ.get("CLAUDE_CODE_SESSION_ATTENDED", "").strip() == "0"
-                or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").strip().startswith("sdk"))
+    return not threads.unattended()  # the test hooks/notify.py uses: the tui/ replica is attended
 
 
 def role_of(data):
@@ -562,7 +572,7 @@ def name_launch(data):
     session = data["session_id"]
     since, done_tools = transcript_state(data)
     role = role_of(data)
-    with threads.locked(session):
+    with threads.locked(session, LOCK_WAIT):
         record = threads.load(session)
         n = threads.declared(record, since)
         if n is None:
@@ -623,7 +633,7 @@ def check_resume(data):
     if not os.path.exists(threads.state_path(session)):
         return None
     since, done_tools = transcript_state(data)
-    with threads.locked(session):
+    with threads.locked(session, LOCK_WAIT):
         record = threads.load(session)
         agent = threads.find_agent(record, data["tool_input"].get("to"))
         if agent is None:
@@ -640,7 +650,25 @@ def check_resume(data):
             "this work to it (SendMessage).".format(taken, n, data["tool_input"].get("to")))
 
 
+# PreToolUse waits this long at most for the session record's lock, well inside the hook's
+# 10 s timeout (hooks/hooktable.py): Claude Code treats a killed hook as no answer and would
+# run the launch unrecorded, so a lock held longer refuses the launch instead (BUSY_REASON).
+LOCK_WAIT = 3.0
+BUSY_REASON = ("plaude's thread record for this session stayed locked for {:g} s (another "
+               "plaude hook is holding it), so this {} could not be recorded on its thread "
+               "and is refused: the band must list every running agent. Try the same call "
+               "again; if it keeps happening, tell the user.")
+
+
 def pre(data):
+    try:
+        return pre_checked(data)
+    except threads.LockBusy:
+        what = "message" if data.get("tool_name") == "SendMessage" else "launch"
+        return BUSY_REASON.format(LOCK_WAIT, what), None
+
+
+def pre_checked(data):
     if data.get("tool_name") == "SendMessage":
         return check_resume(data), None
     why = check(data)
@@ -680,15 +708,18 @@ def post(data):
                               threads.declared(record, since), since)
             threads.save(session, record)
         return
-    ids = []
+    ids, ended = [], True
     if data.get("hook_event_name") == "PostToolUse":
         ids = threads.response_ids(data.get("tool_response"))
+        ended = threads.ended_response(data.get("tool_response"))
     with threads.locked(session):
         record = threads.load(session)
         if ids:
             threads.bind(record, data["tool_use_id"], ids[0])
-        else:
+        elif ended:  # failed, or a foreground call that has ended: nothing runs on
             threads.unreserve(record, data["tool_use_id"])
+        else:  # a reply naming no task id: it may run on, so it stays on its thread
+            threads.keep(record, data["tool_use_id"])
         threads.save(session, record)
 
 

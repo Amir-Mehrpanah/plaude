@@ -17,9 +17,10 @@ thread gets the plain "<project> . done" at a long turn's end. Notification: a
 critical "<project> . needs you" carrying the message, except notification_type
 "idle_prompt" (the 60 s idle reminder) and "auth_success".
 Muted while <config dir>/plaude-muted exists (`plaude-mute` toggles it; CLAUDE_CONFIG_DIR
-honoured, default ~/.claude): no sound, pop-up or block, but Stop and SubagentStop still
-update the record (tasks end, finished threads are marked rung and freed), so a thread
-that finished while muted never rings late after unmuting. PLAUDE_NOTIFY_SOUND=0: pop-ups only.
+honoured, default ~/.claude): no sound or pop-up, and nothing else changes: the Stop
+still blocks a turn that left a thread idle, the idle nudge still comes, and Stop and
+SubagentStop update the record as ever (tasks end, finished threads are marked rung and
+freed), so a thread that finished while muted never rings late after unmuting. PLAUDE_NOTIFY_SOUND=0: pop-ups only.
 notify-send, else osascript on macOS, else no pop-up. Always exits 0, silently.
 Never from a sandbox (threadsound.sandboxed(): $HOME is not the account's home, or
 CLAUDE_CONFIG_DIR is not a ~/.claude* of the real home, or the config / XDG state dir is
@@ -112,6 +113,8 @@ import threadsound  # noqa: E402  (audio)
 # The transcript readers live with the thread state; kept here under their old names.
 from threads import (HARNESS_PREFIXES, entry_text, epoch, is_prompt,  # noqa: E402,F401
                      launched_ids, scan_turn, tail_lines, turn_start)
+# Who is at the session: one test, shared with hooks/agent-named.py (threads.py).
+from threads import tui_session, unattended  # noqa: E402,F401
 
 DOT = "\u00b7"
 SOUND_DIR = threadsound.SOUND_DIR
@@ -347,73 +350,6 @@ def running_tasks(data):
     return ids, anonymous
 
 
-def _proc_parent(pid):
-    try:
-        with open("/proc/{}/stat".format(pid)) as handle:
-            return int(handle.read().rsplit(")", 1)[1].split()[1])
-    except (OSError, ValueError, IndexError):
-        return 0
-
-
-def _proc_is_claude(pid):
-    """A Claude Code process: the native binary, or node running its cli.js."""
-    try:
-        with open("/proc/{}/comm".format(pid)) as handle:
-            if handle.read().strip() == "claude":
-                return True
-        with open("/proc/{}/cmdline".format(pid), "rb") as handle:
-            argv = handle.read().split(b"\0")
-    except OSError:
-        return False
-    return any(b"claude-code" in word and word.endswith(b"cli.js") for word in argv[1:3])
-
-
-def _proc_exe(pid):
-    try:
-        return os.readlink("/proc/{}/exe".format(pid))
-    except OSError:
-        return None
-
-
-def tui_session():
-    """Whether this hook runs for the tui/ replica's own engine. The replica puts its pid
-    in CLAUDE_TUI, and its engine is that pid's direct child: attended when the engine
-    is an ancestor of this hook with no other Claude Code process in between. Tool
-    shells inherit CLAUDE_TUI too (the SDK has no per-tool env), so a `claude -p` run
-    from a Bash tool sees it -- but it stands between its hooks and the engine (same
-    executable, or named `claude`), so it stays headless. The engine itself is the
-    resolved binary (`versions/<n>`), not named `claude`. No /proc: trusted as attended."""
-    marker = os.environ.get("CLAUDE_TUI", "").strip()
-    if not marker.isdigit():
-        return False
-    if not os.path.isdir("/proc/self"):
-        return True
-    chain, pid = [], os.getppid()
-    while pid > 1 and pid not in chain:
-        chain.append(pid)
-        pid = _proc_parent(pid)
-    engines = [i for i, p in enumerate(chain) if _proc_parent(p) == int(marker)]
-    if not engines:
-        return False
-    engine = chain[engines[0]]
-    exe = _proc_exe(engine)
-    return not any(_proc_is_claude(p) or (exe and _proc_exe(p) == exe)
-                   for p in chain[:engines[0]])
-
-
-def unattended():
-    """True for a headless session (`claude -p`, the SDK): no one to hear the sound, and a
-    block would replace the session's final output with the reply to it.
-    The Claude Code replica in tui/ drives the CLI over the SDK, so its hooks see an
-    `sdk-*` entrypoint, but a person is at it: its engine counts as attended
-    (tui_session), ahead of CLAUDE_CODE_SESSION_ATTENDED, which the CLI itself sets to 0
-    for every SDK session -- the replica's included (measured on 2.1.353)."""
-    if tui_session():
-        return False
-    return (os.environ.get("CLAUDE_CODE_SESSION_ATTENDED", "").strip() == "0"
-            or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").strip().startswith("sdk"))
-
-
 def snapshot(record):
     return json.dumps(record, sort_keys=True)
 
@@ -444,6 +380,9 @@ def stop_turn(data, project, session, record, start, launched, notices):
         # Every launch of the turn is attributed, including one already over (an agent
         # that ended before this Stop, whose SubagentStop found it untracked).
         new = threads.attribute(record, launched, thread_now, start)
+        # A launch whose reply named no task id (agent-named.py kept it on its thread)
+        # takes the running ids still untracked: what runs stays on the band.
+        new += threads.adopt_kept(record, running if listed else None)
         owners = dict(record.get("tasks") or {})  # task id -> thread, before ending any
         threads.finish(record, set(running) if listed else None)
         threads.drop_pending(record)  # every launch of the turn has returned by now

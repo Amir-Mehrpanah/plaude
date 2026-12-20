@@ -16,8 +16,8 @@ SessionStart mechanism: it pairs with hooks/orchestrator-no-edits.py, which keep
 file edits out of the main session everywhere, so the role is loaded everywhere.
 Missing skills print nothing for that part.
 
-While notifications are not muted (no <config dir>/plaude-muted), every session also
-gets templates/thread-sounds.md, the micro skill that has the session declare its
+Muted or not (mute changes only the band's glyphs and silences sounds and pop-ups),
+every session also gets templates/thread-sounds.md, the micro skill that has the session declare its
 threads with `plaude-thread` and queue its own pending tasks on them (`--task`,
 `--close`; `--done` closes them all): a thread's done sound plays when its queue of
 agents and own tasks goes empty, and that ring also hands the thread's work to the plan

@@ -10,10 +10,11 @@
 #                        muted every id is braille dots, one per thread number (⠁ 1,
 #                        ⠃ 2, ⠇ 3, ⡇ 4, ... ⣿ 8, ⣿⠁ 9; hooks/threadsound.py glyph):
 #                        [⠁docs, ⠃cleaning-tests], [⠁]. With PROJECT the name leads:
-#                        [demo: ♪docs], [demo] with none, [demo: ⠁] muted.
+#                        [demo: ♪docs], [demo: ⠁docs] muted, [demo] with
+#                        none, muted or not.
 #                        At most WIDTH cells, default 60, marching when longer; labels
-#                        cut to LABEL_WIDTH (hooks/threads.py cue; without python3
-#                        just [♪] or [⠁])
+#                        cut to LABEL_WIDTH (hooks/threads.py cue; when it cannot
+#                        run, [?] / [demo: ?]: unknown, never the empty band)
 #   plaude-mute sync     push the label to the tmux servers (nothing printed); the
 #                        hooks and plaude-thread run it whenever the thread map changes.
 #                        Each server gets a label led by its project (the server
@@ -67,8 +68,10 @@ have_threads() {
     [ -f "$threads_py" ] && command -v python3 >/dev/null 2>&1
 }
 
+# The cue when hooks/threads.py cannot draw it: what runs is unknown, so never the empty
+# band (which means nothing runs): `?`, as for a task with no thread; PROJECT leads.
 fallback() {
-    [ -e "$flag" ] && printf '[\342\240\201]\n' || printf '[\342\231\252]\n'
+    if [ -n "$1" ]; then printf '[%s: ?]\n' "$1"; else printf '[?]\n'; fi
 }
 
 # label [WIDTH [PROJECT [LABEL_WIDTH]]]: the plain cue.
@@ -77,7 +80,7 @@ label() {
         ${3:+--label-width "$3"} 2>/dev/null; then
         return 0
     fi
-    fallback
+    fallback "$2"
 }
 
 # The cells a server's status-right gives the band: status-right-length less the
@@ -138,7 +141,7 @@ push() {
         value=$(printf '%s\n' "$out" | sed -n 1p)
         moving=$(printf '%s\n' "$out" | sed -n 2p)
     else
-        value=$(fallback) moving=0
+        value=$(fallback "$project") moving=0
     fi
     # @plaude_mute_bin: this very script, which the status bar's ticks and click run
     # (never whatever plaude-mute is first on PATH, maybe an older copy).

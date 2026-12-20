@@ -139,7 +139,8 @@ class Names(Base):
         self.launch("implementer", "t1")
         self.posted("t1", {"error": "x"}, event="PostToolUseFailure")
         self.assertIn("updatedInput", self.launch("implementer", "t2"))
-        self.posted("t2", {"content": [{"type": "text", "text": "the result"}]})  # foreground
+        self.posted("t2", {"status": "completed",  # foreground: it ran and ended
+                           "content": [{"type": "text", "text": "the result"}]})
         record = threads.load(S)
         self.assertEqual((record["tasks"], record["threads"]["1"].get("pending")), ({}, None))
         self.assertIn("updatedInput", self.launch("implementer", "t3"))
@@ -948,9 +949,10 @@ class BandShowsRunning(Base):
         return re.sub(pattern, lambda m: "{%d}" % table[m.group(0)], text)
 
     def normal(self, value):
-        """A record with times zeroed and agent names reduced to (thread, role)."""
+        """A record with times zeroed and agent names reduced to (thread, role), and
+        without `braille` (the glyph form each name launched in: glyphs only)."""
         if isinstance(value, dict):
-            return {k: self.normal(v) for k, v in value.items()}
+            return {k: self.normal(v) for k, v in value.items() if k != "braille"}
         if isinstance(value, list):
             return [self.normal(v) for v in value]
         if isinstance(value, float):
@@ -966,6 +968,7 @@ class BandShowsRunning(Base):
         self.assertNotEqual(quiet_cue, loud_cue)
         self.assertEqual(self.numbered(quiet_cue), self.numbered(loud_cue))
         self.assertIn("{3}beta", loud_cue.replace("\u266b\u266a", "{3}"))
+        self.assertEqual((loud.get("braille"), quiet.get("braille")), ([], ["a1", "wf2", "a3"]))
         # toggling mute re-draws the same threads with the other glyphs
         for record in (loud, quiet):
             self.assertEqual(threads.cue(record, True), quiet_cue)
@@ -976,7 +979,7 @@ class BandShowsRunning(Base):
         self.addCleanup(shutil.rmtree, os.path.dirname(copy), True)
         shutil.copytree(os.path.join(ROOT, "hooks"), copy)
         with open(os.path.join(copy, "threads.py"), "a") as h:
-            h.write("\ndef locked(session_id):\n    raise OSError('disk gone')\n")
+            h.write("\ndef locked(session_id, timeout=None):\n    raise OSError('disk gone')\n")
         threads.declare(S, 1, "alpha")
         self.mute()
         for name in ("Agent", "Workflow"):
@@ -1008,7 +1011,7 @@ class BandShowsRunning(Base):
                 for project in (None, "demo"):
                     text = threads.cue(record, muted, width=500, project=project)
                     empty = {None: "[" + threads.glyph(1, muted) + "]",
-                             "demo": "[demo: \u2801]" if muted else "[demo]"}[project]
+                             "demo": "[demo]"}[project]
                     if tasks:
                         self.assertNotEqual(text, empty, record)
                     for v in tasks.values():
@@ -1017,3 +1020,146 @@ class BandShowsRunning(Base):
                             self.assertIn(threads.glyph(n, muted), text, record)
                     if any(not threads._thread_no(v) for v in tasks.values()):
                         self.assertIn(threads.UNOWNED_MARK, text, record)
+
+
+class VerifierGaps(Base):
+    """The banner stays honest at the edges: the tui/ replica is held to the thread rules,
+    a busy lock refuses (never times the hook out), a reply with no id keeps its launch on
+    the band, an idle band is a pure glyph swap, a resume keeps its launch name."""
+
+    def mute(self, on=True):
+        flag = os.path.join(self.config, "plaude-muted")
+        if on:
+            open(flag, "w").close()
+        elif os.path.exists(flag):
+            os.remove(flag)
+        self.assertEqual(threads.muted(), on)
+
+    def test_tui_session_launches_are_held_to_the_thread_rules(self):
+        # the replica's engine reports sdk-cli (and ATTENDED=0), as any SDK session; a
+        # `claude` whose parent is the pid in CLAUDE_TUI is that engine: attended
+        fake = os.path.join(tempfile.mkdtemp(), "claude")
+        self.addCleanup(shutil.rmtree, os.path.dirname(fake))
+        with open(fake, "w") as h:
+            h.write('#!/bin/sh\n"$@"\nexit $?\n')  # comm "claude"; no exec: it stays the parent
+        os.chmod(fake, 0o700)
+        tui = {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CLAUDE_CODE_SESSION_ATTENDED": "0",
+               "CLAUDE_TUI": str(os.getpid())}
+        payload = {"hook_event_name": "PreToolUse", "session_id": S, "tool_name": "Agent",
+                   "tool_use_id": "t1", "tool_input": {"subagent_type": "implementer",
+                                                       "prompt": "x"}}
+
+        def run(env, via):
+            p = subprocess.run(via + [sys.executable, NAMED], input=json.dumps(payload).encode(),
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=dict(self.env, **env))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else None
+
+        out = run(tui, [fake])  # undeclared and model-less: refused
+        self.assertEqual(out["permissionDecision"], "deny")
+        payload["tool_input"]["model"] = "sonnet"
+        out = run(tui, [fake])
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn('plaude-thread N "<label>"', out["permissionDecisionReason"])
+        threads.declare(S, 2, "beta")
+        self.assertEqual(run(tui, [fake])["updatedInput"]["description"], "\u266b-implementer")
+        # a headless SDK session (no engine above the hook) stays exempt
+        payload["tool_use_id"] = "t2"
+        self.assertIsNone(run(tui, []))
+        self.assertIsNone(run({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, []))
+
+    def test_a_held_lock_refuses_within_the_timeout(self):
+        import importlib
+        named = importlib.import_module("agent-named")
+        self.assertLess(named.LOCK_WAIT, 5)  # well under the hook's 10 s timeout
+        threads.declare(S, 1, "alpha")
+        with threads.locked(S):  # another hook holds the record
+            began = time.monotonic()
+            out = self.launch()
+            took = time.monotonic() - began
+            out2 = self.hook(NAMED, {"hook_event_name": "PreToolUse", "session_id": S,
+                                     "tool_name": "SendMessage", "tool_use_id": "s1",
+                                     "tool_input": {"to": "a1", "message": "go"}})
+            p = subprocess.run([sys.executable, "-c",
+                                "import sys; sys.path.insert(0, %r); import threads\n"
+                                "with threads.locked(%r, 0.2): pass" % (
+                                    os.path.join(ROOT, "hooks"), S)],
+                               stderr=subprocess.PIPE, env=self.env)
+        self.assertIn(b"LockBusy", p.stderr)
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("stayed locked", out["permissionDecisionReason"])
+        self.assertLess(took, 8)
+        self.assertGreaterEqual(took, named.LOCK_WAIT * 0.9)
+        self.assertEqual(out2["permissionDecision"], "deny")
+        self.assertIsNone(threads.load(S)["threads"]["1"].get("pending"))  # not recorded
+        self.assertIn("updatedInput", self.launch())  # the lock free: it passes
+
+    def test_a_reply_with_no_id_keeps_the_launch_on_its_thread(self):
+        threads.declare(S, 2, "beta")
+        self.assertIn("updatedInput", self.launch(tool="t1"))
+        self.posted("t1", "Agent started; details elsewhere")  # no id plaude can read
+        record = threads.load(S)
+        self.assertEqual(threads.kept(record), [(2, record["threads"]["2"]["pending"][0])])
+        self.assertEqual(threads.cue(record, False), "[\u266bbeta]")
+        self.assertEqual(threads.cue(record, True, project="demo"), "[demo: \u2803beta]")
+        out = self.launch(role="verifier", tool="t2")  # it holds the thread
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("\u266b-implementer", out["permissionDecisionReason"])
+        self.subagent_stop("other")  # another agent's end: thread 2 neither drains nor rings
+        record = threads.load(S)
+        self.assertNotEqual(record["threads"]["2"].get("state"), "done")
+        self.assertEqual(threads.cue(record, False), "[\u266bbeta]")
+        # the Stop gives it the running id still untracked: it stays on thread 2
+        data = {"hook_event_name": "Stop", "session_id": S, "cwd": "/x/demo",
+                "background_tasks": [{"id": "x9", "type": "subagent", "status": "running"}]}
+        p = subprocess.run([sys.executable, NOTIFY], input=json.dumps(data).encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        record = threads.load(S)
+        self.assertEqual((record["tasks"], record["names"]), ({"x9": 2}, {"x9": "\u266b-implementer"}))
+        self.assertEqual(threads.kept(record), [])
+        self.assertEqual(threads.cue(record, False), "[\u266bbeta]")
+        self.assertEqual(self.subagent_stop("x9"), [2])  # its end rings the thread
+        # an ended foreground call (status completed) only lapses
+        threads.declare(S, 3, "gamma")
+        self.launch(tool="t3")
+        self.posted("t3", {"status": "completed", "content": []})
+        self.assertEqual(threads.kept(threads.load(S)), [])
+
+    def test_idle_band_is_a_pure_glyph_swap(self):
+        for record in ({}, {"threads": {"1": {"last": 1, "free": True, "label": "a"}}}):
+            loud = threads.cue(record, False, project="demo")
+            quiet = threads.cue(record, True, project="demo")
+            self.assertEqual((loud, quiet), ("[demo]", "[demo]"))
+            self.assertEqual(BandShowsRunning.numbered(threads.cue(record, True)),
+                             BandShowsRunning.numbered(threads.cue(record, False)))
+        # the TUI's label, when the cue cannot be drawn, is unknown, never empty
+        sys.path.insert(0, ROOT)
+        import plantui
+        from unittest import mock
+        with mock.patch.object(threads, "cue", side_effect=RuntimeError("x")):
+            self.assertEqual(plantui.mute_label("demo"), "[demo: ?]")
+            self.assertEqual(plantui.mute_label(), "[?]")
+
+    def test_a_resumed_agent_keeps_its_launch_name(self):
+        for launched_muted, n in ((True, 3), (False, 5)):
+            self.mute(launched_muted)
+            threads.declare(S, n, "topic")
+            self.assertIn("updatedInput", self.launch(tool="t%d" % n))
+            agent = "a%d" % n
+            self.posted("t%d" % n, {"isAsync": True, "status": "async_launched", "agentId": agent})
+            name = threads.load(S)["names"][agent]
+            self.assertEqual(name, threads.agent_name(n, "implementer", launched_muted))
+            self.subagent_stop(agent)
+            self.mute(not launched_muted)  # the mute state flips before the resume
+            threads.declare(S, n, "topic")
+            msg = self.hook(NAMED, {"hook_event_name": "PreToolUse", "session_id": S,
+                                    "tool_name": "SendMessage", "tool_use_id": "s%d" % n,
+                                    "tool_input": {"to": agent, "message": "go on"}})
+            self.assertIsNone(msg)
+            pending = threads.load(S)["threads"][str(n)]["pending"]
+            self.assertEqual([p["name"] for p in pending], [name])
+            self.posted("s%d" % n, {"success": True, "resumedAgentId": agent}, name="SendMessage")
+            self.assertEqual(threads.load(S)["names"][agent], name)
+            self.subagent_stop(agent)

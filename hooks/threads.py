@@ -32,7 +32,9 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             orchestrator's own open task texts (`--task`). `pending`: agent launches
             reserved by the PreToolUse naming hook and not yet confirmed by their
             PostToolUse ([{"name", "tool": tool_use_id, "at"}]); they hold a name but are
-            not tasks (a refused or failed launch never ran).
+            not tasks (a refused or failed launch never ran). One marked `kept` (keep():
+            its reply named no task id) counts as running until the turn's Stop
+            (adopt_kept()).
   current, at   the declaration the next Stop consumes and its time; it counts only if
             made after the turn's last user prompt.
   decls     the turn's declarations as [n, at] pairs, oldest first (consumed with
@@ -51,6 +53,8 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             resumed agent gets its name back on its thread, attribute()).
   roles     {task id: role}: each named agent's role, kept after it ends, so a resume
             restores its name and holds its thread (one live agent per thread).
+  braille   the ids in `roles` named while muted (⠇-verifier): a resume gives an agent
+            back the name it launched with, whatever the mute state (launch_form()).
   sounded   {"N": epoch}: when N's done sound last played; a Stop whose turn started
             before that and declares N stays silent (the completion already rang).
   blocked   when the Stop hook last sent the turn back (an idle thread the turn touched).
@@ -301,6 +305,78 @@ def turn_start(path):
     return scan_turn(path)[0]
 
 
+# --- who is at the session -----------------------------------------------------------
+
+def _proc_parent(pid):
+    try:
+        with open("/proc/{}/stat".format(pid)) as handle:
+            return int(handle.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def _proc_is_claude(pid):
+    """A Claude Code process: the native binary, or node running its cli.js."""
+    try:
+        with open("/proc/{}/comm".format(pid)) as handle:
+            if handle.read().strip() == "claude":
+                return True
+        with open("/proc/{}/cmdline".format(pid), "rb") as handle:
+            argv = handle.read().split(b"\0")
+    except OSError:
+        return False
+    return any(b"claude-code" in word and word.endswith(b"cli.js") for word in argv[1:3])
+
+
+def _proc_exe(pid):
+    try:
+        return os.readlink("/proc/{}/exe".format(pid))
+    except OSError:
+        return None
+
+
+def tui_session():
+    """Whether this hook runs for the tui/ replica's own engine. The replica puts its pid
+    in CLAUDE_TUI, and its engine is that pid's direct child: attended when the engine
+    is an ancestor of this hook with no other Claude Code process in between. Tool
+    shells inherit CLAUDE_TUI too (the SDK has no per-tool env), so a `claude -p` run
+    from a Bash tool sees it -- but it stands between its hooks and the engine (same
+    executable, or named `claude`), so it stays headless. The engine itself is the
+    resolved binary (`versions/<n>`), not named `claude`. No /proc: trusted as attended."""
+    marker = os.environ.get("CLAUDE_TUI", "").strip()
+    if not marker.isdigit():
+        return False
+    if not os.path.isdir("/proc/self"):
+        return True
+    chain, pid = [], os.getppid()
+    while pid > 1 and pid not in chain:
+        chain.append(pid)
+        pid = _proc_parent(pid)
+    engines = [i for i, p in enumerate(chain) if _proc_parent(p) == int(marker)]
+    if not engines:
+        return False
+    engine = chain[engines[0]]
+    exe = _proc_exe(engine)
+    return not any(_proc_is_claude(p) or (exe and _proc_exe(p) == exe)
+                   for p in chain[:engines[0]])
+
+
+def unattended():
+    """True for a headless session (`claude -p`, the SDK): no one to hear the sound, and a
+    block would replace the session's final output with the reply to it. The one test of
+    who is at a session: hooks/notify.py (sound, block) and hooks/agent-named.py (the
+    thread rules) both ask it, so a session held to one is held to the other.
+    The Claude Code replica in tui/ drives the CLI over the SDK, so its hooks see an
+    `sdk-*` entrypoint, but a person is at it: its engine counts as attended
+    (tui_session), ahead of CLAUDE_CODE_SESSION_ATTENDED, which the CLI itself sets to 0
+    for every SDK session -- the replica's included (measured on 2.1.353)."""
+    if tui_session():
+        return False
+    return (os.environ.get("CLAUDE_CODE_SESSION_ATTENDED", "").strip() == "0"
+            or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").strip().startswith("sdk"))
+
+
+
 # --- the record ------------------------------------------------------------------------
 
 def records_dir():
@@ -312,18 +388,48 @@ def state_path(session_id):
     return os.path.join(records_dir(), safe + ".json")
 
 
+class LockBusy(Exception):
+    """The session record's lock stayed held past the wait locked() was given."""
+
+
+LOCK_POLL_SECONDS = 0.05
+
+
 @contextlib.contextmanager
-def locked(session_id):
+def locked(session_id, timeout=None):
     """Hold the session record's lock: hooks of one session (a Stop and several
-    SubagentStops) may run at once, and each loads, changes and saves the record."""
+    SubagentStops) may run at once, and each loads, changes and saves the record.
+    `timeout` (seconds) bounds the wait: past it LockBusy is raised, so a hook that must
+    answer within Claude Code's hook timeout (hooks/agent-named.py's PreToolUse, which
+    refuses the launch then) is never killed mid-wait; None waits as long as it takes."""
     handle = None
     if fcntl is not None and session_id:
         try:
             os.makedirs(records_dir(), exist_ok=True)
             handle = open(state_path(session_id) + ".lock", "a")
-            fcntl.flock(handle, fcntl.LOCK_EX)
         except OSError:
             handle = None
+        if handle is not None:
+            try:
+                if timeout is None:
+                    fcntl.flock(handle, fcntl.LOCK_EX)
+                else:
+                    deadline = time.monotonic() + max(0.0, float(timeout))
+                    while True:
+                        try:
+                            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if time.monotonic() >= deadline:
+                                handle.close()
+                                handle = None
+                                raise LockBusy("the thread record of session {} stayed "
+                                               "locked for {:g} s".format(session_id, timeout))
+                            time.sleep(LOCK_POLL_SECONDS)
+            except OSError:
+                if handle is not None:
+                    handle.close()
+                handle = None
     try:
         yield
     finally:
@@ -442,6 +548,9 @@ def sanitize(data):
     roles = data.get("roles")
     data["roles"] = {k: v for k, v in roles.items() if isinstance(k, str) and k
                      and isinstance(v, str) and v} if isinstance(roles, dict) else {}
+    forms = data.get("braille")
+    data["braille"] = [i for i in forms if isinstance(i, str) and i in data["roles"]][-MAX_DONE:] \
+        if isinstance(forms, list) else []
     sounded = data.get("sounded")
     data["sounded"] = {}
     if isinstance(sounded, dict):
@@ -474,9 +583,10 @@ def active(data):
     declared in the current turn (`decls`/`current`, cleared by each Stop) or holds a
     state (open, done or waiting: `state`, kept across turns until it rings). Numbering
     alone (no free flag and no state, as older records keep for every thread ever
-    declared) is not activity."""
+    declared) is not activity. A kept launch (keep(): its reply named no id) runs too."""
     threads = data.get("threads") or {}
     running = {_thread_no(n) for n in (data.get("tasks") or {}).values()} - {None}
+    running.update(n for n, _ in kept(data))
     declared = {_thread_no(item[0]) for item in data.get("decls") or []
                 if isinstance(item, (list, tuple)) and item}
     declared.add(_thread_no(data.get("current")))
@@ -532,9 +642,11 @@ def stuck(data, since=None, extra=()):
 
 def empty(data, n):
     """True when thread n's queue is empty: no tracked task of it runs and no own task of
-    it is open (pending launches do not count: they have not started)."""
+    it is open (pending launches do not count: they have not started; a kept one does,
+    keep(): it runs, its id not known yet)."""
     info = (data.get("threads") or {}).get(str(n)) or {}
-    return not info.get("queue") and n not in set((data.get("tasks") or {}).values())
+    return (not info.get("queue") and n not in set((data.get("tasks") or {}).values())
+            and not kept(data, n))
 
 
 def drain(data, n):
@@ -559,6 +671,26 @@ def completed(data):
 # --- agent names and the own-task queue ------------------------------------------------
 
 PENDING_SECONDS = 600  # a reservation never confirmed by its PostToolUse lapses after this
+
+
+def lapsed(p, now, done_tools=()):
+    """Whether pending launch `p` is over: its call returned without starting anything
+    (its tool_use_id in `done_tools`) or it was never confirmed in PENDING_SECONDS. A
+    kept launch (keep(): its reply named no task id) never lapses here; the turn's Stop
+    settles it (adopt_kept())."""
+    if p.get("kept"):
+        return False
+    return p["tool"] in done_tools or now - p["at"] >= PENDING_SECONDS
+
+
+def kept(data, n=None):
+    """[(thread, pending entry)] of the kept launches (on thread n only, when given)."""
+    out = []
+    for key, info in (data.get("threads") or {}).items():
+        if n is not None and key != str(n):
+            continue
+        out.extend((int(key), p) for p in info.get("pending") or () if p.get("kept"))
+    return out
 
 
 def agent_name(n, role, muted=None):
@@ -596,7 +728,7 @@ def reserve(data, n, role, tool, now=None, done_tools=()):
     now = time.time() if now is None else now
     info = data["threads"].setdefault(str(n), {"last": now})
     info["pending"] = [p for p in info.get("pending") or ()
-                       if p["tool"] not in done_tools and now - p["at"] < PENDING_SECONDS]
+                       if not lapsed(p, now, done_tools)]
     name = agent_name(n, role)
     held = sorted(live_names(data, n))
     if held:
@@ -618,6 +750,58 @@ def unreserve(data, tool):
     return None
 
 
+# A PostToolUse reply in this form is a foreground call that has ended: nothing runs on.
+FOREGROUND_DONE = ("completed", "failed", "error", "cancelled", "canceled", "killed",
+                   "stopped", "interrupted")
+
+
+def ended_response(response):
+    """True when a PostToolUse `tool_response` with no launched id (response_ids()) is a
+    foreground call that ran and ended (its status in FOREGROUND_DONE). Any other reply,
+    one plaude cannot read, may be a launch whose id it missed: keep() holds it."""
+    return isinstance(response, dict) and response.get("status") in FOREGROUND_DONE
+
+
+def keep(data, tool):
+    """The launch `tool` returned a reply naming no task id that is not a finished
+    foreground call (ended_response()): it may run on, so its reservation stays on its
+    thread, marked kept: it holds its name and the thread (live_names(), empty(): the
+    band lists it, the thread does not ring) and does not lapse with its returned call,
+    until the turn's Stop settles it (adopt_kept()). Returns the thread, or None when
+    `tool` was not reserved."""
+    for key, info in (data.get("threads") or {}).items():
+        for p in info.get("pending") or ():
+            if p["tool"] == tool:
+                p["kept"] = True
+                return int(key)
+    return None
+
+
+def adopt_kept(data, running):
+    """At the Stop, after the transcript's launches are attributed: the kept launches
+    (keep()) take the running task ids the record still does not track (`running`, the
+    Stop payload's running ids). With one thread holding kept launches, each such id
+    joins it (a single id under the kept name); with several, the ids are recorded under
+    no thread (UNOWNED_MARK on the band). Either way the band keeps listing what runs.
+    Returns the ids adopted. The kept entries themselves lapse with drop_pending()."""
+    held = kept(data)
+    if not held or running is None:
+        return []
+    tasks = data.setdefault("tasks", {})
+    done = set(data.get("done") or ())
+    loose = [i for i in running if isinstance(i, str) and i and i not in tasks and i not in done]
+    if not loose:
+        return []
+    homes = sorted({n for n, _ in held})
+    n = homes[0] if len(homes) == 1 else 0
+    attribute(data, loose, n)
+    if n and len(loose) == 1 and len(held) == 1 and tasks.get(loose[0]) == n:
+        name = held[0][1]["name"]
+        data.setdefault("names", {})[loose[0]] = name
+        remember(data, loose[0], name.split("-", 1)[1], braille(name))
+    return loose
+
+
 def drop_pending(data):
     """Every pending launch lapses (the turn ended: each launch has returned by then)."""
     for info in (data.get("threads") or {}).values():
@@ -635,20 +819,46 @@ def bind(data, tool, task_id, now=None):
     attribute(data, [task_id], n)
     if data["tasks"].get(task_id) == n:
         data.setdefault("names", {})[task_id] = name
-        remember(data, task_id, name.split("-", 1)[1])
+        remember(data, task_id, name.split("-", 1)[1], braille(name))
     return n
 
 
 RESUMED_ROLE = "agent"  # the role of a resumed agent whose launch named none
 
 
-def remember(data, task_id, role):
-    """Keep agent `task_id`'s role past its end (`roles`), for its resumes."""
+def remember(data, task_id, role, muted=None):
+    """Keep agent `task_id`'s role past its end (`roles`), for its resumes, and the form
+    its name launched in (`braille`: the ids named while muted; `muted` None leaves it),
+    so a resume gives back the same name (launch_form())."""
     roles = data.setdefault("roles", {})
     roles.pop(task_id, None)
     roles[task_id] = role
     while len(roles) > MAX_DONE:
         roles.pop(next(iter(roles)))
+    if muted is not None:
+        forms = [i for i in data.get("braille") or () if i != task_id and i in roles]
+        if muted:
+            forms.append(task_id)
+        data["braille"] = forms[-MAX_DONE:]
+
+
+def braille(name):
+    """True when agent name `name` is in the braille form (⠇-verifier), False for notes,
+    None when it is neither."""
+    head = name.split("-", 1)[0] if isinstance(name, str) else ""
+    if not head:
+        return None
+    return head[0] not in (threadsound.NOTE1, threadsound.NOTE2) if threadsound.number(head) else None
+
+
+def launch_form(data, agent):
+    """Whether agent `agent` was named while muted (braille), as remember() kept it: True
+    or False for a known agent (its role is kept), None for one plaude never named (the
+    mute flag then decides). An agent keeps the name it launched with: a resume names it
+    in this form, whatever the mute state is now."""
+    if agent not in (data.get("roles") or {}):
+        return None
+    return agent in (data.get("braille") or ())
 
 
 def resume_target(data, agent, n=None, now=None):
@@ -676,8 +886,7 @@ def resume_conflict(data, agent, n=None, now=None, done_tools=()):
               if t == k and i in names and i != agent}
     info = (data.get("threads") or {}).get(str(k)) or {}
     others.update(p["name"] for p in info.get("pending") or ()
-                  if p["tool"] not in done_tools and now - p["at"] < PENDING_SECONDS
-                  and p.get("agent") != agent)
+                  if not lapsed(p, now, done_tools) and p.get("agent") != agent)
     return (k, sorted(others)[0]) if others else None
 
 
@@ -698,10 +907,10 @@ def reserve_resume(data, agent, n, tool, now=None, done_tools=()):
         return None, None
     info = data["threads"].setdefault(str(k), {"last": now})
     info["pending"] = [p for p in info.get("pending") or ()
-                       if p["tool"] not in done_tools and now - p["at"] < PENDING_SECONDS
-                       and p.get("agent") != agent]
+                       if not lapsed(p, now, done_tools) and p.get("agent") != agent]
     role = (data.get("roles") or {}).get(agent) or RESUMED_ROLE
-    info["pending"].append({"name": agent_name(k, role), "tool": tool or "", "at": now,
+    info["pending"].append({"name": agent_name(k, role, launch_form(data, agent)),
+                            "tool": tool or "", "at": now,
                             "agent": agent})
     del info["pending"][:-MAX_QUEUE]
     return k, None
@@ -1032,7 +1241,7 @@ def attribute(data, launches, n, since=None):
         tasks[i] = k
         if resume and k:  # it runs again under its name: its thread holds it
             role = (data.get("roles") or {}).get(i) or RESUMED_ROLE
-            data.setdefault("names", {})[i] = agent_name(k, role)
+            data.setdefault("names", {})[i] = agent_name(k, role, launch_form(data, i))
         if k:
             owners[i] = k
             while len(owners) > MAX_DONE:
@@ -1183,8 +1392,8 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     [♪docs, ♫cleaning-tests]; [♪] with none. A thread waiting on the user (`--wait`)
     carries WAIT_MARK after its id: [♫?cleaning-tests]. Muted, every id is braille dots,
     one per thread number (threadsound.glyph()): [⠁docs, ⠃cleaning-tests], [⠁].
-    With `project` (the tmux band) the name leads: [demo: ♪docs], [demo] with none,
-    [demo: ⠁] muted with none. A running task with no thread (unowned()) adds the
+    With `project` (the tmux band) the name leads: [demo: ♪docs], [demo: ⠁docs] muted,
+    and [demo] with none, muted or not (no glyph to swap). A running task with no thread (unowned()) adds the
     entry UNOWNED_MARK, [♪docs, ?]: the band lists an entry whenever a task runs.
 
     `style` (a tmux style, e.g. "blink"; the band passes @plaude_linger_style) wraps
@@ -1206,12 +1415,8 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
                for n in sorted(shown | after)]
     if unowned(data):  # a running task with no thread still shows: never an empty band
         entries.append((UNOWNED_MARK, False))
-    if project:
-        head = "[" + project
-        if entries:
-            head += ": "
-        elif is_muted:
-            head += ": " + glyph(1, True)
+    if project:  # idle: [demo], muted or not (mute swaps glyphs, and idle draws none)
+        head = "[" + project + (": " if entries else "")
     else:
         head = "[" if entries else "[" + glyph(1, is_muted)
     cells = [(c, False) for c in head]

@@ -187,9 +187,10 @@ with no `node`, or without that install, plaude falls back to `claude`.
 Differences that reach plaude: the CLI reports `CLAUDE_CODE_ENTRYPOINT=sdk-cli` and
 `CLAUDE_CODE_SESSION_ATTENDED=0` to hooks and records `entrypoint: sdk-*` in
 transcripts, as for any SDK session. So the replica puts its pid in `CLAUDE_TUI`, and
-the notify hook counts a session as attended when its engine is that pid's direct
-child with no other Claude Code process in between (the thread rule is then
-enforced as in `claude`). A `claude -p` run from a tool shell inherits `CLAUDE_TUI`
+the hooks count a session as attended when its engine is that pid's direct
+child with no other Claude Code process in between (one test, `threads.unattended()`,
+shared by the notify hook and the agent-naming hook: the thread rules, the Stop's
+send-back and the agent naming are then enforced as in `claude`). A `claude -p` run from a tool shell inherits `CLAUDE_TUI`
 (the SDK has no per-tool environment) but stands between its hooks and the engine,
 so it stays headless. Headless runs (`plans` probes, autosync's planner) still use
 `claude -p`. `--resume <id>` and `-c` draw the earlier conversation from the
@@ -325,7 +326,11 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
   Claude Code whose Agent schema has it. A thread runs one agent at a time: a second Agent or Workflow
   launch while one is live on the thread is refused; parallel agents in a thread run as a
   Workflow, which is one task on the queue until its last agent ends. Its PostToolUse puts
-  the launched agent on the queue; a refused or failed launch's reservation lapses.
+  the launched agent on the queue; a refused or failed launch's reservation lapses, as
+  does a foreground call's that has ended. A reply naming no task id the hook can read
+  keeps the launch on its thread, shown on the band, until the turn's `Stop` gives it the
+  running ids still untracked. The hook waits at most 3 s for the thread record's lock
+  (its timeout is 10 s): a lock held longer refuses the launch, so none runs unrecorded.
 - Thread agent types: `install.sh` writes one copy of each role agent (the code roles
   implementer, verifier, auditor, planner, and the writing workflows' outliner, writer,
   critic, reader, runner) per thread 1..8 into the agents directory
@@ -417,7 +422,8 @@ named, with `plaude-thread <N> --done` / `--wait "<what>"`, in context Claude ge
 prompt and session start (`notify.py` on `UserPromptSubmit` and `SessionStart`,
 `additionalContext`). Subagents,
 `PLAUDE_NOTIFY_SOUND=0` and unattended sessions (headless `claude -p` / SDK:
-`CLAUDE_CODE_SESSION_ATTENDED=0` or `CLAUDE_CODE_ENTRYPOINT` `sdk-*`) are never blocked. Task
+`CLAUDE_CODE_SESSION_ATTENDED=0` or `CLAUDE_CODE_ENTRYPOINT` `sdk-*`, but not the tui/
+replica's own engine) are never blocked. Task
 notifications, system reminders and command output do not count as user prompts. A malformed
 record reads as no declaration and still notifies. Within a group each copy starts
 `PLAUDE_THREAD_STEP_MS` (default 130) after the previous one; the next group starts
@@ -454,8 +460,8 @@ render (tmux expands and measures them; both empty in `plaude.tmux.conf`) and on
 (`@plaude_band_width`, a number, caps it lower; 0 in `plaude.tmux.conf`, no cap); a longer band marches, one cell left per second, round and
 round, its styles intact; one that fits stays put. The plaude project (the tree's
 directory name, `plaude` for the default tree; the server option `@plaude_project`) leads
-the band: `[demo: ♪alpha, ♫beta]`, `[demo]` with no active thread, `[demo: ⠁alpha]` and
-`[demo: ⠁]` muted. The band shows nothing else: `plaude.tmux.conf` empties `status-left`
+the band: `[demo: ♪alpha, ♫beta]`, `[demo: ⠁alpha]` muted, and `[demo]` with no active
+thread, muted or not (mute swaps the glyphs only, and an idle band draws none). The band shows nothing else: `plaude.tmux.conf` empties `status-left`
 and the window-status formats, whose tmux defaults showed the internal session id and the
 window's command (`[plan-00-e0` `0:claude*`). Muted, the notes would promise a sound that
 never plays, so every id is drawn as braille dots instead, as many dots as its number:

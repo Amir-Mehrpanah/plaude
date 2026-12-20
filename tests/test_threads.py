@@ -213,7 +213,7 @@ class StopHook(Base):
         self.assertIn("plaude-thread <N> --done", text)
         self.assertIn("plaude-thread <N> --wait", text)
         self.assertIn("blue gadgets", self.prompt("SessionStart"))
-        # sound off or muted: nothing is enforced, nothing said
+        # sound off (PLAUDE_NOTIFY_SOUND=0), or another session: nothing is said
         self.assertIsNone(self.prompt(sound="0"))
         self.assertIsNone(self.prompt(session="other"))
         # declared again and left idle in a later turn: back once, and later nudged anew
@@ -1263,7 +1263,7 @@ class Cue(Base):
         self.assertEqual(threads.cue(record, True, project="demo", width=80),
                          "[demo: \u2801docs, \u2803release-check, \u2807api-tests]")
         self.assertEqual(threads.cue({}, project="demo"), "[demo]")
-        self.assertEqual(threads.cue({}, True, project="demo"), "[demo: \u2801]")
+        self.assertEqual(threads.cue({}, True, project="demo"), "[demo]")  # glyph swap only
         for width in (60, 30, 12, 4):
             self.assertLessEqual(len(threads.cue(record, project="demo", width=width)), width)
         threads.declare("s", 2, "docs")
@@ -1326,15 +1326,17 @@ class Cue(Base):
         self.assertEqual(self.sh("sh", MUTE, "--icon"), OFF)
 
     def test_mute_fallback_without_threads(self):
-        # plaude-mute with no hooks/threads.py beside it (a lone copy) draws the empty
-        # cue itself: the note, or thread 1's braille dot while muted
+        # plaude-mute with no hooks/threads.py beside it (a lone copy) cannot read what
+        # runs: it draws `?`, never the empty band (which would claim nothing runs),
+        # muted or not
         lone = os.path.join(self.tmp, "lone", "bin")
         os.makedirs(lone)
         shutil.copy(MUTE, lone)
         script = os.path.join(lone, "plaude-mute")
-        self.assertEqual(self.sh("sh", script, "--icon"), ON)
+        self.assertEqual(self.sh("sh", script, "--icon"), "[?]")
+        self.assertEqual(self.sh("sh", script, "--icon", "60", "demo"), "[demo: ?]")
         open(os.path.join(self.config, "plaude-muted"), "w").close()
-        self.assertEqual(self.sh("sh", script, "--icon"), "[\u2801]")
+        self.assertEqual(self.sh("sh", script, "--icon"), "[?]")
 
     def test_statusline_never_shows_the_cue(self):
         # Regression: the cue belongs on the plaude tmux band only. Claude's status line
