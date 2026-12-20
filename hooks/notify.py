@@ -36,8 +36,15 @@ PLAUDE_NOTIFY_SOUND=0 disables only the sound; the mute flag silences both.
 Thread sounds: a main-session Stop consumes the thread the turn declared
 (`plaude-thread <N>`, recorded under the payload's session_id) and plays pattern N,
 the sound N times in groups of up to 3, rendered to one WAV by threadsound.py and
-played with canberra-gtk-play -f, pw-play, paplay or afplay. No declaration, or no
-way to render, plays the plain sound as above.
+played with canberra-gtk-play -f, pw-play, paplay or afplay. No way to render plays
+the plain sound as above.
+Enforced: a Stop that would notify with sound on, from a session with an id, whose
+turn has no declaration made after the turn's last user prompt (the transcript), is
+blocked once ({"decision": "block"}); the reason carries the whole rule and the
+`plaude-thread list` numbering, so no SessionStart context is needed. The Stop that
+follows (stop_hook_active) never blocks: it plays the thread declared now, else the
+session's most recent thread, else the plain sound. Subagents, background work in
+flight, short turns, mute and PLAUDE_NOTIFY_SOUND=0 are never blocked.
 """
 import datetime
 import json
@@ -45,6 +52,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import threadsound  # noqa: E402
@@ -57,8 +65,9 @@ def flag_path():
     return os.path.join(home, "plaude-muted")
 
 
-def turn_seconds(path):
-    """Seconds since the last user prompt in the transcript, or None."""
+def turn_start(path):
+    """Epoch seconds of the last user prompt in the transcript, or None. Tool results,
+    meta entries and Stop-hook feedback (our own block reason) are not prompts."""
     with open(path, "rb") as handle:
         handle.seek(0, os.SEEK_END)
         size = handle.tell()
@@ -69,18 +78,26 @@ def turn_seconds(path):
             entry = json.loads(line)
         except ValueError:
             continue
-        if entry.get("type") != "user" or entry.get("isSidechain"):
+        if entry.get("type") != "user" or entry.get("isSidechain") or entry.get("isMeta"):
             continue
         content = (entry.get("message") or {}).get("content")
         if isinstance(content, list):
             if any(isinstance(p, dict) and p.get("type") == "tool_result" for p in content):
                 continue
+        text = json.dumps(content) if not isinstance(content, str) else content
+        if threadsound.MARKER in text or text.lstrip().startswith("Stop hook feedback"):
+            continue
         stamp = entry.get("timestamp")
         if not stamp:
             return None
-        then = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-        return (datetime.datetime.now(datetime.timezone.utc) - then).total_seconds()
+        return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
     return None
+
+
+def turn_seconds(path):
+    """Seconds since the last user prompt in the transcript, or None."""
+    start = turn_start(path)
+    return None if start is None else time.time() - start
 
 
 SOUND_DIR = "/usr/share/sounds/freedesktop/stereo"
@@ -149,18 +166,36 @@ def main():
     if event == "Stop":
         if data.get("agent_id") or work_in_flight(data):
             return
-        thread = threadsound.take(data.get("session_id"))
+        session = data.get("session_id")
+        start = None
+        if data.get("transcript_path"):
+            try:
+                start = turn_start(data["transcript_path"])
+            except Exception:
+                start = None
         try:
             minimum = float(os.environ.get("PLAUDE_NOTIFY_MIN_SECONDS", "20"))
         except ValueError:
             minimum = 20.0
-        if minimum > 0 and data.get("transcript_path"):
-            try:
-                took = turn_seconds(data["transcript_path"])
-            except Exception:
-                took = None
-            if took is not None and took < minimum:
+        record = threadsound.load(session) if session else {}
+        reentered = bool(data.get("stop_hook_active"))
+        # Re-entered after our own block: the turn was long enough when we blocked.
+        if not (reentered and record.get("blocked")):
+            if minimum > 0 and start is not None and time.time() - start < minimum:
+                threadsound.take(session)
                 return
+        sound = os.environ.get("PLAUDE_NOTIFY_SOUND", "1").strip() != "0"
+        if (sound and session and not reentered
+                and threadsound.declared(record, start) is None):
+            # Enforced, not asked: the turn goes back to the session once, with the rule.
+            try:
+                threadsound.mark_blocked(session, record)
+            except OSError:
+                pass
+            sys.stdout.write(json.dumps({"decision": "block",
+                                         "reason": threadsound.block_reason(record)}))
+            return
+        thread = threadsound.take(session, start, fallback=reentered)
         send("{} {} done".format(project, DOT), "Waiting for you", False, "complete", thread)
     elif event == "Notification":
         if data.get("notification_type") in QUIET_NOTIFICATIONS:

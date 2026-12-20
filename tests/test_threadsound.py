@@ -1,5 +1,6 @@
 """Per-thread Stop sounds: hooks/threadsound.py, bin/plaude-thread, the notify.py Stop
-path and the SessionStart injection of the thread-sounds micro skill."""
+path (including the enforced declaration: a block on an undeclared turn) and the
+SessionStart injection of the thread-sounds micro skill."""
 import array
 import json
 import os
@@ -212,33 +213,127 @@ class StopHook(Base):
                 h.write('#!/bin/sh\nprintf "%s %s\\n" "{}" "$*" >> "{}"\n'.format(name, self.snd))
             os.chmod(path, stat.S_IRWXU)
 
-    def stop(self, **payload):
+    def stop(self, sound="1", **payload):
         data = dict({"hook_event_name": "Stop", "cwd": "/x/p", "session_id": "sess-9"}, **payload)
-        env = dict(os.environ, PATH=self.bin, PLAUDE_NOTIFY_SOUND="1")
+        env = dict(os.environ, PATH=self.bin, PLAUDE_NOTIFY_SOUND=sound)
         p = subprocess.run([sys.executable, HOOK], input=json.dumps(data), env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.out = json.loads(p.stdout) if p.stdout else None
         time.sleep(0.4)
         lines = open(self.snd).read().splitlines() if os.path.exists(self.snd) else []
         if os.path.exists(self.snd):
             os.remove(self.snd)
+        self.lines = lines
+        self.popups = [l for l in lines if l.startswith("notify-send")]
         return [l for l in lines if l.startswith("canberra")]
 
-    def test_picks_declared_thread_then_one(self):
+    def transcript(self, prompt_at, *extra):
+        """A transcript whose last user prompt was at epoch `prompt_at`; `extra` entries
+        (dicts) follow it."""
+        def stamp(t):
+            return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".000Z"
+        path = os.path.join(self.tmp, "t.jsonl")
+        with open(path, "w") as h:
+            h.write(json.dumps({"type": "user", "timestamp": stamp(prompt_at),
+                                "message": {"content": "do the thing"}}) + "\n")
+            for entry in extra:
+                h.write(json.dumps(entry) + "\n")
+        return path
+
+    def test_no_declaration_blocks_with_rule_and_list(self):
+        threadsound.declare("sess-9", 2, "course posts", now=time.time() - 3600)
+        threadsound.declare("sess-9", 5, "notify sound", now=time.time() - 1800)
+        played = self.stop(transcript_path=self.transcript(time.time() - 60))
+        self.assertEqual(self.out["decision"], "block")
+        reason = self.out["reason"]
+        self.assertIn("plaude-thread <N> <short label>", reason)
+        self.assertIn("5  notify sound\n2  course posts", reason)
+        self.assertEqual((played, self.popups), ([], []))  # the turn is not over: no notice
+
+    def test_nothing_recorded_blocks(self):
+        self.stop()
+        self.assertEqual(self.out["decision"], "block")
+        self.assertIn("No threads declared yet", self.out["reason"])
+
+    def test_declared_this_turn_plays_n(self):
+        transcript = self.transcript(time.time() - 60)
         threadsound.declare("sess-9", 6, "x")
-        played = self.stop()
+        played = self.stop(transcript_path=transcript)
+        self.assertIsNone(self.out)
         self.assertEqual(len(played), 1)
         self.assertRegex(played[0], r"^canberra-gtk-play -f .*/thread-6-[0-9a-f]{12}\.wav$")
-        self.assertEqual(self.stop(), ["canberra-gtk-play -i complete"])
+        self.assertEqual(len(self.popups), 1)
 
-    def test_nothing_recorded_plays_one(self):
-        self.assertEqual(self.stop(), ["canberra-gtk-play -i complete"])
+    def test_previous_turn_declaration_does_not_count(self):
+        threadsound.declare("sess-9", 6, "x", now=time.time() - 120)
+        self.stop(transcript_path=self.transcript(time.time() - 60))
+        self.assertEqual(self.out["decision"], "block")
+
+    def test_declaration_consumed(self):
+        threadsound.declare("sess-9", 6, "x")
+        self.stop()
+        self.assertIsNone(self.out)
+        self.stop()  # the next turn, no new declaration: blocked again
+        self.assertEqual(self.out["decision"], "block")
+
+    def test_reentered_never_blocks(self):
+        # declared after the block: plays it
+        threadsound.declare("sess-9", 4, "y")
+        played = self.stop(stop_hook_active=True)
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-4-")
+        # not declared: the session's most recent thread
+        threadsound.declare("sess-9", 7, "z", now=time.time() + 5)
+        threadsound.take("sess-9")
+        played = self.stop(stop_hook_active=True)
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-7-")
+        # nothing recorded at all: the plain sound
+        played = self.stop(session_id="fresh", stop_hook_active=True)
+        self.assertIsNone(self.out)
+        self.assertEqual(played, ["canberra-gtk-play -i complete"])
+
+    def test_block_then_reentry_full_cycle(self):
+        long_ago = time.time() - 60
+        self.stop(transcript_path=self.transcript(long_ago))
+        self.assertEqual(self.out["decision"], "block")
+        threadsound.declare("sess-9", 3, "t")
+        # the block reason lands in the transcript as a fresh user entry: not a prompt
+        feedback = {"type": "user", "timestamp": time.strftime(
+                        "%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                    "message": {"content": "Stop hook feedback:\n" + threadsound.MARKER + " ..."}}
+        played = self.stop(transcript_path=self.transcript(long_ago, feedback),
+                           stop_hook_active=True)
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-3-")
+        self.assertNotIn("blocked", threadsound.load("sess-9"))
+
+    def test_short_turn_not_blocked(self):
+        played = self.stop(transcript_path=self.transcript(time.time() - 2))
+        self.assertEqual((self.out, played, self.popups), (None, [], []))
+
+    def test_sound_disabled_or_muted_not_blocked(self):
+        self.stop(sound="0")
+        self.assertIsNone(self.out)
+        self.assertEqual(len(self.popups), 1)
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.assertEqual(self.stop(), [])
+        self.assertIsNone(self.out)
+
+    def test_no_session_not_blocked(self):
+        self.assertEqual(self.stop(session_id=None), ["canberra-gtk-play -i complete"])
+        self.assertIsNone(self.out)
 
     def test_skips_keep_rules(self):
         threadsound.declare("sess-9", 3)
         self.assertEqual(self.stop(agent_id="a1"), [])
-        self.assertEqual(threadsound.load("sess-9")["current"], 3)  # a subagent does not consume
+        self.assertIsNone(self.out)  # a subagent is never blocked
+        self.assertEqual(threadsound.load("sess-9")["current"], 3)  # nor consumes
+        self.assertEqual(self.stop(hook_event_name="SubagentStop", agent_id="a1"), [])
+        self.assertIsNone(self.out)
         self.assertEqual(self.stop(background_tasks=[{"status": "running"}]), [])
+        self.assertIsNone(self.out)
         open(os.path.join(self.config, "plaude-muted"), "w").close()
         self.assertEqual(self.stop(), [])
 
@@ -246,6 +341,20 @@ class StopHook(Base):
         os.environ["PLAUDE_THREAD_SOUND_FILE"] = os.path.join(self.tmp, "missing.oga")
         threadsound.declare("sess-9", 5)
         self.assertEqual(self.stop(), ["canberra-gtk-play -i complete"])
+
+    def test_pw_play_only(self):
+        os.remove(os.path.join(self.bin, "canberra-gtk-play"))
+        path = os.path.join(self.bin, "pw-play")
+        with open(path, "w") as h:
+            h.write('#!/bin/sh\nprintf "%s\\n" "pw-play $*" >> "{}"\n'.format(self.snd))
+        os.chmod(path, stat.S_IRWXU)
+        threadsound.declare("sess-9", 2)
+        self.stop()
+        self.assertIsNone(self.out)
+        self.assertEqual(len([l for l in self.lines if l.startswith("pw-play")]), 1)
+        self.assertRegex(self.lines[0], r"^pw-play .*/thread-2-[0-9a-f]{12}\.wav$")
+        self.stop()
+        self.assertEqual(self.out["decision"], "block")  # enforced without canberra too
 
 
 class Injection(Base):

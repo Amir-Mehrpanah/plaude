@@ -7,7 +7,9 @@
     plaude-thread list          the numbering so far, least recently active last
     --session ID                the session (default: $CLAUDE_CODE_SESSION_ID)
 
-The Stop hook (hooks/notify.py) plays the sound N times, grouped in threes. Muted
+The Stop hook (hooks/notify.py) plays the sound N times, grouped in threes. A turn
+that ends without a declaration made during it is sent back once by the Stop hook
+with this rule and the current list, so the declaration is enforced. Muted
 (~/.claude/plaude-muted) or no session id: a silent no-op. Always exits 0 except on a
 usage error (2).
 """
@@ -31,9 +33,8 @@ def main(argv):
     if threadsound.muted() or not session:
         return 0
     if argv == ["list"]:
-        threads = threadsound.load(session)["threads"]
-        for key in sorted(threads, key=lambda k: -threads[k].get("last", 0)):
-            print("{}  {}".format(key, threads[key].get("label", "")))
+        for line in threadsound.listing(threadsound.load(session)):
+            print(line)
         return 0
     n = None
     if argv[0].isdigit():

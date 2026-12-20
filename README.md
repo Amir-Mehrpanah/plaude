@@ -163,8 +163,17 @@ before ending each turn, runs `plaude-thread <N> <label>` (`plaude-thread <label
 picks the number by that rule; `plaude-thread list` shows the numbering). The record goes to
 `~/.claude/plaude-threads/<session id>.json`, keyed by `$CLAUDE_CODE_SESSION_ID`, the same id
 the Stop payload carries; the next main-session `Stop` consumes it and plays the sound N times
-in groups of at most 3 (4 = 2+2, 5 = 2+3, 6 = 3+3, 7 = 3+2+2, 8 = 3+3+2, 9 = 3+3+3). A turn
-with no declaration plays the sound once, as before. Within a group each copy starts
+in groups of at most 3 (4 = 2+2, 5 = 2+3, 6 = 3+3, 7 = 3+2+2, 8 = 3+3+2, 9 = 3+3+3).
+The declaration is enforced by `hooks/notify.py`, not left to the agent: a main-session `Stop`
+that would notify (sound on, not muted, no background work running, turn past
+`PLAUDE_NOTIFY_MIN_SECONDS`) and finds no declaration made after the turn's last user prompt
+(read from the transcript) answers `{"decision": "block"}` once. Its reason carries the whole
+rule and the current `plaude-thread list`, so sessions that started before the install, or
+never got the SessionStart text, learn it there. The session declares and stops again; that
+`Stop` (`stop_hook_active`) never blocks and plays the thread declared now, else the session's
+most recently active thread, else the plain sound. Subagents and `PLAUDE_NOTIFY_SOUND=0` are
+never blocked. The hook is the existing `notify.py` `Stop` registration, read fresh on every
+call, so nothing needs re-installing. Within a group each copy starts
 `PLAUDE_THREAD_STEP_MS` (default 130) after the previous one, overlapping; the next group
 starts `PLAUDE_THREAD_GAP_MS` (default 450) after the last copy of the group before. Each
 pattern is mixed into one WAV (`hooks/threadsound.py`, stdlib mixing, peak-limited to the

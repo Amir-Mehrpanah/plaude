@@ -25,7 +25,7 @@ decoder the pattern cannot be rendered and pattern 1 (the plain sound) plays.
 Thread records: <config dir>/plaude-threads/<session id>.json, keyed by the Stop
 payload's `session_id`, which is the CLAUDE_CODE_SESSION_ID Claude Code puts in the
 environment of the session's Bash commands. `current` is the declaration the next Stop
-consumes; `threads` maps each number to its label and last activity, for `list` and
+consumes, `at` its time (it counts only if made after the turn's last user prompt); `threads` maps each number to its label and last activity, for `list` and
 for the reuse rule: a new label past 9 threads takes the least recently active number.
 
     python3 threadsound.py render DIR   write thread-1.wav .. thread-9.wav to DIR
@@ -287,22 +287,76 @@ def declare(session_id, n=None, label="", now=None):
     info["last"] = time.time() if now is None else now
     data["threads"][str(n)] = info
     data["current"] = n
+    data["at"] = info["last"]
     save(session_id, data)
     return n
 
 
-def take(session_id):
-    """The declared thread for the turn that just ended (1 when none), consumed."""
+def declared(data, since=None):
+    """The thread declared in `data` since epoch `since` (the turn's start), else None.
+    `since` None (turn start unknown): any unconsumed declaration counts."""
+    n = data.get("current")
+    if n is None:
+        return None
+    if since is not None and float(data.get("at") or 0) < since:
+        return None
+    return clamp(n)
+
+
+def latest(data):
+    """The session's most recently active thread number, else None."""
+    threads = data.get("threads") or {}
+    if not threads:
+        return None
+    return clamp(max(threads, key=lambda k: (threads[k].get("last", 0), int(k))))
+
+
+def listing(data):
+    """`plaude-thread list` lines: number and label, most recently active first."""
+    threads = data.get("threads") or {}
+    return ["{}  {}".format(k, threads[k].get("label", ""))
+            for k in sorted(threads, key=lambda k: -threads[k].get("last", 0))]
+
+
+MARKER = "[plaude thread sound]"
+
+
+def block_reason(data):
+    """The Stop hook's block reason: the whole rule, so a session that never saw the
+    SessionStart micro skill still learns it, plus the numbering so far."""
+    lines = listing(data)
+    known = ("Threads so far (`plaude-thread list`, most recent first):\n" + "\n".join(lines)
+             if lines else "No threads declared yet in this session.")
+    return (MARKER + " Before this turn ends, declare which conversation thread (topic) it "
+            "finished: run `plaude-thread <N> <short label>` with the Bash tool, then end the "
+            "turn with no further reply. Number threads 1-9 in order of first appearance "
+            "and keep each number; past 9, a new thread takes the number of the least "
+            "recently active one (`plaude-thread <label>` alone picks it). The Stop sound "
+            "plays N times.\n" + known)
+
+
+def mark_blocked(session_id, data, now=None):
+    """Record that the Stop hook blocked this turn for a declaration."""
+    data["blocked"] = time.time() if now is None else now
+    save(session_id, data)
+
+
+def take(session_id, since=None, fallback=False):
+    """The thread for the turn that just ended, consumed: the declaration made since
+    `since`; else, with `fallback`, the session's most recent thread; else 1."""
     if not session_id or not os.path.exists(state_path(session_id)):
         return 1
     data = load(session_id)
-    n = data.pop("current", None)
-    if n is not None:
+    n = declared(data, since)
+    if n is None and fallback:
+        n = latest(data)
+    consumed = [data.pop(key, None) for key in ("current", "blocked")]
+    if any(v is not None for v in consumed):
         try:
             save(session_id, data)
         except OSError:
             pass
-    return clamp(n) if n is not None else 1
+    return n or 1
 
 
 def main(argv):
