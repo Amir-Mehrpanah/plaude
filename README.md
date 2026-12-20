@@ -226,7 +226,7 @@ render /tmp/plaude-thread-sounds`. Muted, `plaude-thread` does nothing and exits
 hooks still end tasks and free finished threads, silently, so nothing rings late after
 unmuting.
 
-The cue: the live id:topic map, labels slugged to 16 characters, each id drawn as notes
+The cue: the live threads (note-glyph id plus topic), labels slugged to 16 characters, each id drawn as notes
 joined to its topic: as many `♫` (2 each) as fit, plus a `♪` for an odd id (`♪` 1, `♫` 2,
 `♫♪` 3, `♫♫` 4, `♫♫♪` 5), e.g. `[♪docs, ♫collecting-data, ♫♪cleaning-tests]`; `[♪]` with no
 live thread. Muted, every id becomes `-`: `[-docs, -collecting-data, -cleaning-tests]`,

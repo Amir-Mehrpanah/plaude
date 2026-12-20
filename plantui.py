@@ -3686,7 +3686,7 @@ def mute_flag():
 
 
 def mute_label():
-    """The tmux status cue: the live id:topic map of the most recently active session,
+    """The tmux status cue: the thread cue (note-glyph id plus topic) of the most recently active session,
     ids as notes, e.g. `[♪docs, ♫cleaning-tests]`, `-` for every id while muted
     (hooks/threads.py cue, the same text `plaude-mute --icon` prints)."""
     muted = os.path.exists(mute_flag())

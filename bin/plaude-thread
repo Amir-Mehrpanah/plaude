@@ -6,7 +6,7 @@ to be launched is for.
     plaude-thread <label>       the label's live number, else the lowest free one
                                 (past 9 live threads: the least recently active one)
     plaude-thread list          the live numbering, most recently active first
-    plaude-thread cue           the status cue, e.g. [<bell> 1:docs 2:cleaning-tests]
+    plaude-thread cue           the status cue, e.g. [♪docs, ♫cleaning-tests]
     --session ID                the session (default: $CLAUDE_CODE_SESSION_ID)
 
 A number is freed once its done sound has played (hooks/notify.py), and may then carry

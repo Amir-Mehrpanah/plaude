@@ -87,7 +87,7 @@ if [ -n "$usage" ]; then
   out="${out} ${DIM}|${RESET} ${usage}"
 fi
 
-# The thread cue: this session's live id:topic map, ids as notes, e.g.
+# The thread cue: this session's live threads as a thread cue, note-glyph id plus topic, e.g.
 # [♪docs, ♫cleaning-tests] ([-docs, -cleaning-tests] while muted; hooks/threads.py
 # next to this script's target).
 self=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null) || self=${BASH_SOURCE[0]}
