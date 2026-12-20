@@ -38,9 +38,14 @@ const parallel = async thunks => Promise.all(thunks.map(t => t().catch(e => { co
 const pipeline = async (items, ...stages) => Promise.all(items.map(async (it, i) => { let r = it; for (const s of stages) r = await s(r, it, i); return r }))
 async function run(level, args, agent = async () => { throw new Error('agent() called in a dry run') }, quiet = true) {
   const lines = []
+  // no agent() option is ever passed as undefined: an unset one is left out
+  const undef = []
+  const given = agent
+  agent = (prompt, o) => { for (const k of Object.keys(o || {})) if (o[k] === undefined) undef.push(o.label + ': ' + k); return given(prompt, o) }
   // a run that throws carries its log lines on the error
   const res = await compile(level)(args, agent, parallel, pipeline, () => {}, m => { lines.push(m); if (!quiet) console.log('     ' + m) }, async () => { throw new Error('no nesting') }, { total: null })
     .catch(e => { e.lines = lines; throw e })
+  assert.deepEqual(undef, [], 'agent() options passed as undefined')
   return { res, lines }
 }
 

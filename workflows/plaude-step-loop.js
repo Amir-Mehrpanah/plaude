@@ -204,14 +204,18 @@ const plaudeType = (type) => { const own = args && typeof args === 'object' && a
 // Budget is checked before every spawn: `need` is this spawn plus the rest of its unit
 // (including its judge and shell passes).
 const covers = (need) => maxAgents - agents >= need
+// One plain object literal per agent() call (hooks/agent-named.py checks agentType only there), and no key is
+// ever passed as undefined: a judge sets no model, so it keeps the planner agent's own.
+const start = (prompt, opts) => opts.model
+  ? agent(prompt, { schema: opts.schema, label: opts.label, phase: opts.phase, model: opts.model, agentType: plaudeType(opts.agentType) })
+  : agent(prompt, { schema: opts.schema, label: opts.label, phase: opts.phase, agentType: plaudeType(opts.agentType) })
+
 // Counts the spawn. An agent() that throws or returns null yields null here.
 const spawn = async (prompt, opts) => {
   if (!opts.agentType) throw new Error('every spawn sets agentType')
   agents += 1
   try {
-    // one plain object literal: hooks/agent-named.py checks agentType only there
-    return await agent(`${PREAMBLE}\n\n${prompt}`, { schema: opts.schema, label: opts.label, phase: opts.phase,
-      model: opts.model, effort: opts.effort, agentType: plaudeType(opts.agentType) })
+    return await start(`${PREAMBLE}\n\n${prompt}`, opts)
   } catch (e) {
     return null
   }

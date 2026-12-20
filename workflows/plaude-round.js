@@ -332,6 +332,18 @@ const covers = (need) => maxAgents - agents >= need
 // plaude main session starts this workflow, and accepts plaudeType only as this exact line.
 const plaudeType = (type) => { const own = args && typeof args === 'object' && args.plaudeTypes; if (!own) return type; const role = String(type || '').replace(/^[\u266a\u266b]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: ${Object.keys(own).join(', ')}`); return own[role] }
 
+// One plain object literal per agent() call (hooks/agent-named.py checks agentType only there), one per
+// combination of the stage's optional model and effort, so neither is ever passed as undefined: a stage without
+// one keeps the agent type's own.
+const start = (prompt, st, extra) => {
+  if (st.model && st.effort) {
+    return agent(prompt, { schema: extra.schema, label: extra.label, phase: extra.phase, model: st.model, effort: st.effort, agentType: plaudeType(st.agentType) })
+  }
+  if (st.model) return agent(prompt, { schema: extra.schema, label: extra.label, phase: extra.phase, model: st.model, agentType: plaudeType(st.agentType) })
+  if (st.effort) return agent(prompt, { schema: extra.schema, label: extra.label, phase: extra.phase, effort: st.effort, agentType: plaudeType(st.agentType) })
+  return agent(prompt, { schema: extra.schema, label: extra.label, phase: extra.phase, agentType: plaudeType(st.agentType) })
+}
+
 // Counts the spawn, and counts it under its stage's role. An agent() that throws or returns null yields
 // null here. The agentType, model and effort come from the role map, never a literal.
 const spawn = async (stage, prompt, extra) => {
@@ -339,10 +351,8 @@ const spawn = async (stage, prompt, extra) => {
   if (!st.agentType) throw new Error('every spawn sets agentType')
   agents += 1
   agentsByRole[st.role] = (agentsByRole[st.role] || 0) + 1
-  // The options are one plain object literal: hooks/agent-named.py checks agentType only there.
   try {
-    return await agent(`${PREAMBLE}\n\n${prompt}`, { schema: extra.schema, label: extra.label, phase: extra.phase,
-      model: st.model || undefined, effort: st.effort || undefined, agentType: plaudeType(st.agentType) })
+    return await start(`${PREAMBLE}\n\n${prompt}`, st, extra)
   } catch (e) {
     return null
   }

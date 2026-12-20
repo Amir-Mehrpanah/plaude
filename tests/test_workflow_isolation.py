@@ -38,8 +38,11 @@ class Static(unittest.TestCase):
             text = read(path)
             self.assertEqual(text.count(PREAMBLE.split(";")[0][:40]), 1, path)
             self.assertIn("const PREAMBLE =", text)
-            self.assertIn("agent(`${PREAMBLE}\\n\\n${prompt}`", text, path)
-            self.assertEqual(len(re.findall(r"\bagent\(", re.sub(r"(?m)^\s*//.*$", "", text))), 1)
+            # spawn is the one caller of start, whose agent() literals differ only in their optional keys
+            self.assertIn("await start(`${PREAMBLE}\\n\\n${prompt}`", text, path)
+            code = re.sub(r"(?m)^\s*//.*$", "", text)
+            self.assertEqual(len(re.findall(r"\bstart\(", code)), 1, path)
+            self.assertEqual(len(re.findall(r"\bagent\(prompt, \{", code)), len(re.findall(r"\bagent\(", code)), path)
 
     def test_no_bare_plans_command_in_a_brief(self):
         # every `plans <subcommand>` a brief tells an agent to run goes through ${PLANS}

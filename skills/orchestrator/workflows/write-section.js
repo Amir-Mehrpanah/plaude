@@ -91,10 +91,8 @@ async function call(prompt, opts) {
   // an agent that fails or returns nothing is asked once more; a second failure stops the step with its reason
   for (let n = 1; ; n++) {
     try {
-      // one plain object literal: hooks/agent-named.py checks agentType only there
-      const r = await agent(n > 1 ? prompt + '\n\n(Second request: the first one returned no usable result.)' : prompt,
-        { label: n > 1 ? o.label + ' (again)' : o.label, phase: o.phase, schema: o.schema, model: o.model, effort: o.effort,
-          agentType: plaudeType(type) })
+      const r = await start(n > 1 ? prompt + '\n\n(Second request: the first one returned no usable result.)' : prompt,
+        n > 1 ? o.label + ' (again)' : o.label, o.phase, o.schema, o.model, o.effort, type)
       if (r == null) {
         nullRun++; waveNulls++
         // an account at its usage limit returns null for every call; stop instead of spending the budget on a dead run
@@ -110,6 +108,22 @@ async function call(prompt, opts) {
       spent++
     }
   }
+}
+
+// One plain object literal per agent() call (hooks/agent-named.py checks agentType only there), one per combination
+// of the optional schema, model and effort, so none is ever passed as undefined: an omitted one keeps its default
+// (a text result, the agent type's own model and effort).
+function start(prompt, label, phase, schema, model, effort, type) {
+  if (schema) {
+    if (model && effort) return agent(prompt, { label, phase, schema, model, effort, agentType: plaudeType(type) })
+    if (model) return agent(prompt, { label, phase, schema, model, agentType: plaudeType(type) })
+    if (effort) return agent(prompt, { label, phase, schema, effort, agentType: plaudeType(type) })
+    return agent(prompt, { label, phase, schema, agentType: plaudeType(type) })
+  }
+  if (model && effort) return agent(prompt, { label, phase, model, effort, agentType: plaudeType(type) })
+  if (model) return agent(prompt, { label, phase, model, agentType: plaudeType(type) })
+  if (effort) return agent(prompt, { label, phase, effort, agentType: plaudeType(type) })
+  return agent(prompt, { label, phase, agentType: plaudeType(type) })
 }
 
 // consecutive agent calls that returned null before the run halts; a wave with calls and no result halts it too (11-walk.js)

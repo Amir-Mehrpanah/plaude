@@ -128,8 +128,10 @@ class Structure(unittest.TestCase):
 
     def test_one_agent_call_and_it_sets_agent_type(self):
         code = strip_comments(read(SCRIPT))
-        self.assertEqual(len(re.findall(r"\bagent\(", code)), 1, "all spawns go through one counting helper")
-        self.assertIn("agentType: plaudeType(st.agentType)", code)
+        # one literal per combination of the stage's optional model and effort
+        self.assertEqual(len(re.findall(r"\bagent\(", code)), 4)
+        self.assertEqual(code.count("agentType: plaudeType(st.agentType) })"), 4)
+        self.assertEqual(len(re.findall(r"\bstart\(", code)), 1, "all spawns go through one counting helper")
 
     def test_no_literal_model_or_effort(self):
         code = strip_comments(read(SCRIPT))
@@ -197,7 +199,7 @@ const attempt = {}
 const agent = async (prompt, opts) => {
   const label = opts.label
   const [, stage, id] = label.split(' ')
-  const call = { label, stage, opts, prompt, start: ++seq }
+  const call = { label, stage, opts, prompt, start: ++seq, undef: Object.keys(opts).filter((k) => opts[k] === undefined) }
   calls.push(call)
   const delay = (sc.delay && (sc.delay[label] !== undefined ? sc.delay[label] : sc.delay[stage + ' ' + id] !== undefined ? sc.delay[stage + ' ' + id] : sc.delay[stage])) || 1
   await sleep(delay)
@@ -223,7 +225,7 @@ const agent = async (prompt, opts) => {
   return out
 }
 fn(args, agent, () => {}, (m) => logs.push(m), {}).then((result) => {
-  console.log(JSON.stringify({ result, logs, calls: calls.map((c) => ({ label: c.label, stage: c.stage, start: c.start, end: c.end, opts: c.opts, prompt: c.prompt })) }))
+  console.log(JSON.stringify({ result, logs, calls: calls.map((c) => ({ label: c.label, stage: c.stage, start: c.start, end: c.end, opts: c.opts, undef: c.undef, prompt: c.prompt })) }))
 }, (e) => { console.log(JSON.stringify({ crash: String(e && e.stack || e) })); process.exit(1) })
 """
 
@@ -568,6 +570,17 @@ class Behaviour(unittest.TestCase):
                              (st["agentType"], st["model"], st["effort"]), c["label"])
         self.assertNotIn("isolation", out["by"]("implement")[0]["opts"])
         self.assertEqual(out["result"]["agentsByRole"], {"r-implement": 1, "r-verify": 1})
+
+    def test_an_unset_model_or_effort_is_omitted_never_undefined(self):
+        stages = {"implement": {"role": "r-implement", "agentType": "type-implement", "model": "m"},
+                  "verify": {"role": "r-verify", "agentType": "type-verify", "effort": "low", "model": None}}
+        out = self.run_round(table([task("a")], stages=stages))
+        self.assertEqual(len(out["calls"]), 2)
+        for c in out["calls"]:
+            self.assertEqual(c["undef"], [], c["label"])
+        implement, verify = out["by"]("implement")[0]["opts"], out["by"]("verify")[0]["opts"]
+        self.assertEqual((implement["model"], "effort" in implement), ("m", False))
+        self.assertEqual(("model" in verify, verify["effort"]), (False, "low"))
 
     def test_an_implementer_that_returns_nothing_leaves_the_node_live_and_the_round_goes_on(self):
         out = self.run_round(table([task("a"), task("b", landed=["a"]), task("c")]), implNull=["a"])
