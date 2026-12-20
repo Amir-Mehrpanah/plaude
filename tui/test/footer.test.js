@@ -40,3 +40,10 @@ test('hint row text per state', () => {
   assert.equal(strip(hintLine(state({ agents: new Map(), agentOrder: () => [] }))), '⏸ manual mode on (shift+tab to cycle)');
   assert.equal(strip(hintLine(state({ focus: 'agents', agentSel: 1 }))), 'enter to view · x to stop · ctrl+x ctrl+k to stop all agents');
 });
+
+test('agent token count matches Claude Code total_tokens', async () => {
+  const { usageTotal } = await import('../src/footer.js');
+  assert.equal(usageTotal({ input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }), 110);
+  assert.equal(usageTotal({ input_tokens: 3, cache_creation_input_tokens: 50, cache_read_input_tokens: 40, output_tokens: 7 }), 100);
+  assert.equal(usageTotal(undefined), 0);
+});
