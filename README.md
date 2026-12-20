@@ -255,8 +255,9 @@ muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
   background work, which then belongs to N (`plaude-thread <label>` alone picks the label's
   live number, else the lowest free one; `plaude-thread list` shows the live map).
 - `plaude-thread <N> --done`: N's whole work is complete. Its done sound plays N times in
-  groups of at most 3 (4 = 2+2, 5 = 2+3, 6 = 3+3, 7 = 3+2+2, 8 = 3+3+2, 9 = 3+3+3) at the
-  turn's `Stop`, or, if a task of N still runs, when that task ends; then the number is free.
+  the order of its glyph, pairs first and the single copy last (3 = 2+1 ♫♪, 5 = 2+2+1 ♫♫♪,
+  7 = 2+2+2+1 ♫♫♫♪, an even N all pairs) at the turn's `Stop`, or, if a task of N still
+  runs, when that task ends; then the number is free.
 - `plaude-thread <N> --wait "<what you need>"`: N waits on the user (an approval, a
   download or permission only they can grant outside the terminal, a question). The sound
   and a critical pop-up "<project> · thread N needs you" carrying the text play at once;
