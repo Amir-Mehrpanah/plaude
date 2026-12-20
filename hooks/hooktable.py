@@ -33,9 +33,10 @@ HOOKS = (
     # The one place agents are named: Agent and Workflow calls that would run
     # general-purpose (or claude, or no type) are refused; in the main session each launch
     # needs a declared thread, a model and runs as <thread glyph>-<role>, one live agent per
-    # thread. Its Post events put the launched (or, by SendMessage, resumed) agent on its
-    # thread's queue.
-    Hook("PreToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow", None,
+    # thread (a SendMessage that would resume an ended agent onto a thread where another
+    # agent is live is refused too). Its Post events put the launched (or, by
+    # SendMessage, resumed) agent on its thread's queue.
+    Hook("PreToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow|SendMessage", None,
          "hook agent-named.py"),
     Hook("PostToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow|SendMessage", None,
          "hook agent-named.py on PostToolUse"),

@@ -181,11 +181,20 @@ class ThreadTypes(Base):
         self.assertIn(threadagents.MARKER, text)
         threads.declare(S, 1, "alpha")
         out = self.launch("implementer", "t1")
+        # the first column shows the name: the description is the task only
         self.assertEqual((out["updatedInput"]["subagent_type"], out["updatedInput"]["description"]),
-                         ("\u266a-implementer", "\u266a-implementer: fix the parser"))
+                         ("\u266a-implementer", "fix the parser"))
         threads.declare(S, 2, "beta")  # a type already glyphed is read as its role
-        self.assertEqual(self.launch("\u266a-verifier", "t2")["updatedInput"]["subagent_type"],
-                         "\u266b-verifier")
+        out = self.launch("\u266a-verifier", "t2", description="\u266b-verifier: x")
+        self.assertEqual((out["updatedInput"]["subagent_type"], out["updatedInput"]["description"]),
+                         ("\u266b-verifier", "x"))  # a typed name is removed
+        threads.declare(S, 3, "gamma")
+        out = self.launch("verifier", "t3", description="\u266b\u266a-verifier")
+        self.assertEqual(out["updatedInput"]["description"], "verifier")  # never the name
+        threads.declare(S, 9, "delta")  # no copy for thread 9: the name leads the description
+        out = self.launch("verifier", "t4")
+        self.assertEqual((out["updatedInput"]["subagent_type"], out["updatedInput"]["description"]),
+                         ("verifier", "\u266b\u266b\u266b\u266b\u266a-verifier: fix the parser"))
         # a refresh prunes its own stale copies and never touches the user's files
         own = os.path.join(agents, "\u266b\u266b\u266b\u266b\u266a-implementer.md")
         shutil.copy(os.path.join(agents, "\u266a-implementer.md"), own)
@@ -215,6 +224,75 @@ class ThreadTypes(Base):
             entry["message"]["content"][0]["tool_use_id"] = "s2"
             self.assertEqual(threads.attribute(record, threads.resumes(entry), 3), ["a6"])
             self.assertEqual(record["tasks"], {"a6": 6})
+
+
+class Resumes(Base):
+    """A resumed agent holds its thread like a launch: one live agent per thread."""
+
+    def start(self, n, label, tool, agent, role="implementer"):
+        threads.declare(S, n, label)
+        self.assertIn("updatedInput", self.launch(role, tool))
+        self.posted(tool, {"isAsync": True, "status": "async_launched", "agentId": agent})
+
+    def message(self, to, tool="s1"):
+        return self.hook(NAMED, {"hook_event_name": "PreToolUse", "session_id": S,
+                                 "tool_name": "SendMessage", "tool_use_id": tool,
+                                 "tool_input": {"to": to, "message": "go on"}})
+
+    def resume(self, agent, tool="s1"):
+        self.posted(tool, {"success": True, "resumedAgentId": agent}, name="SendMessage")
+
+    def test_a_resumed_agent_blocks_a_new_launch_on_its_thread(self):
+        self.start(2, "beta", "t1", "a2", "verifier")
+        self.assertEqual(self.subagent_stop("a2"), [2])
+        threads.declare(S, 2, "beta")
+        self.assertIsNone(self.message("a2"))  # a free thread: the resume passes
+        self.resume("a2")
+        record = threads.load(S)
+        self.assertEqual((record["tasks"], record["names"]), ({"a2": 2}, {"a2": "\u266b-verifier"}))
+        out = self.launch("implementer", "t2")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("\u266b-verifier", out["permissionDecisionReason"])
+        self.assertIsNone(self.message("a2", "s2"))  # a message to itself, running: passes
+        self.subagent_stop("a2")
+        self.assertIn("updatedInput", self.launch("implementer", "t3"))  # ended: free again
+
+    def test_a_resume_onto_a_busy_thread_is_refused(self):
+        self.start(1, "alpha", "t1", "a1")
+        self.subagent_stop("a1")
+        self.start(1, "alpha", "t2", "b1", "verifier")  # within the slot hold: thread 1
+        for to in ("a1", "\u266a-implementer"):  # by id or by name
+            out = self.message(to)
+            self.assertEqual(out["permissionDecision"], "deny")
+            self.assertIn("Workflow", out["permissionDecisionReason"])
+            self.assertIn("\u266a-verifier", out["permissionDecisionReason"])
+        self.assertIsNone(self.message("nobody"))  # unknown: passes
+        self.subagent_stop("b1")
+        self.assertIsNone(self.message("a1"))  # b1 ended: the resume may run
+
+    def test_a_resumed_agent_keeps_its_thread_busy_at_stop(self):
+        self.start(3, "gamma", "t1", "a3")
+        self.subagent_stop("a3")
+        threads.declare(S, 3, "gamma")
+        self.resume("a3")
+        data = {"hook_event_name": "Stop", "session_id": S, "cwd": "/x/demo",
+                "background_tasks": [{"id": "a3", "type": "subagent", "status": "running"}]}
+        p = subprocess.run([sys.executable, NOTIFY], input=json.dumps(data).encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=dict(self.env, PLAUDE_NOTIFY_SOUND="1",
+                                    PLAUDE_NOTIFY_MIN_SECONDS="0"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), b"")  # not sent back: thread 3 is not idle
+        self.assertEqual(threads.idle(threads.load(S)), [])
+
+    def test_an_unmarked_user_file_is_never_the_threads_type(self):
+        agents = os.path.join(self.config, "agents")
+        os.makedirs(agents)
+        with open(os.path.join(agents, "\u266a-implementer.md"), "w", encoding="utf-8") as h:
+            h.write("---\nname: x\n---\n")
+        threads.declare(S, 1, "alpha")
+        self.assertEqual(self.launch("implementer", "t1")["updatedInput"]["subagent_type"],
+                         "implementer")
 
 
 class Slots(Base):

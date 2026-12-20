@@ -47,7 +47,10 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
   done      ids already finished: never recorded, nor sounded, again.
   owners    {task id: N}: the thread each task first ran for, kept after it ends, so a
             SendMessage that resumes an ended agent puts it back on that thread.
-  names     {task id: agent name}: the `<glyph>-<role>` of each tracked agent (bind()).
+  names     {task id: agent name}: the `<glyph>-<role>` of each tracked agent (bind(); a
+            resumed agent gets its name back on its thread, attribute()).
+  roles     {task id: role}: each named agent's role, kept after it ends, so a resume
+            restores its name and holds its thread (one live agent per thread).
   sounded   {"N": epoch}: when N's done sound last played; a Stop whose turn started
             before that and declares N stays silent (the completion already rang).
   blocked   when the Stop hook last sent the turn back for a declaration.
@@ -426,6 +429,9 @@ def sanitize(data):
     names = data.get("names")
     data["names"] = {k: v for k, v in names.items() if isinstance(k, str) and k
                      and isinstance(v, str) and k in data["tasks"]} if isinstance(names, dict) else {}
+    roles = data.get("roles")
+    data["roles"] = {k: v for k, v in roles.items() if isinstance(k, str) and k
+                     and isinstance(v, str) and v} if isinstance(roles, dict) else {}
     sounded = data.get("sounded")
     data["sounded"] = {}
     if isinstance(sounded, dict):
@@ -574,7 +580,69 @@ def bind(data, tool, task_id, now=None):
     attribute(data, [task_id], n)
     if data["tasks"].get(task_id) == n:
         data.setdefault("names", {})[task_id] = name
+        remember(data, task_id, name[len(glyph(n)) + 1:])
     return n
+
+
+RESUMED_ROLE = "agent"  # the role of a resumed agent whose launch named none
+
+
+def remember(data, task_id, role):
+    """Keep agent `task_id`'s role past its end (`roles`), for its resumes."""
+    roles = data.setdefault("roles", {})
+    roles.pop(task_id, None)
+    roles[task_id] = role
+    while len(roles) > MAX_DONE:
+        roles.pop(next(iter(roles)))
+
+
+def resume_target(data, agent, n=None, now=None):
+    """The thread a resume of ended agent `agent` would run on (attribute()): the thread
+    it first ran for while that slot is live or still held, else the declared thread n."""
+    k = _thread_no((data.get("owners") or {}).get(agent))
+    if k and (data["threads"].get(str(k)) or {}).get("free") and not held(data, k, now):
+        k = None
+    return k or _thread_no(n)
+
+
+def resume_conflict(data, agent, n=None, now=None, done_tools=()):
+    """(thread, held name) when resuming agent `agent` would put a second live agent on
+    its thread (a running named agent, or a pending launch not yet returned (`done_tools`)
+    nor older than PENDING_SECONDS), else None. A running agent (a message, not a
+    resume), an unknown one, or a thread with no other live agent passes."""
+    now = time.time() if now is None else now
+    if agent in (data.get("tasks") or {}):
+        return None
+    k = resume_target(data, agent, n, now)
+    if not k:
+        return None
+    names = data.get("names") or {}
+    others = {names[i] for i, t in (data.get("tasks") or {}).items()
+              if t == k and i in names and i != agent}
+    info = (data.get("threads") or {}).get(str(k)) or {}
+    others.update(p["name"] for p in info.get("pending") or ()
+                  if p["tool"] not in done_tools and now - p["at"] < PENDING_SECONDS)
+    return (k, sorted(others)[0]) if others else None
+
+
+def find_agent(data, to):
+    """The task id a SendMessage `to` names: a known agent id, else the `<glyph>-<role>`
+    name of a tracked or ended named agent (the most recent), else None."""
+    if not isinstance(to, str) or not to.strip():
+        return None
+    to = to.strip()
+    known = set(data.get("tasks") or {}) | set(data.get("owners") or {}) | set(data.get("roles") or {})
+    if to in known:
+        return to
+    for i, name in (data.get("names") or {}).items():
+        if name == to:
+            return i
+    owners = data.get("owners") or {}
+    for i, role in reversed(list((data.get("roles") or {}).items())):
+        k = _thread_no(owners.get(i))
+        if k and agent_name(k, role) == to:
+            return i
+    return None
 
 
 def close_tasks(info, texts=None):
@@ -855,6 +923,9 @@ def attribute(data, launches, n, since=None):
             k = None  # its slot was freed SLOT_HOLD_SECONDS after its ring: a fresh one
         k = k or _thread_no(thread_at(data, when, since, n)) or 0
         tasks[i] = k
+        if resume and k:  # it runs again under its name: its thread holds it
+            role = (data.get("roles") or {}).get(i) or RESUMED_ROLE
+            data.setdefault("names", {})[i] = agent_name(k, role)
         if k:
             owners[i] = k
             while len(owners) > MAX_DONE:

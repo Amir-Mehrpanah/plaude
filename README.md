@@ -304,9 +304,11 @@ muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
   number is free. An own task holds the thread open between its agents.
 - Agent names (`hooks/agent-named.py`, the one place that decides them): in the main
   session each launch is named `<glyph>-<role>`, the role being `subagent_type` (`workflow`
-  for a Workflow), e.g. `♫♫-implementer`. The hook leads the Agent call's `description`
-  with it (`♫♫-implementer: <task>`; one already led by it is kept) through
-  `updatedInput`, leaving the permission flow alone. It adds no other key, since the Agent
+  for a Workflow), e.g. `♫♫-implementer`. When the thread's own agent type exists (below),
+  the agent list's first column shows the name, so the Agent call's `description` is the
+  task only (a leading name the caller typed is removed); otherwise the hook leads
+  `description` with the name (`♫♫-implementer: <task>`; one already led by it is kept).
+  It does this through `updatedInput`, leaving the permission flow alone. It adds no other key, since the Agent
   tool's schema refuses unknown ones; `PLAUDE_AGENT_SET_NAME=1` also sets `name`, for a
   Claude Code whose Agent schema has it. A thread runs one agent at a time: a second Agent or Workflow
   launch while one is live on the thread is refused; parallel agents in a thread run as a
