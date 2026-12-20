@@ -20,6 +20,8 @@ import os
 import shutil
 import tempfile
 
+import hermetic  # noqa: F401  (temp HOME/CLAUDE_CONFIG_DIR, no PLANS_DIR, git identity)
+
 STUBS = ("notify-send", "canberra-gtk-play", "pw-play", "paplay", "afplay", "osascript")
 
 if "PLAUDE_TEST_NOTIFY_GUARD" not in os.environ:

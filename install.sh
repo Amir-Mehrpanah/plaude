@@ -576,4 +576,6 @@ printf '\nA project directory carries its own .claude/settings.json to fence a s
 printf 'to one project tree; this installer does not write one. See the copy in\n'
 printf '%s/.claude/settings.json.\n\n' "$TOOLS"
 
+# PLAUDE_INSTALL_NO_DOCTOR=1 skips the closing check (the test suite runs install.sh many times).
+[ "${PLAUDE_INSTALL_NO_DOCTOR:-}" = 1 ] && exit 0
 exec "$PY" "$TOOLS/plantree.py" doctor
