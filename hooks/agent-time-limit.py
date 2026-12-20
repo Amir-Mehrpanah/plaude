@@ -10,6 +10,12 @@ ${TMPDIR:-/tmp}/plaude-agent-time-limit-<uid>/ (entries older than a day are
 removed). Once PLAUDE_AGENT_TIME_LIMIT seconds (default 600, i.e. 10 minutes) have passed since
 that first call, every tool call is denied except the wrap-up: Bash
 git add/commit/status/diff, StructuredOutput and SubagentHandback.
+
+Nothing of an agent outlives it: a subagent's Bash call with run_in_background is always
+denied (a background shell keeps running after the agent's reply, so the finished agent
+stays listed, "waiting on 1 shell", long past its time limit, and keeps its thread's queue
+open). The agent runs the command in the foreground with a timeout instead; only the main
+session starts background shells.
 Any error fails open (exit 0, no output).
 """
 import json
@@ -22,6 +28,9 @@ import time
 LIMIT_ENV = "PLAUDE_AGENT_TIME_LIMIT"
 DEFAULT_LIMIT = 600
 DAY = 86400
+BACKGROUND_REASON = ("Agents never start background shells: one would outlive you and keep "
+                     "you listed after your reply. Run the command in the foreground with a "
+                     "timeout (at most your time limit); split a long job into steps.")
 REASON = ("Time limit: this task has run %s. Stop now: commit what works "
           "if your task allows commits, then reply with what is done and what is left.")
 
@@ -78,6 +87,13 @@ def main():
     data = json.load(sys.stdin)
     agent_id = data.get("agent_id")
     if not agent_id:
+        return
+    if (data.get("tool_name") == "Bash"
+            and (data.get("tool_input") or {}).get("run_in_background") is True):
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": BACKGROUND_REASON}}))
         return
     now = time.time()
     start = first_seen(str(agent_id), now)

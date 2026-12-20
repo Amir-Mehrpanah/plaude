@@ -6,12 +6,12 @@ hooks/threads.py; audio (patterns, players, the play queue) is hooks/threadsound
 This hook reads the payload, asks the one, and hands the result to the other.
 
 Stop: "<project> . thread N done" for each thread complete at this Stop
-(threads.completed(): marked `plaude-thread N --done`, nothing of it running), with
+(threads.completed(): its queue of pending tasks went empty), with
 pattern N (the sound N times, in pairs then a single, as its glyph reads). A thread
 opened and finished within a turn shorter than PLAUDE_NOTIFY_MIN_SECONDS (default 20,
 from the last real user prompt in the transcript; 0 notifies every time; an unreadable
-transcript notifies) is freed silently. `plaude-thread N --wait <reason>` plays the
-needs-you notice itself, at once (needs_you()). A session that never declared a
+transcript notifies) is freed silently. `plaude-thread N --wait <reason>` plays the needs-you notice itself, at once
+(needs_you()). A session that never declared a
 thread gets the plain "<project> . done" at a long turn's end. Notification: a
 critical "<project> . needs you" carrying the message, except notification_type
 "idle_prompt" (the 60 s idle reminder) and "auth_success".
@@ -31,9 +31,13 @@ reason). Past LOG_MAX_BYTES the file is moved to notify.jsonl.1 (one old file ke
 Only the user's main session notifies. A payload with `agent_id` comes from a subagent
 ("Present only when the hook fires from within a subagent"): its Stop is skipped.
 
-A thread rings once, when the orchestrator says its work is complete, never because an
-agent ended (a thread often runs several agents one after another):
-  * Launches are attributed at the Stop of the turn that made them: the transcript
+A thread rings once, when its queue goes from non-empty to empty: its tasks are its
+running background agents, workflows and shells, and the orchestrator's own open tasks
+(`plaude-thread N --task`, closed by `--close`, all of them by `--done`). The
+orchestrator's own task keeps a thread from ringing between its agents:
+  * An agent or workflow launch joins its thread's queue at its PostToolUse
+    (hooks/agent-named.py, which also names it). Other launches are attributed at the
+    Stop of the turn that made them: the transcript
     after the last user prompt holds each background launch (an async Agent's
     `toolUseResult.agentId`, a background shell's `backgroundTaskId`; the tool_result
     text is the fallback), the same ids as the payload's `background_tasks` entries. A
@@ -42,17 +46,17 @@ agent ended (a thread often runs several agents one after another):
   * Tasks end on SubagentStop (an agent: its `agent_id`, the earliest signal Claude Code
     gives) or at the next main-session hook whose `background_tasks` no longer lists
     them (a shell: no hook fires for it). Ended ids move to `done`, never tracked again.
-    A task ending changes nothing audible by itself.
-  * "Thread finished" is decided in one place, threads.completed(), and sounded in one
-    place, ring(): a thread marked `--done` rings at the first Stop or SubagentStop where
-    nothing of it runs, once (the sound frees the number, threads.played). Marked done
-    while an agent of it still runs, it rings when that agent ends.
+  * "Thread finished" is decided in one place, threads.drain() (its queue just went
+    empty: state done, listed by threads.completed()), and sounded in one place, ring():
+    at the SubagentStop of the agent whose end emptied it, else at the turn's Stop (an
+    own task closed, or a task seen gone there), once (the sound frees the number,
+    threads.played).
   * A report (threads.is_report: declaring a number that rang since the prompt) neither
     revives nor rings it again.
 
 Enforced: a Stop with sound on, from a session with an id, is blocked once
 ({"decision": "block"}) when a thread is idle (threads.idle(): open, nothing of it
-running, neither `--done` nor `--wait`: it would stall silently) or, for a turn of at least
+running, no own task open, not `--wait`: it would stall silently) or, for a turn of at least
 PLAUDE_NOTIFY_MIN_SECONDS that launched nothing of its own, when it made no declaration
 after its last user prompt. The reason carries the rule, the idle threads and the live
 numbering; a blocked Stop rings nothing (the turn goes on). The Stop that follows
@@ -64,8 +68,8 @@ declaration.
 After a change to the record the status cue is pushed to the plaude tmux servers
 (`plaude-mute sync`, detached).
 
-Plan autosync (hooks/autosync.py): every thread that rings done (ring(), only after
-`plaude-thread N --done`), muted or not (mute silences the sound and pop-up, not the
+Plan autosync (hooks/autosync.py): every thread that rings done (ring(), once its queue
+went empty), muted or not (mute silences the sound and pop-up, not the
 decision), is handed with its label and report to the planner, which records it in the
 session's PLANS_DIR tree; so is work no thread number names: a tracked agent launched
 under no thread when it ends, and a Stop that gives the plain turn-end notice (a session
@@ -73,7 +77,7 @@ that never declared a thread). A thread's report is built from its own record
 (threads.history), never from what ended in the ringing call: every task attributed to
 it since it opened (an agent's SubagentHandback, else its last message; a shell has
 none), then the last message of the turn that marked it done. `--wait`, an agent's end
-that empties no done thread, blocks and short turns sync nothing. The outcome is the
+that empties no queue, blocks and short turns sync nothing. The outcome is the
 event log's `autosync` field. Inside the planner run (PLAUDE_AUTOSYNC_CHILD=1)
 this hook does nothing at all: no record, no sound, no sync.
 """
@@ -197,7 +201,7 @@ def ring(project, record, numbers, notices, data=None, closing=None, known=None,
          ended=None):
     """Done notices for the threads in `numbers`, in order; each number is then freed.
     The one place a thread's finished sound is queued; `numbers` always comes from
-    threads.completed() (marked `--done`, nothing of it running). The one place, too,
+    threads.completed() (its queue went empty). The one place, too,
     where a finished thread is handed to autosync (notices.finished, given out by
     sync_plans()), with a report built from that thread's own record
     (threads.history()), whichever hook rings it: the reports of every task attributed
@@ -391,6 +395,7 @@ def stop_turn(data, project, session, record, start, launched, notices):
         new = threads.attribute(record, launched, thread_now, start)
         owners = dict(record.get("tasks") or {})  # task id -> thread, before ending any
         threads.finish(record, set(running) if listed else None)
+        threads.drop_pending(record)  # every launch of the turn has returned by now
         stalled = threads.idle(record)
     except Exception:
         thread_now, new, stalled = None, [item[0] for item in launched], []
@@ -467,12 +472,10 @@ def on_stop(data, project, quiet=False):
 def on_subagent_stop(data, project, quiet=False):
     """A background agent ended: the tracked tasks now over (this agent, and, from the
     payload's background_tasks (the parent session's), shells no longer listed) end. A
-    thread rings here only when it just lost its last task and was already marked
-    `--done` (`plaude-thread N --done` while N's work ran): no other thread, whatever
-    its state, rings at an agent's end (a thread marked done for inline work rings at
-    its turn's Stop). Agents the record does not track (foreground ones, Claude Code's
-    own, ones a subagent launched) change nothing. Returns its Notices (for the event
-    log)."""
+    thread rings here only when this emptied its queue (threads.finish()): no other
+    thread rings at an agent's end (one whose own last task was closed rings at its
+    turn's Stop). Agents the record does not track (foreground ones, Claude Code's own,
+    ones a subagent launched) change nothing. Returns its Notices (for the event log)."""
     session, agent = data.get("session_id"), data.get("agent_id")
     untracked = Notices(quiet)
     untracked.reason = "untracked agent"
@@ -487,10 +490,9 @@ def on_subagent_stop(data, project, quiet=False):
         record = threads.load(session)
         before = snapshot(record)
         owner = (record.get("tasks") or {}).get(agent)  # 0: tracked under no thread
-        emptied = threads.finish(record, (set(running) - {agent}) if listed else None,
-                                 ended={agent})
-        # Only a thread whose own last task ended here, already marked done, rings.
-        finished = [n for n in threads.completed(record) if n in emptied]
+        # Only a thread whose queue this emptied rings.
+        finished = threads.finish(record, (set(running) - {agent}) if listed else None,
+                                  ended={agent})
         notices = Notices(quiet)
         ring(project, record, finished, notices, data, known={agent: report},
              ended={agent: owner})

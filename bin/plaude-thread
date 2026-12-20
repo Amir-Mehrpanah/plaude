@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Declare a conversation thread: the one the work about to be launched is for, or the
-one whose whole work is now complete (--done) or that waits on the user (--wait).
+"""Declare a conversation thread and keep its task queue: the thread the work about to be
+launched is for, the orchestrator's own pending tasks on it, or that it waits on the user.
 
     plaude-thread <N> [label]   thread N (1..9) is open (work for it starts or goes on);
-                                a label (re)names it: N gets the topic
+                                a label (re)names it: N gets the topic. Agent launches
+                                need it: the turn's latest declaration owns them
+    plaude-thread <N> [label] --task "<text>"
+                                your own pending task joins N's queue (holds N open
+                                while its agents end)
+    plaude-thread <N> [label] --close "<text>"
+                                that own task leaves N's queue
     plaude-thread <N> [label] --done
-                                N's whole work is complete: its done sound (N times)
-                                plays at this turn's end, or when its last running task
-                                ends; then N leaves the band and is free
+                                all your own tasks of N close (the declaration counts
+                                as one: a thread with nothing running rings)
     plaude-thread <N> [label] --wait [reason]
                                 N waits on the user (an approval, a download, a
                                 question): the needs-you sound and a critical pop-up
@@ -15,20 +20,24 @@ one whose whole work is now complete (--done) or that waits on the user (--wait)
                                 reason changes); N stays on the band, waiting
     plaude-thread <label>       the label's live number, else the lowest free one
                                 (past 9 live threads: the least recently active one)
-    plaude-thread list          the live numbering, most recently active first
+    plaude-thread list          the live numbering, most recently active first, with
+                                each thread's own open tasks
     plaude-thread cue           the status cue, e.g. [♪docs, ♫cleaning-tests]
     --session ID                the session (default: $CLAUDE_CODE_SESSION_ID)
 
-An agent finishing never rings a thread: only --done does. A turn that ends while a
-declared thread has nothing running and is neither --done nor --wait is sent back once by
-the Stop hook. A number is freed once its done sound has played (hooks/notify.py), and may then carry
-a new topic. Declaring a number that rang since the last user prompt (the turn reporting
-that thread's result) is a report: it stays free and does not ring again; the prompt
-time comes from the session transcript (<config dir>/projects/*/<session id>.jsonl). The state is hooks/threads.py's. A turn of at least PLAUDE_NOTIFY_MIN_SECONDS
-that made no declaration and launched nothing still running is also sent back once by the
-Stop hook, with the rule and the live list.
+N's queue holds its running agents (named <glyph>-<role> by hooks/agent-named.py),
+workflows and shells, and your own open tasks. When it goes from non-empty to empty, N's
+done sound (N times) plays once: at the SubagentStop of the agent whose end emptied it,
+or at this turn's end when --close or --done emptied it. Then N leaves the band and its
+number is free. A turn that ends while a declared thread's queue is empty and it is
+neither done nor waiting is sent back once by the Stop hook. Declaring a number that
+rang since the last user prompt (the turn reporting that thread's result) is a report: it
+stays free and does not ring again; the prompt time comes from the session transcript
+(<config dir>/projects/*/<session id>.jsonl). The state is hooks/threads.py's. A turn of
+at least PLAUDE_NOTIFY_MIN_SECONDS that made no declaration and launched nothing still
+running is also sent back once by the Stop hook, with the rule and the live list.
 Muted (~/.claude/plaude-muted), no session id, or inside a plan autosync run
-(PLAUDE_AUTOSYNC_CHILD=1): a silent no-op (`cue` still prints; no --done, no --wait).
+(PLAUDE_AUTOSYNC_CHILD=1): a silent no-op (`cue` still prints).
 Always exits 0 except on a usage error (2).
 """
 import os
@@ -39,8 +48,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import threads  # noqa: E402
 
 USAGE = ("usage: plaude-thread [--session ID] (<N> [label] | <label>) "
-         "[--done | --wait [reason]]\n"
+         "[--done | --wait [reason] | --task TEXT | --close TEXT]\n"
          "       plaude-thread [--session ID] (list | cue)\n")
+FLAGS = ("--done", "--wait", "--task", "--close")
 
 
 def main(argv):
@@ -57,24 +67,26 @@ def main(argv):
         return 0
     if os.environ.get("PLAUDE_AUTOSYNC_CHILD", "").strip() not in ("", "0"):
         return 0  # the plan autosync's planner run (hooks/autosync.py) has no threads
-    marks = {"--done": threads.DONE, "--wait": threads.WAIT}
-    given = [a for a in argv if a in marks]
+    given = [a for a in argv if a in FLAGS]
     if len(given) > 1:
-        sys.stderr.write("plaude-thread: --done and --wait exclude each other\n")
+        sys.stderr.write("plaude-thread: use one of --done, --wait, --task, --close\n")
         return 2
-    mark = marks[given[0]] if given else None
-    reason = ""
-    if mark == threads.WAIT:
-        at = argv.index("--wait")
+    flag = given[0] if given else None
+    value = ""
+    if flag in ("--wait", "--task", "--close"):
+        at = argv.index(flag)
         if at + 1 < len(argv):
-            reason = argv[at + 1]
+            value = argv[at + 1]
             del argv[at + 1]
-    argv = [a for a in argv if a not in marks]
+        elif flag != "--wait":
+            sys.stderr.write("plaude-thread: {} needs the task text\n".format(flag))
+            return 2
+    argv = [a for a in argv if a not in FLAGS]
     if not argv:
         sys.stderr.write(USAGE)
         return 2
     if argv == ["list"]:
-        for line in threads.listing(threads.load(session)):
+        for line in threads.listing(threads.load(session), queues=True):
             print(line)
         return 0
     n = None
@@ -88,13 +100,19 @@ def main(argv):
     if n is None and not label:
         sys.stderr.write(USAGE)
         return 2
+    mark = {"--done": threads.DONE, "--wait": threads.WAIT}.get(flag)
+    reason = value if flag == "--wait" else ""
     try:
-        changed = []
+        changed, missing = [], []
         n = threads.declare(session, n, label, since=threads.prompt_start(session), mark=mark,
-                            reason=reason, changed=changed)
+                            reason=reason, changed=changed,
+                            task=value if flag == "--task" else None,
+                            close=value if flag == "--close" else None, missing=missing)
     except OSError:
         return 0
     print(n)
+    if missing:
+        sys.stderr.write("plaude-thread: no open task {!r} on thread {}\n".format(missing[0], n))
     if changed:
         try:
             import notify

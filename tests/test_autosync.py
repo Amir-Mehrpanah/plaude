@@ -833,8 +833,9 @@ class Triggers(Base):
 
 
 class DoneSync(Base):
-    """A thread syncs exactly when `plaude-thread N --done` rings it, with a report built
-    from N's own record: its agents since it opened and the message closing its turn."""
+    """A thread syncs exactly when its emptied queue rings it, with a report built from
+    N's own record: its agents since it opened and the message of the turn that closed
+    the orchestrator's own tasks."""
 
     def main_path(self):
         return os.path.join(self.config, "projects", "demo", "s1.jsonl")
@@ -879,15 +880,15 @@ class DoneSync(Base):
                                   background_tasks=[{"id": i, "status": "running"}
                                                     for i in running]))
 
-    def test_done_after_the_agents_ended_earlier_still_syncs_their_report(self):
-        self.thread("2", "docs")
+    def test_close_after_the_agents_ended_earlier_still_syncs_their_report(self):
+        self.thread("2", "docs", "--task", "publish")
         self.turn(self.launched("a1"), said("Launched the docs agent."))
         self.stop(running=["a1"])
-        self.agent_ends("a1", "Agent one: docs page written.")  # thread 2 is open: silent
+        self.agent_ends("a1", "Agent one: docs page written.")  # an own task open: silent
         self.settle()
         self.assertEqual(self.calls(), [])
-        # a later turn closes thread 2; nothing of it ends at this Stop
-        self.thread("2", "--done")
+        # a later turn closes the own task; nothing of it ends at this Stop
+        self.thread("2", "--close", "publish")
         self.turn(said("Docs thread closed: the page is live."))
         self.stop()
         self.wait_ends(1)
@@ -932,7 +933,7 @@ class DoneSync(Base):
         self.assertFalse(any("autosync" in e for e in self.notify_log()))
 
     def test_an_unrelated_agent_end_does_not_sync_a_done_inline_thread(self):
-        self.thread("6", "tests")
+        self.thread("6", "tests", "--task", "review the tests")
         self.turn(self.launched("a6"), said("Tests agent launched."))
         self.stop(running=["a6"])
         self.record_done_inline()

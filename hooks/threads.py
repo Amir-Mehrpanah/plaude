@@ -2,10 +2,14 @@
 of a thread is hooks/threadsound.py's job; hooks/notify.py joins the two.
 
 One chat can run several threads (topics), numbered 1..9. The main session declares a
-thread (`plaude-thread <N> [label]`) before launching background work for it, and says
-explicitly when the thread's whole work is complete (`plaude-thread <N> --done`) or when
-it waits on the user (`--wait`). This module keeps that record and answers, from hook
-payloads, which threads are complete (completed()) and which have stalled (idle()).
+thread (`plaude-thread <N> [label]`) before launching background work for it. Each thread
+keeps a queue of pending tasks: its running background tasks (agents, workflows, shells)
+and the orchestrator's own open tasks (`plaude-thread <N> --task "<text>"`, closed by
+`--close "<text>"`; `--done` closes them all). The thread is finished exactly when its
+queue goes from non-empty to empty (drain()); `--wait` parks it on the user. This module
+keeps that record and answers, from hook payloads, which threads are complete
+(completed()) and which have stalled (idle()). It also names agents: `<glyph>-<role>`,
+one live agent per role and thread (reserve(), used by hooks/agent-named.py).
 
 Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload's
 `session_id` (the CLAUDE_CODE_SESSION_ID of the session's Bash commands). Fields:
@@ -16,13 +20,17 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             its number may be given to a new topic (the old label stays only so that
             `plaude-thread <same label>` gets the same number back while it is free).
             `state` (live threads only): "open" (declared, being worked on), "wait"
-            (parked on the user, `--wait`) or "done" (`--done`: rings once nothing of it
-            runs). `opened`: when the topic started (a short Stop does not ring a thread
+            (parked on the user, `--wait`: a drained queue does not finish it) or "done"
+            (its queue drained: it rings at the next ringing hook). `opened`: when the topic started (a short Stop does not ring a thread
             opened and done within it). `reason` (waiting only): what the user is asked
             for (`--wait <reason>`). `work`: the task ids attributed to the topic since it
             opened, kept after they end (its plan autosync report, history()). `closed`
             (done only): when the Stop of the turn that marked it done ran (close()); that
-            turn's last message is the thread's closing message.
+            turn's last message is the thread's closing message. `queue`: the
+            orchestrator's own open task texts (`--task`). `pending`: agent launches
+            reserved by the PreToolUse naming hook and not yet confirmed by their
+            PostToolUse ([{"name", "tool": tool_use_id, "at"}]); they hold a name but are
+            not tasks (a refused or failed launch never ran).
   current, at   the declaration the next Stop consumes and its time; it counts only if
             made after the turn's last user prompt.
   decls     the turn's declarations as [n, at] pairs, oldest first (consumed with
@@ -35,13 +43,16 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             already ended by then is recorded and finished at that same Stop, so its
             thread rings there.
   done      ids already finished: never recorded, nor sounded, again.
+  names     {task id: agent name}: the `<glyph>-<role>` of each tracked agent (bind()).
   sounded   {"N": epoch}: when N's done sound last played; a Stop whose turn started
             before that and declares N stays silent (the completion already rang).
   blocked   when the Stop hook last sent the turn back for a declaration.
 
-Finished: a thread is complete only when marked done and nothing of it runs
-(completed()); a task ending (finish()) never completes a thread by itself, however many
-agents run one after another for it. Ids: free ones
+Finished: a thread is complete when its queue drains: the last of its tasks (a tracked
+background task ending, finish(); or the orchestrator closing its last own task, close_tasks
+through declare()) leaves nothing of it, and it is not waiting (drain() marks it "done";
+completed() lists it; hooks/notify.py rings it once). The orchestrator holds the thread
+open between agents with an own task. Ids: free ones
 are reused lowest first (assign()); past 9 live threads the least recently active
 live one is reused.
 
@@ -57,7 +68,7 @@ the thread is open, waiting (marked WAIT_MARK) or done-but-not-rung (from its de
 until its done sound, including the gaps between its agents), or it was declared in the
 current turn and has not rung. A record from before thread states (no `state`) shows only
 running work. `live` (not free) only decides numbering. One that rang (only an explicit
-`--done` rings) stays for the band's linger time, marked (blinking), then leaves
+drained queue rings) stays for the band's linger time, marked (blinking), then leaves
 (lingering(): `rang` in its entry). The cue fits its width by marching, never by cutting
 (band(), marquee()).
 
@@ -85,6 +96,8 @@ MAX_TASKS = 200
 MAX_DECLS = 20
 MAX_DONE = 200
 MAX_WORK = 50        # task ids a thread's `work` keeps
+MAX_QUEUE = 20       # own tasks, and pending launches, a thread keeps
+TASK_MAX = 80        # a stored own task text
 LABEL_MAX = 40       # a stored label
 CUE_WIDTH = 60       # the cue's width (cells) when the caller gives none
 CUE_FRESH_SECONDS = 12 * 3600  # the tmux cue ignores records older than this
@@ -148,13 +161,15 @@ def is_prompt(entry):
 # writes when it launches a background agent or moves a shell to the background.
 LAUNCH_TEXTS = (re.compile(r"Async agent launched[\s\S]*?agentId: ([A-Za-z0-9_-]+)"),
                 re.compile(r"running in background with ID: ([A-Za-z0-9_-]+)"),
+                re.compile(r"Workflow launched in background\. Task ID: ([A-Za-z0-9_-]+)"),
                 re.compile(r"moved to the background \(ID: ([A-Za-z0-9_-]+)\)"))
 
 
 def launched_ids(entry):
     """Background task ids a transcript entry reports launching: an async Agent's
-    toolUseResult.agentId, a background shell's toolUseResult.backgroundTaskId (both are
-    the `id` hook payloads' background_tasks entries carry), else the launch text."""
+    toolUseResult.agentId, a background Workflow's toolUseResult.taskId, a background
+    shell's toolUseResult.backgroundTaskId (the `id` hook payloads' background_tasks
+    entries carry), else the launch text."""
     if entry.get("type") != "user" or entry.get("isSidechain"):
         return []
     result = entry.get("toolUseResult")
@@ -162,6 +177,7 @@ def launched_ids(entry):
         ids = []
         if result.get("isAsync") or result.get("status") == "async_launched":
             ids.append(result.get("agentId"))
+            ids.append(result.get("taskId"))  # a background Workflow (local_workflow)
         ids.append(result.get("backgroundTaskId"))
         ids = [i for i in ids if isinstance(i, str) and i]
         if ids:
@@ -176,6 +192,37 @@ def launched_ids(entry):
         text = entry_text(part.get("content"))
         for pattern in LAUNCH_TEXTS:
             out.extend(pattern.findall(text))
+    return out
+
+
+def response_ids(response):
+    """Background task ids a PostToolUse `tool_response` of an Agent or Workflow call
+    reports launching (as launched_ids() reads the transcript), [] for a call that ran in
+    the foreground."""
+    ids = launched_ids({"type": "user", "toolUseResult": response}) if isinstance(response, dict) else []
+    if ids:
+        return ids
+    text = response if isinstance(response, str) else json.dumps(response)
+    out = []
+    for pattern in LAUNCH_TEXTS:
+        out.extend(pattern.findall(text))
+    return out
+
+
+def returned_tools(path, limit=1000000):
+    """tool_use_ids that have a tool_result in the transcript's last `limit` bytes."""
+    out = set()
+    for line in tail_lines(path, limit):
+        if '"tool_result"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        content = ((entry if isinstance(entry, dict) else {}).get("message") or {}).get("content")
+        if isinstance(content, list):
+            out.update(p["tool_use_id"] for p in content if isinstance(p, dict)
+                       and p.get("type") == "tool_result" and isinstance(p.get("tool_use_id"), str))
     return out
 
 
@@ -309,10 +356,22 @@ def sanitize(data):
                 entry["reason"] = info["reason"]
             if _number(info.get("opened")) is not None:
                 entry["opened"] = _number(info.get("opened"))
+            if info.get("settled") is True:
+                entry["settled"] = True
             if _number(info.get("closed")) is not None:
                 entry["closed"] = _number(info.get("closed"))
             if isinstance(info.get("work"), list):
                 entry["work"] = [i for i in info["work"] if isinstance(i, str) and i][-MAX_WORK:]
+            if isinstance(info.get("queue"), list):
+                queue = [t for t in info["queue"] if isinstance(t, str) and t.strip()]
+                if queue:
+                    entry["queue"] = queue[-MAX_QUEUE:]
+            if isinstance(info.get("pending"), list):
+                pending = [p for p in info["pending"] if isinstance(p, dict)
+                           and isinstance(p.get("name"), str) and isinstance(p.get("tool"), str)
+                           and _number(p.get("at")) is not None]
+                if pending:
+                    entry["pending"] = pending[-MAX_QUEUE:]
             clean[str(n)] = entry
     data["threads"] = clean
     current, at = _thread_no(data.get("current")), _number(data.get("at"))
@@ -339,6 +398,9 @@ def sanitize(data):
                 data["tasks"][key] = 0 if value == 0 else _thread_no(value)
     done = data.get("done")
     data["done"] = [i for i in done if isinstance(i, str) and i] if isinstance(done, list) else []
+    names = data.get("names")
+    data["names"] = {k: v for k, v in names.items() if isinstance(k, str) and k
+                     and isinstance(v, str) and k in data["tasks"]} if isinstance(names, dict) else {}
     sounded = data.get("sounded")
     data["sounded"] = {}
     if isinstance(sounded, dict):
@@ -385,24 +447,123 @@ def active(data):
 
 
 def idle(data):
-    """The open threads with nothing running, ascending: declared (state open), not
-    rung, no tracked task attributed to them, and neither marked done nor waiting. The
-    Stop hook sends a turn back while any is idle: such a thread would stall silently."""
-    running = set((data.get("tasks") or {}).values())
+    """The open threads with an empty queue, ascending: declared (state open), not rung,
+    no tracked task attributed to them and no own task open, not waiting. The Stop hook
+    sends a turn back while any is idle: such a thread would stall silently."""
     return sorted(int(k) for k, info in (data.get("threads") or {}).items()
                   if info.get("state") == OPEN and not info.get("free")
-                  and int(k) not in running)
+                  and empty(data, int(k)))
+
+
+def empty(data, n):
+    """True when thread n's queue is empty: no tracked task of it runs and no own task of
+    it is open (pending launches do not count: they have not started)."""
+    info = (data.get("threads") or {}).get(str(n)) or {}
+    return not info.get("queue") and n not in set((data.get("tasks") or {}).values())
+
+
+def drain(data, n):
+    """Thread n's queue just lost an entry: when it is now empty (and n is live and not
+    waiting on the user), n is finished: state "done", for the next ringing hook. THE
+    decision of "thread finished"; True when it fired."""
+    info = (data.get("threads") or {}).get(str(n))
+    if not info or info.get("free") or info.get("state") == WAIT or not empty(data, n):
+        return False
+    info["state"] = DONE
+    info.pop("reason", None)
+    return True
 
 
 def completed(data):
-    """The threads whose work is complete, ascending: THE decision of "thread finished".
-    A thread is complete when the orchestrator marked it done (`plaude-thread N --done`)
-    and no tracked task of it still runs, and it has not rung yet. An agent's end alone
-    never completes a thread. hooks/notify.py rings exactly these (ring())."""
-    running = set((data.get("tasks") or {}).values())
+    """The threads whose queue drained and that have not rung yet (state done), ascending.
+    hooks/notify.py rings exactly these (ring()), each once: the ring frees the number."""
     return sorted(int(k) for k, info in (data.get("threads") or {}).items()
-                  if info.get("state") == DONE and not info.get("free")
-                  and int(k) not in running)
+                  if info.get("state") == DONE and not info.get("free"))
+
+
+# --- agent names and the own-task queue ------------------------------------------------
+
+PENDING_SECONDS = 600  # a reservation never confirmed by its PostToolUse lapses after this
+
+
+def agent_name(n, role):
+    """The visible name of a `role` agent on thread n: `<glyph>-<role>`, e.g. ♫♫-implementer."""
+    return glyph(n) + "-" + role
+
+
+def live_names(data, n):
+    """The names held on thread n: its running tracked agents' and its pending launches'."""
+    names = data.get("names") or {}
+    held = {names[i] for i, k in (data.get("tasks") or {}).items() if k == n and i in names}
+    info = (data.get("threads") or {}).get(str(n)) or {}
+    held.update(p["name"] for p in info.get("pending") or ())
+    return held
+
+
+def reserve(data, n, role, tool, now=None, done_tools=()):
+    """Reserve the name of a `role` agent (or "workflow") about to launch on thread n
+    (tool_use_id `tool`). Returns (name, None), or (None, held) when an agent or workflow
+    already runs or is launching on n (`held`: its name): outside a workflow a thread runs
+    one agent at a time, so two live agents never share a thread, nor a name. Pending
+    launches whose tool_use_id is in `done_tools` (their call already returned: refused
+    or failed) or older than PENDING_SECONDS lapse first."""
+    now = time.time() if now is None else now
+    info = data["threads"].setdefault(str(n), {"last": now})
+    info["pending"] = [p for p in info.get("pending") or ()
+                       if p["tool"] not in done_tools and now - p["at"] < PENDING_SECONDS]
+    name = agent_name(n, role)
+    held = sorted(live_names(data, n))
+    if held:
+        return None, held[0]
+    info["pending"].append({"name": name, "tool": tool or "", "at": now})
+    del info["pending"][:-MAX_QUEUE]
+    return name, None
+
+
+def unreserve(data, tool):
+    """Drop the pending launch with tool_use_id `tool`; returns (thread, name) or None."""
+    for key, info in (data.get("threads") or {}).items():
+        for p in info.get("pending") or ():
+            if p["tool"] == tool:
+                info["pending"].remove(p)
+                if not info["pending"]:
+                    info.pop("pending")
+                return int(key), p["name"]
+    return None
+
+
+def drop_pending(data):
+    """Every pending launch lapses (the turn ended: each launch has returned by then)."""
+    for info in (data.get("threads") or {}).values():
+        info.pop("pending", None)
+
+
+def bind(data, tool, task_id, now=None):
+    """The launch `tool` started background task `task_id`: it joins its thread's queue
+    (`tasks`, `work`) under its reserved name. Returns the thread, or None when `tool` was
+    not reserved (an unnamed launch: the Stop attributes it from the transcript)."""
+    found = unreserve(data, tool)
+    if not found or not task_id or task_id in (data.get("done") or ()):
+        return None
+    n, name = found
+    attribute(data, [task_id], n)
+    if data["tasks"].get(task_id) == n:
+        data.setdefault("names", {})[task_id] = name
+    return n
+
+
+def close_tasks(info, texts=None):
+    """Close own tasks of a thread entry: those whose text matches one of `texts`
+    (case and spacing ignored), or all with None. Returns the closed texts."""
+    queue = info.get("queue") or []
+    keys = None if texts is None else {" ".join(t.split()).lower() for t in texts}
+    closed = [t for t in queue if keys is None or " ".join(t.split()).lower() in keys]
+    rest = [t for t in queue if t not in closed]
+    if rest:
+        info["queue"] = rest
+    else:
+        info.pop("queue", None)
+    return closed
 
 
 def assign(data, label):
@@ -442,13 +603,17 @@ def is_report(data, n, label="", since=None, by_label=False):
 
 
 def declare(session_id, n=None, label="", now=None, since=None, mark=None, reason="",
-            changed=None):
+            changed=None, task=None, close=None, missing=None):
     """Declare thread n (or the label's thread) for the current turn; returns n.
     `since` is the turn's last user prompt (epoch), when known. `mark`: None (the
-    thread is open: work for it is about to start or goes on), DONE (its work is
-    complete: it rings once nothing of it runs) or WAIT (parked: it waits on the user,
-    for `reason`). `changed`, a list, gets True appended when this WAIT is new (the thread
-    was not already waiting for the same reason): the caller then plays needs-you.
+    thread is open: work for it is about to start or goes on), DONE (the orchestrator's
+    own work on it is complete: all its own tasks close, and it rings once its queue is
+    empty, the declaration itself counting as the last own task) or WAIT (parked: it waits
+    on the user, for `reason`). `task`: an own task text joins the thread's queue. `close`:
+    the own task with that text leaves it (`missing`, a list, gets the text when no open
+    task matches); the queue left empty finishes the thread (drain()). `changed`, a list,
+    gets True appended when this WAIT is new (the thread was not already waiting for the
+    same reason): the caller then plays needs-you.
 
     A new topic on n (n live, or free and not a report): n is live, a label replaces
     the old one, and a free n forgets its last ring, so its own done sound plays. A
@@ -464,7 +629,7 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             n = assign(data, label)
         n = clamp(n)
         at = time.time() if now is None else now
-        if not is_report(data, n, label, since, by_label):
+        if task or not is_report(data, n, label, since, by_label):
             info = data["threads"].get(str(n), {})
             if info.pop("free", False) or str(n) not in data["threads"]:
                 data["sounded"].pop(str(n), None)  # a new topic on a freed number
@@ -477,8 +642,27 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             info["last"] = at
             reason = " ".join((reason or "").split())[:200]
             fresh = not (info.get("state") == WAIT and info.get("reason", "") == reason)
-            info["state"] = mark if mark in (DONE, WAIT) else OPEN
+            info["state"] = WAIT if mark == WAIT else OPEN
             info.setdefault("opened", at)
+            data["threads"][str(n)] = info
+            if task and task.strip():
+                text = " ".join(task.split())[:TASK_MAX]
+                queue = info.setdefault("queue", [])
+                if text.lower() not in (t.lower() for t in queue):
+                    queue.append(text)
+                del queue[:-MAX_QUEUE]
+            closing = mark == DONE
+            if close is not None and close.strip():
+                closing = bool(close_tasks(info, [close])) or closing
+                if not closing and missing is not None:
+                    missing.append(close)
+            if mark == DONE:
+                close_tasks(info)
+            if closing:  # this turn closes the orchestrator's part: its closing message
+                info["settled"] = True
+                drain(data, n)
+            elif task:
+                info.pop("settled", None)
             if mark == WAIT:
                 info["reason"] = reason
                 if fresh and changed is not None:
@@ -543,12 +727,18 @@ def thread_at(data, when, since=None, final=None):
     return best[0] if best else final
 
 
-def listing(data):
-    """`plaude-thread list` lines: live numbers and labels, most recently active first."""
+def listing(data, queues=False):
+    """`plaude-thread list` lines: live numbers and labels, most recently active first;
+    with `queues`, each thread's live agents and own open tasks after it."""
     threads = data.get("threads") or {}
     keys = [str(n) for n in live(data)]
-    return ["{}  {}".format(k, threads[k].get("label", ""))
-            for k in sorted(keys, key=lambda k: -threads[k].get("last", 0))]
+    out = []
+    for k in sorted(keys, key=lambda k: -threads[k].get("last", 0)):
+        out.append("{}  {}".format(k, threads[k].get("label", "")))
+        if queues:
+            out.extend("     agent " + name for name in sorted(live_names(data, int(k))))
+            out.extend("     task  " + text for text in threads[k].get("queue") or ())
+    return out
 
 
 def block_reason(data, stalled=()):
@@ -561,23 +751,25 @@ def block_reason(data, stalled=()):
     names = data.get("threads") or {}
     idle_text = ""
     if stalled:
-        idle_text = ("Nothing runs for thread(s) {} and none is marked done or waiting. For "
-                     "each: launch its next step, or run `plaude-thread <N> --done` if its "
-                     "work is complete, or `plaude-thread <N> --wait` if it waits on the "
-                     "user.\n").format(", ".join(
+        idle_text = ("The queue of thread(s) {} is empty: nothing runs for it, no own task "
+                     "is open, and it is not waiting. For each: launch its next step, or run "
+                     "`plaude-thread <N> --done` if its work is complete, or `plaude-thread <N> "
+                     "--wait` if it waits on the user.\n").format(", ".join(
                          "{} ({})".format(n, (names.get(str(n)) or {}).get("label") or "-")
                          for n in stalled))
     return (MARKER + " " + idle_text + "Every turn declares its thread (topic) with the "
             "Bash tool: `plaude-thread <N> <short label>` before launching that thread's "
-            "background work (work belongs to the thread declared before its launch), and "
-            "as the turn's last call `plaude-thread <N> --done` once the thread's whole work "
-            "is complete (its done sound plays N times, then the number is free), or "
-            "`plaude-thread <N> --wait \"<what you need>\"` when it waits on the user (plays the "
-            "needs-you sound at once). An "
-            "agent finishing never rings done: a thread with nothing running that is neither "
-            "done nor waiting sends the turn back. Then end the turn with no further reply. "
-            "`plaude-thread <label>` alone picks the label's live number, else the lowest "
-            "free one.\n" + known)
+            "agents (an agent launch with no declaration in the turn is refused). Each "
+            "thread keeps a queue: its running agents and shells, and your own open tasks "
+            "(`plaude-thread <N> --task \"<text>\"`, closed by `--close \"<text>\"`). The "
+            "done sound (N times) plays once, when the queue goes empty; hold an own task "
+            "while you still have work for the thread after its agents end. "
+            "`plaude-thread <N> --done` closes all your own tasks (with nothing running it "
+            "rings at this turn's end); `plaude-thread <N> --wait \"<what you need>\"` "
+            "parks it on the user (the needs-you sound at once). A thread with an empty "
+            "queue that is neither done nor waiting sends the turn back. Then end the turn "
+            "with no further reply. `plaude-thread <label>` alone picks the label's live "
+            "number, else the lowest free one.\n" + known)
 
 
 # --- background tasks ------------------------------------------------------------------
@@ -607,9 +799,8 @@ def attribute(data, launches, n, since=None):
             work = info.setdefault("work", [])
             work.append(i)
             del work[:-MAX_WORK]
-            if info.get("state") != DONE:
-                info["state"] = OPEN  # it works now: no longer parked on the user
-                info.pop("reason", None)
+            info["state"] = OPEN  # it works now: its queue is not empty, not parked
+            info.pop("reason", None)
         new.append(i)
     while len(tasks) > MAX_TASKS:
         tasks.pop(next(iter(tasks)))
@@ -618,21 +809,22 @@ def attribute(data, launches, n, since=None):
 
 def finish(data, running=None, ended=()):
     """End the tracked tasks that are over: ids in `ended`, and, when `running` (the
-    payload's running ids) is known, every tracked id not in it. They move to `done`.
-    Returns the threads that just lost their last task, ascending. That alone never
-    finishes a thread: the SubagentStop hook rings only those of them already marked
-    done (completed()); the Stop hook and prune() ignore the result."""
+    payload's running ids) is known, every tracked id not in it. They leave their
+    thread's queue and move to `done`. Returns the threads whose queue this emptied
+    (drain(): now done), ascending: the SubagentStop and PostToolUse hooks ring exactly
+    these; the Stop hook rings every completed() thread."""
     tasks = data.get("tasks") or {}
     ended = set(ended)
     gone = [i for i in tasks if i in ended or (running is not None and i not in running)]
     touched = {tasks[i] for i in gone if tasks[i]}
+    names = data.setdefault("names", {})
     for i in gone:
         del tasks[i]
+        names.pop(i, None)
     done = data.setdefault("done", [])
     done.extend(i for i in gone if i not in done)
     del done[:-MAX_DONE]
-    remaining = set(tasks.values())
-    return sorted(n for n in touched if n not in remaining)
+    return sorted(n for n in touched if drain(data, n))
 
 
 def prune(data, keep):
@@ -658,20 +850,22 @@ def played(data, n, now=None):
     info = data["threads"].setdefault(str(n), {"last": now})
     info["free"] = True
     info["rang"] = now  # the band keeps it, marked, for its linger time (lingering())
-    for key in ("state", "reason", "work", "closed"):
+    for key in ("state", "reason", "work", "closed", "queue", "pending", "settled"):
         info.pop(key, None)
     data["sounded"][str(n)] = now
 
 
 def close(data, now=None):
-    """The turn ends (a Stop that does not send it back): every live thread marked done
-    and not yet closed is closed now (`closed`), so its closing message is this turn's
-    last one even when it rings later, at its last agent's end. Returns the closed
-    numbers, ascending."""
+    """The turn ends (a Stop that does not send it back): every live thread whose queue
+    drained, or whose own tasks this turn's --close/--done settled (`settled`), and not
+    yet closed is closed now (`closed`), so its closing message is this turn's last one
+    even when it rings later, at its last agent's end. Returns the closed numbers,
+    ascending."""
     now = time.time() if now is None else now
     out = []
     for key, info in (data.get("threads") or {}).items():
-        if info.get("state") == DONE and not info.get("free") and "closed" not in info:
+        if ((info.get("state") == DONE or info.get("settled")) and not info.get("free")
+                and "closed" not in info):
             info["closed"] = now
             out.append(int(key))
     return sorted(out)

@@ -30,15 +30,21 @@ HOOKS = (
     # The main session hands every file edit to an agent.
     Hook("PreToolUse", "hooks/orchestrator-no-edits.py", "", 10, EDITS, None,
          "hook orchestrator-no-edits.py"),
-    # No agent is spawned with a generic name: Agent and Workflow calls that would run
-    # general-purpose (or claude, or no type) are refused.
+    # The one place agents are named: Agent and Workflow calls that would run
+    # general-purpose (or claude, or no type) are refused; in the main session each launch
+    # needs a declared thread and is named <thread glyph>-<role>, one live per role and
+    # thread. Its Post events put the launched agent on its thread's queue.
     Hook("PreToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow", None,
          "hook agent-named.py"),
+    Hook("PostToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow", None,
+         "hook agent-named.py on PostToolUse"),
+    Hook("PostToolUseFailure", "hooks/agent-named.py", "", 10, "Agent|Workflow", None,
+         "hook agent-named.py on PostToolUseFailure"),
     # Every agent has a time limit, whatever tool it calls (no matcher).
     Hook("PreToolUse", "hooks/agent-time-limit.py", "", 10, None, None,
          "hook agent-time-limit.py"),
-    # Desktop notification when a thread finishes (Stop; SubagentStop, the earliest
-    # signal that a background agent ended) or Claude needs a decision (Notification);
+    # Desktop notification when a thread's queue empties (Stop; SubagentStop, the
+    # earliest signal that a background agent ended) or Claude needs a decision (Notification);
     # `plaude-mute` silences it.
     Hook("Stop", "hooks/notify.py", "", 10, None, None, "hook notify.py on Stop"),
     Hook("SubagentStop", "hooks/notify.py", "", 10, None, None,

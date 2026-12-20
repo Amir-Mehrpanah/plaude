@@ -18,9 +18,10 @@ Missing skills print nothing for that part.
 
 While notifications are not muted (no <config dir>/plaude-muted), every session also
 gets templates/thread-sounds.md, the micro skill that has the session declare its
-threads with `plaude-thread`, mark one `--done` when its whole work is complete (only
-that rings its done sound, and that ring also hands the thread's work to the plan
-autosync, hooks/autosync.py) and `--wait` when it needs the user (needs-you at once;
+threads with `plaude-thread` and queue its own pending tasks on them (`--task`,
+`--close`; `--done` closes them all): a thread's done sound plays when its queue of
+agents and own tasks goes empty, and that ring also hands the thread's work to the plan
+autosync, hooks/autosync.py; `--wait` when it needs the user (needs-you at once;
 never a sync). Inside the autosync planner run itself (PLAUDE_AUTOSYNC_CHILD=1) the
 hook prints nothing: that session is the planner, not an orchestrator, so it gets no
 role, no relay and no thread-sound rule (plaude-thread is a no-op there).

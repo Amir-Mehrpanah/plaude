@@ -469,9 +469,10 @@ class StopHook(Base):
         self.assertRegex(played[0], r"thread-3-")
         self.assertEqual(len(self.popups), 1)
 
-    def test_agent_end_never_rings_done(self):
-        # Regression: a thread runs several agents one after another (collect, write,
-        # review). Each agent's end used to ring "thread 2 done" and drop it off the band.
+    def test_agent_end_rings_only_when_the_queue_empties(self):
+        # A thread runs several agents one after another (collect, write, review): the
+        # orchestrator's own open task keeps an agent's end from ringing it.
+        threads.declare("sess-9", 2, "red widgets", task="write it up")
         self.start_on_thread_2("collect")
         self.assertEqual(self.subagent_stop("collect", self.running("collect")), [])
         self.assertEqual(self.popups, [])
@@ -479,26 +480,10 @@ class StopHook(Base):
         self.assertEqual((record["tasks"], threads.active(record), threads.live(record)),
                          ({}, [2], [2]))  # still on the band in the gap
         path = self.transcript(time.time() - 60)
-        # the turn its notification wakes, doing nothing for it: sent back, naming it
+        threads.declare("sess-9", 2, "red widgets")  # the turn its notification wakes
         self.assertEqual(self.stop(transcript_path=path, background_tasks=[]), [])
-        self.assertEqual(self.out["decision"], "block")
-        self.assertIn("2 (red widgets)", self.out["reason"])
-        # it launches the next step instead: a wait, silent
-        threads.declare("sess-9", 2, "red widgets")
-        self.assertEqual(self.stop(transcript_path=self.transcript(
-            time.time() - 60, self.launch("write")), background_tasks=self.running("write"),
-            stop_hook_active=True), [])
-        self.assertEqual(self.subagent_stop("write", []), [])  # its end: silent again
-        self.assertEqual(threads.active(threads.load("sess-9")), [2])
-        # the shell-like path (no SubagentStop): a Stop seeing the task gone is silent too
-        threads.declare("sess-9", 2, "red widgets")
-        self.stop(transcript_path=self.transcript(time.time() - 60, self.launch("review")),
-                  background_tasks=self.running("review"))
-        threads.declare("sess-9", 2, "red widgets", mark=threads.WAIT)  # parked
-        self.assertEqual(self.stop(transcript_path=path, background_tasks=[]), [])
-        self.assertIsNone(self.out)  # waiting: not idle, not done
-        # the orchestrator says the work is complete: thread 2 rings, once, then leaves
-        threads.declare("sess-9", 2, "red widgets", mark=threads.DONE)
+        self.assertIsNone(self.out)  # an own task is open: not idle
+        threads.declare("sess-9", 2, close="write it up")  # its queue empties: rings once
         played = self.stop(transcript_path=path, background_tasks=[])
         self.assertEqual(len(played), 1)
         self.assertRegex(played[0], r"thread-2-")
@@ -535,6 +520,7 @@ class StopHook(Base):
         # work; thread 2's agent ends before the turn's Stop. Its end rang thread 3
         # mid-turn (bypassing the short-turn rule); only the Stop may ring thread 3.
         self.start_on_thread_2("alpha")
+        threads.declare("sess-9", 2, task="review")  # thread 2 is not finished by alpha
         threads.declare("sess-9", 3, "demo", mark=threads.DONE)
         self.assertEqual(self.subagent_stop("alpha", []), [])
         self.assertEqual(self.popups, [])
@@ -546,6 +532,7 @@ class StopHook(Base):
         # in a short turn the Stop frees it silently, as for any inline done thread
         self.setUp_clean()
         self.start_on_thread_2("beta")
+        threads.declare("sess-9", 2, task="review")
         threads.declare("sess-9", 3, "demo", mark=threads.DONE)
         self.assertEqual(self.subagent_stop("beta", []), [])
         played = self.stop(transcript_path=self.transcript(time.time() - 2),
@@ -554,10 +541,10 @@ class StopHook(Base):
         self.assertEqual(threads.live(threads.load("sess-9")), [2])  # 3 freed, unheard
 
     def test_done_thread_rings_at_its_own_agents_end_only(self):
-        # thread 2 marked done while its agent runs, thread 3 open with its own agent:
-        # thread 3's agent ending rings nothing; thread 2's agent ending rings 2 alone
+        # thread 2 marked done while its agent runs, thread 3 with its own agent and an
+        # own task open: thread 3's agent ending rings nothing; thread 2's rings 2 alone
         self.start_on_thread_2("alpha")
-        threads.declare("sess-9", 3, "demo")
+        threads.declare("sess-9", 3, "demo", task="review")
         self.stop(transcript_path=self.transcript(time.time() - 60, self.launch("gamma")),
                   background_tasks=self.running("alpha", "gamma"))
         threads.declare("sess-9", 2, "red widgets", mark=threads.DONE)
@@ -817,9 +804,8 @@ class StopHook(Base):
         self.assertEqual(self.stop(transcript_path=path, background_tasks=self.running("beta")),
                          [])  # its own work runs: a wait
         self.assertEqual(threads.live(threads.load("sess-9")), [2])
-        self.assertEqual(self.subagent_stop("beta", []), [])  # revived open: not done yet
-        threads.declare("sess-9", 2, "red widgets", mark=threads.DONE)
-        self.assertRegex(self.stop(transcript_path=path, background_tasks=[])[0], r"thread-2-")
+        # revived: its own done sound plays when beta, its queue, ends
+        self.assertRegex(self.subagent_stop("beta", [])[0], r"thread-2-")
 
     def test_report_by_command_reads_the_transcript(self):
         self.start_alpha_on_thread_2()
@@ -989,12 +975,10 @@ class Cue(Base):
         record = threads.load("s")
         record["tasks"]["agent-1"] = 2
         threads.consume(record)
-        self.assertEqual(threads.finish(record, ended={"agent-1"}), [2])  # an agent ends
+        self.assertEqual(threads.finish(record, ended={"agent-1"}), [2])  # its queue empties
         self.assertEqual((threads.completed(record), threads.lingering(record, 10, now=200)),
-                         ([], []))  # not finished, not lingering: still plainly shown
+                         ([2], []))  # finished, not rung yet: not lingering, plainly shown
         self.assertEqual(threads.band(record, now=200, style="blink")[0], "[\u266balpha]")
-        record["threads"]["2"]["state"] = threads.DONE  # plaude-thread 2 --done
-        self.assertEqual(threads.completed(record), [2])
         threads.played(record, 2, now=300)  # ring() frees it: the linger starts here
         self.assertEqual(threads.lingering(record, 10, now=305), [2])
         self.assertEqual(threads.band(record, linger=10, now=305, style="blink"),

@@ -25,7 +25,7 @@ python3 ~/.claude/skills/relay/scripts/relay.py resolve orchestrator step=filter
   agents=subagents + academic-writing run_step=filter
 ```
 
-Dimensions: `step` (setup, angles, brief, filter, converge, blind, checks, report, variants, fix),
+Dimensions: `step` (setup, sort, angles, brief, filter, converge, blind, checks, report, variants, fix),
 `scale` (single, batch), `agents` (subagents, inline). Read the returned files in order and follow
 only those.
 

@@ -37,7 +37,10 @@ session started with `CLAUDE_ALLOW_DIRECT_EDITS=1` (and the plan autosync run's 
 inside its own `PLANS_DIR`), a third `PreToolUse` hook,
 `hooks/agent-named.py` on `Agent|Workflow`, which refuses an agent with a generic
 name (no `subagent_type`, `general-purpose` or `claude`, or a workflow script that
-sets such an `agentType`), a `UserPromptSubmit` hook, `hooks/kwmatch.py`, which
+sets such an `agentType`) and, in the main session, names each launch after its thread
+and allows one live agent per thread (on `PostToolUse` and `PostToolUseFailure` too: it
+puts the launched agent on its thread's queue; see
+[Desktop notifications](#desktop-notifications)), a `UserPromptSubmit` hook, `hooks/kwmatch.py`, which
 hands Claude the meaning of any `/kw` keyword found in a prompt (see
 [Keywords](#keywords-kw)), one `SessionStart` hook
 (`plans brief --hook`, see [The orchestrator briefing](#the-orchestrator-briefing);
@@ -222,15 +225,15 @@ it moves to `notify.jsonl.1` (one old file kept), so it stays bounded.
 Plan autosync (`hooks/autosync.py`): background work that finishes also wakes the planner,
 which records it in the session's plan tree, so the plan needs no manual sync. The trigger
 is the notify hook's decision that work finished, muted or not (mute silences only the
-sound), numbered or not: a thread's done ring (`ring()`, after `plaude-thread N --done`: at
-the turn's `Stop`, or at the `SubagentStop` of N's own last task), a tracked background
+sound), numbered or not: a thread's done ring (`ring()`, when N's queue went empty: at the
+`SubagentStop` of the agent whose end emptied it, else at the turn's `Stop`), a tracked background
 agent launched under no thread when it ends, and a `Stop` that would give the plain
 turn-end notice (a session that never declared a thread). Each carries its own report,
 capped at 6000 characters. A thread's report comes from its own record, whichever hook
 rings it: the report of every task attributed to it since it opened (a background agent's
 `SubagentHandback` message read from its transcript, else its last message; agents that
 ended at an earlier hook included), then the orchestrator's last message of the turn that
-marked it done. An undeclared turn's report is its last message; an unthreaded agent's is
+closed its last own task. An undeclared turn's report is its last message; an unthreaded agent's is
 its own. A shell has no report; work without a report starts no planner run. `--wait`,
 an agent or shell ending (other than an unthreaded agent's), blocks, short turns and
 reports that already rang sync nothing. The hook queues them under
@@ -288,23 +291,39 @@ muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
 
 - `plaude-thread <N> <label>` declares (opens) thread N; run it before launching N's
   background work, which then belongs to N (`plaude-thread <label>` alone picks the label's
-  live number, else the lowest free one; `plaude-thread list` shows the live map).
-- `plaude-thread <N> --done`: N's whole work is complete. Its done sound plays N times in
-  the order of its glyph, pairs first and the single copy last (3 = 2+1 ♫♪, 5 = 2+2+1 ♫♫♪,
-  7 = 2+2+2+1 ♫♫♫♪, an even N all pairs) at the turn's `Stop`, or, if a task of N still
-  runs, when that task ends; then the number is free.
+  live number, else the lowest free one; `plaude-thread list` shows the live map and each
+  thread's live agent and open tasks). An `Agent` or `Workflow` launch with no declaration
+  in the turn is refused.
+- Each thread keeps a queue: its running agents, workflows and shells, and the
+  orchestrator's own open tasks (`plaude-thread <N> --task "<text>"`, closed by `--close
+  "<text>"`; `--done` closes them all, the declaration counting as one). When the queue goes
+  from non-empty to empty, N's done sound plays once, N times in the order of its glyph, pairs
+  first and the single copy last (3 = 2+1 ♫♪, 5 = 2+2+1 ♫♫♪, 7 = 2+2+2+1 ♫♫♫♪, an even N
+  all pairs): at the `SubagentStop` of the
+  agent whose end emptied it, or at the turn's `Stop` when `--close`/`--done` did; then the
+  number is free. An own task holds the thread open between its agents.
+- Agent names (`hooks/agent-named.py`, the one place that decides them): in the main
+  session each launch is named `<glyph>-<role>`, the role being `subagent_type` (`workflow`
+  for a Workflow), e.g. `♫♫-implementer`. The hook sets the Agent call's `name` (the label
+  Claude Code lists the agent under; `PLAUDE_AGENT_SET_NAME=0` leaves it) and leads its
+  `description` with it (`♫♫-implementer: <task>`) through `updatedInput`, leaving the
+  permission flow alone. A thread runs one agent at a time: a second Agent or Workflow
+  launch while one is live on the thread is refused; parallel agents in a thread run as a
+  Workflow, which is one task on the queue until its last agent ends. Its PostToolUse puts
+  the launched agent on the queue; a refused or failed launch's reservation lapses.
+- A subagent never starts a background shell (`hooks/agent-time-limit.py` refuses its
+  `run_in_background` Bash): such a shell outlived the agent, kept it listed ("waiting on 1
+  shell") long after its reply and kept its thread's queue open.
 - `plaude-thread <N> --wait "<what you need>"`: N waits on the user (an approval, a
   download or permission only they can grant outside the terminal, a question). The sound
   and a critical pop-up "<project> · thread N needs you" carrying the text play at once;
   the same text again does not ring again. N stays on the band, marked `?`.
-- An agent or shell ending never rings: a thread usually runs several agents one after
-  another (collect, write, review), and only the orchestrator knows when it is done.
 
 Three modules: `hooks/threads.py` keeps the thread state (the record
 `~/.claude/plaude-threads/<session id>.json`, keyed by `$CLAUDE_CODE_SESSION_ID`, the
 declarations and each thread's state, id assignment, which background task belongs to which
-thread, and the one decision of which threads are complete, `threads.completed()`: marked
-`--done` with nothing of it running); `hooks/threadsound.py` is audio only (render, mix,
+thread, its queue, and the one decision of when a thread is finished, `threads.drain()`:
+its queue just went empty; `threads.completed()` lists those not yet rung); `hooks/threadsound.py` is audio only (render, mix,
 play queue); `hooks/notify.py` reads the hook payloads and joins the two (`ring()` is the
 one place a done sound is queued).
 
@@ -313,7 +332,7 @@ a background shell's `backgroundTaskId`, the ids the payload's `background_tasks
 under the `plaude-thread` declaration made before each launch, else the turn's final one. A
 background agent's end fires `SubagentStop`, whose `agent_id` is that id; a shell's end fires
 no hook, and the next hook whose `background_tasks` no longer lists it sees it. A task's end
-only matters to a thread already marked `--done`: that thread rings then, once.
+rings its thread when it leaves the queue empty, once.
 
 Report or new topic: the turn that reports a finished thread declares it again. A declaration
 of a number that rang since the user's last prompt, with nothing running for it, is a report:
@@ -323,17 +342,17 @@ predates the prompt), a label-only `plaude-thread <other label>` in the same tur
 attributed to it: the number is live again and its own done sound plays. `plaude-thread` reads
 the prompt time from the session transcript (`~/.claude/projects/*/<session id>.jsonl`);
 without it any recorded ring counts, and the `Stop` (which reads the transcript it is given)
-still rings a real reuse. A thread opened and marked `--done` within a turn shorter than
+still rings a real reuse. A thread opened and finished at the `Stop` of a turn shorter than
 `PLAUDE_NOTIFY_MIN_SECONDS` is freed silently (you watched it); one opened earlier rings
 whatever the turn's length. A session that never declared a thread gets the plain sound at
 the end of a long turn, as before threads.
 
 The contract is enforced: a main-session `Stop` answers `{"decision": "block"}` once, with
-the rule, the idle threads and the live list, when a declared thread is idle (nothing of it
-running, neither `--done` nor `--wait`: it would stall silently), or when a turn of at least
+the rule, the idle threads and the live list, when a declared thread is idle (its queue
+empty, neither `--done` nor `--wait`: it would stall silently), or when a turn of at least
 `PLAUDE_NOTIFY_MIN_SECONDS` that launched nothing made no declaration after the last user
 prompt. A blocked `Stop` rings nothing; the `Stop` that follows (`stop_hook_active`) never
-blocks and rings only threads marked `--done`. Subagents,
+blocks and rings only threads whose queue went empty. Subagents,
 `PLAUDE_NOTIFY_SOUND=0` and unattended sessions (headless `claude -p` / SDK:
 `CLAUDE_CODE_SESSION_ATTENDED=0` or `CLAUDE_CODE_ENTRYPOINT` `sdk-*`) are never blocked. Task
 notifications, system reminders and command output do not count as user prompts. A malformed
@@ -352,7 +371,7 @@ The cue: the threads being worked on (note-glyph id plus topic): from a thread's
 declaration until its done sound, including the gaps between its agents, and any thread
 whose background work still runs; a waiting thread (`--wait`) carries `?` after its id
 (`[♫?beta]`). Numbering is separate: `plaude-thread list` still shows every live number.
-A thread that rang (only `--done` rings) stays on the tmux band for `@plaude_linger` seconds (10 in
+A thread that rang (only an emptied queue rings) stays on the tmux band for `@plaude_linger` seconds (10 in
 `plaude.tmux.conf`), blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal
 that does not blink; VS Code's terminal blinks only with `"terminal.integrated.textBlinking": true`, off by default), then leaves. Each id is drawn as notes joined to its topic: as many
 `♫` (2 each) as fit, plus a `♪` for an odd id (`♪` 1, `♫` 2, `♫♪` 3, `♫♫` 4, `♫♫♪` 5), e.g.
