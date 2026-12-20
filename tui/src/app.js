@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { C, fg, bg, bold, faint, width, truncate, wrap, strip } from './ansi.js';
-import { footer, fmtDuration, fmtTokens } from './footer.js';
+import { footer, fmtDuration, fmtTokens, usageTotal } from './footer.js';
 import { startEngine, resolveClaude, engineVersion } from './engine.js';
 import * as S from './settings.js';
 import { Editor } from './editor.js';
@@ -138,6 +138,9 @@ export class App {
         return this.render();
       }
       case 'assistant': {
+        // Subagent messages (forwardSubagentText): their usage gives the row's
+        // token count the way Claude Code computes it (task_progress total_tokens).
+        if (m.agent_id && this.agents.has(m.agent_id) && m.message?.usage) { this.agents.get(m.agent_id).tokens = usageTotal(m.message.usage); this.render(); }
         if (m.parent_tool_use_id) return;
         for (const b of m.message.content || []) {
           if (b.type === 'text' && b.text.trim()) this.pushText(b.text.trim());
@@ -322,8 +325,8 @@ export class App {
     ch.stdin.end(payload);
   }
 
-  // Agent token counts from the subagent transcript the CLI writes (task_progress
-  // only arrives between tool calls).
+  // Agent token counts from the subagent transcript the CLI writes: the last
+  // assistant usage, same formula as task_progress total_tokens.
   pollAgentTokens() {
     if (!this.sessionId) return;
     for (const a of this.agents.values()) {
@@ -331,10 +334,7 @@ export class App {
       const f = S.findAgentTranscript(this.cwd, this.sessionId, a.id);
       if (!f) continue;
       let t = 0;
-      for (const e of S.readJsonl(f)) {
-        if (e.type === 'user') t += Math.ceil(JSON.stringify(e.message?.content ?? '').length / 4);
-        if (e.type === 'assistant') t += e.message?.usage?.output_tokens || Math.ceil(JSON.stringify(e.message?.content ?? '').length / 4);
-      }
+      for (const e of S.readJsonl(f)) if (e.type === 'assistant' && e.message?.usage) t = usageTotal(e.message.usage);
       a.tokens = Math.max(a.tokens || 0, t);
     }
   }

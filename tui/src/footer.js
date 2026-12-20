@@ -126,3 +126,6 @@ export function footer(st, cols, now) {
   return lines;
 }
 export { padEnd };
+// Claude Code's agent-row token count (task_progress usage.total_tokens): the
+// latest API usage of the agent, input + cache creation + cache read + output.
+export const usageTotal = u => (u?.input_tokens || 0) + (u?.cache_creation_input_tokens || 0) + (u?.cache_read_input_tokens || 0) + (u?.output_tokens || 0);

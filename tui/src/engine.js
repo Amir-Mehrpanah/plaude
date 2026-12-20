@@ -40,6 +40,7 @@ export function startEngine({ cwd, resume, continueSession, permissionMode, mode
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       tools: { type: 'preset', preset: 'claude_code' },
       includePartialMessages: true,
+      forwardSubagentText: true, // subagent assistant messages carry agent_id + usage (agent row tokens)
       canUseTool,
       resume, continue: continueSession,
       permissionMode, model,
