@@ -9,17 +9,32 @@ Muted while the file <config dir>/plaude-muted exists (`plaude-mute` toggles it;
 CLAUDE_CONFIG_DIR honoured, default ~/.claude).
 notify-send, else osascript on macOS, else nothing. Always exits 0, silently.
 
-Only the user's main session notifies, and "done" means nothing is left in flight:
+Only the user's main session notifies, and it notifies per thread: "done" means the
+thread the turn declared (see Thread sounds below) has no work of its own in flight.
+Work for other threads never silences it.
   * A payload carrying `agent_id` comes from a subagent (Claude Code's hook schema:
     "Present only when the hook fires from within a subagent ... Use this field (not
     agent_type) to distinguish subagent calls from main-thread calls"). Stop from a
     subagent is skipped. In-process subagents fire SubagentStop, which this hook is
     not registered for.
-  * Stop is skipped while the payload's `background_tasks` list holds an entry whose
-    status is "running" (background Agent runs, type "subagent", and background
-    shells, type "shell"). The main session ends turns while it waits on agents; the
-    Stop that ends the turn after the last one reports comes with no running entry and
-    notifies. A payload without the field (an older CLI) notifies as before.
+  * Background work is attributed to threads by code. Each Stop scans the turn (the
+    transcript after the last user prompt) for launches: the user entry that carries a
+    tool result has `toolUseResult.agentId` (with isAsync / status "async_launched") for
+    an Agent run with run_in_background, `toolUseResult.backgroundTaskId` for a shell
+    run in (or moved to) the background; the tool_result text is the fallback. These
+    ids are the `id` of the payload's `background_tasks` entries (type "subagent" /
+    "shell", status "running" / "completed" ...). An id not seen before is recorded in
+    the session's thread record under the thread the turn declared, else as
+    unattributed (0); an id keeps the thread it was first recorded under. Ids no longer
+    running are dropped.
+  * Stop is skipped, with no block, while a running task belongs to the turn's own
+    thread: recorded under the thread it declared, or launched by this very turn (an
+    undeclared turn that just spawned work is waiting on it too). The declaration is
+    consumed. The Stop of a later turn that declares that thread, once its task has
+    finished, notifies. Running tasks of other threads, unattributed ones (launched by
+    an undeclared turn, or before this version) and entries without an id never
+    silence a Stop: a spurious ping is cheaper than the silence this rule exists to end.
+    A payload without `background_tasks` (an older CLI) notifies as before.
   * Notification is skipped for notification_type "idle_prompt" (the 60 s idle
     reminder, which also fires while agents run) and "auth_success". Permission
     prompts, elicitation dialogs and untyped notifications always notify, a
@@ -43,8 +58,8 @@ turn has no declaration made after the turn's last user prompt (the transcript),
 blocked once ({"decision": "block"}); the reason carries the whole rule and the
 `plaude-thread list` numbering, so no SessionStart context is needed. The Stop that
 follows (stop_hook_active) never blocks: it plays the thread declared now, else the
-session's most recent thread, else the plain sound. Subagents, background work in
-flight, short turns, mute, PLAUDE_NOTIFY_SOUND=0 and unattended sessions (headless
+session's most recent thread, else the plain sound. Subagents, turns whose own thread
+still has work running (checked before the block), short turns, mute, PLAUDE_NOTIFY_SOUND=0 and unattended sessions (headless
 `claude -p` / SDK: CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*,
 where a block would replace the final output) are never blocked. The turn start skips
 harness-injected user entries (task notifications, system reminders, command output).
@@ -53,6 +68,7 @@ A wrongly typed thread record reads as no declaration and still notifies.
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -87,33 +103,88 @@ def entry_text(content):
     return ""
 
 
-def turn_start(path):
-    """Epoch seconds of the last user prompt in the transcript, or None. Tool results,
-    meta entries and harness-injected entries (HARNESS_PREFIXES) are not prompts."""
+def tail_lines(path, limit=4000000):
+    """The transcript's last `limit` bytes as lines."""
     with open(path, "rb") as handle:
         handle.seek(0, os.SEEK_END)
         size = handle.tell()
-        handle.seek(max(0, size - 4000000))
-        lines = handle.read().decode("utf-8", "replace").splitlines()
-    for line in reversed(lines):
+        handle.seek(max(0, size - limit))
+        return handle.read().decode("utf-8", "replace").splitlines()
+
+
+def is_prompt(entry):
+    """True for a user prompt: not a tool result, meta, sidechain or harness entry."""
+    if entry.get("type") != "user" or entry.get("isSidechain") or entry.get("isMeta"):
+        return False
+    content = (entry.get("message") or {}).get("content")
+    if isinstance(content, list):
+        if any(isinstance(p, dict) and p.get("type") == "tool_result" for p in content):
+            return False
+    text = entry_text(content).lstrip()
+    return not (threadsound.MARKER in text or text.startswith(HARNESS_PREFIXES))
+
+
+# Fallbacks for a tool_result whose entry lacks toolUseResult: the texts Claude Code
+# writes when it launches a background agent or moves a shell to the background.
+LAUNCH_TEXTS = (re.compile(r"Async agent launched[\s\S]*?agentId: ([A-Za-z0-9_-]+)"),
+                re.compile(r"running in background with ID: ([A-Za-z0-9_-]+)"),
+                re.compile(r"moved to the background \(ID: ([A-Za-z0-9_-]+)\)"))
+
+
+def launched_ids(entry):
+    """Background task ids a transcript entry reports launching: an async Agent's
+    toolUseResult.agentId, a background shell's toolUseResult.backgroundTaskId (both are
+    the `id` the Stop payload's background_tasks entries carry), else the launch text."""
+    if entry.get("type") != "user" or entry.get("isSidechain"):
+        return []
+    result = entry.get("toolUseResult")
+    if isinstance(result, dict):
+        ids = []
+        if result.get("isAsync") or result.get("status") == "async_launched":
+            ids.append(result.get("agentId"))
+        ids.append(result.get("backgroundTaskId"))
+        ids = [i for i in ids if isinstance(i, str) and i]
+        if ids:
+            return ids
+    content = (entry.get("message") or {}).get("content")
+    if not isinstance(content, list):
+        return []
+    out = []
+    for part in content:
+        if not (isinstance(part, dict) and part.get("type") == "tool_result"):
+            continue
+        text = entry_text(part.get("content"))
+        for pattern in LAUNCH_TEXTS:
+            out.extend(pattern.findall(text))
+    return out
+
+
+def scan_turn(path):
+    """(start, ids): epoch seconds of the last user prompt in the transcript (None when
+    none is found or it has no timestamp) and the background task ids launched after it
+    (from the whole read tail when no prompt is found)."""
+    ids = []
+    for line in reversed(tail_lines(path)):
         try:
             entry = json.loads(line)
         except ValueError:
             continue
-        if entry.get("type") != "user" or entry.get("isSidechain") or entry.get("isMeta"):
+        if not isinstance(entry, dict):
             continue
-        content = (entry.get("message") or {}).get("content")
-        if isinstance(content, list):
-            if any(isinstance(p, dict) and p.get("type") == "tool_result" for p in content):
-                continue
-        text = entry_text(content).lstrip()
-        if threadsound.MARKER in text or text.startswith(HARNESS_PREFIXES):
-            continue
-        stamp = entry.get("timestamp")
-        if not stamp:
-            return None
-        return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
-    return None
+        if is_prompt(entry):
+            stamp = entry.get("timestamp")
+            if not stamp:
+                return None, ids
+            start = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+            return start, ids
+        ids.extend(i for i in launched_ids(entry) if i not in ids)
+    return None, ids
+
+
+def turn_start(path):
+    """Epoch seconds of the last user prompt in the transcript, or None. Tool results,
+    meta entries and harness-injected entries (HARNESS_PREFIXES) are not prompts."""
+    return scan_turn(path)[0]
 
 
 def turn_seconds(path):
@@ -171,12 +242,20 @@ def send(title, body, critical, sound, thread=1):
 QUIET_NOTIFICATIONS = ("idle_prompt", "auth_success")
 
 
-def work_in_flight(data):
-    """True when the Stop payload lists a background task that is still running."""
+def running_tasks(data):
+    """(ids, anonymous): ids of the Stop payload's background tasks still running, and
+    how many running entries carry no id."""
     tasks = data.get("background_tasks")
+    ids, anonymous = [], 0
     if not isinstance(tasks, list):
-        return False
-    return any(isinstance(t, dict) and t.get("status") == "running" for t in tasks)
+        return ids, anonymous
+    for task in tasks:
+        if isinstance(task, dict) and task.get("status") == "running":
+            if isinstance(task.get("id"), str) and task["id"]:
+                ids.append(task["id"])
+            else:
+                anonymous += 1
+    return ids, anonymous
 
 
 def unattended():
@@ -193,15 +272,15 @@ def main():
     project = os.path.basename((data.get("cwd") or os.getcwd()).rstrip("/")) or "claude"
     event = data.get("hook_event_name")
     if event == "Stop":
-        if data.get("agent_id") or work_in_flight(data):
+        if data.get("agent_id"):
             return
         session = data.get("session_id")
-        start = None
+        start, launched = None, []
         if data.get("transcript_path"):
             try:
-                start = turn_start(data["transcript_path"])
+                start, launched = scan_turn(data["transcript_path"])
             except Exception:
-                start = None
+                start, launched = None, []
         try:
             minimum = float(os.environ.get("PLAUDE_NOTIFY_MIN_SECONDS", "20"))
         except ValueError:
@@ -211,6 +290,27 @@ def main():
         except Exception:
             record = {"threads": {}}
         reentered = bool(data.get("stop_hook_active"))
+        # Attribute this turn's background launches to the thread it declared, then stay
+        # silent while the thread's own work runs: this turn is a wait, not its end.
+        try:
+            thread_now = threadsound.declared(record, start)
+        except Exception:
+            thread_now = None
+        running, _ = running_tasks(data)
+        try:
+            new = threadsound.attribute(record, launched, thread_now)
+            pruned = (isinstance(data.get("background_tasks"), list)
+                      and threadsound.prune(record, running + new))
+            if session and (new or pruned):
+                threadsound.save(session, record)
+        except Exception:
+            new = list(launched)
+        if threadsound.own_running(record, running, thread_now, new):
+            try:
+                threadsound.take(session)
+            except Exception:
+                pass
+            return
         # Re-entered after our own block: the turn was long enough when we blocked.
         if not (reentered and record.get("blocked")):
             if minimum > 0 and start is not None and time.time() - start < minimum:

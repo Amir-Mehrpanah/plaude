@@ -27,6 +27,9 @@ payload's `session_id`, which is the CLAUDE_CODE_SESSION_ID Claude Code puts in 
 environment of the session's Bash commands. `current` is the declaration the next Stop
 consumes, `at` its time (it counts only if made after the turn's last user prompt); `threads` maps each number to its label and last activity, for `list` and
 for the reuse rule: a new label past 9 threads takes the least recently active number.
+`tasks` maps each background task id (the `id` of a Stop payload's background_tasks
+entry) to the thread whose turn launched it, 0 when that turn declared none; notify.py
+fills it from the transcript and stays silent while the declared thread's own task runs.
 
     python3 threadsound.py render DIR   write thread-1.wav .. thread-9.wav to DIR
 """
@@ -293,6 +296,12 @@ def sanitize(data):
         data["current"], data["at"] = current, at
     if _number(data.get("blocked")) is None:
         data.pop("blocked", None)
+    tasks = data.get("tasks")
+    data["tasks"] = {}
+    if isinstance(tasks, dict):
+        for key, value in tasks.items():
+            if isinstance(key, str) and key and (value == 0 or _thread_no(value)):
+                data["tasks"][key] = 0 if value == 0 else _thread_no(value)
     return data
 
 
@@ -377,6 +386,42 @@ def block_reason(data):
             "and keep each number; past 9, a new thread takes the number of the least "
             "recently active one (`plaude-thread <label>` alone picks it). The Stop sound "
             "plays N times.\n" + known)
+
+
+MAX_TASKS = 200
+
+
+def attribute(data, ids, n):
+    """Record each background task id in `ids` not seen before under thread n (0 when the
+    turn declared none: unattributed). Returns the newly seen ids. An id keeps the
+    thread of the turn that first saw it launch, so a later turn whose window spans the
+    launch never re-attributes it."""
+    tasks = data.setdefault("tasks", {})
+    new = [i for i in ids if i not in tasks]
+    for i in new:
+        tasks[i] = _thread_no(n) or 0
+    while len(tasks) > MAX_TASKS:
+        tasks.pop(next(iter(tasks)))
+    return new
+
+
+def prune(data, keep):
+    """Drop recorded task ids not in `keep` (the payload's running tasks, plus ids just
+    seen): finished work never silences again. True when something was dropped."""
+    tasks = data.get("tasks") or {}
+    gone = [i for i in tasks if i not in keep]
+    for i in gone:
+        del tasks[i]
+    return bool(gone)
+
+
+def own_running(data, running, n, new=()):
+    """True when a running task id belongs to the turn's own thread: recorded under
+    declared thread n, or launched by this very turn (in `new`, whatever it declared).
+    Tasks of other threads, unattributed ones and unknown ids are not the turn's own."""
+    tasks = data.get("tasks") or {}
+    n = _thread_no(n)
+    return any(i in new or (n is not None and tasks.get(i) == n) for i in running)
 
 
 def mark_blocked(session_id, data, now=None):

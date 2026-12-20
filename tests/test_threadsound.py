@@ -401,10 +401,86 @@ class StopHook(Base):
         self.assertEqual(threadsound.load("sess-9")["current"], 3)  # nor consumes
         self.assertEqual(self.stop(hook_event_name="SubagentStop", agent_id="a1"), [])
         self.assertIsNone(self.out)
-        self.assertEqual(self.stop(background_tasks=[{"status": "running"}]), [])
-        self.assertIsNone(self.out)
         open(os.path.join(self.config, "plaude-muted"), "w").close()
         self.assertEqual(self.stop(), [])
+
+    def launch(self, task_id, shell=False):
+        """The user entry Claude Code writes when a background agent (or shell) starts."""
+        result = ({"stdout": "", "backgroundTaskId": task_id} if shell else
+                  {"isAsync": True, "status": "async_launched", "agentId": task_id})
+        return {"type": "user", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_x",
+                                         "content": "Async agent launched successfully."}]},
+                "toolUseResult": result}
+
+    def running(self, *ids):
+        return [{"id": i, "type": "subagent", "status": "running"} for i in ids]
+
+    def start_alpha_on_thread_2(self):
+        """A turn that declares thread 2 and launches agent alpha, still running."""
+        threadsound.declare("sess-9", 2, "red widgets")
+        played = self.stop(transcript_path=self.transcript(time.time() - 60,
+                                                           self.launch("alpha")),
+                           background_tasks=self.running("alpha"))
+        self.assertEqual((played, self.popups, self.out), ([], [], None))
+        self.assertEqual(threadsound.load("sess-9")["tasks"], {"alpha": 2})
+        self.assertNotIn("current", threadsound.load("sess-9"))  # consumed
+
+    def test_other_threads_work_does_not_silence(self):
+        self.start_alpha_on_thread_2()
+        threadsound.declare("sess-9", 3, "blue gadgets")
+        played = self.stop(transcript_path=self.transcript(time.time() - 60),
+                           background_tasks=self.running("alpha"))
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-3-")
+        self.assertEqual(len(self.popups), 1)
+
+    def test_own_threads_work_silences_without_block(self):
+        self.start_alpha_on_thread_2()
+        threadsound.declare("sess-9", 2, "red widgets")
+        path = self.transcript(time.time() - 60)
+        self.assertEqual(self.stop(transcript_path=path,
+                                   background_tasks=self.running("alpha", "beta")), [])
+        self.assertEqual((self.out, self.popups), (None, []))
+        # the task finishes; the turn that reports it declares thread 2 and notifies
+        threadsound.declare("sess-9", 2, "red widgets")
+        done = [{"id": "alpha", "type": "subagent", "status": "completed"}]
+        played = self.stop(transcript_path=path, background_tasks=done)
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-2-")
+        self.assertEqual(threadsound.load("sess-9")["tasks"], {})  # finished work dropped
+
+    def test_launch_seen_again_keeps_its_thread(self):
+        self.start_alpha_on_thread_2()
+        # a later sub-turn (task notification, same user prompt) declares thread 3: the
+        # window still holds alpha's launch, which stays thread 2's
+        threadsound.declare("sess-9", 3, "blue gadgets")
+        played = self.stop(transcript_path=self.transcript(time.time() - 60,
+                                                           self.launch("alpha")),
+                           background_tasks=self.running("alpha"))
+        self.assertRegex(played[0], r"thread-3-")
+        self.assertEqual(threadsound.load("sess-9")["tasks"], {"alpha": 2})
+
+    def test_unattributed_work(self):
+        # running work no turn of this session launched: notifies (and enforces)
+        self.stop(transcript_path=self.transcript(time.time() - 60),
+                  background_tasks=self.running("stranger") + [{"status": "running"}])
+        self.assertEqual(self.out["decision"], "block")
+        threadsound.declare("sess-9", 4, "green gizmos")
+        played = self.stop(transcript_path=self.transcript(time.time() - 60),
+                           background_tasks=self.running("stranger"), stop_hook_active=True)
+        self.assertRegex(played[0], r"thread-4-")
+        # an undeclared turn that just launched work waits on it: silent, never blocked
+        played = self.stop(transcript_path=self.transcript(time.time() - 60,
+                                                           self.launch("gamma", shell=True)),
+                           background_tasks=self.running("gamma"))
+        self.assertEqual((played, self.out), ([], None))
+        self.assertEqual(threadsound.load("sess-9")["tasks"]["gamma"], 0)
+        # unattributed, it silences no later turn
+        threadsound.declare("sess-9", 5, "gray gears")
+        played = self.stop(transcript_path=self.transcript(time.time() - 60),
+                           background_tasks=self.running("gamma"))
+        self.assertRegex(played[0], r"thread-5-")
 
     def test_unrenderable_falls_back_to_plain(self):
         os.environ["PLAUDE_THREAD_SOUND_FILE"] = os.path.join(self.tmp, "missing.oga")

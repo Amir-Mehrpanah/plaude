@@ -161,6 +161,12 @@ a desktop notification (`notify-send`, else `osascript` on macOS, else nothing):
 with Claude's message when it wants a decision. A `Stop` after a turn shorter
 than 20 s is skipped (the time since the last user prompt in the transcript);
 set `PLAUDE_NOTIFY_MIN_SECONDS` in the environment to change it, 0 for every reply.
+"Done" is per thread (see Thread sounds below): a `Stop` notifies for the thread the turn
+declared unless that thread still has background work of its own running. The hook
+attributes background work by code: each `Stop` reads the turn's launches from the
+transcript (an async Agent's `agentId`, a background shell's `backgroundTaskId`, the same ids
+the payload's `background_tasks` carry) and records them under the thread the turn declared.
+Running work of other threads, or work that cannot be attributed, never silences a `Stop`.
 
 Sound: Stop plays `complete`, Notification plays `dialog-warning` (freedesktop theme) via
 `canberra-gtk-play`, else `pw-play`, `paplay`, or `afplay` on macOS. Set `PLAUDE_NOTIFY_SOUND=0`
@@ -176,7 +182,7 @@ picks the number by that rule; `plaude-thread list` shows the numbering). The re
 the Stop payload carries; the next main-session `Stop` consumes it and plays the sound N times
 in groups of at most 3 (4 = 2+2, 5 = 2+3, 6 = 3+3, 7 = 3+2+2, 8 = 3+3+2, 9 = 3+3+3).
 The declaration is enforced by `hooks/notify.py`, not left to the agent: a main-session `Stop`
-that would notify (sound on, not muted, no background work running, turn past
+that would notify (sound on, not muted, its thread has no background work running, turn past
 `PLAUDE_NOTIFY_MIN_SECONDS`) and finds no declaration made after the turn's last user prompt
 (read from the transcript) answers `{"decision": "block"}` once. Its reason carries the whole
 rule and the current `plaude-thread list`, so sessions that started before the install, or

@@ -164,20 +164,51 @@ class Hook(Base):
         self.hook({"hook_event_name": "Stop", "cwd": "/x/proj", "agent_type": "planner"})
         self.assertEqual(len(self.calls()), 1)  # --agent main thread: no agent_id
 
-    def test_stop_waits_for_background_work(self):
+    def launch_transcript(self, *results):
+        """A transcript: a prompt 60 s ago, then the tool-result user entries in `results`
+        (toolUseResult dicts), as Claude Code writes them for background launches."""
+        stamp = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S.000Z")
+        path = os.path.join(self.tmp, "t.jsonl")
+        now = datetime.datetime.now().timestamp()
+        with open(path, "w") as h:
+            h.write(json.dumps({"type": "user", "timestamp": stamp(now - 60),
+                                "message": {"content": "do the thing"}}) + "\n")
+            for i, result in enumerate(results):
+                h.write(json.dumps({"type": "user", "timestamp": stamp(now - 30),
+                                    "message": {"content": [{"type": "tool_result",
+                                                             "tool_use_id": "toolu_%d" % i,
+                                                             "content": "launched"}]},
+                                    "toolUseResult": result}) + "\n")
+        return path
+
+    def test_stop_waits_for_its_own_background_work(self):
         # payload shapes as Claude Code 2.1.352 sends them
         agent = {"id": "a5f14e0c130434301", "type": "subagent", "status": "running",
                  "description": "sleep probe", "agent_type": "Explore"}
         shell = {"id": "b6zcl2rnf", "type": "shell", "status": "running",
                  "description": "Sleep 25 seconds", "command": "sleep 25"}
+        path = self.launch_transcript(
+            {"isAsync": True, "status": "async_launched", "agentId": agent["id"]},
+            {"stdout": "", "backgroundTaskId": shell["id"]})
+        # the turn launched them and they still run: a wait, not the end
         for tasks in ([agent], [shell], [dict(shell, status="completed"), agent]):
-            self.hook({"hook_event_name": "Stop", "cwd": "/x/proj", "background_tasks": tasks})
+            self.hook({"hook_event_name": "Stop", "cwd": "/x/proj", "background_tasks": tasks,
+                       "transcript_path": path})
         self.assertEqual(self.calls(), [])
         # the turn that ends after the last agent reported
         self.hook({"hook_event_name": "Stop", "cwd": "/x/proj", "background_tasks": [],
-                   "session_crons": []})
-        self.hook({"hook_event_name": "Stop", "cwd": "/x/proj",
+                   "session_crons": [], "transcript_path": path})
+        self.hook({"hook_event_name": "Stop", "cwd": "/x/proj", "transcript_path": path,
                    "background_tasks": [dict(agent, status="completed")]})
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_unattributed_running_work_notifies(self):
+        # running work this turn did not launch (or with no id) does not silence the Stop
+        for tasks in ([{"id": "a77", "type": "subagent", "status": "running"}],
+                      [{"type": "shell", "status": "running"}]):
+            self.hook({"hook_event_name": "Stop", "cwd": "/x/proj", "background_tasks": tasks,
+                       "transcript_path": self.launch_transcript()})
         self.assertEqual(len(self.calls()), 2)
 
     def test_notification_kinds(self):
