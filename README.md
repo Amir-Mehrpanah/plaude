@@ -318,7 +318,7 @@ whose background work still runs; a waiting thread (`--wait`) carries `?` after 
 (`[♫?beta]`). Numbering is separate: `plaude-thread list` still shows every live number.
 A thread that rang (only `--done` rings) stays on the tmux band for `@plaude_linger` seconds (10 in
 `plaude.tmux.conf`), blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal
-that does not blink), then leaves. Each id is drawn as notes joined to its topic: as many
+that does not blink; VS Code's terminal blinks only with `"terminal.integrated.textBlinking": true`, off by default), then leaves. Each id is drawn as notes joined to its topic: as many
 `♫` (2 each) as fit, plus a `♪` for an odd id (`♪` 1, `♫` 2, `♫♪` 3, `♫♫` 4, `♫♫♪` 5), e.g.
 `[♪alpha, ♫beta, ♫♪gamma]`; `[♪]` with no active thread. On the band topics are slugged and
 cut to `@plaude_label_width` characters (16 in `plaude.tmux.conf`; the code keeps no width
