@@ -100,13 +100,30 @@ stay at 40 lines or fewer; check them with
 ### Keywords (`/kw`)
 
 `skills/kw` is a small plain skill (no `routing.json`) for the shortcut words
-you define in chat ("when I say *data collection*, do ..."). `/kw` lists them
-grouped by scope, `/kw <word>` shows one in full (with the file its `ref`
-points to), `/kw add <word> --meaning ... [--alias ...] [--scope <project>]
-[--ref <file>]` and `/kw remove <word>` edit them, and Claude records a new
-keyword by itself when you define one. The list is yours, not the repo's: it
-lives in `~/.claude/keywords.md` (or `$PLAUDE_KEYWORDS`), plain markdown with
-one `## <keyword>` section each, written atomically by
+you define in chat ("when I say *data collection*, do ..."). Keywords belong to
+a plaude project: `/kw` lists the current project's keywords plus the global
+ones, sorted, each as a labelled block:
+
+    data collection
+      meaning  Collect a course session's ISIS materials: ...
+      ref      course-session-phases.md
+
+    post drafting
+      aliases  forum post loop
+      meaning  Forum post: stats -> proposals -> ...
+      ref      forum-post-loop.md
+
+The current project is found the way the SessionStart briefing finds it (the
+session's `PLANS_DIR` fence, else the plan tree whose root `cwd:` holds the
+working directory); `--project <name>` picks another, and `--all` lists every
+project under a header line (also the fallback, said in one line, when no
+project is detected). `/kw <word>` shows one in full (with the file its `ref`
+points to), `/kw add <word> --meaning ... [--alias ...] [--global] [--ref
+<file>]` adds to the current project (on an existing keyword only the given
+fields change; `--no-alias`/`--no-ref` clear), `/kw remove <word>` removes, and
+Claude records a new keyword by itself when you define one. The list is yours,
+not the repo's: it lives in `~/.claude/keywords.md` (or `$PLAUDE_KEYWORDS`),
+plain markdown with one `## <keyword>` section each, written atomically by
 `skills/kw/scripts/kw.py`. The skill's `allowed-tools` lets it run that script
 without a new permission rule.
 
