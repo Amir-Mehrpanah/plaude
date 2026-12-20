@@ -1367,19 +1367,47 @@ def config_suffix():
     return "-c" + hashlib.sha1(mine.encode("utf-8")).hexdigest()[:8]
 
 
+def _server_ask(*args):
+    """stdout of `tmux -L <this tree's socket> ARGS`, stripped; "" on any failure
+    (no server among them). Never starts a server."""
+    try:
+        done = subprocess.run(["tmux", "-L", _SOCKET] + list(args),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, universal_newlines=True,
+                              timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
 def server_marks():
     """This tree's server's (@plaude_config_dir, @plaude_tools_dir) -- empty strings
     when unmarked or when no server is up. Asked without starting one."""
-    def ask(name):
-        try:
-            done = subprocess.run(["tmux", "-L", _SOCKET, "show-options", "-gqv", name],
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, universal_newlines=True,
-                                  timeout=5)
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        return done.stdout.strip() if done.returncode == 0 else ""
-    return ask("@plaude_config_dir"), ask("@plaude_tools_dir")
+    return (_server_ask("show-options", "-gqv", "@plaude_config_dir"),
+            _server_ask("show-options", "-gqv", "@plaude_tools_dir"))
+
+
+def server_env(name):
+    """NAME in this tree's server's global environment (the one it was started
+    with); "" when unset, removed or no server is up."""
+    line = _server_ask("show-environment", "-g", name)
+    prefix = name + "="
+    return line[len(prefix):] if line.startswith(prefix) else ""
+
+
+def server_config_dir():
+    """The config dir the server's own environment names: CLAUDE_CONFIG_DIR, else
+    HOME/.claude -- as `plaude-mute`'s `belongs` reads it. "" when neither is set."""
+    config = server_env("CLAUDE_CONFIG_DIR")
+    if config:
+        if config == "~" or config.startswith("~/"):
+            home = server_env("HOME")
+            if not home:
+                return ""
+            config = home + config[1:]
+        return config
+    home = server_env("HOME")
+    return os.path.join(home, ".claude") if home else ""
 
 
 def own_marks():
@@ -1390,17 +1418,33 @@ def own_marks():
 
 def refuse_foreign_server():
     """Exit, before attaching or re-marking anything, when this tree's socket is
-    a server marked as another install's (another config dir or checkout). An
-    unmarked server (started before the marks existed) is used and then marked:
-    its name already says it is this config dir's (`config_suffix`)."""
+    another install's server (another config dir or checkout).
+
+    A marked server must carry this run's marks. An unmarked one (started before
+    the marks existed) gets the rule `plaude-mute sync` adopts by (its `belongs`):
+    its @plaude_mute_bin, when set, must be this checkout's script, and the config
+    dir its own environment names must be this run's. Only then is it used -- and
+    marked by install_tmux_conf; else marking it would lock the install that
+    started it out of its own server. An unmarked server with no plaude options
+    and no conflicting environment is used as before."""
     config, tools = server_marks()
-    if not (config or tools):
-        return
     want_config, want_tools = own_marks()
-    if (os.path.realpath(config), os.path.realpath(tools)) != (want_config, want_tools):
+    if config or tools:
+        if (os.path.realpath(config), os.path.realpath(tools)) == (want_config, want_tools):
+            return
         sys.exit("tmux server {} belongs to another plaude install (config dir {}, "
                  "checkout {}); this run is config dir {}, checkout {} -- not attaching "
                  "to it".format(_SOCKET, config or "?", tools or "?", want_config, want_tools))
+    bin_ = _server_ask("show-options", "-gqv", "@plaude_mute_bin")
+    if bin_ and os.path.realpath(bin_) != os.path.realpath(MUTE_SCRIPT):
+        sys.exit("tmux server {} belongs to another plaude install (its plaude-mute is "
+                 "{}); this run's is {} -- not attaching to it".format(
+                     _SOCKET, bin_, os.path.realpath(MUTE_SCRIPT)))
+    theirs = server_config_dir()
+    if theirs and os.path.realpath(theirs) != want_config:
+        sys.exit("tmux server {} belongs to another plaude install (started for config "
+                 "dir {}); this run is config dir {} -- not attaching to it".format(
+                     _SOCKET, theirs, want_config))
 
 
 def instance_dirs():

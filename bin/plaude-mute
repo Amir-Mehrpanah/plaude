@@ -47,8 +47,12 @@
 # and the config dir its own environment names (CLAUDE_CONFIG_DIR, else
 # HOME/.claude, as the server was started with) is this run's; otherwise it is
 # left alone. The one exception: an unmarked server not called plaude* that $TMUX
-# names (a plain tmux the user runs claude in) is written as before, unmarked. The status bar reads #{@plaude_mute}, and setting an
-# option redraws it at once; a #(...) job would only rerun every status-interval.
+# names (a plain tmux the user runs claude in) is written as before, unmarked.
+# plantui, before it marks a server, refuses an unmarked one whose @plaude_mute_bin
+# or environment names another install (refuse_foreign_server).
+#
+# The status bar reads #{@plaude_mute}, and setting an option redraws it at once;
+# a #(...) job would only rerun every status-interval.
 # No tmux, no server, or a failure: skipped silently -- the flag is what mutes.
 config="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 case "$config" in "~") config=$HOME ;; "~/"*) config="$HOME/${config#\~/}" ;; esac

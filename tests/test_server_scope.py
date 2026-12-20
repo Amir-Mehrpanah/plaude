@@ -110,10 +110,43 @@ class ForeignServer(Saved):
         with self.assertRaises(SystemExit):
             plantui.refuse_foreign_server()
 
-    def test_uses_its_own_or_an_unmarked_server(self):
-        plantui.refuse_foreign_server()  # unmarked: no exit
+    def test_uses_its_own_or_a_bare_unmarked_server(self):
+        plantui.refuse_foreign_server()  # unmarked, no plaude options: no exit
         self.mark(self.dir, os.path.realpath(TOOLS))
         plantui.refuse_foreign_server()  # its own: no exit
+
+    def test_adopts_its_own_old_server(self):
+        # The upgrade path: an unmarked server this checkout's plaude started for
+        # this config dir is used (and install_tmux_conf then marks it).
+        self.tmux("set-option", "-g", "@plaude_mute_bin", plantui.MUTE_SCRIPT)
+        plantui.refuse_foreign_server()
+
+    def test_refuses_an_unmarked_server_of_another_checkout(self):
+        other_bin = os.path.join(self.other, "bin", "plaude-mute")
+        self.tmux("set-option", "-g", "@plaude_mute_bin", other_bin)
+        with self.assertRaises(SystemExit) as caught:
+            plantui.refuse_foreign_server()
+        self.assertIn("another plaude install", str(caught.exception))
+        self.assertEqual(self.option("@plaude_config_dir"), "")
+        self.assertEqual(self.option("@plaude_tools_dir"), "")
+        self.assertEqual(self.option("@plaude_mute_bin"), other_bin)
+
+    def test_refuses_an_unmarked_server_started_for_another_config_dir(self):
+        self.tmux("set-option", "-g", "@plaude_mute_bin", plantui.MUTE_SCRIPT)
+        self.tmux("set-environment", "-g", "CLAUDE_CONFIG_DIR", self.other)
+        with self.assertRaises(SystemExit):
+            plantui.refuse_foreign_server()
+        self.assertEqual(self.option("@plaude_config_dir"), "")
+
+    def test_unmarked_server_config_dir_falls_back_to_home(self):
+        self.tmux("set-option", "-g", "@plaude_mute_bin", plantui.MUTE_SCRIPT)
+        self.tmux("set-environment", "-g", "-r", "CLAUDE_CONFIG_DIR")
+        self.tmux("set-environment", "-g", "HOME", self.other)
+        with self.assertRaises(SystemExit):
+            plantui.refuse_foreign_server()
+        os.symlink(self.dir, os.path.join(self.other, ".claude"))
+        self.tmux("set-environment", "-g", "HOME", self.other)
+        plantui.refuse_foreign_server()  # HOME/.claude resolves to this config dir
 
     def test_no_server_is_not_started(self):
         plantui._SOCKET = "plaude-none-" + uuid.uuid4().hex[:8]
