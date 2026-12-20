@@ -1047,14 +1047,21 @@ def short_path(path):
     return path
 
 
-def cwd_label(owner, default):
-    """Where a session on this plan starts, for the detail line: the plan's own
-    `cwd:` as written, or the directory plaude was launched from -- either one
-    through `short_path`, since the detail line is a single bottom row."""
+def cwd_parts(owner, default):
+    """`(path, suffix)` of where a session on this plan starts: the plan's own
+    `cwd:` as written, or the directory plaude was launched from (suffix
+    ` (launch dir)`) -- either one through `short_path`, since it shares the
+    bottom row."""
     raw = (owner or {}).get("cwd")
     if raw:
-        return "cwd: " + short_path(raw)
-    return "cwd: {} (launch dir)".format(short_path(default))
+        return short_path(raw), ""
+    return short_path(default), " (launch dir)"
+
+
+def cwd_label(owner, default):
+    """The `cwd:` item of the bottom row, whole."""
+    path, suffix = cwd_parts(owner, default)
+    return "cwd: " + path + suffix
 
 
 def apply_session_cwd(owner, text):
@@ -4240,23 +4247,26 @@ def kill_live_sessions(stdscr, live, queue, group_ids):
 def hint_line():
     """The bottom line's own text: only the pointer to `HELP`. The keys
     themselves live there, the mute label in the tmux status bar, the row's cwd
-    in the footer above. It shares its row with the quota figures -- see
+    in the footer above. It shares its row with the cwd and the quota figures -- see
     `bottom_row`."""
     return "? for help"
 
 
-def bottom_row(width, quota, now):
-    """The bottom row as `(x, text, level)` pieces: `hint_line` at the left and
-    the quota figures right-aligned, so the hint and the budget share one line
-    and the footer above keeps its whole width. `level` is `"hint"` for the
-    hint, else the figure's `pace_level` (`None` when it has no pace, drawn dim).
+CWD_MIN = 4   # fewest path columns worth showing once the path is cut
 
-    Everything fits in `width - 1` columns, as every other row does. When it is
-    narrow the budget gives way first, a whole figure at a time from the right
-    (a cut `7d 4` would read as a different number), keeping a two-column gap
-    before the hint; the hint itself is clipped only once no figure is left.
-    No quota, or none of its windows, is just the hint. Pure, so it is
-    checkable without curses."""
+
+def bottom_row(width, quota, now, where=None):
+    """The bottom row as `(x, text, level)` pieces, in this order: `hint_line`,
+    the cwd item (`where` is `cwd_parts`' `(path, suffix)`), then the quota
+    figures right-aligned. `level` is `"hint"` for the hint, `"where"` for the
+    cwd item, else the figure's `pace_level` (`None` when it has no pace).
+
+    Everything fits in `width - 1` columns, never a second line, items two
+    columns apart. When it is narrow the cwd path gives way first, cut from the
+    left to `…tail` down to `CWD_MIN` columns; then the budget, a whole figure
+    at a time from the right (a cut `7d 4` would read as a different number);
+    then the cwd item altogether. The hint is clipped only once nothing else is
+    left. Pure, so it is checkable without curses."""
     room = max(width - 1, 0)
     hint = hint_line()
     pieces = [(0, hint[:room], "hint")] if room else []
@@ -4266,13 +4276,32 @@ def bottom_row(width, quota, now):
             figures.append(("{} {}%".format(name, quota[key]),
                             pace_level(quota[key], quota.get(key + "_resets_at"),
                                        window, now)))
-    while figures:
-        usage = len("  ".join(text for text, _ in figures))
-        if len(hint) + 2 + usage <= room:
+
+    def usage():
+        return len("  ".join(text for text, _ in figures))
+
+    label = None
+    while True:
+        left = room - len(hint) - 2 - (usage() + 2 if figures else 0)
+        if where:
+            path, suffix = where
+            fixed = len("cwd: ") + len(suffix)
+            if left >= fixed + len(path):
+                label = "cwd: " + path + suffix
+                break
+            if left >= fixed + CWD_MIN and len(path) > CWD_MIN:
+                label = "cwd: …" + path[len(path) - (left - fixed - 1):] + suffix
+                break
+        if not figures or not where:
             break
         figures.pop()
+    if not where:
+        while figures and len(hint) + 2 + usage() > room:
+            figures.pop()
+    if label:
+        pieces.append((len(hint) + 2, label, "where"))
     if figures:
-        x = room - len("  ".join(text for text, _ in figures))
+        x = room - usage()
         for text, level in figures:
             pieces.append((x, text, level))
             x += len(text) + 2
@@ -4466,8 +4495,6 @@ def footer_for(message, rows, selected, states, drafting, plans, progress, queue
         footer, cue = queue_footer(node_job)
     else:
         footer, cue = short_path(current["path"]) if current else "", None
-        if current and default_cwd:
-            footer += "   " + cwd_label(owning_plan(plans, rows[selected]["plan"], current), default_cwd)
     if cue:
         pair, extra = WRITING_COLORS.get(cue, WRITING_COLORS["needs"])
         attr = curses.color_pair(pair) | extra
@@ -4573,10 +4600,17 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
     footer, attr = footer_for(message, rows, selected, states, drafting, plans,
                               progress, queue, default_cwd)
     stdscr.addnstr(height - 2, 0, (footer or "")[: width - 1], width - 1, attr)
-    for x, text, level in bottom_row(width, quota, time.time()):
+    where = None
+    if 0 <= selected < len(rows) and (rows[selected]["plan"] or rows[selected]["report"]):
+        current = rows[selected]["plan"] or rows[selected]["report"]
+        where = cwd_parts(owning_plan(plans, rows[selected]["plan"], current),
+                          default_cwd or "")
+    elif default_cwd:
+        where = cwd_parts({}, default_cwd)
+    for x, text, level in bottom_row(width, quota, time.time(), where):
         # Each figure is its own `addnstr` so each can wear its own pace
         # colour (see `pace_level`); one without a pace, and the hint, stay dim.
-        attr = (curses.A_DIM if level in (None, "hint")
+        attr = (curses.A_DIM if level in (None, "hint", "where")
                 else curses.color_pair(CONTEXT_PAIRS[level]))
         stdscr.addnstr(height - 1, x, text, len(text), attr)
     for y, start, end in marked:

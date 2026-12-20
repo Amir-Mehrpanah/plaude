@@ -63,16 +63,9 @@ class SessionCwd(unittest.TestCase):
         self.assertEqual(plantui.cwd_label({}, "/launch"),
                          "cwd: /launch (launch dir)")
         plan = {"plan": "a", "path": self.path, "cwd": "~/x", "status": "live"}
-        report = {"plan": "a-r", "path": "/r.md", "progress_for": "a"}
-        rows = [{"kind": "plan", "key": "a", "plan": plan, "report": None},
-                {"kind": "report", "key": "a-r", "plan": None, "report": report}]
-        for selected in (0, 1):
-            text, _ = plantui.footer_for("", rows, selected, {}, {}, {"a": plan}, {},
-                                         [], "/launch")
-            self.assertTrue(text.endswith("cwd: ~/x"), text)
-        plan.pop("cwd")
-        text, _ = plantui.footer_for("", rows, 1, {}, {}, {"a": plan}, {}, [], "/launch")
-        self.assertTrue(text.endswith("cwd: /launch (launch dir)"), text)
+        rows = [{"kind": "plan", "key": "a", "plan": plan, "report": None}]
+        text, _ = plantui.footer_for("", rows, 0, {}, {}, {"a": plan}, {}, [], "/launch")
+        self.assertNotIn("cwd", text)   # the cwd lives on the bottom row now
 
 
 class WKey(unittest.TestCase):

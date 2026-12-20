@@ -17,6 +17,9 @@ import plantui  # noqa: E402
 QUOTA = {"five_hour": 21, "seven_day": 8}
 
 
+WHERE = ("/work/demo", " (launch dir)")
+
+
 def texts(pieces):
     return [text for _x, text, _level in pieces]
 
@@ -39,6 +42,29 @@ class BottomRow(unittest.TestCase):
         # No pace without resets_at, so the figures stay dim.
         self.assertEqual([level for _x, _t, level in pieces[1:]], [None, None])
 
+    def test_cwd_sits_between_hint_and_budget_on_one_row(self):
+        pieces = plantui.bottom_row(60, QUOTA, 0, WHERE)
+        self.assertEqual(texts(pieces), ["? for help", "cwd: /work/demo (launch dir)",
+                                         "5h 21%", "7d 8%"])
+        self.assertEqual(pieces[1][0], 12)
+        self.assertEqual(pieces[1][2], "where")
+        self.assertEqual(line(pieces, 60), "? for help  cwd: /work/demo (launch dir)"
+                         + " " * 6 + "5h 21%  7d 8%")
+        self.assertEqual(texts(plantui.bottom_row(60, None, 0, ("~/alpha", ""))),
+                         ["? for help", "cwd: ~/alpha"])
+
+    def test_narrow_cuts_cwd_then_budget_then_cwd_keeps_hint(self):
+        def row(width):
+            return line(plantui.bottom_row(width, QUOTA, 0, WHERE), width)
+        self.assertEqual(row(56).strip(), "? for help  cwd: /work/demo (launch dir)  5h 21%  7d 8%")
+        self.assertIn("…", row(50))
+        self.assertIn("7d 8%", row(50))
+        self.assertTrue(row(43).endswith("5h 21%") and "7d" not in row(43))
+        self.assertNotIn("5h", row(40))
+        self.assertIn("(launch dir)", row(40))
+        self.assertEqual(row(34).strip(), "? for help")
+        self.assertEqual(row(6).strip(), "? for")
+
     def test_no_budget_is_just_the_hint(self):
         for quota in (None, {}, {"other": 3}):
             self.assertEqual(plantui.bottom_row(40, quota, 0), [(0, "? for help", "hint")])
@@ -55,8 +81,13 @@ class BottomRow(unittest.TestCase):
 
     def test_everything_fits_inside_width(self):
         for width in range(1, 60):
-            for x, text, _level in plantui.bottom_row(width, QUOTA, 0):
-                self.assertLessEqual(x + len(text), width - 1)
+            for where in (None, WHERE, ("~/alpha", "")):
+                pieces = plantui.bottom_row(width, QUOTA, 0, where)
+                end = 0
+                for x, text, _level in pieces:
+                    self.assertGreaterEqual(x, end)   # in order, no overlap
+                    end = x + len(text)
+                    self.assertLessEqual(end, width - 1)
 
 
 CASES = [  # (path relative to a fake home, or absolute when it starts with "/"), shown
@@ -93,6 +124,7 @@ class ShortPath(unittest.TestCase):
     def test_footer_cwd_is_short(self):
         self.assertEqual(plantui.cwd_label({"cwd": "/a/b/c/d"}, "/l"), "cwd: .../c/d")
         self.assertEqual(plantui.cwd_label({}, "/a/b/c"), "cwd: .../b/c (launch dir)")
+        self.assertEqual(plantui.cwd_parts({}, "/a/b/c"), (".../b/c", " (launch dir)"))
 
     def test_tmux_status_right_has_no_cwd(self):
         # Claude's own status line shows the working directory: the tmux bar gives
