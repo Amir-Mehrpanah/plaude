@@ -129,7 +129,7 @@ class Structure(unittest.TestCase):
     def test_one_agent_call_and_it_sets_agent_type(self):
         code = strip_comments(read(SCRIPT))
         self.assertEqual(len(re.findall(r"\bagent\(", code)), 1, "all spawns go through one counting helper")
-        self.assertIn("agentType: st.agentType", code)
+        self.assertIn("agentType: plaudeType(st.agentType)", code)
 
     def test_no_literal_model_or_effort(self):
         code = strip_comments(read(SCRIPT))

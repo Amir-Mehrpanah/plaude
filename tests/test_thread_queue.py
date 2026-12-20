@@ -146,7 +146,7 @@ class Names(Base):
 
     def test_workflow_joins_the_queue_by_task_id(self):
         threads.declare(S, 3, "alpha")
-        self.assertIsNone(self.launch(name="Workflow", tool="w1"))  # allowed, input kept
+        self.assertIn("updatedInput", self.launch(name="Workflow", tool="w1"))  # allowed
         self.posted("w1", "Workflow launched in background. Task ID: wf7", name="Workflow")
         self.assertEqual(threads.load(S)["names"], {"wf7": "\u266b\u266a-workflow"})
 
@@ -229,6 +229,125 @@ class ThreadTypes(Base):
             entry["message"]["content"][0]["tool_use_id"] = "s2"
             self.assertEqual(threads.attribute(record, threads.resumes(entry), 3), ["a6"])
             self.assertEqual(record["tasks"], {"a6": 6})
+
+
+HELPER_USE = "await agent('x', { agentType: plaudeType(role) })\n"
+
+
+class WorkflowAgentTypes(Base):
+    """A thread's Workflow: every agent() runs as a plaude role, shown as the thread's
+    own type (hooks/agent-named.py workflow_input())."""
+
+    def setUp(self):
+        super().setUp()
+        import threadagents
+        threadagents.write(os.path.join(self.config, "agents"))
+        sys.path.insert(0, os.path.join(ROOT, "hooks"))
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("agent_named", NAMED)
+        self.named = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.named)
+        threads.declare(S, 4, "alpha")
+        self.own = {r: "\u266b\u266b-" + r for r in ("auditor", "implementer", "planner", "verifier")}
+
+    def run_wf(self, tool_input, tool="w1", cwd=None, env=None):
+        payload = {"hook_event_name": "PreToolUse", "session_id": S, "tool_name": "Workflow",
+                   "tool_use_id": tool, "tool_input": tool_input}
+        if cwd:
+            payload["cwd"] = cwd
+        return self.hook(NAMED, payload, env=env)
+
+    def denied(self, out, *words):
+        self.assertEqual(out["permissionDecision"], "deny", out)
+        for word in words:
+            self.assertIn(word, out["permissionDecisionReason"])
+        self.assertFalse(threads.load(S)["threads"]["4"].get("pending"))  # nothing reserved
+
+    def test_inline_literal_types_become_the_threads_own(self):
+        script = ("const a = await agent('x', { agentType: 'implementer', model: 'm' })\n"
+                  "const b = await agent(\"y\", {agentType: \"\u266a-verifier\"})\n"
+                  "const c = await agent(`z`, { label: 'agentType: nope', agentType: 'planner' })\n")
+        out = self.run_wf({"script": script, "args": {"k": 1}})
+        self.assertNotIn("permissionDecision", out)
+        new = out["updatedInput"]["script"]
+        self.assertIn("agentType: '\u266b\u266b-implementer'", new)
+        self.assertIn('agentType: "\u266b\u266b-verifier"', new)
+        self.assertIn("label: 'agentType: nope', agentType: '\u266b\u266b-planner'", new)
+        self.assertEqual(out["updatedInput"]["args"], {"k": 1, "plaudeTypes": self.own})
+        self.assertEqual([p["name"] for p in threads.load(S)["threads"]["4"]["pending"]],
+                         ["\u266b\u266b-workflow"])
+
+    def test_script_path_runs_rewritten_inline_and_helper_scripts_keep_their_path(self):
+        path = os.path.join(self.config, "w.js")
+        with open(path, "w") as h:
+            h.write("await agent('x', { agentType: 'auditor' })\n")
+        out = self.run_wf({"scriptPath": path})
+        self.assertNotIn("scriptPath", out["updatedInput"])
+        self.assertIn("agentType: '\u266b\u266b-auditor'", out["updatedInput"]["script"])
+        with open(path, "w") as h:
+            h.write(self.named.PLAUDE_TYPE_HELPER + "\n" + HELPER_USE)
+        record = threads.load(S)
+        threads.unreserve(record, "w1")
+        threads.save(S, record)
+        out = self.run_wf({"scriptPath": path}, tool="w2")
+        # the shipped helper reads the types from args: nothing in the script changes
+        self.assertEqual(out["updatedInput"], {"scriptPath": path, "args": {"plaudeTypes": self.own}})
+
+    def test_named_workflow_resolves_and_the_shipped_ones_pass(self):
+        project = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, project, True)
+        saved = os.path.join(self.config, "workflows")
+        os.makedirs(saved)
+        for name in ("plaude-step-loop", "plaude-round"):
+            shutil.copy(os.path.join(ROOT, "workflows", name + ".js"), saved)
+            out = self.run_wf({"name": name, "args": {"parent": "p"}}, tool=name, cwd=project)
+            self.assertEqual(out["updatedInput"], {"name": name, "args": {
+                "parent": "p", "plaudeTypes": self.own}}, name)
+            record = threads.load(S)
+            threads.unreserve(record, name)
+            threads.save(S, record)
+        local = os.path.join(project, ".claude", "workflows")
+        os.makedirs(local)
+        with open(os.path.join(local, "plaude-round.js"), "w") as h:  # the project's own first
+            h.write("await agent('x', { agentType: 'implementer' })\n")
+        self.denied(self.run_wf({"name": "plaude-round"}, cwd=project), "plaudeType", "scriptPath")
+        self.denied(self.run_wf({"name": "nowhere"}, cwd=project), "nowhere.js")
+        out = self.run_wf({"name": "plaude-round", "args": {"stages": {
+            "implement": {"role": "r", "agentType": "writer"}}}})
+        self.denied(out, "args.stages.implement.agentType", "'writer'")
+
+    def test_missing_unknown_or_unresolvable_types_are_refused(self):
+        for script, words in (
+                ("await agent('x', { label: 'y' })", ("line 1", "no agentType")),
+                ("\nawait agent('x')", ("line 2", "no agentType")),
+                ("await agent('x', { agentType: 'writer' })", ("'writer'", "not a plaude role")),
+                ("await agent('x', { agentType: 'general-purpose' })", ("Generic",)),
+                ("await agent('x', { agentType: kind })", ("cannot resolve",)),
+                ("await agent('x', { agentType })", ("variable",)),
+                (HELPER_USE, ("does not define it",)),
+                ("const plaudeType = (r) => r\n" + HELPER_USE, ("byte for byte",))):
+            self.denied(self.run_wf({"script": script}), *words)
+
+    def test_exempt_sessions_are_untouched(self):
+        script = "await agent('x', { label: 'no type' })"
+        payload = {"hook_event_name": "PreToolUse", "session_id": S, "agent_id": "sub1",
+                   "tool_name": "Workflow", "tool_use_id": "w1", "tool_input": {"script": script}}
+        self.assertIsNone(self.hook(NAMED, payload))
+        for env in ({"CLAUDE_CODE_SESSION_ATTENDED": "0"}, {"CLAUDE_CODE_ENTRYPOINT": "sdk-py"},
+                    {"PLAUDE_AUTOSYNC_CHILD": "1"}):
+            self.assertIsNone(self.run_wf({"script": script}, env=env), env)
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.assertIsNone(self.run_wf({"script": script}))
+
+    def test_resume_is_not_rechecked_but_gets_the_types(self):
+        out = self.run_wf({"name": "gone", "resumeFromRunId": "wf_1", "args": {"a": 1}})
+        self.assertEqual(out["updatedInput"]["args"], {"a": 1, "plaudeTypes": self.own})
+
+    def test_scope_reads_a_threads_type_as_its_role(self):
+        sys.path.insert(0, ROOT)
+        import planroles
+        roles = {"impl": {"agent": "implementer", "edit": ["src"]}}
+        self.assertEqual(planroles.scope_for(roles, "\u266b\u266b-implementer"), (["src"], ["impl"]))
 
 
 class Resumes(Base):

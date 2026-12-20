@@ -131,6 +131,22 @@ class Behaviour(unittest.TestCase):
             self.assertTrue(call["prompt"].startswith(PREAMBLE), call["opts"]["label"])
             self.assertNotIn("isolation", call["opts"])
 
+    def test_plaude_types_in_args_name_every_agent(self):
+        """args.plaudeTypes (filled by hooks/agent-named.py) turns each role into the
+        thread's own type; without it the type passes as given."""
+        own = {r: "\u266b\u266b-" + r for r in ("auditor", "implementer", "planner", "verifier")}
+        out = self.loop(plaudeTypes=own)
+        self.assertEqual(len(out["calls"]), 6)
+        for call in out["calls"]:
+            self.assertTrue(call["opts"]["agentType"].startswith("\u266b\u266b-"), call["opts"])
+        self.assertEqual({c["opts"]["agentType"] for c in self.loop()["calls"]},
+                         {"planner", "implementer", "verifier"})
+        stages = {s: {"role": "r", "agentType": "\u266a-" + t, "model": "m", "effort": "low"}
+                  for s, t in (("implement", "implementer"), ("verify", "verifier"))}
+        out = self.run_script(ROUND, self.round_args(stages=stages, plaudeTypes=own), round=True)
+        self.assertEqual(sorted(c["opts"]["agentType"] for c in out["calls"]),
+                         ["\u266b\u266b-implementer", "\u266b\u266b-verifier"])
+
     def plans_commands(self, prompt):
         return re.findall(r"`(plans[^`]*)`", prompt)
 

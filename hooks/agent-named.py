@@ -33,16 +33,42 @@ plan autosync run, where `plaude-thread` cannot declare:
     kept as is). Only `description` is touched: the Agent
     tool's schema allows no extra key (additionalProperties false), so an unknown `name`
     would fail every launch. PLAUDE_AGENT_SET_NAME=1 also sets `name`, for a Claude Code
-    whose Agent schema has it. A Workflow call keeps its
-    input (it has no label field); its name is held on the thread all the same.
+    whose Agent schema has it.
+  * Workflow (workflow_input()): its agents run as the thread's own types too. The
+    script is read (tool_input.script, the file at scriptPath, or a saved workflow
+    `name`: <cwd>/.claude/workflows/<name>.js, then <config dir>/workflows/<name>.js);
+    every agent() call in it (planround.scan()/agent_calls(), a text heuristic) must
+    pass an agentType that is
+      - a literal plaude role (auditor, implementer, planner, verifier; a type of
+        another thread, ♪-verifier, reads as its role): rewritten to the thread's own
+        type, ♫♫-verifier. An inline script is rewritten in place; a scriptPath script
+        is sent inline (updatedInput drops scriptPath for the rewritten script); a
+        saved workflow cannot be rewritten without losing its name (and the
+        `Workflow(<name>)` permission rule), so a named one with literal types is
+        refused: it must use plaudeType;
+      - or `plaudeType(<anything>)`, with the script carrying PLAUDE_TYPE_HELPER byte
+        for byte, once (workflows/plaude-step-loop.js and plaude-round.js do). It maps
+        a role, or another thread's type, through args.plaudeTypes and throws on any
+        other type; without args.plaudeTypes (an exempt session) it returns the type
+        unchanged.
+    Anything else is refused with the line of the call: no agentType (the generic
+    workflow subagent), a role plaude does not know, or a type from a variable or an
+    expression the hook cannot resolve. A script the hook cannot find or read is
+    refused too. Every passing call gets args.plaudeTypes = {role: the thread's own
+    type, or the bare role where none is installed} (a caller's own value is replaced),
+    and args.stages.*.agentType (plaude-round's role map) must be plaude roles. Several
+    agents of one role in one workflow are fine: they all show as ♫♫-<role>. A resume
+    (resumeFromRunId) reruns a script checked at its start: it is not read again, and
+    gets args.plaudeTypes all the same. The Workflow's own name, ♫♫-workflow, is held on
+    the thread.
   * The thread's own agent type: when install.sh wrote <config dir>/agents/
     ♫♫-implementer.md (hooks/threadagents.py: one copy of each role per thread 1..8,
     marked as ours: threadagents.ours(); a user's unmarked file of that name is never
     used), subagent_type becomes it, so the agent list's first column, which shows the type,
     reads ♫♫-implementer. Without the copy (thread 9, another role) the type stays.
   * The model is a deliberate pick: an Agent call without `model` is refused (fable
-    for writing, haiku or sonnet for simple tasks, opus for complex work). Agents a
-    Workflow script starts are not Agent calls and are not checked here.
+    for writing, haiku or sonnet for simple tasks, opus for complex work). The model
+    of an agent a Workflow script starts is not checked here (only its type, above).
   The name is reserved on the thread (threads.reserve(); pending, not yet a task).
 
 PreToolUse on SendMessage (main session, same exemptions): a message to an ended agent
@@ -178,6 +204,156 @@ def label(name, tool_input, kind=None):
     return out
 
 
+# The one definition of plaudeType a workflow script may carry (byte for byte; the shipped
+# workflows/*.js hold it): with args.plaudeTypes (filled by this hook) a role, or a type of
+# another thread, becomes this thread's own type, and anything else throws; without it (a
+# session this hook exempts) the type passes unchanged.
+PLAUDE_TYPE_HELPER = (
+    "const plaudeType = (type) => { const own = args && typeof args === 'object' && "
+    "args.plaudeTypes; if (!own) return type; const role = String(type || '')"
+    ".replace(/^[\\u266a\\u266b]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) "
+    "throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: "
+    "${Object.keys(own).join(', ')}`); return own[role] }")
+TYPES_ARG = "plaudeTypes"
+WORKFLOW_HOW = ("Every agent() in a thread's workflow runs as one of plaude's roles ({roles}), "
+                "shown as the thread's own type (e.g. \u266b\u266b-implementer): pass "
+                "`agentType: 'implementer'` as a literal, or `agentType: plaudeType(x)` with "
+                "the plaudeType helper workflows/plaude-step-loop.js carries.")
+
+
+def thread_types(n):
+    """{role: the thread's own type, or the bare role where none is installed}."""
+    return {role: thread_type(n, role) or role for role in sorted(threadagents.ROLES)}
+
+
+def workflow_source(data):
+    """(how, text, None) for the call's script: how is 'script', 'scriptPath' or 'name';
+    (None, None, reason) when it cannot be read; (None, None, None) when there is none."""
+    tool_input = data["tool_input"]
+    script = tool_input.get("script")
+    if isinstance(script, str) and script:
+        return "script", script, None
+    path, how = tool_input.get("scriptPath"), "scriptPath"
+    if not isinstance(path, str) or not path:
+        name, how = tool_input.get("name"), "name"
+        if not isinstance(name, str) or not name:
+            return None, None, None
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", name) or ".." in name:
+            return None, None, "the workflow name {!r} is not one this hook can look up".format(name)
+        cwd = data.get("cwd") if isinstance(data.get("cwd"), str) and data["cwd"] else os.getcwd()
+        path = None
+        for base in (os.path.join(cwd, ".claude", "workflows"),
+                     os.path.join(threads.config_dir(), "workflows")):
+            if os.path.isfile(os.path.join(base, name + ".js")):
+                path = os.path.join(base, name + ".js")
+                break
+        if path is None:
+            return None, None, ("no .claude/workflows/{0}.js in the project or the config "
+                                "directory, so its agent types cannot be checked; pass "
+                                "scriptPath".format(name))
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8") as f:
+            return how, f.read(), None
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, None, "cannot read the workflow script {}: {}".format(path, exc)
+
+
+def agent_types_in(src, types):
+    """(deny reason, rewritten src) for a workflow script: every agent() call passes an
+    agentType that is a literal plaude role (rewritten to the thread's own type) or
+    plaudeType(...) with the canonical helper. src is returned unchanged when nothing
+    needed a rewrite."""
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    import planround  # the Workflow round lint's JavaScript scanner
+    nc, code, literals = planround.scan(src)
+    by_start = {lit[0]: lit for lit in literals}
+    roles = ", ".join(sorted(threadagents.ROLES))
+    how = WORKFLOW_HOW.format(roles=roles)
+    edits, helper = [], False
+    for start, end in planround.agent_calls(code):
+        line = planround.line_of(src, start)
+        found = list(re.finditer(r"(?<![A-Za-z0-9_$.])agentType\b(\s*:\s*)?", code[start:end]))
+        if not found:
+            return ("the workflow's agent() call on line {} passes no agentType (it would run "
+                    "as the generic workflow subagent). {}".format(line, how)), src
+        for m in found:
+            if not m.group(1):
+                return ("the workflow's agent() call on line {} sets agentType from a "
+                        "variable. {}".format(line, how)), src
+            at = start + m.end()
+            lit = by_start.get(at)
+            if lit is not None and not lit[3]:
+                value = src[lit[0] + 1:lit[1] - 1]
+                role = threadagents.base_role(value.strip())
+                if role not in types:
+                    return ("the workflow's agent() call on line {} sets agentType {!r}, "
+                            "not a plaude role. {}".format(line, value, how)), src
+                if value != types[role]:
+                    edits.append((lit[0] + 1, lit[1] - 1, types[role]))
+            elif re.match(r"plaudeType\s*\(", code[at:]):
+                helper = True
+            else:
+                return ("the workflow's agent() call on line {} sets agentType from an "
+                        "expression this hook cannot resolve. {}".format(line, how)), src
+    if helper:
+        defined = re.findall(r"(?<![A-Za-z0-9_$.])(?:const|let|var|function)\s+plaudeType\b", code)
+        if len(defined) != 1 or src.count(PLAUDE_TYPE_HELPER) != 1:
+            return ("the workflow uses plaudeType but does not define it as plaude's helper "
+                    "does, byte for byte (workflows/plaude-step-loop.js): one definition, "
+                    "`{}`".format(PLAUDE_TYPE_HELPER)), src
+    for a, b, text in sorted(edits, reverse=True):
+        src = src[:a] + text + src[b:]
+    return None, src
+
+
+def workflow_input(data, n):
+    """(deny reason, updatedInput) for a main-session Workflow call on thread n: the
+    script's agent() calls are checked, literal role types become the thread's own, and
+    args.plaudeTypes carries the thread's types for plaudeType()."""
+    tool_input = data["tool_input"]
+    types = thread_types(n)
+    out = dict(tool_input)
+    resume = tool_input.get("resumeFromRunId")
+    if not (isinstance(resume, str) and resume):  # a resume reruns a script checked at its start
+        how, src, why = workflow_source(data)
+        if why:
+            return "Workflow refused: " + why + ".", None
+        if src is not None:
+            why, new = agent_types_in(src, types)
+            if why:
+                return "Workflow refused: " + why, None
+            if new != src:
+                if how == "name":
+                    return ("Workflow refused: the saved workflow {!r} sets literal agent types, "
+                            "which this hook can only rewrite in a script it is given. Have it "
+                            "take them from plaudeType(role), or pass the script as scriptPath."
+                            .format(tool_input.get("name"))), None
+                out.pop("scriptPath", None)  # the rewritten text runs inline
+                out["script"] = new
+    args = out.get("args")
+    if isinstance(args, str) and args.strip():
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return ("Workflow refused: args is text this hook cannot read as JSON, so it "
+                    "cannot add args.plaudeTypes; pass args as an object."), None
+    if args is None or args == "":
+        args = {}
+    if not isinstance(args, dict):
+        return "Workflow refused: args is not an object, so args.plaudeTypes cannot be added.", None
+    stages = args.get("stages")
+    if isinstance(stages, dict):  # workflows/plaude-round.js takes its types from here
+        for stage, st in sorted(stages.items()):
+            kind = st.get("agentType") if isinstance(st, dict) else None
+            if isinstance(kind, str) and threadagents.base_role(kind.strip()) not in types:
+                return ("Workflow refused: args.stages.{}.agentType {!r} is not a plaude role. "
+                        "{}".format(stage, kind, WORKFLOW_HOW.format(roles=", ".join(types)))), None
+    args = dict(args)
+    args[TYPES_ARG] = types
+    out["args"] = args
+    return None, out
+
+
 def name_launch(data):
     """(deny reason, None) or (None, updatedInput or None) for a main-session launch."""
     session = data["session_id"]
@@ -191,6 +367,11 @@ def name_launch(data):
                     "turn. Run `plaude-thread N \"<label>\"` first (Bash; N 1..9, the thread "
                     "this work is for; `plaude-thread list` shows the live ones), then "
                     "launch again."), None
+        updated = None
+        if data["tool_name"] == "Workflow":
+            why, updated = workflow_input(data, n)
+            if why:
+                return why, None
         name, taken = threads.reserve(record, n, role, data.get("tool_use_id") or "",
                                       done_tools=done_tools)
         if name is None:
@@ -201,7 +382,7 @@ def name_launch(data):
         threads.save(session, record)
     if data["tool_name"] == "Agent":
         return None, label(name, data["tool_input"], thread_type(n, role))
-    return None, None
+    return None, updated
 
 
 MODEL_REASON = ("Pick the model for this agent deliberately and pass it as `model`: "
