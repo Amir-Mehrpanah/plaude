@@ -1,0 +1,59 @@
+// Reads Claude Code settings/history files the same way the CLI lays them out,
+// so the TUI's status line, history and transcript lookups match the engine's.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export const configDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } };
+
+export function loadSettings(cwd) {
+  const files = [path.join(configDir(), 'settings.json'), path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')];
+  const merged = {};
+  for (const f of files) Object.assign(merged, readJson(f));
+  return merged;
+}
+// Same sanitisation the CLI uses for ~/.claude/projects/<dir>.
+export const projectDirName = cwd => cwd.replace(/[^a-zA-Z0-9]/g, '-');
+export const projectDir = cwd => path.join(configDir(), 'projects', projectDirName(cwd));
+export const transcriptPath = (cwd, sessionId) => path.join(projectDir(cwd), `${sessionId}.jsonl`);
+
+const historyFile = () => path.join(configDir(), 'history.jsonl');
+export function loadHistory(cwd) {
+  try {
+    return fs.readFileSync(historyFile(), 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } })
+      .filter(e => e && e.project === cwd && typeof e.display === 'string').map(e => e.display);
+  } catch { return []; }
+}
+export function appendHistory(cwd, display, sessionId) {
+  try { fs.appendFileSync(historyFile(), JSON.stringify({ display, pastedContents: {}, timestamp: Date.now(), project: cwd, sessionId }) + '\n'); } catch {}
+}
+export function listSessions(cwd, limit = 20) {
+  const dir = projectDir(cwd);
+  let files = [];
+  try { files = fs.readdirSync(dir).filter(f => f.endsWith('.jsonl')).map(f => ({ f, m: fs.statSync(path.join(dir, f)).mtimeMs })); } catch { return []; }
+  files.sort((a, b) => b.m - a.m);
+  return files.slice(0, limit).map(({ f, m }) => {
+    let first = '';
+    try {
+      for (const l of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) {
+        if (!l) continue; const e = JSON.parse(l);
+        if (e.type === 'user' && typeof e.message?.content === 'string') { first = e.message.content; break; }
+        if (e.type === 'user' && Array.isArray(e.message?.content)) { const t = e.message.content.find(b => b.type === 'text'); if (t) { first = t.text; break; } }
+      }
+    } catch {}
+    return { id: f.replace(/\.jsonl$/, ''), mtime: m, first: first.replace(/\s+/g, ' ').slice(0, 80) };
+  });
+}
+// Subagent transcript (written by the CLI) for the agent-view screen.
+export function findAgentTranscript(cwd, sessionId, taskId) {
+  const dir = path.join(projectDir(cwd), sessionId, 'subagents');
+  try {
+    const files = fs.readdirSync(dir).filter(f => f.endsWith('.jsonl'));
+    const hit = files.find(f => f.includes(taskId));
+    return hit ? path.join(dir, hit) : null;
+  } catch { return null; }
+}
+export function readJsonl(file) {
+  try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean); } catch { return []; }
+}
