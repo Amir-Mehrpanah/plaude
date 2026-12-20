@@ -113,7 +113,7 @@ export function footer(st, cols, now) {
   const lines = [];
   if (st.prompt) lines.push(...st.prompt.render(cols));
   else lines.push(...inputBox(st, cols));
-  for (const l of st.statusLine || []) lines.push('  ' + fg(C.dim, truncate(l, cols - 2)));
+  if (!st.prompt?.bare) for (const l of st.statusLine || []) lines.push('  ' + fg(C.dim, truncate(l, cols - 2)));
   if (!st.prompt) lines.push('  ' + hintLine(st));
   // No blank row here (the difference from Claude Code, issues #83402/#60850).
   lines.push(...agentRows(st, cols, now));
