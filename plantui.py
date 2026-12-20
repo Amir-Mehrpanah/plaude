@@ -3544,8 +3544,11 @@ def install_tmux_conf(plans_dir):
     tmux("set-option", "-g", "@plaude_run", key_runner(plans_dir))
     # The status bar's label, led by the project; `plaude-mute` keeps it current.
     tmux("set-option", "-g", "@plaude_project", project_name(plans_dir))
-    tmux("set-option", "-g", "@plaude_mute", mute_label(project_name(plans_dir)))
     tmux("source-file", tmux_conf())
+    # After the source: the labels are cut to the conf's @plaude_label_width.
+    width = tmux("show-options", "-gqv", "@plaude_label_width")[1].strip()
+    tmux("set-option", "-g", "@plaude_mute",
+         mute_label(project_name(plans_dir), int(width) if width.isdigit() else None))
 
 
 # What `ask` puts after the question -- `kill_question` measures against it to know
@@ -3686,7 +3689,7 @@ def mute_flag():
     return os.path.join(plantree.claude_dir(), "plaude-muted")
 
 
-def mute_label(project=None):
+def mute_label(project=None, label_width=None):
     """The tmux status cue: the active threads (note-glyph id plus topic) of the most
     recently active session, ids as notes, e.g. `[♪docs, ♫cleaning-tests]`, `-` for every
     id while muted; led by `project` when given, `[demo: ♪docs]`, `[demo]` with none
@@ -3697,7 +3700,8 @@ def mute_label(project=None):
         if hooks not in sys.path:
             sys.path.insert(0, hooks)
         import threads
-        return threads.cue(threads.latest_record(), muted, project=project)
+        return threads.cue(threads.latest_record(), muted, project=project,
+                           label_width=label_width)
     except Exception:
         if project:
             return "[{}{}]".format(project, ": -" if muted else "")

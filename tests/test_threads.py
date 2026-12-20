@@ -3,6 +3,7 @@ SubagentStop paths (per-completion sounds, the enforced declaration), id reuse, 
 status cue and the SessionStart injection of the thread-sounds micro skill."""
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -773,10 +774,12 @@ class Cue(Base):
             "1": {"label": "Collecting data!"}, "3": {"label": "cleaning tests and more"},
             "2": {"label": "gone", "free": True}, "4": {}},
             "decls": [[1, 1.0], [2, 1.0], [3, 1.0], [4, 1.0]]})
-        self.assertEqual(threads.cue(record),
+        self.assertEqual(threads.cue(record, label_width=16),
                          "[\u266acollecting-data, \u266b\u266acleaning-tests-a, \u266b\u266b]")
-        self.assertEqual(threads.cue(record, True),
+        self.assertEqual(threads.cue(record, True, label_width=16),
                          "[-collecting-data, -cleaning-tests-a, -]")
+        # no label width given (no tmux band): the whole topic
+        self.assertIn("\u266b\u266acleaning-tests-and-more,", threads.cue(record, width=200))
         self.assertEqual(threads.slug("  --A/b  c-- "), "a-b-c")
 
     def test_glyph_encoding(self):
@@ -853,13 +856,11 @@ class Cue(Base):
             text = threads.cue(record, width=width)
             self.assertLessEqual(len(text), width, (width, text))
         self.assertEqual(threads.cue(record, width=1000).count(","), 8)  # all fit
-        # labels shortened first (to 10), then the first entries and +N
-        short = threads.cue(record, width=60)
-        self.assertRegex(short, r"\+\d+\]$")
-        self.assertIn("\u266aa-very-lon,", short)
+        # too long: it marches, labels whole at the label width, nothing dropped
         few = threads.sanitize({"threads": {"1": {"label": "x" * 30}, "2": {"label": "y" * 30}},
                                 "decls": [[1, 1.0], [2, 1.0]]})
-        self.assertEqual(threads.cue(few, width=26), "[\u266axxxxxxxxxx, \u266byyyyyyyyyy]")
+        self.assertEqual(threads.cue(few, width=26, label_width=16, now=0),
+                         "[\u266a" + "x" * 16 + ", \u266b" + "y" * 5)
         self.assertLessEqual(len(threads.cue(record)), threads.CUE_WIDTH)  # default cap
         out = self.sh(sys.executable, os.path.join(ROOT, "hooks", "threads.py"), "cue",
                       "--width", "20")
@@ -879,9 +880,11 @@ class Cue(Base):
         log = os.path.join(self.tmp, "tmux.log")
         with open(os.path.join(stubs, "tmux"), "w") as h:
             h.write('#!/bin/sh\n[ "$2" = "{0}" ] || exit 0\ncase "$3" in\n'
-                    '  show-options) case "$5" in @plaude_project) echo proj ;; *) echo 160 ;; esac ;;\n'
+                    '  show-options) case "$5" in @plaude_project) echo proj ;;\n'
+                    '    @plaude_label_width) echo 16 ;; @plaude_linger) echo 10 ;;\n'
+                    '    @plaude_linger_style) echo blink ;; *) echo 160 ;; esac ;;\n'
                     '  list-clients) printf "90\\n50\\n" ;;\n'
-                    '  set-option) printf "%s\\n" "$6" >> "{1}" ;;\nesac\n'.format(sockpath, log))
+                    '  set-option) printf "%s|%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(sockpath, log))
         os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
         for n in range(1, 10):
             threads.declare("w", n, "a rather long topic label %d" % n)
@@ -889,9 +892,12 @@ class Cue(Base):
         e.pop("CLAUDE_CODE_SESSION_ID", None)
         subprocess.run(["sh", MUTE, "sync"], env=e, stdout=subprocess.PIPE)
         with open(log, encoding="utf-8") as h:
-            value = h.read().splitlines()[-1]
-        self.assertLessEqual(len(value), 25, value)  # half the narrowest client (50)
-        self.assertRegex(value, r"^\[proj: .*\+\d+\]$")  # led by the server's project
+            value, args = h.read().splitlines()[-1].split("|", 1)
+        self.assertEqual(len(value), 25, value)  # half the narrowest client (50)
+        self.assertIn("@plaude_tick 1", args)  # too long: it marches, so it ticks
+        loop = threads.cue(threads.load("w"), project="proj", label_width=16, width=1000)
+        self.assertTrue(loop.startswith("[proj: "))  # led by the server's project
+        self.assertIn(value.strip(), (loop + "   ") * 2)  # a window on the whole band
 
     def test_cue_fallback_respects_width(self):
         for width in range(4):
@@ -992,6 +998,226 @@ class Cue(Base):
             self.assertNotIn("collecting", out)
             self.assertEqual(len(out.splitlines()), 1, out)  # one line, as before
             self.assertIn("Context left: 40%", out)
+
+
+class Band(Base):
+    """The tmux band: a thread that rang lingers, marked, for @plaude_linger seconds; a
+    band longer than its room marches; labels are cut to @plaude_label_width."""
+
+    def rung(self, now=100.0):
+        record = threads.sanitize({"threads": {"1": {"label": "alpha", "last": 1.0},
+                                               "2": {"label": "beta", "last": 1.0}},
+                                   "decls": [[1, 1.0]]})
+        threads.played(record, 2, now=now)
+        return record
+
+    def test_rung_thread_lingers_marked_then_leaves(self):
+        record = self.rung()
+        kw = dict(project="demo", width=80, linger=10, style="blink")
+        self.assertEqual(threads.band(record, now=100.0, **kw),
+                         ("[demo: \u266aalpha, #[blink]\u266bbeta#[default]]", True))
+        self.assertEqual(threads.band(record, now=109.5, **kw)[1], True)
+        # time up: gone, and the band is still again (the tick stops)
+        self.assertEqual(threads.band(record, now=110.0, **kw), ("[demo: \u266aalpha]", False))
+        # no linger configured: gone at once, as before
+        self.assertEqual(threads.band(record, now=100.0, project="demo", width=80),
+                         ("[demo: \u266aalpha]", False))
+        # plain (no style): the entry is there, unmarked
+        self.assertEqual(threads.cue(record, project="demo", width=80, linger=10, now=101.0),
+                         "[demo: \u266aalpha, \u266bbeta]")
+
+    def test_ring_is_recorded_and_survives_reload(self):
+        threads.declare("s", 2, "beta", now=50.0)
+        with threads.locked("s"):
+            record = threads.load("s")
+            threads.played(record, 2)
+            threads.consume(record)
+            threads.save("s", record)
+        record = threads.load("s")
+        self.assertEqual(threads.active(record), [])
+        self.assertEqual(threads.lingering(record, 10), [2])
+        self.assertEqual(threads.lingering(record, 10, now=time.time() + 11), [])
+        # a new topic on the number is active, not lingering
+        threads.declare("s", 2, "gamma", since=time.time() + 1)
+        record = threads.load("s")
+        self.assertNotIn("rang", record["threads"]["2"])
+        self.assertEqual(threads.lingering(record, 10), [])
+
+    def test_fits_and_stays_put(self):
+        record = self.rung()
+        record["threads"]["2"].pop("rang")
+        texts = {threads.band(record, project="demo", width=40, now=t) for t in range(10)}
+        self.assertEqual(texts, {("[demo: \u266aalpha]", False)})
+
+    def test_marches_one_cell_per_second_without_breaking_styles(self):
+        record = self.rung()
+        record["threads"]["3"] = {"label": "a long topic gamma", "last": 1.0}
+        record["decls"].append([3, 1.0])
+        full = threads.cue(record, project="demo", width=500, linger=1000, now=100.0)
+        loop = full + " " * threads.MARQUEE_GAP
+        base = len(loop) * (100 // len(loop) + 1)  # a second whose step is 0
+        width = 12
+        frames = [threads.band(record, project="demo", width=width, linger=1000,
+                               style="blink", now=base + t) for t in range(len(loop) + 1)]
+        self.assertTrue(all(moving for _, moving in frames))
+        plain = [threads.cue(record, project="demo", width=width, linger=1000, now=base + t)
+                 for t in range(len(loop) + 1)]
+        for t, text in enumerate(plain):
+            self.assertEqual(len(text), width)
+            self.assertEqual(text, (loop * 2)[t % len(loop):t % len(loop) + width])
+        self.assertEqual(plain[0], full[:width])
+        self.assertEqual(plain[1], full[1:width + 1])  # one cell left per second
+        for text, _ in frames:
+            # every mark opens and closes, none cut, and the cells are the plain frame's
+            self.assertEqual(text.count("#[blink]"), text.count("#[default]"))
+            self.assertNotRegex(text, r"#\[[^\]]*$")
+            opened = False
+            for tag in re.findall(r"#\[(blink|default)\]", text):
+                self.assertNotEqual(opened, tag == "blink")
+                opened = tag == "blink"
+        bare = [re.sub(r"#\[[a-z]+\]", "", text) for text, _ in frames]
+        self.assertEqual(bare, plain)
+        # the frames that show part of the rung entry mark it
+        self.assertTrue(any("#[blink]\u266bbeta" in text for text, _ in frames))
+
+    def test_hash_in_project_is_escaped(self):
+        record = self.rung()
+        self.assertEqual(threads.cue(record, project="de#mo", width=80, style="blink"),
+                         "[de##mo: \u266aalpha]")
+        self.assertEqual(threads.cue(record, project="de#mo", width=80), "[de#mo: \u266aalpha]")
+
+    def test_label_width_lives_in_the_tmux_conf(self):
+        with open(os.path.join(ROOT, "plaude.tmux.conf"), encoding="utf-8") as h:
+            conf = h.read()
+        self.assertRegex(conf, r"(?m)^set-option -g @plaude_label_width 16$")
+        self.assertRegex(conf, r"(?m)^set-option -g @plaude_linger 10$")
+        self.assertRegex(conf, r"(?m)^set-option -g @plaude_linger_style blink$")
+        self.assertRegex(conf, r"(?m)^set-option -g status-interval 1$")
+        self.assertIn("#{?@plaude_tick,#(plaude-mute tick", conf)
+        # no label cap of its own in the code: the band passes the option
+        with open(os.path.join(ROOT, "hooks", "threads.py"), encoding="utf-8") as h:
+            code = h.read()
+        self.assertNotIn("CUE_LABEL", code)
+        with open(os.path.join(ROOT, "bin", "plaude-mute"), encoding="utf-8") as h:
+            self.assertIn("@plaude_label_width", h.read())
+        record = threads.sanitize({"threads": {"1": {"label": "abcdefghijklmnopqrstuvwxyz"}},
+                                   "decls": [[1, 1.0]]})
+        self.assertEqual(threads.cue(record, width=80, label_width=16),
+                         "[\u266aabcdefghijklmnop]")
+        self.assertEqual(threads.cue(record, width=80, label_width=15),
+                         "[\u266aabcdefghijklmno]")
+
+    def test_labels_keep_their_width_whatever_the_thread_count(self):
+        # Regression: labels shrank (16 down to 10) as threads were added and the band
+        # ran out of room; now each keeps the label width and the band marches instead.
+        names = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+        for count in (1, 3, 6):
+            record = threads.sanitize({
+                "threads": {str(n): {"label": names[n - 1] + " topic label long"}
+                            for n in range(1, count + 1)},
+                "decls": [[n, 1.0] for n in range(1, count + 1)]})
+            want = [threads.glyph(n) + threads.slug(names[n - 1] + " topic label long")[:16]
+                    for n in range(1, count + 1)]
+            self.assertTrue(all(len(w) - len(threads.glyph(n)) == 16
+                                for n, w in enumerate(want, 1)))
+            full = threads.cue(record, project="demo", width=1000, label_width=16)
+            self.assertEqual(full, "[demo: " + ", ".join(want) + "]")
+            loop_len = len(full) + threads.MARQUEE_GAP
+            for width in (25, 40):
+                # the first cell of each second's frame, over one round, is the whole band
+                seen = "".join(threads.cue(record, project="demo", width=width,
+                                           label_width=16, now=t)[0]
+                               for t in range(loop_len))
+                if len(full) > width:
+                    self.assertEqual(seen, full + " " * threads.MARQUEE_GAP, (count, width))
+                else:
+                    self.assertEqual(threads.cue(record, project="demo", width=width,
+                                                 label_width=16), full)
+
+    def test_band_command(self):
+        threads.declare("s", 2, "beta")
+        with threads.locked("s"):
+            record = threads.load("s")
+            threads.played(record, 2)
+            threads.consume(record)
+            threads.save("s", record)
+        cmd = [sys.executable, os.path.join(ROOT, "hooks", "threads.py"), "band",
+               "--width", "80", "--project", "demo", "--label-width", "16"]
+        run = lambda *extra: subprocess.run(cmd + list(extra), stdout=subprocess.PIPE,
+                                            universal_newlines=True).stdout.splitlines()
+        self.assertEqual(run("--linger", "10"), ["[demo: #[blink]\u266bbeta#[default]]", "1"])
+        self.assertEqual(run("--linger", "10", "--style", "reverse"),
+                         ["[demo: #[reverse]\u266bbeta#[default]]", "1"])
+        self.assertEqual(run(), ["[demo]", "0"])
+
+
+@unittest.skipUnless(shutil.which("tmux"), "no tmux")
+class BandOnTmux(Base):
+    """The real mechanism, on an isolated tmux server read through a client attached
+    inside another one: the lingering entry is drawn blinking, the ticks redraw it and
+    end it on time, then stop."""
+
+    def setUp(self):
+        super().setUp()
+        self.sockdir = os.path.join(os.environ["TMUX_TMPDIR"], "tmux-%d" % os.getuid())
+        tag = "%d-%d" % (os.getpid(), int(time.time() * 1000) % 100000)
+        self.inner = "plaude-bandtest-" + tag   # a plaude server: sync reaches it
+        self.outer = "bandouter-" + tag         # the terminal it is seen in
+        self.env = dict(os.environ, PATH=os.path.join(ROOT, "bin") + os.pathsep
+                        + os.environ["PATH"], TERM="xterm-256color")
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+
+    def tmux(self, name, *args):
+        return subprocess.run(["tmux", "-L", name] + list(args), env=self.env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True)
+
+    def option(self, name):
+        return self.tmux(self.inner, "show-options", "-gqv", name).stdout.rstrip("\n")
+
+    def wait(self, check, timeout=10.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if check():
+                return True
+            time.sleep(0.1)
+        return check()
+
+    def test_linger_blinks_then_leaves_and_ticking_stops(self):
+        conf = os.path.join(ROOT, "plaude.tmux.conf")
+        self.assertEqual(self.tmux(self.inner, "-f", conf, "new-session", "-d", "-s", "demo",
+                                   "-x", "80", "-y", "10").returncode, 0)
+        self.addCleanup(self.tmux, self.inner, "kill-server")
+        self.tmux(self.inner, "set-option", "-g", "@plaude_project", "demo")
+        self.tmux(self.inner, "set-option", "-g", "@plaude_linger", "3")
+        inner_sock = os.path.join(self.sockdir, self.inner)
+        self.assertEqual(self.tmux(self.outer, "-f", os.devnull, "new-session", "-d", "-s", "o",
+                                   "-x", "100", "-y", "6",
+                                   "env -u TMUX tmux -S %s attach -t demo" % inner_sock
+                                   ).returncode, 0)
+        self.addCleanup(self.tmux, self.outer, "kill-server")
+        self.assertTrue(self.wait(lambda: self.tmux(self.inner, "list-clients").stdout.strip()))
+        # a thread that just rang, as the notify hook leaves it, then its sync
+        threads.declare("s", 2, "beta")
+        with threads.locked("s"):
+            record = threads.load("s")
+            threads.played(record, 2)
+            threads.consume(record)
+            threads.save("s", record)
+        rang = time.time()
+        subprocess.run(["sh", os.path.join(ROOT, "bin", "plaude-mute"), "sync"], env=self.env)
+        self.assertEqual(self.option("@plaude_mute"), "[demo: #[blink]\u266bbeta#[default]]")
+        self.assertEqual(self.option("@plaude_tick"), "1")
+        # drawn blinking (SGR 5) on the status line of the attached client
+        screen = lambda: self.tmux(self.outer, "capture-pane", "-e", "-p", "-t", "o").stdout
+        self.assertTrue(self.wait(lambda: "\x1b[5m\u266bbeta" in screen(), 5), screen())
+        # no event: the tick alone ends it on time and then stops itself
+        self.assertTrue(self.wait(lambda: self.option("@plaude_mute") == "[demo]", 8),
+                        self.option("@plaude_mute"))
+        self.assertGreaterEqual(time.time() - rang, 3 - 0.2)
+        self.assertLess(time.time() - rang, 3 + 3)
+        self.assertTrue(self.wait(lambda: self.option("@plaude_tick") == "", 3))
+        self.assertTrue(self.wait(lambda: "beta" not in screen(), 3), screen())
 
 
 class Injection(Base):

@@ -8,10 +8,11 @@ answers, from hook payloads, which threads have just finished.
 
 Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload's
 `session_id` (the CLAUDE_CODE_SESSION_ID of the session's Bash commands). Fields:
-  threads   {"N": {"label", "last", "free"}}: label and last activity per number. A
-            thread is live until its done sound has played; then it is marked free and
-            its number may be given to a new topic (the old label stays only so that
-            `plaude-thread <same label>` gets the same number back while it is free).
+  threads   {"N": {"label", "last", "free", "rang"}}: label, last activity and last ring
+            (epoch, for the band's linger) per number. A thread is live until its done
+            sound has played; then it is marked free and its number may be given to a
+            new topic (the old label stays only so that `plaude-thread <same label>`
+            gets the same number back while it is free).
   current, at   the declaration the next Stop consumes and its time; it counts only if
             made after the turn's last user prompt.
   decls     the turn's declarations as [n, at] pairs, oldest first (consumed with
@@ -39,13 +40,18 @@ nor rings it again, whatever its label. A new topic on n is a declaration in a l
 user turn (its ring predates the prompt), a label-only declaration with another label,
 or a launch attributed to n; it revives n, and its own done sound plays.
 
-The cue shows only active threads (active()): work attributed to the thread still runs,
-or the thread was declared in the current turn (since the last Stop) and has not rung.
-A thread that rang, or whose turn ended with nothing running for it, leaves the cue at
-once; `live` (not free) only decides numbering. The cue fits a width (fit_cue()).
+The cue shows active threads (active()): work attributed to the thread still runs, or
+the thread was declared in the current turn (since the last Stop) and has not rung. A
+thread whose turn ended with nothing running for it leaves the cue at once; `live` (not
+free) only decides numbering. One that rang stays for the band's linger time, marked
+(blinking), then leaves (lingering(): `rang` in its entry). The cue fits its width by
+marching, never by cutting (band(), marquee()).
 
-    python3 threads.py cue [--session ID] [--width N] [--project NAME]
+    python3 threads.py cue [--session ID] [--width N] [--project NAME] [--label-width N]
                                             the status cue, e.g. [\u266adocs, \u266btests]
+    python3 threads.py band [same] [--linger SECONDS] [--style STYLE]
+                                            the tmux band: the format, then 1 while it
+                                            moves (lingers or marches), else 0
 """
 import contextlib
 import datetime
@@ -65,8 +71,6 @@ MAX_TASKS = 200
 MAX_DECLS = 20
 MAX_DONE = 200
 LABEL_MAX = 40       # a stored label
-CUE_LABEL_MAX = 16   # a label in the cue
-CUE_LABEL_MIN = 10   # labels are shortened down to this before entries are dropped
 CUE_WIDTH = 60       # the cue's width (cells) when the caller gives none
 CUE_FRESH_SECONDS = 12 * 3600  # the tmux cue ignores records older than this
 NOTE1, NOTE2, MUTED_ID = "\u266a", "\u266b", "-"  # the cue's ids: one, two; muted
@@ -279,6 +283,8 @@ def sanitize(data):
                 entry["label"] = label
             if info.get("free") is True:
                 entry["free"] = True
+            if _number(info.get("rang")) is not None:
+                entry["rang"] = _number(info.get("rang"))
             clean[str(n)] = entry
     data["threads"] = clean
     current, at = _thread_no(data.get("current")), _number(data.get("at"))
@@ -406,6 +412,7 @@ def declare(session_id, n=None, label="", now=None, since=None):
             info = data["threads"].get(str(n), {})
             if info.pop("free", False):
                 data["sounded"].pop(str(n), None)  # a new topic on a freed number
+                info.pop("rang", None)
             if label:
                 info["label"] = label
             info["last"] = at
@@ -568,7 +575,9 @@ def played(data, n, now=None):
     if n is None:
         return
     now = time.time() if now is None else now
-    data["threads"].setdefault(str(n), {"last": now})["free"] = True
+    info = data["threads"].setdefault(str(n), {"last": now})
+    info["free"] = True
+    info["rang"] = now  # the band keeps it, marked, for its linger time (lingering())
     data["sounded"][str(n)] = now
 
 
@@ -608,57 +617,115 @@ def take(session_id, since=None, fallback=False):
 
 # --- the cue ---------------------------------------------------------------------------
 
-def slug(label, limit=CUE_LABEL_MAX):
-    """label lower-cased, non-alphanumerics as single '-', at most `limit` chars."""
+def slug(label, limit=None):
+    """label lower-cased, non-alphanumerics as single '-', at most `limit` chars (None:
+    no limit; the tmux band passes its @plaude_label_width)."""
     text = re.sub(r"[^0-9a-z]+", "-", (label or "").lower()).strip("-")
-    return text[:limit].rstrip("-")
+    if limit is not None:
+        text = text[:max(1, int(limit))]
+    return text.rstrip("-")
 
 
-def cue(data, is_muted=False, width=None, project=None):
-    """The map of active threads (active()), each id drawn by glyph() and joined to its
-    slugged topic: [♪docs, ♫cleaning-tests]; [♪] with no active thread. Muted, every id
-    is "-": [-docs, -cleaning-tests], [-]. With `project` (the tmux band: the server's
-    plaude project) the name leads: [demo: ♪docs, ♫cleaning-tests], [demo] with no active
-    thread; muted [demo: -docs], [demo: -] with none. At most `width` cells (default
-    CUE_WIDTH), see fit_cue()."""
+def lingering(data, seconds, now=None):
+    """The thread numbers that rang less than `seconds` ago and are not active again,
+    ascending: the band keeps a finished thread, marked, that long after its sound."""
+    try:
+        seconds = float(seconds or 0)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if seconds <= 0:
+        return []
+    now = time.time() if now is None else now
+    shown = set(active(data))
+    out = []
+    for key, info in (data.get("threads") or {}).items():
+        rang = _number(info.get("rang"))
+        if info.get("free") and rang is not None and 0 <= now - rang < seconds:
+            if int(key) not in shown:
+                out.append(int(key))
+    return sorted(out)
+
+
+def band(data, is_muted=False, width=None, project=None, label_width=None, linger=0,
+         style=None, now=None):
+    """(text, moving): the cue and whether it changes with time alone.
+
+    The entries are the active threads (active()) and those still lingering after
+    their ring (lingering(), `linger` seconds), by number, each id drawn by glyph()
+    and joined to its topic slugged to `label_width` characters (None: whole):
+    [♪docs, ♫cleaning-tests]; [♪] with none. Muted, every id is "-": [-docs], [-].
+    With `project` (the tmux band) the name leads: [demo: ♪docs], [demo] with none,
+    [demo: -] muted with none.
+
+    `style` (a tmux style, e.g. "blink"; the band passes @plaude_linger_style) wraps
+    each lingering entry as #[style]...#[default], and the text becomes a tmux format
+    ('#' doubled); None gives plain text. The text never exceeds `width` cells (default
+    CUE_WIDTH): longer, it marches (marquee()) by one cell per second of `now`. `moving`
+    is True while an entry lingers or the text marches: the band must be redrawn on a
+    timer, not only on the next event."""
     data = data or {}
+    now = time.time() if now is None else now
     threads = data.get("threads") or {}
-    entries = [(glyph(n, is_muted), (threads.get(str(n)) or {}).get("label", ""))
-               for n in active(data)]
-    width = CUE_WIDTH if width is None else width
+    width = max(1, int(CUE_WIDTH if width is None else width))
+    shown = set(active(data))
+    after = set(lingering(data, linger, now)) - shown
+    entries = [(glyph(n, is_muted) + slug((threads.get(str(n)) or {}).get("label", ""),
+                                          label_width), n in after)
+               for n in sorted(shown | after)]
     if project:
-        if not entries:
-            text = "[" + project + (": " + MUTED_ID if is_muted else "") + "]"
-            return text if len(text) <= max(1, int(width)) else text[:max(1, int(width))]
-        return fit_cue(entries, width, project + ": ")
-    if not entries:
-        text = "[" + glyph(1, is_muted) + "]"
-        return text[:max(1, int(width))]
-    return fit_cue(entries, width)
+        head = "[" + project
+        if entries:
+            head += ": "
+        elif is_muted:
+            head += ": " + MUTED_ID
+    else:
+        head = "[" if entries else "[" + glyph(1, is_muted)
+    cells = [(c, False) for c in head]
+    for i, (text, marked) in enumerate(entries):
+        if i:
+            cells.extend((c, False) for c in ", ")
+        cells.extend((c, marked) for c in text)
+    cells.append(("]", False))
+    moving = bool(after)
+    if len(cells) > width:
+        cells = marquee(cells, width, int(now))
+        moving = True
+    return render_cells(cells, style), moving
 
 
-def fit_cue(entries, width, lead=""):
-    """[lead id+label, ...] from (glyph, label) pairs in at most `width` cells (each
-    character one cell, as tmux counts the note glyphs). Labels are shortened first,
-    from CUE_LABEL_MAX down to CUE_LABEL_MIN; then the first entries are kept with a
-    "+N" count of the rest; at the last resort the text is cut. Never wider."""
-    width = max(1, int(width))
+MARQUEE_GAP = 3  # blank cells between the end of the marching text and its start again
 
-    def render(limit, keep):
-        items = [g + slug(label, limit) for g, label in entries[:keep]]
-        if keep < len(entries):
-            items.append("+{}".format(len(entries) - keep))
-        return "[" + lead + ", ".join(items) + "]"
 
-    for limit in range(CUE_LABEL_MAX, CUE_LABEL_MIN - 1, -1):
-        text = render(limit, len(entries))
-        if len(text) <= width:
-            return text
-    for keep in range(len(entries) - 1, -1, -1):
-        text = render(CUE_LABEL_MIN, keep)
-        if len(text) <= width:
-            return text
-    return text[:width]
+def marquee(cells, width, step):
+    """The `width` cells of `cells` (followed by MARQUEE_GAP blanks, round and round)
+    seen at `step`: one cell further left per step, back to the start every
+    len(cells) + MARQUEE_GAP steps. Cells keep their marks, so a style never breaks."""
+    loop = list(cells) + [(" ", False)] * MARQUEE_GAP
+    start = step % len(loop)
+    return [loop[(start + i) % len(loop)] for i in range(width)]
+
+
+def render_cells(cells, style):
+    """The text of (char, marked) cells: plain without `style`; else a tmux format, '#'
+    doubled and each run of marked cells as #[style]...#[default]."""
+    style = re.sub(r"[\]\s]", "", style or "") if style is not None else None
+    if style is None:
+        return "".join(c for c, _ in cells)
+    out, open_ = [], False
+    for c, marked in cells:
+        if style and marked != open_:
+            out.append("#[" + style + "]" if marked else "#[default]")
+            open_ = marked
+        out.append("##" if c == "#" else c)
+    if open_:
+        out.append("#[default]")
+    return "".join(out)
+
+
+def cue(data, is_muted=False, width=None, project=None, label_width=None, linger=0,
+        style=None, now=None):
+    """The cue text alone (band())."""
+    return band(data, is_muted, width, project, label_width, linger, style, now)[0]
 
 
 def glyph(n, is_muted=False):
@@ -688,34 +755,52 @@ def latest_record(max_age=CUE_FRESH_SECONDS):
     return load(best[:-len(".json")])
 
 
-def session_cue(session_id=None, width=None, project=None):
-    """The cue for a session (None: the most recently active one), at most `width` cells,
-    led by `project` when given."""
+def session_band(session_id=None, width=None, project=None, label_width=None, linger=0,
+                 style=None):
+    """band() for a session (None: the most recently active one)."""
     try:
         data = load(session_id) if session_id else latest_record()
     except Exception:
         data = {}
-    return cue(data, muted(), width, project)
+    return band(data, muted(), width, project, label_width, linger, style)
+
+
+def session_cue(session_id=None, width=None, project=None, label_width=None):
+    """The plain cue for a session (None: the most recently active one), at most `width`
+    cells, led by `project` when given."""
+    return session_band(session_id, width, project, label_width)[0]
+
+
+USAGE = ("usage: threads.py cue [--session ID] [--width N] [--project NAME] [--label-width N]\n"
+         "       threads.py band [same] [--linger SECONDS] [--style STYLE]\n")
+
+
+def _int(text):
+    try:
+        return int(float(text))
+    except (TypeError, ValueError):
+        return None
 
 
 def main(argv):
-    if argv and argv[0] == "cue":
-        session, width, project, rest = None, None, None, argv[1:]
-        while len(rest) >= 2 and rest[0] in ("--session", "--width", "--project"):
-            if rest[0] == "--session":
-                session = rest[1]
-            elif rest[0] == "--project":
-                project = rest[1] or None
-            else:
-                try:
-                    width = int(rest[1])
-                except ValueError:
-                    width = None
+    if argv and argv[0] in ("cue", "band"):
+        opts, rest = {}, argv[1:]
+        names = ("--session", "--width", "--project", "--label-width", "--linger", "--style")
+        while len(rest) >= 2 and rest[0] in names:
+            opts[rest[0]] = rest[1]
             rest = rest[2:]
         if not rest:
-            print(session_cue(session, width, project))
+            args = (opts.get("--session") or None, _int(opts.get("--width")),
+                    opts.get("--project") or None, _int(opts.get("--label-width")))
+            if argv[0] == "cue":
+                print(session_cue(*args))
+            else:  # the tmux band: the format on line 1, "1" on line 2 while it moves
+                text, moving = session_band(*args, linger=_int(opts.get("--linger")) or 0,
+                                            style=opts.get("--style", "blink"))
+                print(text)
+                print("1" if moving else "0")
             return 0
-    sys.stderr.write("usage: threads.py cue [--session ID] [--width N] [--project NAME]\n")
+    sys.stderr.write(USAGE)
     return 2
 
 

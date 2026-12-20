@@ -3,21 +3,33 @@
 # (default ~/.claude/plaude-muted): present means muted.
 #   plaude-mute          flip it, print "muted" or "unmuted"
 #   plaude-mute status   print the state
-#   plaude-mute --icon [WIDTH [PROJECT]]
+#   plaude-mute --icon [WIDTH [PROJECT [LABEL_WIDTH]]]
 #                        print the label: the active threads of the most recently
 #                        active session, ids as notes (♪ 1, ♫ 2, ♫♪ 3, ♫♫ 4, ...), e.g.
 #                        [♪docs, ♫cleaning-tests]; [♪] with no active thread; every id
 #                        a "-" while muted: [-docs, -cleaning-tests], [-]. With PROJECT
 #                        the name leads: [demo: ♪docs], [demo] with none, [demo: -] muted.
-#                        At most WIDTH cells, default 60 (hooks/threads.py cue; without
-#                        python3 just [♪] or [-])
+#                        At most WIDTH cells, default 60, marching when longer; labels
+#                        cut to LABEL_WIDTH (hooks/threads.py cue; without python3
+#                        just [♪] or [-])
 #   plaude-mute sync     push the label to the tmux servers (nothing printed); the
 #                        hooks and plaude-thread run it whenever the thread map changes.
 #                        Each server gets a label led by its project (the server
 #                        option @plaude_project, which plaude sets as it starts) and
 #                        fitted to the room it gives the label: status-right-length less
 #                        the trailing space, and at most half its narrowest client's
-#                        width, so it never runs off screen.
+#                        width, so it never runs off screen. Labels are cut to the
+#                        server's @plaude_label_width; a thread that rang stays for
+#                        @plaude_linger seconds in @plaude_linger_style (blink); a band
+#                        longer than its room marches (hooks/threads.py band). While
+#                        the band moves so, sync sets @plaude_tick on that server.
+#   plaude-mute tick SOCKET
+#                        sync that one server: the status bar runs it, through
+#                        #{?@plaude_tick,#(plaude-mute tick ...),}, once per
+#                        status-interval while @plaude_tick is set. Each run redraws the
+#                        moving band (the march's next step, a linger's end) and unsets
+#                        @plaude_tick once the band is still, which stops the runs: no
+#                        process is left behind and nothing runs while the band is still.
 #
 # Every toggle -- this command, `u` in the plaude TUI (which runs this script) and
 # a click on the status-bar label -- ends in `sync`: it sets the server option
@@ -30,12 +42,21 @@ flag="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plaude-muted"
 self=$(readlink -f "$0" 2>/dev/null) || self=$0
 threads_py="$(dirname "$(dirname "$self")")/hooks/threads.py"
 
+have_threads() {
+    [ -f "$threads_py" ] && command -v python3 >/dev/null 2>&1
+}
+
+fallback() {
+    [ -e "$flag" ] && printf '[-]\n' || printf '[\342\231\252]\n'
+}
+
+# label [WIDTH [PROJECT [LABEL_WIDTH]]]: the plain cue.
 label() {
-    if [ -f "$threads_py" ] && command -v python3 >/dev/null 2>&1 &&
-        python3 "$threads_py" cue ${1:+--width "$1"} ${2:+--project "$2"} 2>/dev/null; then
+    if have_threads && python3 "$threads_py" cue ${1:+--width "$1"} ${2:+--project "$2"} \
+        ${3:+--label-width "$3"} 2>/dev/null; then
         return 0
     fi
-    [ -e "$flag" ] && printf '[-]\n' || printf '[\342\231\252]\n'
+    fallback
 }
 
 # The cells a server's status-right gives the label: status-right-length less the
@@ -55,29 +76,73 @@ room() {
     printf '%s' "$length"
 }
 
-sync() {
-    command -v tmux >/dev/null 2>&1 || return 0
+option() {
+    $run tmux -S "$1" show-options -gqv "$2" 2>/dev/null </dev/null
+}
+
+# push SOCKET: set that server's band (@plaude_mute) from its own options, and
+# @plaude_tick while the band moves (a linger, a march), unset once it is still.
+push() {
+    project=$(option "$1" @plaude_project)
+    width=$(option "$1" @plaude_label_width)
+    case "$width" in *[!0-9]*) width="" ;; esac
+    linger=$(option "$1" @plaude_linger)
+    case "$linger" in *[!0-9]*) linger="" ;; esac
+    style=$(option "$1" @plaude_linger_style)
+    out=""
+    if have_threads; then
+        out=$(python3 "$threads_py" band --width "$(room "$1")" --project "$project" \
+            ${width:+--label-width "$width"} ${linger:+--linger "$linger"} \
+            ${style:+--style "$style"} 2>/dev/null) || out=""
+    fi
+    if [ -n "$out" ]; then
+        value=$(printf '%s\n' "$out" | sed -n 1p)
+        moving=$(printf '%s\n' "$out" | sed -n 2p)
+    else
+        value=$(fallback) moving=0
+    fi
+    if [ "$moving" = 1 ]; then
+        $run tmux -S "$1" set-option -g @plaude_mute "$value" ';' \
+            set-option -g @plaude_tick 1 >/dev/null 2>&1 </dev/null
+    else
+        $run tmux -S "$1" set-option -g @plaude_mute "$value" ';' \
+            set-option -gqu @plaude_tick >/dev/null 2>&1 </dev/null
+    fi
+}
+
+tools() {
+    command -v tmux >/dev/null 2>&1 || return 1
     run=""
     command -v timeout >/dev/null 2>&1 && run="timeout 2"
+    return 0
+}
+
+sync() {
+    tools || return 0
     dir="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
     current="${TMUX%%,*}"
     for sock in "$dir"/plaude* ${current:+"$current"}; do
         [ -S "$sock" ] || continue
-        project=$($run tmux -S "$sock" show-options -gqv @plaude_project 2>/dev/null </dev/null)
-        value=$(label "$(room "$sock")" "$project")
-        $run tmux -S "$sock" set-option -g @plaude_mute "$value" >/dev/null 2>&1 </dev/null
+        push "$sock"
     done
+    return 0
+}
+
+tick() {
+    tools || return 0
+    [ -S "$1" ] && push "$1"
     return 0
 }
 
 case "${1:-toggle}" in
     status) [ -e "$flag" ] && echo muted || echo unmuted ;;
-    --icon) label "$2" "$3" ;;
+    --icon) label "$2" "$3" "$4" ;;
     sync) sync ;;
+    tick) tick "${2:-${TMUX%%,*}}" ;;
     toggle)
         if [ -e "$flag" ]; then rm -f "$flag"; state=unmuted
         else mkdir -p "$(dirname "$flag")" && : > "$flag"; state=muted; fi
         sync
         echo "$state" ;;
-    *) echo "usage: plaude-mute [status|--icon|sync]" >&2; exit 2 ;;
+    *) echo "usage: plaude-mute [status|--icon|sync|tick SOCKET]" >&2; exit 2 ;;
 esac

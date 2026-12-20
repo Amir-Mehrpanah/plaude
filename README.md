@@ -240,26 +240,36 @@ unmuting.
 
 The cue: the threads actively being worked on (note-glyph id plus topic): a thread whose
 background work (an agent or shell launched for it) still runs, or one declared in the
-current turn that has not rung yet. A thread that rang, or whose turn ended with nothing
-running for it, leaves the cue at once (numbering is separate: `plaude-thread list` still
-shows every live number). Labels are slugged to 16 characters, each id drawn as notes
-joined to its topic: as many `♫` (2 each) as fit, plus a `♪` for an odd id (`♪` 1, `♫` 2,
-`♫♪` 3, `♫♫` 4, `♫♫♪` 5), e.g. `[♪docs, ♫collecting-data, ♫♪cleaning-tests]`; `[♪]` with no
-active thread. The cue never runs past its room: `plaude-mute sync` fits each tmux server's
-cue to its `status-right-length` (less the trailing space) and to half its narrowest
-client's width (60 cells when unknown); labels shrink first, down to 10 characters, then
-only the first entries show with a `+N` count of the rest. On the tmux band the plaude
-project (the tree's directory name, `plaude` for the default tree; the server option
-`@plaude_project`) leads the cue: `[demo: ♪docs, ♫release-check]`, `[demo]` with
-no active thread, `[demo: -docs]` and `[demo: -]` muted. The band shows nothing else:
-`plaude.tmux.conf` empties `status-left` and the window-status formats, whose tmux defaults
-showed the internal session id and the window's command (`[plan-00-e0` `0:claude*`).
-Muted, every id becomes `-`: `[-docs, -collecting-data, -cleaning-tests]`,
+current turn that has not rung yet. A thread whose turn ended with nothing running for it
+leaves the cue at once (numbering is separate: `plaude-thread list` still shows every live
+number). A thread that rang stays on the tmux band for `@plaude_linger` seconds (10 in
+`plaude.tmux.conf`), blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal
+that does not blink), then leaves. Each id is drawn as notes joined to its topic: as many
+`♫` (2 each) as fit, plus a `♪` for an odd id (`♪` 1, `♫` 2, `♫♪` 3, `♫♫` 4, `♫♫♪` 5), e.g.
+`[♪alpha, ♫beta, ♫♪gamma]`; `[♪]` with no active thread. On the band topics are slugged and
+cut to `@plaude_label_width` characters (16 in `plaude.tmux.conf`; the code keeps no width
+of its own). The band never runs past its room and is never cut: `plaude-mute sync` gives
+each tmux server's band its `status-right-length` (less the trailing space), at most half
+its narrowest client's width; a longer band marches, one cell left per second, round and
+round, its styles intact; one that fits stays put. The plaude project (the tree's
+directory name, `plaude` for the default tree; the server option `@plaude_project`) leads
+the band: `[demo: ♪alpha, ♫beta]`, `[demo]` with no active thread, `[demo: -alpha]` and
+`[demo: -]` muted. The band shows nothing else: `plaude.tmux.conf` empties `status-left`
+and the window-status formats, whose tmux defaults showed the internal session id and the
+window's command (`[plan-00-e0` `0:claude*`). Muted, every id becomes `-`: `[-alpha, -beta]`,
 `[-]`. Ids stay numbers everywhere else (`plaude-thread N`, the record). The cue is shown
 only on the plaude tmux band, never in Claude's own status line (`statusline-command.sh`):
 the band shows the most recently active session's (records older than 12 hours are
 ignored), alone at its right: the working directory is not repeated there, since Claude's
-status line shows it. `plaude-thread cue` and `plaude-mute --icon` print it.
+status line shows it. `plaude-thread cue` and `plaude-mute --icon` print it as plain text.
+
+How the band moves without an event: events (a ring, a declaration, a toggle) set the band
+at once through `plaude-mute sync`. While the band lingers or marches, sync also sets the
+server option `@plaude_tick`, and only then does `status-right` run `#(plaude-mute tick
+#{socket_path})`, once per `status-interval` (1 second in `plaude.tmux.conf`): each tick
+redraws the band (the march's next step, a linger's end) and unsets `@plaude_tick` once the
+band is still, which stops the ticks. Tick jobs are tmux's own short-lived jobs: no
+background process, nothing runs while the band is still.
 
 Mute: press `u` in the plaude TUI (its bottom line shows `? for help` at the left and the 5h/7d
 quota figures at the right), click the cue at the right of the tmux status bar (tmux 3.2+), or
