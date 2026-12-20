@@ -1,12 +1,18 @@
 """The TUI's mute key flips the same flag bin/plaude-mute does, and every toggle
 updates the tmux status label (@plaude_mute) at once."""
 
+import fcntl
 import os
+import pty
 import re
 import shutil
 import subprocess
 import sys
+import stat
+import struct
 import tempfile
+import termios
+import time
 import unittest
 import uuid
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
@@ -15,6 +21,8 @@ TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS)
 
 import plantui  # noqa: E402
+sys.path.insert(0, os.path.join(TOOLS, "hooks"))
+import threads  # noqa: E402
 
 
 class MuteKey(unittest.TestCase):
@@ -154,6 +162,96 @@ class MuteTmuxLabel(unittest.TestCase):
                               stderr=subprocess.PIPE, universal_newlines=True)
         self.assertEqual((done.returncode, done.stdout.strip(), done.stderr), (0, "muted", ""))
         self.assertTrue(os.path.exists(os.path.join(self.dir, "plaude-muted")))
+
+
+@unittest.skipUnless(shutil.which("tmux"), "no tmux")
+class BandRoom(unittest.TestCase):
+    """The band gets the client width less what status-left and the window list render
+    and one trailing cell -- measured by tmux, not the length caps. Real tmux, own server,
+    a client attached through a pty of a known width."""
+
+    WIDTH = 100
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.addCleanup(shutil.rmtree, self.tmpdir, True)
+        self.saved = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "TMUX_TMPDIR", "TMUX")}
+        self.addCleanup(self.restore)
+        os.environ.update(CLAUDE_CONFIG_DIR=self.dir, TMUX_TMPDIR=self.tmpdir)
+        os.environ.pop("TMUX", None)
+        self.stubs = os.path.join(self.tmpdir, "stubs")
+        os.makedirs(self.stubs)
+        for name in ("notify-send", "paplay", "aplay", "pw-play", "canberra-gtk-play"):
+            path = os.path.join(self.stubs, name)
+            with open(path, "w") as handle:
+                handle.write("#!/bin/sh\nexit 0\n")
+            os.chmod(path, stat.S_IRWXU)
+        self.socket = "plaude-room-" + uuid.uuid4().hex[:8]
+        self.assertEqual(self.tmux("new-session", "-d", "-s", "t", "-x", str(self.WIDTH),
+                                   "-y", "10").returncode, 0)
+        self.addCleanup(self.tmux, "kill-server")
+        self.assertEqual(self.tmux("source-file", os.path.join(TOOLS, "plaude.tmux.conf")).returncode, 0)
+        self.tmux("set-option", "-g", "@plaude_project", "p")
+        self.tmux("set-option", "-g", "status-right-length", "300")
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 10, self.WIDTH, 0, 0))
+        env = dict(os.environ, TERM="xterm")
+        self.client = subprocess.Popen(
+            ["tmux", "-L", self.socket, "-f", "/dev/null", "attach", "-t", "t"],
+            stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
+        os.close(slave)
+        self.addCleanup(os.close, master)
+        self.addCleanup(self.client.wait)
+        self.addCleanup(self.client.kill)
+        deadline = time.time() + 5
+        while not self.tmux("list-clients").stdout.strip() and time.time() < deadline:
+            time.sleep(0.05)
+        for n in range(1, 10):
+            threads.declare("w", n, "a rather long topic label %d" % n)
+
+    def restore(self):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def tmux(self, *args):
+        return subprocess.run(["tmux", "-L", self.socket, "-f", "/dev/null"] + list(args),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, universal_newlines=True)
+
+    def room(self):
+        env = dict(os.environ, PATH=self.stubs + os.pathsep + os.environ["PATH"])
+        env.pop("CLAUDE_CODE_SESSION_ID", None)
+        subprocess.run(["sh", os.path.join(TOOLS, "bin", "plaude-mute"), "sync"], env=env,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        # nine long topics outrun any room, so the band is exactly the room wide
+        return len(self.tmux("show", "-gqv", "@plaude_mute").stdout.rstrip("\n"))
+
+    def test_empty_status_left_costs_only_the_trailing_cell(self):
+        self.assertEqual(self.tmux("show", "-gqv", "status-left").stdout.strip(), "")
+        self.assertEqual(self.room(), self.WIDTH - 1)
+
+    def test_status_left_reduces_the_room_by_its_rendered_width(self):
+        self.tmux("set-option", "-g", "status-left", "abcde")
+        self.assertEqual(self.room(), self.WIDTH - 1 - 5)
+        # a format: it counts what it renders (the session name, "t"), not its source text
+        self.tmux("set-option", "-g", "status-left", "#{session_name}>")
+        self.assertEqual(self.room(), self.WIDTH - 1 - 2)
+        # and not status-left-length, a cap that a short status-left never reaches
+        self.tmux("set-option", "-g", "status-left-length", "40")
+        self.assertEqual(self.room(), self.WIDTH - 1 - 2)
+
+    def test_window_list_reduces_the_room_by_its_rendered_width(self):
+        self.tmux("set-option", "-g", "window-status-format", "#I:xy")
+        self.tmux("set-option", "-g", "window-status-current-format", "#I:xyz")
+        self.assertEqual(self.room(), self.WIDTH - 1 - 5)  # "0:xyz" alone
+        self.tmux("new-window", "-d", "-t", "t")
+        # "0:xyz" + separator + "1:xy"
+        self.assertEqual(self.room(), self.WIDTH - 1 - 5 - 1 - 4)
 
 
 if __name__ == "__main__":

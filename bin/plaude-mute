@@ -62,25 +62,32 @@ label() {
 
 # The cells a server's status-right gives the band: status-right-length less the
 # trailing space (status-right draws only the band and that space), and no more than
-# the narrowest client leaves after status-left (at most status-left-length cells) and
-# a few cells for the window list. @plaude_band_width, a number, caps it lower still;
-# empty when unknown.
+# each client leaves after what status-left and the window list actually render (tmux
+# expands their formats and measures them: #{w:...}), less one trailing cell so the
+# line never wraps. @plaude_band_width, a number, caps it lower still; empty when unknown.
 room() {
     length=$($run tmux -S "$1" show-options -gv status-right-length 2>/dev/null </dev/null)
     case "$length" in ''|*[!0-9]*) length="" ;; *) length=$((length - 1)) ;; esac
-    client=$($run tmux -S "$1" list-clients -F '#{client_width}' 2>/dev/null </dev/null |
-        sort -n | head -n 1)
-    case "$client" in ''|*[!0-9]*) client="" ;; *)
-        left=$($run tmux -S "$1" show-options -gv status-left-length 2>/dev/null </dev/null)
-        case "$left" in ''|*[!0-9]*) left=10 ;; esac
-        client=$((client - left - 4)) ;;
-    esac
+    client=""
+    sock=$1
+    for name in $($run tmux -S "$sock" list-clients -F '#{client_name}' 2>/dev/null </dev/null); do
+        used=$($run tmux -S "$sock" display-message -p -c "$name" \
+            '#{client_width} #{w:#{E:status-left}} #{w:#{W:#{E:window-status-format},#{E:window-status-current-format}}} #{session_windows} #{w:#{E:window-status-separator}}' \
+            2>/dev/null </dev/null)
+        set -- $used
+        [ "$#" -eq 5 ] || continue
+        case "$*" in *[!0-9\ ]*) continue ;; esac
+        gaps=0
+        [ "$4" -gt 1 ] && gaps=$((($4 - 1) * $5))
+        cells=$(($1 - $2 - $3 - gaps - 1))
+        if [ -z "$client" ] || [ "$cells" -lt "$client" ]; then client=$cells; fi
+    done
     if [ -n "$length" ] && [ -n "$client" ]; then
         [ "$client" -lt "$length" ] && length=$client
     elif [ -n "$client" ]; then
         length=$client
     fi
-    cap=$(option "$1" @plaude_band_width)
+    cap=$(option "$sock" @plaude_band_width)
     case "$cap" in ''|*[!0-9]*|0) ;; *)
         if [ -z "$length" ] || [ "$cap" -lt "$length" ]; then length=$cap; fi ;;
     esac

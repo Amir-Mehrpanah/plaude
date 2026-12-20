@@ -1070,7 +1070,8 @@ class Cue(Base):
                     '    @plaude_label_width) echo 16 ;; @plaude_linger) echo 10 ;;\n'
                     '    @plaude_linger_style) echo blink ;; status-left-length) echo 10 ;;\n'
                     '    *) echo 160 ;; esac ;;\n'
-                    '  list-clients) printf "90\\n50\\n" ;;\n'
+                    '  list-clients) printf "a\\nb\\n" ;;\n'
+                    '  display-message) case "$6" in a) echo "90 10 0 1 1" ;; *) echo "50 10 0 1 1" ;; esac ;;\n'
                     '  set-option) printf "%s|%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(sockpath, log))
         os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
         for n in range(1, 10):
@@ -1080,7 +1081,7 @@ class Cue(Base):
         subprocess.run(["sh", MUTE, "sync"], env=e, stdout=subprocess.PIPE)
         with open(log, encoding="utf-8") as h:
             value, args = h.read().splitlines()[-1].split("|", 1)
-        self.assertEqual(len(value), 36, value)  # narrowest client (50) less 10 + 4
+        self.assertEqual(len(value), 39, value)  # narrowest client (50) less 10 of status-left and 1 trailing cell
         self.assertIn("@plaude_tick 1", args)  # too long: it marches, so it ticks
         loop = threads.cue(threads.load("w"), project="proj", label_width=16, width=1000)
         self.assertTrue(loop.startswith("[proj: "))  # led by the server's project
@@ -1104,7 +1105,8 @@ class Cue(Base):
                     '    @plaude_label_width) echo 16 ;; @plaude_linger) echo 10 ;;\n'
                     '    @plaude_linger_style) echo blink ;; @plaude_band_width) echo 0 ;; status-left-length) echo 10 ;;\n'
                     '    *) echo 160 ;; esac ;;\n'
-                    '  list-clients) printf "100\\n" ;;\n'
+                    '  list-clients) printf "a\\n" ;;\n'
+                    '  display-message) echo "100 0 0 1 1" ;;\n'
                     '  set-option) printf "%s|%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(sockpath, log))
         os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
         threads.declare("w", 1, "first topic here")
