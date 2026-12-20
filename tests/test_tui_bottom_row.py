@@ -124,12 +124,15 @@ class BottomRow(unittest.TestCase):
         self.assertEqual(row, "? for help  .../alpha/demo.md  cwd: …demo (launch dir)"
                          "  5h 21%  7d 8%")
         row = line(plantui.bottom_row(60, QUOTA, 0, WHERE, PATH), 60)
-        self.assertEqual(row, "? for help  …demo.md  cwd: …emo (launch dir)  5h 21%  7d 8%")
+        # The plan path is already `short_path`ed, so it gives up its parent
+        # whole rather than taking a second ellipsis; the budget then gives way.
+        self.assertEqual(row, "? for help  .../demo.md  cwd: …emo (launch dir)"
+                         + " " * 6 + "5h 21%")
         # Narrower still: figures go, then the cwd, and the path holds on longest.
         self.assertEqual(texts(plantui.bottom_row(31, QUOTA, 0, WHERE, PATH)),
                          ["? for help", PATH])
         self.assertEqual(texts(plantui.bottom_row(28, QUOTA, 0, WHERE, PATH)),
-                         ["? for help", "…/alpha/demo.md"])
+                         ["? for help", ".../demo.md"])
         self.assertEqual(texts(plantui.bottom_row(12, QUOTA, 0, WHERE, PATH)),
                          ["? for help"])
 
@@ -161,6 +164,33 @@ class BottomRow(unittest.TestCase):
             plantui.draw(screen, rows, 0, {}, QUOTA, 0, "saved", "/plans", 0,
                          plans={"demo": plan}, default_cwd="/work/demo")
         self.assertEqual(screen.lines()[4].strip(), "saved")   # a message keeps its line
+
+    def test_tree_gets_the_footer_line_when_it_is_empty(self):
+        self.assertEqual(plantui.tree_height(6, ""), 5)
+        self.assertEqual(plantui.tree_height(6, "saved"), 4)
+        rows = list(range(10))
+        # A click on line 4 -- the line the footer gives back -- selects that row.
+        self.assertEqual(plantui.mouse_row(rows, 0, plantui.tree_height(6, ""), 4), 4)
+        self.assertIsNone(plantui.mouse_row(rows, 0, plantui.tree_height(6, "saved"), 4))
+        self.assertIsNone(plantui.mouse_row(rows, 0, plantui.tree_height(6, ""), 5))
+        # Moving down onto line 4 does not scroll while it is the tree's.
+        self.assertEqual(plantui.keep_in_view(0, 4, plantui.tree_height(6, "")), 0)
+        self.assertEqual(plantui.keep_in_view(0, 4, plantui.tree_height(6, "saved")), 1)
+        self.assertEqual(plantui.keep_in_view(0, 9, plantui.tree_height(6, "")), 5)
+
+    def test_shortened_path_is_not_cut_twice(self):
+        # `.../X/Y` gives up only its parent, never a second ellipsis.
+        self.assertEqual(texts(plantui.bottom_row(28, QUOTA, 0, None, PATH)),
+                         ["? for help", ".../demo.md"])
+        self.assertEqual(texts(plantui.bottom_row(74, QUOTA, 0,
+                                                  (".../projects/alpha", " (launch dir)"),
+                                                  PATH)),
+                         ["? for help", PATH, "cwd: .../alpha (launch dir)",
+                          "5h 21%", "7d 8%"])
+        for width in range(1, 120):
+            for where in (None, WHERE, (".../projects/alpha", "")):
+                for text in texts(plantui.bottom_row(width, QUOTA, 0, where, PATH)):
+                    self.assertFalse("…" in text and "..." in text, text)
 
     def test_everything_fits_inside_width(self):
         for width in range(1, 60):

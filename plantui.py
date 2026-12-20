@@ -4252,19 +4252,28 @@ CWD_MIN = 4   # fewest path columns worth showing once a path is cut
 def fit_items(items, left):
     """Labels for `items` (`(prefix, path, suffix)`) when they fit in `left`
     columns, each costing two columns of gap before it; `None` when they cannot.
-    Paths give way from the last item backwards, each cut from the left to
-    `…tail` but no shorter than `CWD_MIN` columns."""
+    Paths give way from the last item backwards. A whole path is cut from the
+    left to `…tail`, no shorter than `CWD_MIN` columns; one `short_path` already
+    cut (`.../X/Y`) is never cut a second time with another ellipsis -- it can
+    only give up its parent, down to `.../Y`."""
     paths = [path for _prefix, path, _suffix in items]
     over = sum(2 + len(p) + len(path) + len(s) for p, path, s in items) - left
     for i in reversed(range(len(paths))):
         if over <= 0:
             break
-        spare = len(paths[i]) - CWD_MIN
+        path = paths[i]
+        if path.startswith(".../"):
+            shorter = ".../" + path.rpartition("/")[2]
+            if len(shorter) < len(path):
+                over -= len(path) - len(shorter)
+                paths[i] = shorter
+            continue
+        spare = len(path) - CWD_MIN
         if spare <= 0:
             continue
         cut = min(spare, over)
-        shown = len(paths[i]) - cut
-        paths[i] = "…" + paths[i][len(paths[i]) - (shown - 1):]
+        shown = len(path) - cut
+        paths[i] = "…" + path[len(path) - (shown - 1):]
         over -= cut
     if over > 0:
         return None
@@ -4567,14 +4576,15 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
     drafting, plans, progress = drafting or {}, plans or {}, progress or {}
     stdscr.erase()
     height, width = stdscr.getmaxyx()
-    if pane is not None:
-        rows = []
     # The footer line holds only a message or the selected row's cue, and only
     # while there is one; otherwise that line goes back to the tree. The plan's
     # path, the cwd and the quota all live on the one bottom row.
-    footer, footer_attr = footer_for(message, rows, selected, states, drafting,
-                                     plans, progress, queue, default_cwd)
-    body = height - 2 if footer else height - 1
+    footer, footer_attr = screen_footer(message, rows, selected, states, drafting,
+                                        plans, progress, queue, default_cwd,
+                                        pane is not None)
+    body = tree_height(height, footer)
+    if pane is not None:
+        rows = []
     if pane is not None:
         # The events pane replaces the tree for this pass; the footer and the
         # bottom row are shared, and with no tree rows the footer is just
@@ -4665,11 +4675,36 @@ def move_selection(rows, selected, step):
     return (selected + step) % len(rows)
 
 
+def tree_height(screen_height, footer):
+    """How many screen lines the tree (or the events pane) gets: all but the
+    bottom row, and all but the footer line too while `footer` has something to
+    say. `draw`, the main loop's scrolling and `mouse_row` all ask this, so what
+    is painted, what scrolls into view and what a click lands on agree."""
+    return max(screen_height - (2 if footer else 1), 0)
+
+
+def keep_in_view(top, selected, height):
+    """The tree's first shown row, moved only as far as it takes for `selected`
+    to sit inside a `height`-line tree (`tree_height`)."""
+    top = min(top, selected)
+    return max(top, selected - height + 1, 0)
+
+
+def screen_footer(message, rows, selected, states, drafting, plans, progress,
+                  queue, default_cwd, pane):
+    """`footer_for` as `draw` asks it: with the events pane up there are no tree
+    rows, so only `message` can fill the line."""
+    return footer_for(message, [] if pane else rows, selected, states,
+                      drafting or {}, plans or {}, progress or {}, queue,
+                      default_cwd)
+
+
 def mouse_row(rows, top, height, y):
     """The row a click landed on, or None if it landed on nothing.
 
-    `draw` puts `rows[top + i]` on screen line `i` for `i` below `height`, and the
-    last two lines are the footer and the hint. So the click's own `y` is the
+    `draw` puts `rows[top + i]` on screen line `i` for `i` below `height` --
+    `tree_height`, so the footer line, when there is one, and the bottom row
+    are past it. So the click's own `y` is the
     whole of the arithmetic -- no measuring of text, no guessing from what is
     drawn there. A click past the last row, or on the footer, selects nothing
     rather than the nearest thing.
@@ -5342,9 +5377,11 @@ def loop(stdscr, args):
             bands.get(row_project(here, plans) or tree_project(args.plans_dir, args.project)),
             painted)
 
-        height = stdscr.getmaxyx()[0] - 2
-        top = min(top, selected)
-        top = max(top, selected - height + 1, 0)
+        footer, _attr = screen_footer(message, rows, selected, states, drafting,
+                                      plans, progress, queue, default_cwd,
+                                      view == "events")
+        height = tree_height(stdscr.getmaxyx()[0], footer)
+        top = keep_in_view(top, selected, height)
         pane_args = None
         if view == "events":
             pane_rows = pane.rows(kinds, stdscr.getmaxyx()[1] - 1)
@@ -5375,7 +5412,7 @@ def loop(stdscr, args):
                 if kind == "motion" and anchor is not None and not code & 3:
                     # Button 1 held and moving: a drag, drawn as it goes, the
                     # way the claude sessions beside this tree draw theirs.
-                    marked = drag_spans(anchor, (x, y), height + 2,
+                    marked = drag_spans(anchor, (x, y), stdscr.getmaxyx()[0],
                                         stdscr.getmaxyx()[1])
                     message = shown
                     continue
@@ -5409,7 +5446,7 @@ def loop(stdscr, args):
                     # Let go somewhere else than it began: a drag, and the text
                     # it covered goes to the clipboard. The cells stay reversed
                     # so what was copied is what can be seen.
-                    marked = drag_spans(began, (x, y), height + 2,
+                    marked = drag_spans(began, (x, y), stdscr.getmaxyx()[0],
                                         stdscr.getmaxyx()[1])
                     text = drag_text(marked)
                     if text and copy_to_clipboard(text):
