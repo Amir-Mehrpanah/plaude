@@ -43,8 +43,8 @@ class MuteKey(unittest.TestCase):
         self.assertFalse(os.path.exists(flag))
 
     def test_band_label_names_the_project(self):
-        self.assertEqual(plantui.mute_label("ent"), "[ent]")
-        self.assertEqual(plantui.project_name(os.path.join(self.dir, "plans", "ent")), "ent")
+        self.assertEqual(plantui.mute_label("demo"), "[demo]")
+        self.assertEqual(plantui.project_name(os.path.join(self.dir, "plans", "demo")), "demo")
         self.assertEqual(plantui.project_name(plantui.plantree.PLANS_DIR), "plaude")
 
     def test_band_has_no_session_or_window_names(self):

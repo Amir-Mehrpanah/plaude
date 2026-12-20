@@ -893,22 +893,27 @@ class Cue(Base):
         self.assertLessEqual(len(value), 25, value)  # half the narrowest client (50)
         self.assertRegex(value, r"^\[proj: .*\+\d+\]$")  # led by the server's project
 
+    def test_cue_fallback_respects_width(self):
+        for width in range(4):
+            self.assertLessEqual(len(threads.cue({}, width=width)), max(1, width))
+            self.assertLessEqual(len(threads.cue({}, True, width=width)), max(1, width))
+
     def test_band_format_with_project(self):
         # the tmux band: the project, then only the threads being worked on
         record = threads.sanitize({"threads": {
-            "1": {"label": "plan tree sync"}, "2": {"label": "double notification sound"},
-            "3": {"label": "Part II recap notes"}, "4": {"label": "finished", "free": True},
+            "1": {"label": "docs"}, "2": {"label": "release check"},
+            "3": {"label": "api tests"}, "4": {"label": "finished", "free": True},
             "5": {"label": "old topic"}},
             "decls": [[1, 1.0], [2, 1.0], [3, 1.0], [4, 1.0]]})
-        self.assertEqual(threads.cue(record, project="ent", width=80),
-                         "[ent: \u266aplan-tree-sync, \u266bdouble-notificat, "
-                         "\u266b\u266apart-ii-recap-no]")
-        self.assertEqual(threads.cue(record, True, project="ent", width=80),
-                         "[ent: -plan-tree-sync, -double-notificat, -part-ii-recap-no]")
-        self.assertEqual(threads.cue({}, project="ent"), "[ent]")
-        self.assertEqual(threads.cue({}, True, project="ent"), "[ent: -]")
+        self.assertEqual(threads.cue(record, project="demo", width=80),
+                         "[demo: \u266adocs, \u266brelease-check, "
+                         "\u266b\u266aapi-tests]")
+        self.assertEqual(threads.cue(record, True, project="demo", width=80),
+                         "[demo: -docs, -release-check, -api-tests]")
+        self.assertEqual(threads.cue({}, project="demo"), "[demo]")
+        self.assertEqual(threads.cue({}, True, project="demo"), "[demo: -]")
         for width in (60, 30, 12, 4):
-            self.assertLessEqual(len(threads.cue(record, project="ent", width=width)), width)
+            self.assertLessEqual(len(threads.cue(record, project="demo", width=width)), width)
         threads.declare("s", 2, "docs")
         self.assertEqual(self.sh("sh", MUTE, "--icon", "", "proj"), "[proj: \u266bdocs]")
         self.assertEqual(self.sh("sh", MUTE, "--icon"), "[\u266bdocs]")

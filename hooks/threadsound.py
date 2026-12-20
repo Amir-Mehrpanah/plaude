@@ -23,7 +23,7 @@ decoder the pattern cannot be rendered and pattern 1 (the plain sound) plays.
 Every sound plays from a file, never a theme sound id: sound_file() resolves it for
 the plain sound and the patterns alike (the source above for `complete`, the freedesktop
 <id>.oga for any other id, e.g. dialog-warning), so thread 1 is the same bell as the
-copies in pattern N. A theme id (`canberra-gtk-play -i`) would follow the desktop sound
+copies in pattern N. A theme id (a canberra event id) would follow the desktop sound
 theme (Yaru's two-note complete.oga on Ubuntu) and sound unlike the patterns.
 
 Playing: play() runs every sound through one detached queue process

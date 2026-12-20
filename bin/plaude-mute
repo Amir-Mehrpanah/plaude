@@ -8,7 +8,7 @@
 #                        active session, ids as notes (♪ 1, ♫ 2, ♫♪ 3, ♫♫ 4, ...), e.g.
 #                        [♪docs, ♫cleaning-tests]; [♪] with no active thread; every id
 #                        a "-" while muted: [-docs, -cleaning-tests], [-]. With PROJECT
-#                        the name leads: [ent: ♪docs], [ent] with none, [ent: -] muted.
+#                        the name leads: [demo: ♪docs], [demo] with none, [demo: -] muted.
 #                        At most WIDTH cells, default 60 (hooks/threads.py cue; without
 #                        python3 just [♪] or [-])
 #   plaude-mute sync     push the label to the tmux servers (nothing printed); the

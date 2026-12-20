@@ -3689,7 +3689,7 @@ def mute_flag():
 def mute_label(project=None):
     """The tmux status cue: the active threads (note-glyph id plus topic) of the most
     recently active session, ids as notes, e.g. `[♪docs, ♫cleaning-tests]`, `-` for every
-    id while muted; led by `project` when given, `[ent: ♪docs]`, `[ent]` with none
+    id while muted; led by `project` when given, `[demo: ♪docs]`, `[demo]` with none
     (hooks/threads.py cue, the same text `plaude-mute --icon` prints)."""
     muted = os.path.exists(mute_flag())
     try:

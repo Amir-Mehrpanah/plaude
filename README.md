@@ -250,8 +250,8 @@ cue to its `status-right-length` (less the trailing space) and to half its narro
 client's width (60 cells when unknown); labels shrink first, down to 10 characters, then
 only the first entries show with a `+N` count of the rest. On the tmux band the plaude
 project (the tree's directory name, `plaude` for the default tree; the server option
-`@plaude_project`) leads the cue: `[ent: ♪plan-tree-sync, ♫double-notificat]`, `[ent]` with
-no active thread, `[ent: -plan-tree-sync]` and `[ent: -]` muted. The band shows nothing else:
+`@plaude_project`) leads the cue: `[demo: ♪docs, ♫release-check]`, `[demo]` with
+no active thread, `[demo: -docs]` and `[demo: -]` muted. The band shows nothing else:
 `plaude.tmux.conf` empties `status-left` and the window-status formats, whose tmux defaults
 showed the internal session id and the window's command (`[plan-00-e0` `0:claude*`).
 Muted, every id becomes `-`: `[-docs, -collecting-data, -cleaning-tests]`,

@@ -618,8 +618,8 @@ def cue(data, is_muted=False, width=None, project=None):
     """The map of active threads (active()), each id drawn by glyph() and joined to its
     slugged topic: [♪docs, ♫cleaning-tests]; [♪] with no active thread. Muted, every id
     is "-": [-docs, -cleaning-tests], [-]. With `project` (the tmux band: the server's
-    plaude project) the name leads: [ent: ♪docs, ♫cleaning-tests], [ent] with no active
-    thread; muted [ent: -docs], [ent: -] with none. At most `width` cells (default
+    plaude project) the name leads: [demo: ♪docs, ♫cleaning-tests], [demo] with no active
+    thread; muted [demo: -docs], [demo: -] with none. At most `width` cells (default
     CUE_WIDTH), see fit_cue()."""
     data = data or {}
     threads = data.get("threads") or {}
@@ -632,7 +632,8 @@ def cue(data, is_muted=False, width=None, project=None):
             return text if len(text) <= max(1, int(width)) else text[:max(1, int(width))]
         return fit_cue(entries, width, project + ": ")
     if not entries:
-        return "[" + glyph(1, is_muted) + "]"
+        text = "[" + glyph(1, is_muted) + "]"
+        return text[:max(1, int(width))]
     return fit_cue(entries, width)
 
 

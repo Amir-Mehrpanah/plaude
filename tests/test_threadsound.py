@@ -185,7 +185,7 @@ class Queue(Base):
     def test_two_queues_never_overlap(self):
         # two hooks queueing at once (two threads finishing): one sound after the other
         procs = [subprocess.Popen([sys.executable, os.path.join(ROOT, "hooks", "threadsound.py"),
-                                   "queue", json.dumps([["canberra-gtk-play", "-i", name]])],
+                                   "queue", json.dumps([["canberra-gtk-play", "-f", name]])],
                                   env=self.env) for name in ("a", "b")]
         for proc in procs:
             self.assertEqual(proc.wait(), 0)
