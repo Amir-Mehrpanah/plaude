@@ -219,7 +219,13 @@ sync() {
 tick() {
     tools || return 0
     [ -S "$1" ] || return 0
-    current_ok "$1" && push "$1"
+    if current_ok "$1"; then
+        push "$1"
+    elif [ "$1" = "${TMUX%%,*}" ]; then
+        # Not ours to draw, but the status bar of the server we run in keeps calling:
+        # stop its ticks. Never a write to a server we are not in.
+        $run tmux -S "$1" set-option -gqu @plaude_tick >/dev/null 2>&1 </dev/null
+    fi
     return 0
 }
 

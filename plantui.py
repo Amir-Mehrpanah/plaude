@@ -35,6 +35,7 @@ import hashlib
 import json
 import math
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -1338,7 +1339,7 @@ def instance_socket(plans_dir):
     default one: that is the server a plain `tmux` in any terminal lands on, and
     plaude's bindings and sessions have no business there."""
     if os.path.abspath(plans_dir) == os.path.abspath(plantree.PLANS_DIR):
-        return PLAUDE_SESSION
+        return PLAUDE_SESSION + config_suffix()
     path = os.path.abspath(plans_dir)
     socket = "plaude-" + re.sub(r"[^A-Za-z0-9_-]", "-", os.path.basename(path))
     if os.path.dirname(path) != os.path.abspath(plantree.PLANS_DIR):
@@ -1348,7 +1349,58 @@ def instance_socket(plans_dir):
         # siblings under one directory, so their names cannot collide and they
         # keep the readable socket.
         socket += "-" + hashlib.sha1(path.encode("utf-8")).hexdigest()[:8]
-    return socket
+    return socket + config_suffix()
+
+
+def config_suffix():
+    """"" for the user's own config dir (the `.claude` of the passwd home, which a
+    temp HOME cannot fake); "-c<hash>" for any other, so a run under a throwaway
+    CLAUDE_CONFIG_DIR or HOME (a test, a sandbox) gets servers of its own instead of
+    attaching to the user's `plaude-<tree>`."""
+    mine = os.path.realpath(plantree.claude_dir())
+    try:
+        home = pwd.getpwuid(os.getuid()).pw_dir
+    except (KeyError, OSError):
+        home = None
+    if home and mine == os.path.realpath(os.path.join(home, ".claude")):
+        return ""
+    return "-c" + hashlib.sha1(mine.encode("utf-8")).hexdigest()[:8]
+
+
+def server_marks():
+    """This tree's server's (@plaude_config_dir, @plaude_tools_dir) -- empty strings
+    when unmarked or when no server is up. Asked without starting one."""
+    def ask(name):
+        try:
+            done = subprocess.run(["tmux", "-L", _SOCKET, "show-options", "-gqv", name],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, universal_newlines=True,
+                                  timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return done.stdout.strip() if done.returncode == 0 else ""
+    return ask("@plaude_config_dir"), ask("@plaude_tools_dir")
+
+
+def own_marks():
+    """The marks this run puts on its server (see install_tmux_conf)."""
+    return (os.path.realpath(plantree.claude_dir()),
+            os.path.dirname(os.path.realpath(os.path.abspath(__file__))))
+
+
+def refuse_foreign_server():
+    """Exit, before attaching or re-marking anything, when this tree's socket is
+    a server marked as another install's (another config dir or checkout). An
+    unmarked server (started before the marks existed) is used and then marked:
+    its name already says it is this config dir's (`config_suffix`)."""
+    config, tools = server_marks()
+    if not (config or tools):
+        return
+    want_config, want_tools = own_marks()
+    if (os.path.realpath(config), os.path.realpath(tools)) != (want_config, want_tools):
+        sys.exit("tmux server {} belongs to another plaude install (config dir {}, "
+                 "checkout {}); this run is config dir {}, checkout {} -- not attaching "
+                 "to it".format(_SOCKET, config or "?", tools or "?", want_config, want_tools))
 
 
 def instance_dirs():
@@ -3553,9 +3605,9 @@ def install_tmux_conf(plans_dir):
     # Whose server this is: `plaude-mute sync` writes only to servers marked with its
     # own config dir and checkout, so a run under another CLAUDE_CONFIG_DIR (a test,
     # a sandbox) or from another checkout never reaches this one.
-    tmux("set-option", "-g", "@plaude_config_dir", os.path.realpath(plantree.claude_dir()))
-    tmux("set-option", "-g", "@plaude_tools_dir",
-         os.path.dirname(os.path.realpath(os.path.abspath(__file__))))
+    config, tools = own_marks()
+    tmux("set-option", "-g", "@plaude_config_dir", config)
+    tmux("set-option", "-g", "@plaude_tools_dir", tools)
     tmux("source-file", tmux_conf())
     # After the source: the labels are cut to the conf's @plaude_label_width.
     width = tmux("show-options", "-gqv", "@plaude_label_width")[1].strip()
@@ -6000,6 +6052,7 @@ def run(plans_dir, project=None):
     if not os.path.isdir(plans_dir):
         sys.exit("no plans directory: {}".format(plans_dir))
     use_plans_dir(plans_dir)
+    refuse_foreign_server()
     if not on_instance_server() or current_tmux_session() != PLAUDE_SESSION:
         hand_off_to_plaude_session(plans_dir, project)
         return
