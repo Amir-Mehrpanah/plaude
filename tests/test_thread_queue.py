@@ -157,7 +157,7 @@ class Names(Base):
             payload.update(extra)
             self.assertIsNone(self.hook(NAMED, payload))
         open(os.path.join(self.config, "plaude-muted"), "w").close()
-        self.assertIsNone(self.launch())
+        self.assertEqual(self.launch()["permissionDecision"], "deny")  # muted is not exempt
 
 
 class MutedNames(Base):
@@ -208,12 +208,17 @@ class MutedNames(Base):
         self.assertEqual(out, "5  \u28c7 beta\n     agent \u28c7-verifier\n"
                               "3  \u2807 alpha\n     agent \u266b\u266a-implementer\n")
 
-    def test_muted_launch_without_a_thread_passes(self):
+    def test_muted_launch_without_a_thread_is_refused(self):
+        # an unrecorded launch would run with no thread: the band would miss it
         self.mute()
-        self.assertIsNone(self.launch())  # no declaration: passes unnamed, never refused
-        self.assertIsNone(self.hook(NAMED, {  # nor for a missing model
+        for name in ("Agent", "Workflow"):
+            out = self.launch(name=name)
+            self.assertEqual(out["permissionDecision"], "deny", name)
+            self.assertIn('plaude-thread N "<label>"', out["permissionDecisionReason"])
+        out = self.hook(NAMED, {  # a missing model is refused too
             "hook_event_name": "PreToolUse", "session_id": S, "tool_name": "Agent",
-            "tool_use_id": "t2", "tool_input": {"subagent_type": "implementer"}}))
+            "tool_use_id": "t2", "tool_input": {"subagent_type": "implementer"}})
+        self.assertEqual(out["permissionDecision"], "deny")
         env = dict(self.env, CLAUDE_CODE_SESSION_ID=S)
         p = subprocess.run([sys.executable, THREAD, "2", "beta"], env=env,
                            stdout=subprocess.PIPE, universal_newlines=True)
@@ -437,7 +442,31 @@ class WorkflowAgentTypes(Base):
                     {"PLAUDE_AUTOSYNC_CHILD": "1"}):
             self.assertIsNone(self.run_wf({"script": script}, env=env), env)
         open(os.path.join(self.config, "plaude-muted"), "w").close()
-        self.assertIsNone(self.run_wf({"script": script}))
+        self.denied(self.run_wf({"script": script}), "no agentType")  # muted is not exempt
+
+    def test_muted_workflow_takes_the_braille_types(self):
+        import threadagents
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        dots = {r: "\u2847-" + r for r in threadagents.ROLES}
+        script = ("await agent('x', { agentType: '\u2847-implementer' })\n"
+                  "await agent('y', { agentType: 'writer' })\n")
+        out = self.run_wf({"script": script})
+        self.assertEqual(out["updatedInput"]["args"], {"plaudeTypes": dots})
+        self.assertIn("agentType: '\u2847-implementer'", out["updatedInput"]["script"])
+        self.assertIn("agentType: '\u2847-writer'", out["updatedInput"]["script"])
+        if not shutil.which("node"):
+            return
+        # the shipped helper maps a role, a braille or a note type to the thread's own
+        js = ("const args = { plaudeTypes: %s };\n%s\n"
+              "console.log(JSON.stringify(['critic', '\u2803-critic', '\u266b-critic']"
+              ".map(plaudeType)));\n"
+              "try { plaudeType('\u2803-novelist'); console.log('no throw') }"
+              " catch (e) { console.log('threw') }\n") % (json.dumps(dots),
+                                                         self.named.PLAUDE_TYPE_HELPER)
+        p = subprocess.run(["node", "-e", js], stdout=subprocess.PIPE,
+                           universal_newlines=True, env=self.env)
+        lines = p.stdout.splitlines()
+        self.assertEqual((json.loads(lines[0]), lines[1:]), (["\u2847-critic"] * 3, ["threw"]))
 
     def test_resume_is_not_rechecked_but_gets_the_types(self):
         out = self.run_wf({"name": "gone", "resumeFromRunId": "wf_1", "args": {"a": 1}})
@@ -838,3 +867,153 @@ class BackgroundShell(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BandShowsRunning(Base):
+    """The band is empty only when nothing runs: every launch that passes is recorded on
+    its declared thread (muted or not, Agent or Workflow), and any running task shows."""
+
+    def mute(self):
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.assertTrue(threads.muted())
+
+    def check_launch(self, muted, name, n, tool, task):
+        if muted:
+            self.mute()
+        threads.declare(S, n, "topic%d" % n)
+        out = self.launch(tool=tool, name=name)
+        self.assertIn("updatedInput", out, out)
+        response = ({"isAsync": True, "status": "async_launched", "agentId": task}
+                    if name == "Agent" else "Workflow launched in background. Task ID: " + task)
+        self.posted(tool, response, name=name)
+        record = threads.load(S)
+        self.assertEqual(record["tasks"][task], n)
+        return record
+
+    def test_launches_get_a_real_thread_muted_or_not(self):
+        cases = [(False, "Agent", 1), (False, "Workflow", 2), (True, "Agent", 3),
+                 (True, "Workflow", 4)]
+        for i, (muted, name, n) in enumerate(cases):
+            record = self.check_launch(muted, name, n, "t%d" % i, "task%d" % i)
+        self.assertNotIn(0, record["tasks"].values())
+        self.assertEqual(threads.cue(record, True),
+                         "[\u2801topic1, \u2803topic2, \u2807topic3, \u2847topic4]")
+
+    def test_a_running_agent_keeps_its_thread_shown(self):
+        record = self.check_launch(True, "Agent", 6, "t1", "a1")
+        self.assertEqual(threads.cue(record, True), "[\u28e7topic6]")
+        # the thread is marked done and its slot freed: the running agent still shows it
+        with threads.locked(S):
+            record = threads.load(S)
+            record["threads"]["6"].update(free=True, state="done")
+            record["decls"], record["current"] = [], None
+            threads.save(S, record)
+        self.assertEqual(threads.cue(threads.load(S), True), "[\u28e7topic6]")
+        self.subagent_stop("other", "a1")  # another task ends; a1 still runs
+        self.assertEqual(threads.cue(threads.load(S), True), "[\u28e7topic6]")
+        self.subagent_stop("a1")
+        self.assertEqual(threads.cue(threads.load(S), True), "[\u2801]")
+
+    def sequence(self, muted):
+        """One session's launches and ends; returns (record, cue as drawn then)."""
+        shutil.rmtree(os.path.join(self.config, "plaude-threads"), True)
+        flag = os.path.join(self.config, "plaude-muted")
+        if muted:
+            open(flag, "w").close()
+        elif os.path.exists(flag):
+            os.remove(flag)
+        self.assertEqual(threads.muted(), muted)
+        threads.declare(S, 1, "alpha")
+        self.launch(tool="t1")
+        self.posted("t1", {"isAsync": True, "status": "async_launched", "agentId": "a1"})
+        threads.declare(S, 3, "beta")
+        self.launch(tool="t2", name="Workflow")
+        self.posted("t2", "Workflow launched in background. Task ID: wf2", name="Workflow")
+        threads.declare(S, 5, "gamma")
+        self.assertIn("updatedInput", self.launch(tool="t3"))
+        self.posted("t3", {"isAsync": True, "status": "async_launched", "agentId": "a3"})
+        self.subagent_stop("a1", "wf2", "a3")
+        record = threads.load(S)
+        return record, threads.cue(record, threads.muted())
+
+    @staticmethod
+    def numbered(text):
+        """A cue with each glyph (notes or braille) replaced by its number in braces."""
+        import re
+        table = {}
+        for n in range(1, 10):
+            for m in (False, True):
+                table[threads.glyph(n, m)] = n
+        pattern = "|".join(re.escape(g) for g in sorted(table, key=len, reverse=True))
+        return re.sub(pattern, lambda m: "{%d}" % table[m.group(0)], text)
+
+    def normal(self, value):
+        """A record with times zeroed and agent names reduced to (thread, role)."""
+        if isinstance(value, dict):
+            return {k: self.normal(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.normal(v) for v in value]
+        if isinstance(value, float):
+            return 0.0
+        if isinstance(value, str) and threads.parse_name(value):
+            return "%d-%s" % threads.parse_name(value)
+        return value
+
+    def test_mute_changes_only_the_glyphs(self):
+        loud, loud_cue = self.sequence(False)
+        quiet, quiet_cue = self.sequence(True)
+        self.assertEqual(self.normal(quiet), self.normal(loud))
+        self.assertNotEqual(quiet_cue, loud_cue)
+        self.assertEqual(self.numbered(quiet_cue), self.numbered(loud_cue))
+        self.assertIn("{3}beta", loud_cue.replace("\u266b\u266a", "{3}"))
+        # toggling mute re-draws the same threads with the other glyphs
+        for record in (loud, quiet):
+            self.assertEqual(threads.cue(record, True), quiet_cue)
+            self.assertEqual(threads.cue(record, False), loud_cue)
+
+    def test_the_hook_failing_denies_the_launch(self):
+        copy = os.path.join(tempfile.mkdtemp(), "hooks")
+        self.addCleanup(shutil.rmtree, os.path.dirname(copy), True)
+        shutil.copytree(os.path.join(ROOT, "hooks"), copy)
+        with open(os.path.join(copy, "threads.py"), "a") as h:
+            h.write("\ndef locked(session_id):\n    raise OSError('disk gone')\n")
+        threads.declare(S, 1, "alpha")
+        self.mute()
+        for name in ("Agent", "Workflow"):
+            tool_input = ({"subagent_type": "implementer", "prompt": "x", "model": "sonnet"}
+                          if name == "Agent"
+                          else {"script": "await agent('x', { agentType: 'implementer' })"})
+            payload = {"hook_event_name": "PreToolUse", "session_id": S, "tool_name": name,
+                       "tool_use_id": "t1", "tool_input": tool_input}
+            out = self.hook(os.path.join(copy, "agent-named.py"), payload)
+            self.assertEqual(out["permissionDecision"], "deny", name)
+            self.assertIn("disk gone", out["permissionDecisionReason"])
+
+    def test_any_running_task_makes_the_cue_non_empty(self):
+        import random
+        rng = random.Random(7)
+        values = [0, 1, 2, 5, 9, 10, -1, "3", "x", None, True]
+        for _ in range(500):
+            threads_ = {}
+            for k in rng.sample(range(1, 10), rng.randint(0, 4)):
+                info = {"last": rng.random(), "label": rng.choice(["", "a", "b c"])}
+                if rng.random() < 0.5:
+                    info["free"] = True
+                if rng.random() < 0.5:
+                    info["state"] = rng.choice(["open", "done", "wait", "stale"])
+                threads_[str(k)] = info
+            tasks = {"i%d" % j: rng.choice(values) for j in range(rng.randint(0, 3))}
+            record = {"threads": threads_, "tasks": tasks}
+            for muted in (False, True):
+                for project in (None, "demo"):
+                    text = threads.cue(record, muted, width=500, project=project)
+                    empty = {None: "[" + threads.glyph(1, muted) + "]",
+                             "demo": "[demo: \u2801]" if muted else "[demo]"}[project]
+                    if tasks:
+                        self.assertNotEqual(text, empty, record)
+                    for v in tasks.values():
+                        n = threads._thread_no(v)
+                        if n:
+                            self.assertIn(threads.glyph(n, muted), text, record)
+                    if any(not threads._thread_no(v) for v in tasks.values()):
+                        self.assertIn(threads.UNOWNED_MARK, text, record)

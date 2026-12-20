@@ -40,11 +40,13 @@ class Role(unittest.TestCase):
         self.assertNotIn("name: orchestrator", text)  # front matter dropped
         self.assertTrue(answer["systemMessage"].startswith("Loaded the orchestrator role"))
 
-    def test_no_skills_no_project_prints_nothing(self):
-        # muted, so the thread-sounds micro skill is not loaded either (test_threadsound)
+    def test_no_skills_no_project_loads_only_the_thread_skill(self):
+        # muted or not, the thread-sounds micro skill loads (test_threads Injection)
         open(os.path.join(self.root, "plaude-muted"), "w").close()
         done = self.run_hook(skills=False)
-        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        answer = json.loads(done.stdout)
+        self.assertEqual(answer["systemMessage"], "Loaded the thread sounds")
+        self.assertNotIn("orchestrator role", answer["hookSpecificOutput"]["additionalContext"])
 
 
 if __name__ == "__main__":

@@ -61,7 +61,8 @@ with an id, is blocked once ({"decision": "block"}) when a thread this turn touc
 turn) is idle (threads.idle(): open, nothing of it running, no own task open, neither done
 nor `--wait`: it would stall silently). The reason carries the rule, those threads and the live
 numbering; a blocked Stop rings nothing (the turn goes on). The Stop that follows
-(stop_hook_active) never blocks. Subagents, mute, PLAUDE_NOTIFY_SOUND=0 and unattended
+(stop_hook_active) never blocks. Mute does not change it (mute silences sounds and
+pop-ups only). Subagents, PLAUDE_NOTIFY_SOUND=0 and unattended
 sessions (CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*, where a block
 would replace the final output; not the tui/ replica's own engine, see tui_session) are never blocked. A wrongly typed record reads as no
 declaration.
@@ -448,7 +449,7 @@ def stop_turn(data, project, session, record, start, launched, notices):
                   and not threads.own_running(running, new))
     notices.idle = older
     if (threadsound.sound_on() and session and not reentered and not unattended()
-            and not notices.quiet and stalled):
+            and stalled):  # muted or not: mute only silences
         record["blocked"] = time.time()  # enforced, not asked: back once, with the rule
         notices.reason = "blocked: thread {} idle".format(stalled)
         return threads.block_reason(record, stalled)
@@ -561,11 +562,11 @@ def on_prompt(data, event, quiet=False):
     """UserPromptSubmit / SessionStart: the idle threads of the session (open, empty
     queue, neither done nor waiting: threads.idle()) named in additionalContext with the
     commands that close them. Context, not a block, so Claude Code shows no hook-problem
-    label. Nothing where nothing is enforced (muted, sound off, unattended: no block, no
-    nudge), nor without a record. Returns the Notices (event log), None when there
+    label. Muted or not alike (mute silences sounds and pop-ups only). Nothing where
+    nothing is enforced (sound off, unattended: no block, no nudge), nor without a record. Returns the Notices (event log), None when there
     was nothing to say."""
     session = data.get("session_id")
-    if (quiet or not threadsound.sound_on() or unattended() or not session
+    if (not threadsound.sound_on() or unattended() or not session
             or data.get("agent_id")):
         return None
     if not os.path.exists(threads.state_path(session)):

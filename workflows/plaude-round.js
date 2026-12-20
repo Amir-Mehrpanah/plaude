@@ -330,7 +330,7 @@ const covers = (need) => maxAgents - agents >= need
 
 // The thread's own agent types (♫♫-implementer): hooks/agent-named.py fills args.plaudeTypes when a
 // plaude main session starts this workflow, and accepts plaudeType only as this exact line.
-const plaudeType = (type) => { const own = args && typeof args === 'object' && args.plaudeTypes; if (!own) return type; const role = String(type || '').replace(/^[\u266a\u266b]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: ${Object.keys(own).join(', ')}`); return own[role] }
+const plaudeType = (type) => { const own = args && typeof args === 'object' && args.plaudeTypes; if (!own) return type; const role = String(type || '').replace(/^[\u266a\u266b\u2801-\u28ff]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: ${Object.keys(own).join(', ')}`); return own[role] }
 
 // One plain object literal per agent() call (hooks/agent-named.py checks agentType only there), one per
 // combination of the stage's optional model and effort, so neither is ever passed as undefined: a stage without

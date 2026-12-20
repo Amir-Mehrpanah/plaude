@@ -288,8 +288,8 @@ gets a `start` and an `end` line per run (tree, threads with labels and sessions
 `plaude-logs/autosync-runs/<run>.log` (the last 256 KB of each, the newest 20 runs); the
 `autosync` field of a `notify.jsonl` line says whether that ring was queued or why not.
 
-Thread sounds: one chat often runs several threads (topics). While notifications are not
-muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
+Thread sounds: one chat often runs several threads (topics). Muted or not, the
+SessionStart hook (`plans brief --hook`) loads a micro skill,
 `templates/thread-sounds.md`, with the contract:
 
 - `plaude-thread <N> <label>` declares (opens) thread N; run it before launching N's
@@ -342,8 +342,8 @@ muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
   not know (one of the nine above), or with a type it cannot resolve is refused with the
   call's line, as is a script it cannot find, and every Workflow when the check itself
   cannot run (it fails closed); `plaude-round`'s
-  `args.stages.*.agentType` must be plaude roles too. Exempt sessions (muted, unattended,
-  subagents, autosync) are left alone, and there `plaudeType` returns its argument.
+  `args.stages.*.agentType` must be plaude roles too. Exempt sessions (unattended,
+  subagents, autosync; mute exempts nothing) are left alone, and there `plaudeType` returns its argument.
 - The model is a deliberate pick: a main-session `Agent` call without `model` is refused
   (fable for writing, haiku or sonnet for simple tasks, opus for complex work). The model
   of an agent a Workflow script starts is not checked.
@@ -417,9 +417,12 @@ one WAV (stdlib mixing, peak-limited to the source's peak), cached in
 `gst-launch-1.0` (`afconvert` on macOS); without one, every thread plays the plain sound.
 `PLAUDE_THREAD_SOUND_FILE` picks another source. To listen: `python3 hooks/threadsound.py
 render /tmp/plaude-thread-sounds`. Muted, `plaude-thread` still declares, silently (no
-needs-you pop-up or sound), so the band and agent names keep their threads, drawn in braille;
-an agent launch with no declaration passes unnamed instead of being refused (a session started
-muted never loaded the micro skill). The hooks end tasks and free finished threads, silently,
+needs-you pop-up or sound), so the band and agent names keep their threads, drawn in braille.
+Mute changes only the glyphs and the sounds and pop-ups: declarations, refusals (a launch
+with no declaration, or one the hook fails on, is refused, so every running agent or workflow
+is recorded on its thread), the Stop hook's send-back and the band's contents are the same.
+The band lists an entry whenever a task runs: a thread with a running task shows even when
+freed, one without a label shows `…` (`[♪…]`), and a task with no thread shows `?`. The hooks end tasks and free finished threads, silently,
 so nothing rings late after unmuting.
 
 The cue: the threads being worked on (note-glyph id plus topic): from a thread's

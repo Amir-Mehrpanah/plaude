@@ -213,10 +213,8 @@ def role():
 
 
 def threads():
-    """The thread-sounds micro skill, only while notifications are not muted (no
-    <config dir>/plaude-muted); muted, the Stop hook plays nothing anyway."""
-    if os.path.exists(os.path.join(plantree.claude_dir(), "plaude-muted")):
-        return ""
+    """The thread-sounds micro skill, muted or not: mute silences sounds and pop-ups
+    only, every launch still belongs to a declared thread (hooks/agent-named.py)."""
     with open(THREADS, encoding="utf-8") as handle:
         return handle.read().strip() + "\n"
 

@@ -19,8 +19,10 @@ plan autosync run, where `plaude-thread` cannot declare:
   * The agent's name is `<thread glyph>-<role>` (♪ 1, ♫ 2, ♫♪ 3, ♫♫ 4, ♫♫♪ 5 ...), the
     role being subagent_type, or "workflow" for a Workflow call: e.g. ♫♫-implementer.
     Muted, the glyph is braille dots, as on the band (⠁ 1, ⠃ 2, ⠇ 3, ⡇ 4 ...): ⡇-implementer.
-  * Muted, a launch with no declaration in the turn passes as it is (no refusal: a
-    session started muted never learnt `plaude-thread`); a declared one is named.
+  * Muted or not, the same: mute silences sounds and pop-ups only. A launch that passes
+    is always reserved on its declared thread and recorded there (bind()), never as
+    thread 0, so the band lists every running agent's thread; a launch this hook cannot
+    record (no declaration, or the hook itself failed) is denied, never let through.
   * One live agent per thread: while ♫♫-implementer (or a workflow, ♫♫-workflow) runs or
     is launching on thread 4, any second Agent or Workflow launch on thread 4 is denied:
     parallel agents in a thread must run as a Workflow, whose own agents may run side by
@@ -113,6 +115,7 @@ the next launch on the thread, and every one lapses at the turn's Stop.
 
 Any error fails open (exit 0, no output).
 """
+import io
 import json
 import os
 import re
@@ -232,7 +235,7 @@ def label(name, tool_input, kind=None):
 PLAUDE_TYPE_HELPER = (
     "const plaudeType = (type) => { const own = args && typeof args === 'object' && "
     "args.plaudeTypes; if (!own) return type; const role = String(type || '')"
-    ".replace(/^[\\u266a\\u266b]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) "
+    ".replace(/^[\\u266a\\u266b\\u2801-\\u28ff]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) "
     "throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: "
     "${Object.keys(own).join(', ')}`); return own[role] }")
 TYPES_ARG = "plaudeTypes"
@@ -562,8 +565,6 @@ def name_launch(data):
     with threads.locked(session):
         record = threads.load(session)
         n = threads.declared(record, since)
-        if n is None and threads.muted():
-            return None, None  # muted: an undeclared launch passes unnamed
         if n is None:
             return ("Every agent launch belongs to a thread, and none is declared in this "
                     "turn. Run `plaude-thread N \"<label>\"` first (Bash; N 1..9, the thread "
@@ -645,22 +646,10 @@ def pre(data):
     why = check(data)
     if why or not threaded(data) or not isinstance(data.get("tool_input"), dict):
         return why, None
-    if threads.muted() and not declared_now(data):
-        return None, None  # muted and undeclared: passes as it is, unnamed
     why = no_model(data)
     if why:
         return why, None
     return name_launch(data)
-
-
-def declared_now(data):
-    """Whether the turn has a thread declaration (the session's record, since the turn's
-    last user prompt)."""
-    session = data["session_id"]
-    if not os.path.exists(threads.state_path(session)):
-        return False
-    since, _ = transcript_state(data)
-    return threads.declared(threads.load(session), since) is not None
 
 
 def post(data):
@@ -721,9 +710,32 @@ def main():
     print(json.dumps({"hookSpecificOutput": out}))
 
 
+def failed(data, error):
+    """The deny answer for a main-session Agent or Workflow launch the hook failed on, or
+    None: a launch the hook could not record on its thread never runs (the band would
+    miss it)."""
+    if (not isinstance(data, dict) or data.get("tool_name") not in TOOLS
+            or data.get("hook_event_name") in ("PostToolUse", "PostToolUseFailure")
+            or data.get("agent_id") or not data.get("session_id")):
+        return None
+    why = ("plaude's agent-naming hook failed ({}: {}), so this launch could not be "
+           "recorded on its thread and is refused. Run `plaude-thread N \"<label>\"` and "
+           "launch again; if it keeps failing, tell the user.".format(
+               type(error).__name__, str(error)[:200]))
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                   "permissionDecision": "deny",
+                                   "permissionDecisionReason": why}}
+
+
 if __name__ == "__main__":
+    payload = None
     try:
+        raw = sys.stdin.read()
+        payload = json.loads(raw)
+        sys.stdin = io.StringIO(raw)
         main()
-    except Exception:
-        pass
+    except Exception as error:
+        answer = failed(payload, error)
+        if answer:
+            print(json.dumps(answer))
     sys.exit(0)

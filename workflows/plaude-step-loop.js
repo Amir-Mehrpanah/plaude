@@ -199,7 +199,7 @@ const result = (stoppedBecause, extra) =>
 
 // The thread's own agent types (♫♫-implementer): hooks/agent-named.py fills args.plaudeTypes when a
 // plaude main session starts this workflow, and accepts plaudeType only as this exact line.
-const plaudeType = (type) => { const own = args && typeof args === 'object' && args.plaudeTypes; if (!own) return type; const role = String(type || '').replace(/^[\u266a\u266b]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: ${Object.keys(own).join(', ')}`); return own[role] }
+const plaudeType = (type) => { const own = args && typeof args === 'object' && args.plaudeTypes; if (!own) return type; const role = String(type || '').replace(/^[\u266a\u266b\u2801-\u28ff]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: ${Object.keys(own).join(', ')}`); return own[role] }
 
 // Budget is checked before every spawn: `need` is this spawn plus the rest of its unit
 // (including its judge and shell passes).

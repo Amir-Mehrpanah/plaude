@@ -476,7 +476,7 @@ def active(data):
     alone (no free flag and no state, as older records keep for every thread ever
     declared) is not activity."""
     threads = data.get("threads") or {}
-    running = {n for n in (data.get("tasks") or {}).values() if _thread_no(n)}
+    running = {_thread_no(n) for n in (data.get("tasks") or {}).values()} - {None}
     declared = {_thread_no(item[0]) for item in data.get("decls") or []
                 if isinstance(item, (list, tuple)) and item}
     declared.add(_thread_no(data.get("current")))
@@ -485,6 +485,17 @@ def active(data):
     shown = set(running)
     shown.update(n for n in declared if not (threads.get(str(n)) or {}).get("free"))
     return sorted(shown)
+
+
+UNTITLED = "\u2026"  # the label of a shown thread that has none: [♪…], never the empty [♪]
+UNOWNED_MARK = "?"  # the cue's entry for running tasks with no thread: [?]
+
+
+def unowned(data):
+    """Whether a tracked background task still runs with no thread (`tasks` value 0 or not
+    a thread number): the band shows UNOWNED_MARK for it, so a running task never leaves
+    the band empty."""
+    return any(not _thread_no(n) for n in (data.get("tasks") or {}).values())
 
 
 def idle(data):
@@ -1173,7 +1184,8 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     carries WAIT_MARK after its id: [♫?cleaning-tests]. Muted, every id is braille dots,
     one per thread number (threadsound.glyph()): [⠁docs, ⠃cleaning-tests], [⠁].
     With `project` (the tmux band) the name leads: [demo: ♪docs], [demo] with none,
-    [demo: ⠁] muted with none.
+    [demo: ⠁] muted with none. A running task with no thread (unowned()) adds the
+    entry UNOWNED_MARK, [♪docs, ?]: the band lists an entry whenever a task runs.
 
     `style` (a tmux style, e.g. "blink"; the band passes @plaude_linger_style) wraps
     each lingering entry as #[style]...#[default], and the text becomes a tmux format
@@ -1189,8 +1201,11 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     after = set(lingering(data, linger, now)) - shown
     entries = [(glyph(n, is_muted)
                 + (WAIT_MARK if (threads.get(str(n)) or {}).get("state") == WAIT else "")
-                + slug((threads.get(str(n)) or {}).get("label", ""), label_width), n in after)
+                + (slug((threads.get(str(n)) or {}).get("label", ""), label_width)
+                   or UNTITLED), n in after)
                for n in sorted(shown | after)]
+    if unowned(data):  # a running task with no thread still shows: never an empty band
+        entries.append((UNOWNED_MARK, False))
     if project:
         head = "[" + project
         if entries:

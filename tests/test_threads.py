@@ -1044,9 +1044,9 @@ class Cue(Base):
             "2": {"label": "gone", "free": True}, "4": {}},
             "decls": [[1, 1.0], [2, 1.0], [3, 1.0], [4, 1.0]]})
         self.assertEqual(threads.cue(record, label_width=16),
-                         "[\u266acollecting-data, \u266b\u266acleaning-tests-a, \u266b\u266b]")
+                         "[\u266acollecting-data, \u266b\u266acleaning-tests-a, \u266b\u266b\u2026]")
         self.assertEqual(threads.cue(record, True, label_width=16),
-                         "[\u2801collecting-data, \u2807cleaning-tests-a, \u2847]")
+                         "[\u2801collecting-data, \u2807cleaning-tests-a, \u2847\u2026]")
         # no label width given (no tmux band): the whole topic
         self.assertIn("\u266b\u266acleaning-tests-and-more,", threads.cue(record, width=200))
         self.assertEqual(threads.slug("  --A/b  c-- "), "a-b-c")
@@ -1619,13 +1619,14 @@ class Injection(Base):
                               stdout=subprocess.PIPE, universal_newlines=True)
         return json.loads(done.stdout) if done.stdout else None
 
-    def test_injected_only_when_unmuted(self):
+    def test_injected_muted_or_not(self):
+        # mute silences sounds only: launches still need a thread, so the skill loads
         answer = self.brief()
         text = answer["hookSpecificOutput"]["additionalContext"]
         self.assertIn("plaude-thread <N>", text)
         self.assertIn("thread sounds", answer["systemMessage"])
         open(os.path.join(self.config, "plaude-muted"), "w").close()
-        self.assertIsNone(self.brief())  # no skills installed here, muted: nothing at all
+        self.assertEqual(self.brief(), answer)
 
     def test_skill_is_micro(self):
         with open(os.path.join(ROOT, "templates", "thread-sounds.md"), encoding="utf-8") as h:

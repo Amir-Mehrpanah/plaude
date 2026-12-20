@@ -67,7 +67,7 @@ const notes = []               // run notes for the report
 
 // The agent's thread type: hooks/agent-named.py fills args.plaudeTypes when a plaude main session starts this workflow
 // (♫♫-writer, ...) and accepts plaudeType only as this exact line; elsewhere the type passes unchanged.
-const plaudeType = (type) => { const own = args && typeof args === 'object' && args.plaudeTypes; if (!own) return type; const role = String(type || '').replace(/^[\u266a\u266b]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: ${Object.keys(own).join(', ')}`); return own[role] }
+const plaudeType = (type) => { const own = args && typeof args === 'object' && args.plaudeTypes; if (!own) return type; const role = String(type || '').replace(/^[\u266a\u266b\u2801-\u28ff]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: ${Object.keys(own).join(', ')}`); return own[role] }
 
 // opts.agentRole: the plaude role the agent runs as (writer, critic, reader, outliner; role() in 03-relay.js sets it);
 // a call without one is a command runner.
