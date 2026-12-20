@@ -3548,6 +3548,8 @@ def install_tmux_conf(plans_dir):
     tmux("set-option", "-g", "@plaude_run", key_runner(plans_dir))
     # The status bar's label, led by the project; `plaude-mute` keeps it current.
     tmux("set-option", "-g", "@plaude_project", project_name(plans_dir))
+    # The plaude-mute the status bar calls back: this checkout's, not one on PATH.
+    tmux("set-option", "-g", "@plaude_mute_bin", MUTE_SCRIPT)
     tmux("source-file", tmux_conf())
     # After the source: the labels are cut to the conf's @plaude_label_width.
     width = tmux("show-options", "-gqv", "@plaude_label_width")[1].strip()

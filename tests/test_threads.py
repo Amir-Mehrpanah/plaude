@@ -1316,7 +1316,7 @@ class Band(Base):
         self.assertRegex(conf, r"(?m)^set-option -g @plaude_linger 10$")
         self.assertRegex(conf, r"(?m)^set-option -g @plaude_linger_style blink$")
         self.assertRegex(conf, r"(?m)^set-option -g status-interval 1$")
-        self.assertIn("#{?@plaude_tick,#(plaude-mute tick", conf)
+        self.assertIn('#{?@plaude_tick,#(m="#{@plaude_mute_bin}"', conf)
         # no label cap of its own in the code: the band passes the option
         with open(os.path.join(ROOT, "hooks", "threads.py"), encoding="utf-8") as h:
             code = h.read()
@@ -1386,8 +1386,9 @@ class BandOnTmux(Base):
         tag = "%d-%d" % (os.getpid(), int(time.time() * 1000) % 100000)
         self.inner = "plaude-bandtest-" + tag   # a plaude server: sync reaches it
         self.outer = "bandouter-" + tag         # the terminal it is seen in
-        self.env = dict(os.environ, PATH=os.path.join(ROOT, "bin") + os.pathsep
-                        + os.environ["PATH"], TERM="xterm-256color")
+        # PATH as the suite has it: its first plaude-mute is hermetic.py's decoy, so a
+        # call back through PATH, not this checkout's script, shows in the log
+        self.env = dict(os.environ, TERM="xterm-256color")
         self.env.pop("CLAUDE_CODE_SESSION_ID", None)
 
     def tmux(self, name, *args):
@@ -1430,6 +1431,9 @@ class BandOnTmux(Base):
         rang = time.time()
         subprocess.run(["sh", os.path.join(ROOT, "bin", "plaude-mute"), "sync"], env=self.env)
         self.assertEqual(self.option("@plaude_mute"), "[demo: #[blink]\u266bbeta#[default]]")
+        # the ticks call back this checkout's script, never a plaude-mute on PATH
+        self.assertEqual(self.option("@plaude_mute_bin"),
+                         os.path.realpath(os.path.join(ROOT, "bin", "plaude-mute")))
         self.assertEqual(self.option("@plaude_tick"), "1")
         # drawn blinking (SGR 5) on the status line of the attached client
         screen = lambda: self.tmux(self.outer, "capture-pane", "-e", "-p", "-t", "o").stdout
@@ -1441,6 +1445,10 @@ class BandOnTmux(Base):
         self.assertLess(time.time() - rang, 3 + 3)
         self.assertTrue(self.wait(lambda: self.option("@plaude_tick") == "", 3))
         self.assertTrue(self.wait(lambda: "beta" not in screen(), 3), screen())
+        log = os.environ.get("PLAUDE_TEST_NOTIFY_LOG", "")
+        if os.path.exists(log):
+            with open(log, encoding="utf-8") as handle:
+                self.assertNotIn("plaude-mute(PATH)", handle.read())
 
 
 class Injection(Base):

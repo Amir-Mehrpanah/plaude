@@ -194,7 +194,8 @@ class BandRoom(unittest.TestCase):
         self.addCleanup(self.tmux, "kill-server")
         self.assertEqual(self.tmux("source-file", os.path.join(TOOLS, "plaude.tmux.conf")).returncode, 0)
         self.tmux("set-option", "-g", "@plaude_project", "p")
-        self.tmux("set-option", "-g", "status-right-length", "300")
+        # labels long enough that nine of them outrun even the widest client here
+        self.tmux("set-option", "-g", "@plaude_label_width", "40")
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 10, self.WIDTH, 0, 0))
         env = dict(os.environ, TERM="xterm")
@@ -252,6 +253,13 @@ class BandRoom(unittest.TestCase):
         self.tmux("new-window", "-d", "-t", "t")
         # "0:xyz" + separator + "1:xy"
         self.assertEqual(self.room(), self.WIDTH - 1 - 5 - 1 - 4)
+
+
+class WideBandRoom(BandRoom):
+    """A client wider than any old status-right-length (160): plaude.tmux.conf's own
+    length never caps the band, so it still spans the whole width."""
+
+    WIDTH = 240
 
 
 if __name__ == "__main__":

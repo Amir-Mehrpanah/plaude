@@ -323,7 +323,8 @@ that does not blink; VS Code's terminal blinks only with `"terminal.integrated.t
 `[♪alpha, ♫beta, ♫♪gamma]`; `[♪]` with no active thread. On the band topics are slugged and
 cut to `@plaude_label_width` characters (16 in `plaude.tmux.conf`; the code keeps no width
 of its own). The band never runs past its room and is never cut: `plaude-mute sync` gives
-each tmux server's band its `status-right-length` (less the trailing space), no more than
+each tmux server's band its `status-right-length` (less the trailing space; 1000 in
+`plaude.tmux.conf`, so it never caps a real terminal), no more than
 its narrowest client's width less the cells `status-left` and the window list actually
 render (tmux expands and measures them; both empty in `plaude.tmux.conf`) and one trailing cell
 (`@plaude_band_width`, a number, caps it lower; 0 in `plaude.tmux.conf`, no cap); a longer band marches, one cell left per second, round and

@@ -26,7 +26,7 @@
 #                        the band moves so, sync sets @plaude_tick on that server.
 #   plaude-mute tick SOCKET
 #                        sync that one server: the status bar runs it, through
-#                        #{?@plaude_tick,#(plaude-mute tick ...),}, once per
+#                        #{?@plaude_tick,#(... tick ...),}, once per
 #                        status-interval while @plaude_tick is set. Each run redraws the
 #                        moving band (the march's next step, a linger's end) and unsets
 #                        @plaude_tick once the band is still, which stops the runs: no
@@ -120,11 +120,15 @@ push() {
     else
         value=$(fallback) moving=0
     fi
+    # @plaude_mute_bin: this very script, which the status bar's ticks and click run
+    # (never whatever plaude-mute is first on PATH, maybe an older copy).
     if [ "$moving" = 1 ]; then
         $run tmux -S "$1" set-option -g @plaude_mute "$value" ';' \
+            set-option -g @plaude_mute_bin "$self" ';' \
             set-option -g @plaude_tick 1 >/dev/null 2>&1 </dev/null
     else
         $run tmux -S "$1" set-option -g @plaude_mute "$value" ';' \
+            set-option -g @plaude_mute_bin "$self" ';' \
             set-option -gqu @plaude_tick >/dev/null 2>&1 </dev/null
     fi
 }
