@@ -251,11 +251,11 @@ class Mute(Base):
 
     def test_toggle(self):
         flag = os.path.join(self.config, "plaude-muted")
-        self.assertEqual(self.run_mute("--icon"), "[notify]")
+        self.assertEqual(self.run_mute("--icon"), "[\U0001F514]")
         self.assertEqual(self.run_mute(), "muted")
         self.assertTrue(os.path.exists(flag))
         self.assertEqual(self.run_mute("status"), "muted")
-        self.assertEqual(self.run_mute("--icon"), "[muted]")
+        self.assertEqual(self.run_mute("--icon"), "[\U0001F515]")
         self.assertEqual(self.run_mute(), "unmuted")
         self.assertFalse(os.path.exists(flag))
 
@@ -274,13 +274,12 @@ class Install(Base):
         out = go()
         self.assertIn("added          hook notify.py on Stop", out)
         self.assertIn("added          hook notify.py on Notification", out)
+        self.assertIn("added          hook notify.py on SubagentStop", out)
         first = open(path).read()
         hooks = json.loads(first)["hooks"]
-        for event in ("Stop", "Notification"):
+        # SubagentStop: the moment a background agent ends, so its thread rings then
+        for event in ("Stop", "SubagentStop", "Notification"):
             self.assertEqual(sum("notify.py" in e["command"] for g in hooks[event] for e in g["hooks"]), 1)
-        # subagents end on SubagentStop; registering there would notify for each of them
-        self.assertFalse(any("notify.py" in e["command"] for g in hooks.get("SubagentStop", [])
-                             for e in g["hooks"]))
         out = go()
         self.assertIn("already        hook notify.py on Stop", out)
         self.assertEqual(open(path).read(), first)

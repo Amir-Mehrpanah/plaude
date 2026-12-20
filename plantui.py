@@ -3686,7 +3686,18 @@ def mute_flag():
 
 
 def mute_label():
-    return "[muted]" if os.path.exists(mute_flag()) else "[notify]"
+    """The tmux status cue: a bell (struck while muted) and the live id:topic map of
+    the most recently active session, e.g. `[🔔 1:docs 2:cleaning-tests]`
+    (hooks/threads.py, the same text `plaude-mute --icon` prints)."""
+    muted = os.path.exists(mute_flag())
+    try:
+        hooks = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks")
+        if hooks not in sys.path:
+            sys.path.insert(0, hooks)
+        import threads
+        return threads.cue(threads.latest_record(), muted)
+    except Exception:
+        return "[\U0001F515]" if muted else "[\U0001F514]"
 
 
 MUTE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "plaude-mute")

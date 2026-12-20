@@ -95,7 +95,7 @@ link "$TOOLS/bin/plaude-shim"      "$BIN/plans"            || exit 1
 link "$TOOLS/bin/plaude-land"      "$BIN/plaude-land"      || exit 1
 link "$TOOLS/bin/plaude-ff"        "$BIN/plaude-ff"        || exit 1
 link "$TOOLS/bin/plaude-mute"      "$BIN/plaude-mute"      || exit 1
-# The main session declares each turn's thread for the Stop sound (hooks/threadsound.py).
+# The main session declares each turn's thread for the done sound (hooks/threads.py).
 link "$TOOLS/bin/plaude-thread"    "$BIN/plaude-thread"    || exit 1
 # Not optional and it fails silently: every seed string tells the session to use
 # the planner agent, and the agent-named hook refuses generic agents, so the named
@@ -454,10 +454,11 @@ else:
     say("added", "hook agent-time-limit.py")
     changed = True
 
-# Desktop notification when a reply ends (Stop) or Claude needs a decision
-# (Notification); `plaude-mute` silences it.
+# Desktop notification when a thread finishes (Stop; SubagentStop, the earliest signal
+# that a background agent ended) or Claude needs a decision (Notification);
+# `plaude-mute` silences it.
 notify = "hooks/notify.py"
-for event in ("Stop", "Notification"):
+for event in ("Stop", "SubagentStop", "Notification"):
     guard(event, notify)
     if entries(event, os.path.basename(notify)):
         say("already", "hook notify.py on " + event)

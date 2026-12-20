@@ -87,4 +87,13 @@ if [ -n "$usage" ]; then
   out="${out} ${DIM}|${RESET} ${usage}"
 fi
 
+# The thread cue: a bell (struck while muted) and this session's live id:topic map,
+# e.g. [🔔 1:docs 2:cleaning-tests] (hooks/threads.py next to this script's target).
+self=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null) || self=${BASH_SOURCE[0]}
+threads_py="$(dirname "$self")/hooks/threads.py"
+if [ -n "$session_id" ] && [ -f "$threads_py" ]; then
+  cue=$(python3 "$threads_py" cue --session "$session_id" 2>/dev/null)
+  [ -n "$cue" ] && out="${out} ${DIM}|${RESET} ${cue}"
+fi
+
 printf "%b" "$out"

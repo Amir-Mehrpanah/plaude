@@ -162,7 +162,7 @@ class InstallSettings(unittest.TestCase):
                       "tool_input": {"file_path": "/home/x/a.txt", "content": "x"}}
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
-        self.assertEqual(len(commands), 11)
+        self.assertEqual(len(commands), 12)  # notify.py on SubagentStop too
         logged = os.path.getsize(notifyguard.LOG) if os.path.exists(notifyguard.LOG) else 0
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,
@@ -179,7 +179,8 @@ class InstallSettings(unittest.TestCase):
                                        tools=os.path.join(self.home, "gone"))
             self.assertEqual((missing.returncode, missing.stdout, missing.stderr),
                              (0, "", ""), command)
-        # notify.py ran past the mute check for Stop and Notification, into the guard's stub
+        # notify.py ran past the mute check for Stop and Notification, into the guard's stub;
+        # its SubagentStop (no record, no agent_id) notifies nothing
         with open(notifyguard.LOG, encoding="utf-8") as handle:
             handle.seek(logged)
             self.assertEqual([c.split()[0] for c in handle.read().splitlines()],

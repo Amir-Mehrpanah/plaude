@@ -157,67 +157,76 @@ server as it starts.
 
 ## Desktop notifications
 
-`hooks/notify.py`, registered by `install.sh` on `Stop` and `Notification`, pops
-a desktop notification (`notify-send`, else `osascript` on macOS, else nothing):
-"<project> · done" when a reply ends, and a critical "<project> · needs you"
+`hooks/notify.py`, registered by `install.sh` on `Stop`, `SubagentStop` and `Notification`,
+pops a desktop notification (`notify-send`, else `osascript` on macOS, else nothing):
+"<project> · done" when a thread finishes, and a critical "<project> · needs you"
 with Claude's message when it wants a decision. A `Stop` after a turn shorter
 than 20 s is skipped (the time since the last user prompt in the transcript);
 set `PLAUDE_NOTIFY_MIN_SECONDS` in the environment to change it, 0 for every reply.
-"Done" is per thread (see Thread sounds below): a `Stop` notifies for the thread the turn
-declared unless that thread still has background work of its own running. The hook
-attributes background work by code: each `Stop` reads the turn's launches from the
-transcript (an async Agent's `agentId`, a background shell's `backgroundTaskId`, the same ids
-the payload's `background_tasks` carry) and records each still running one under the latest
-`plaude-thread` declaration made in the turn before that launch's timestamp, else under the
-turn's final declaration. The `Stop`'s own thread is the final declaration, so a turn that
-finishes thread 3 and launches thread 5 work runs `plaude-thread 5` before the launch and
-`plaude-thread 3` last. Running work of other threads, or work that cannot be attributed,
-never silences a `Stop`.
 
-Sound: Stop plays `complete`, Notification plays `dialog-warning` (freedesktop theme) via
+Sound: `complete` for done, `dialog-warning` for needs-you (freedesktop theme) via
 `canberra-gtk-play`, else `pw-play`, `paplay`, or `afplay` on macOS. Set `PLAUDE_NOTIFY_SOUND=0`
-for pop-ups only; mute silences both.
+for pop-ups only; mute silences both. Sounds go through one queue (`hooks/threadsound.py`),
+so two at once play one after the other.
 
 Thread sounds: one chat often runs several threads (topics). While notifications are not
 muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
-`templates/thread-sounds.md`: the session numbers its threads 1-9 in order of first
-appearance (past 9, a new thread takes the number of the least recently active one) and,
-before ending each turn, runs `plaude-thread <N> <label>` (`plaude-thread <label>` alone
-picks the number by that rule; `plaude-thread list` shows the numbering). The record goes to
-`~/.claude/plaude-threads/<session id>.json`, keyed by `$CLAUDE_CODE_SESSION_ID`, the same id
-the Stop payload carries; the next main-session `Stop` consumes it and plays the sound N times
-in groups of at most 3 (4 = 2+2, 5 = 2+3, 6 = 3+3, 7 = 3+2+2, 8 = 3+3+2, 9 = 3+3+3).
-The declaration is enforced by `hooks/notify.py`, not left to the agent: a main-session `Stop`
-that would notify (sound on, not muted, its thread has no background work running, turn past
-`PLAUDE_NOTIFY_MIN_SECONDS`) and finds no declaration made after the turn's last user prompt
-(read from the transcript) answers `{"decision": "block"}` once. Its reason carries the whole
-rule and the current `plaude-thread list`, so sessions that started before the install, or
-never got the SessionStart text, learn it there. The session declares and stops again; that
-`Stop` (`stop_hook_active`) never blocks and plays the thread declared now, else the session's
-most recently active thread, else the plain sound. Subagents, `PLAUDE_NOTIFY_SOUND=0` and
-unattended sessions (headless `claude -p` / SDK: `CLAUDE_CODE_SESSION_ATTENDED=0` or
-`CLAUDE_CODE_ENTRYPOINT` `sdk-*`, where a block would replace the final output) are never
-blocked. The turn start is the last prompt the user typed: task notifications, system
-reminders and command output the harness writes as user entries do not count. A malformed
-thread record reads as no declaration and still notifies. The hook is the existing `notify.py` `Stop` registration, read fresh on every
-call, so nothing needs re-installing. Within a group each copy starts
-`PLAUDE_THREAD_STEP_MS` (default 130) after the previous one, overlapping; the next group
-starts `PLAUDE_THREAD_GAP_MS` (default 450) after the last copy of the group before. Each
-pattern is mixed into one WAV (`hooks/threadsound.py`, stdlib mixing, peak-limited to the
-source's peak) and cached in `~/.cache/plaude/thread-sounds/`; a changed sound or timing
-renders afresh. The source `complete.oga` is decoded with `ffmpeg`, else `gst-launch-1.0`
-(`afconvert` on macOS); without one, every thread plays the plain sound.
+`templates/thread-sounds.md`: the session runs `plaude-thread <N> <label>` before ending
+each turn for the thread it finished, and before launching background work for the thread
+that work is for (`plaude-thread <label>` alone picks the label's live number, else the lowest
+free one; `plaude-thread list` shows the live map). Thread N plays the sound N times in groups
+of at most 3 (4 = 2+2, 5 = 2+3, 6 = 3+3, 7 = 3+2+2, 8 = 3+3+2, 9 = 3+3+3).
+Three modules: `hooks/threads.py` keeps the thread state (the record
+`~/.claude/plaude-threads/<session id>.json`, keyed by `$CLAUDE_CODE_SESSION_ID`, the
+declarations, id assignment, which background task belongs to which thread, which thread
+just finished); `hooks/threadsound.py` is audio only (render, mix, play queue);
+`hooks/notify.py` reads the hook payloads and joins the two.
+
+A thread rings when its work actually finishes, not when the orchestrator's turn ends.
+Each main-session `Stop` records the turn's background launches still running (an async
+Agent's `agentId`, a background shell's `backgroundTaskId`, the ids the payload's
+`background_tasks` carry) under the `plaude-thread` declaration made before each launch, else
+the turn's final one. A background agent's end fires `SubagentStop`, whose `agent_id` is that
+id: the earliest signal Claude Code gives. A background shell's end fires no hook; the next
+hook whose `background_tasks` no longer lists it (another agent's `SubagentStop`, else the
+`Stop` of the turn its task notification wakes) sees it. When a thread's last task ends, its
+sound plays with a pop-up "<project> · thread N done"; two threads finishing ring twice, in
+sequence, and each id rings once. The number is then free for a new topic. A `Stop` whose
+final declaration is a thread that already rang since the user's prompt (the turn that reports
+the result) stays silent. Work done inline rings at the `Stop` of the turn whose final
+declaration is that thread; a `Stop` whose own thread still has a task running is silent.
+Completion sounds skip `PLAUDE_NOTIFY_MIN_SECONDS`: a tracked task always outlived the turn
+that launched it, so you were no longer watching that turn.
+
+The declaration is enforced: a main-session `Stop` that would notify and finds no declaration
+made after the turn's last user prompt answers `{"decision": "block"}` once, with the rule and
+the live list; the `Stop` that follows (`stop_hook_active`) never blocks and plays the thread
+declared now, else the most recently active one, else the plain sound. Subagents,
+`PLAUDE_NOTIFY_SOUND=0` and unattended sessions (headless `claude -p` / SDK:
+`CLAUDE_CODE_SESSION_ATTENDED=0` or `CLAUDE_CODE_ENTRYPOINT` `sdk-*`) are never blocked. Task
+notifications, system reminders and command output do not count as user prompts. A malformed
+record reads as no declaration and still notifies. Within a group each copy starts
+`PLAUDE_THREAD_STEP_MS` (default 130) after the previous one; the next group starts
+`PLAUDE_THREAD_GAP_MS` (default 450) after the last copy before. Each pattern is mixed into
+one WAV (stdlib mixing, peak-limited to the source's peak), cached in
+`~/.cache/plaude/thread-sounds/`. The source `complete.oga` is decoded with `ffmpeg`, else
+`gst-launch-1.0` (`afconvert` on macOS); without one, every thread plays the plain sound.
 `PLAUDE_THREAD_SOUND_FILE` picks another source. To listen: `python3 hooks/threadsound.py
 render /tmp/plaude-thread-sounds`. Muted, `plaude-thread` does nothing and exits 0.
 
-Mute: press `u` in the plaude TUI (its bottom line shows `? for help` at the left and the 5h/7d quota figures at the right), click the `[notify]` label at the right of the tmux status bar (it reads
-`[muted]` while muted; tmux 3.2+), or run `plaude-mute` (also `plaude-mute status`).
-Muted means the file `~/.claude/plaude-muted` exists (under `$CLAUDE_CONFIG_DIR`
-if set); only the tmux status bar shows the label, not the Claude status line. The labels are
-plain text, not emoji, so they take the terminal's own colour. The label is the tmux option
-`@plaude_mute`: plaude sets it as it starts, and every toggle (all three go through
-`plaude-mute`) sets it on each plaude tmux server, so the status bar changes at once. Nothing
-else is shown on a toggle.
+The cue: a bell and the live id:topic map, labels slugged to 16 characters, e.g.
+`[🔔 1:docs 2:collecting-data 3:cleaning-tests]`; `[🔔]` with no live thread, `[🔕 ...]`
+while muted. The Claude status line (`statusline-command.sh`) shows the session's own map; the
+tmux status bar shows the most recently active session's (records older than 12 hours are
+ignored). `plaude-thread cue` and `plaude-mute --icon` print it.
+
+Mute: press `u` in the plaude TUI (its bottom line shows `? for help` at the left and the 5h/7d
+quota figures at the right), click the cue at the right of the tmux status bar (tmux 3.2+), or
+run `plaude-mute` (also `plaude-mute status`). Muted means the file `~/.claude/plaude-muted`
+exists (under `$CLAUDE_CONFIG_DIR` if set). The tmux cue is the option `@plaude_mute`: plaude
+sets it as it starts, and every toggle (all three go through `plaude-mute`), declaration and
+thread change sets it on each plaude tmux server (`plaude-mute sync`), so the status bar changes
+at once. Nothing else is shown on a toggle.
 
 ## Live paths
 

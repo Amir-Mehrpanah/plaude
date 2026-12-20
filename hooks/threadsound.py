@@ -1,9 +1,7 @@
-"""Per-thread notification sounds: thread N plays the Stop sound N times, in groups.
+"""Per-thread notification sounds (audio only): pattern N plays the done sound N times.
 
-One chat can run several threads (topics), numbered 1..9. The main session declares,
-before each turn ends, which thread the turn finished (`plaude-thread <N> [label]`);
-the Stop hook (hooks/notify.py) then plays pattern N. No declaration plays pattern 1,
-the plain sound.
+Which thread finished is hooks/threads.py's business; hooks/notify.py asks it and hands
+the numbers to play() here. Pattern 1 is the plain sound.
 
 Pattern: N copies of the one sound, in groups of at most 3 (GROUPS below). Inside a
 group each copy starts STEP ms after the previous one, so the copies overlap; the
@@ -22,20 +20,16 @@ decoded to 16-bit WAV by ffmpeg, else gst-launch-1.0), Glass.aiff on macOS (afco
 PLAUDE_THREAD_SOUND_FILE names another source; a .wav one needs no decoder. Without a
 decoder the pattern cannot be rendered and pattern 1 (the plain sound) plays.
 
-Thread records: <config dir>/plaude-threads/<session id>.json, keyed by the Stop
-payload's `session_id`, which is the CLAUDE_CODE_SESSION_ID Claude Code puts in the
-environment of the session's Bash commands. `current` is the declaration the next Stop
-consumes, `at` its time (it counts only if made after the turn's last user prompt);
-`decls` lists the turn's declarations as [n, at] pairs, oldest first (a turn may declare
-several times; the Stop consumes them with `current`); `threads` maps each number to its
-label and last activity, for `list` and for the reuse rule: a new label past 9 threads
-takes the least recently active number.
-`tasks` maps each background task id (the `id` of a Stop payload's background_tasks
-entry) to the thread it was launched for: the latest declaration made before the launch
-in the same turn, else the turn's final declaration, else 0 (unattributed); notify.py
-fills it from the transcript and stays silent while the declared thread's own task runs.
+Playing: play() runs every sound through one detached queue process
+(`threadsound.py queue`), which holds a lock while it plays its sounds one after the
+other, so sounds from hooks that fire together (two threads finishing at once) play in
+sequence, QUEUE_GAP_SECONDS apart, never on top of each other. Player chain:
+canberra-gtk-play (-f pattern file / -i sound id, follows the desktop theme and
+volume), pw-play, paplay, afplay on macOS, else silent. PLAUDE_NOTIFY_SOUND=0 plays
+nothing.
 
     python3 threadsound.py render DIR   write thread-1.wav .. thread-9.wav to DIR
+    python3 threadsound.py queue JSON   play a JSON list of player commands in turn
 """
 import array
 import hashlib
@@ -57,14 +51,6 @@ MAC_SOUND = "/System/Library/Sounds/Glass.aiff"
 
 GROUPS = {1: (1,), 2: (2,), 3: (3,), 4: (2, 2), 5: (2, 3), 6: (3, 3),
           7: (3, 2, 2), 8: (3, 3, 2), 9: (3, 3, 3)}
-
-
-def config_dir():
-    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-
-
-def muted():
-    return os.path.exists(os.path.join(config_dir(), "plaude-muted"))
 
 
 def clamp(n):
@@ -240,256 +226,77 @@ def render(n, directory=None, src=None, step_ms=None, gap_ms=None, name=None):
     return path
 
 
-# --- thread records -------------------------------------------------------------------
+# --- playing ----------------------------------------------------------------------------
 
-def state_path(session_id):
-    safe = "".join(c for c in str(session_id) if c.isalnum() or c in "-_.") or "unknown"
-    return os.path.join(config_dir(), "plaude-threads", safe + ".json")
-
-
-def load(session_id):
-    try:
-        with open(state_path(session_id), encoding="utf-8") as handle:
-            data = json.load(handle)
-        if isinstance(data, dict):
-            return sanitize(data)
-    except (OSError, ValueError):
-        pass
-    return {"threads": {}}
-
-
-def _number(value):
-    """value as a float when it is a real number (not bool), else None."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value)
-
-
-def _thread_no(value):
-    """value as a thread number 1..9 (int or digit string), else None."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, str) and value.strip().isdigit():
-        value = int(value.strip())
-    if isinstance(value, int) and 1 <= value <= MAX_THREADS:
-        return value
+def player_cmd(sound, n=1):
+    """The command that plays `sound` (a freedesktop sound id) as pattern n: the rendered
+    pattern for n > 1, else (or with no render) the plain sound. Chain: canberra-gtk-play
+    (-f file / -i id), pw-play, paplay, afplay on macOS. None when no player exists."""
+    pattern = None
+    if clamp(n) > 1:
+        try:
+            pattern = render(n)
+        except Exception:
+            pattern = None
+    path = pattern or os.path.join(SOUND_DIR, sound + ".oga")
+    first = ["canberra-gtk-play", "-f", pattern] if pattern else ["canberra-gtk-play", "-i", sound]
+    for cmd in (first, ["pw-play", path], ["paplay", path]):
+        if shutil.which(cmd[0]):
+            return cmd
+    if sys.platform == "darwin" and shutil.which("afplay"):
+        return ["afplay", pattern or MAC_SOUND]
     return None
 
 
-def sanitize(data):
-    """A record with every field well typed: a wrongly typed field degrades to absent
-    (no declaration, no thread), never to an exception that would silence the Stop."""
-    threads = data.get("threads")
-    clean = {}
-    if isinstance(threads, dict):
-        for key, info in threads.items():
-            n = _thread_no(key)
-            if n is None or not isinstance(info, dict):
-                continue
-            label = info.get("label")
-            entry = {"last": _number(info.get("last")) or 0.0}
-            if isinstance(label, str):
-                entry["label"] = label
-            clean[str(n)] = entry
-    data["threads"] = clean
-    current, at = _thread_no(data.get("current")), _number(data.get("at"))
-    if current is None or at is None:
-        data.pop("current", None)
-        data.pop("at", None)
-    else:
-        data["current"], data["at"] = current, at
-    if _number(data.get("blocked")) is None:
-        data.pop("blocked", None)
-    decls = data.get("decls")
-    data["decls"] = []
-    if isinstance(decls, list):
-        for item in decls:
-            if isinstance(item, (list, tuple)) and len(item) == 2:
-                n, at = _thread_no(item[0]), _number(item[1])
-                if n is not None and at is not None:
-                    data["decls"].append([n, at])
-    tasks = data.get("tasks")
-    data["tasks"] = {}
-    if isinstance(tasks, dict):
-        for key, value in tasks.items():
-            if isinstance(key, str) and key and (value == 0 or _thread_no(value)):
-                data["tasks"][key] = 0 if value == 0 else _thread_no(value)
-    return data
+def sound_on():
+    return os.environ.get("PLAUDE_NOTIFY_SOUND", "1").strip() != "0"
 
 
-def save(session_id, data):
-    path = state_path(session_id)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp{}".format(os.getpid())
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle)
-    os.replace(tmp, path)
+def play(sounds):
+    """Play [(sound id, n), ...] one after another, never overlapping any other plaude
+    sound: one detached queue process (`threadsound.py queue`) takes a lock and runs
+    them in turn, so two threads finishing at once ring twice, in sequence. Never
+    waits, never raises. PLAUDE_NOTIFY_SOUND=0 plays nothing."""
+    if not sound_on():
+        return
+    cmds = [c for c in (player_cmd(s, n) for s, n in sounds) if c]
+    if not cmds:
+        return
+    try:
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "queue", json.dumps(cmds)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
 
 
-def assign(data, label):
-    """The number for `label`: its existing number, else the first free 1..9, else the
-    least recently active thread's number."""
-    threads = data["threads"]
-    wanted = label.strip().lower()
-    for key, info in threads.items():
-        if (info.get("label") or "").strip().lower() == wanted:
-            return int(key)
-    for n in range(1, MAX_THREADS + 1):
-        if str(n) not in threads:
-            return n
-    return int(min(threads, key=lambda k: (threads[k].get("last", 0), int(k))))
+QUEUE_GAP_SECONDS = 0.35
 
 
-def declare(session_id, n=None, label="", now=None):
-    """Record that the current turn finished thread n (or the label's thread); returns n."""
-    data = load(session_id)
-    if n is None:
-        n = assign(data, label)
-    n = clamp(n)
-    info = data["threads"].get(str(n), {})
-    if label:
-        info["label"] = label
-    info["last"] = time.time() if now is None else now
-    data["threads"][str(n)] = info
-    data["current"] = n
-    data["at"] = info["last"]
-    decls = data.setdefault("decls", [])
-    decls.append([n, info["last"]])
-    del decls[:-MAX_DECLS]
-    save(session_id, data)
-    return n
-
-
-def declared(data, since=None):
-    """The thread declared in `data` since epoch `since` (the turn's start), else None.
-    `since` None (turn start unknown): any unconsumed declaration counts."""
-    n, at = _thread_no(data.get("current")), _number(data.get("at"))
-    if n is None or at is None:
-        return None
-    if since is not None and at < since:
-        return None
-    return n
-
-
-def thread_at(data, when, since=None, final=None):
-    """The thread a launch at epoch `when` belongs to: the latest declaration (`decls`)
-    made at or before `when` and not before `since` (the turn's start), else `final`
-    (the turn's final declaration). `when` None (no timestamp): `final`."""
-    if when is None:
-        return final
-    best = None
-    for n, at in data.get("decls") or []:
-        if at <= when and (since is None or at >= since):
-            if best is None or at >= best[1]:
-                best = (n, at)
-    return best[0] if best else final
-
-
-def latest(data):
-    """The session's most recently active thread number, else None."""
-    threads = data.get("threads") or {}
-    if not threads:
-        return None
-    return clamp(max(threads, key=lambda k: (threads[k].get("last", 0), int(k))))
-
-
-def listing(data):
-    """`plaude-thread list` lines: number and label, most recently active first."""
-    threads = data.get("threads") or {}
-    return ["{}  {}".format(k, threads[k].get("label", ""))
-            for k in sorted(threads, key=lambda k: -threads[k].get("last", 0))]
-
-
-MARKER = "[plaude thread sound]"
-
-
-def block_reason(data):
-    """The Stop hook's block reason: the whole rule, so a session that never saw the
-    SessionStart micro skill still learns it, plus the numbering so far."""
-    lines = listing(data)
-    known = ("Threads so far (`plaude-thread list`, most recent first):\n" + "\n".join(lines)
-             if lines else "No threads declared yet in this session.")
-    return (MARKER + " Before this turn ends, declare which conversation thread (topic) it "
-            "finished: run `plaude-thread <N> <short label>` with the Bash tool, then end the "
-            "turn with no further reply. Number threads 1-9 in order of first appearance "
-            "and keep each number; past 9, a new thread takes the number of the least "
-            "recently active one (`plaude-thread <label>` alone picks it). The Stop sound "
-            "plays N times. Background work belongs to the thread declared before it was "
-            "launched: in a turn that launches work, run `plaude-thread <M>` for that work's "
-            "thread before launching it, and declare the thread this turn finished last. "
-            "The Stop stays silent only while work of the finished thread still runs.\n"
-            + known)
-
-
-MAX_TASKS = 200
-MAX_DECLS = 20
-
-
-def attribute(data, launches, n, since=None):
-    """Record each launch not seen before under the thread it was launched for.
-    `launches` holds (id, epoch or None) pairs (a bare id has no time); each goes to
-    thread_at(): the latest declaration made before it in the turn (since `since`), else
-    the turn's final declaration n, else 0 (unattributed). Returns the newly seen ids.
-    An id keeps the thread it was first recorded under, so a later turn whose window
-    spans the launch never re-attributes it."""
-    tasks = data.setdefault("tasks", {})
-    new = []
-    for item in launches:
-        i, when = (item, None) if isinstance(item, str) else item
-        if i in tasks:
-            continue
-        tasks[i] = _thread_no(thread_at(data, when, since, n)) or 0
-        new.append(i)
-    while len(tasks) > MAX_TASKS:
-        tasks.pop(next(iter(tasks)))
-    return new
-
-
-def prune(data, keep):
-    """Drop recorded task ids not in `keep` (the payload's running tasks, plus ids just
-    seen): finished work never silences again. True when something was dropped."""
-    tasks = data.get("tasks") or {}
-    gone = [i for i in tasks if i not in keep]
-    for i in gone:
-        del tasks[i]
-    return bool(gone)
-
-
-def own_running(data, running, n, new=()):
-    """True when a running task id belongs to the turn's own thread: recorded under
-    the turn's final declaration n; for an undeclared turn (n None), launched by this
-    very turn (in `new`). Tasks of other threads (including ones this turn launched for
-    another thread), unattributed ones and unknown ids are not the turn's own."""
-    tasks = data.get("tasks") or {}
-    n = _thread_no(n)
-    if n is None:
-        return any(i in new for i in running)
-    return any(tasks.get(i) == n for i in running)
-
-
-def mark_blocked(session_id, data, now=None):
-    """Record that the Stop hook blocked this turn for a declaration."""
-    data["blocked"] = time.time() if now is None else now
-    save(session_id, data)
-
-
-def take(session_id, since=None, fallback=False):
-    """The thread for the turn that just ended, consumed: the declaration made since
-    `since`; else, with `fallback`, the session's most recent thread; else 1."""
-    if not session_id or not os.path.exists(state_path(session_id)):
-        return 1
-    data = load(session_id)
-    n = declared(data, since)
-    if n is None and fallback:
-        n = latest(data)
-    consumed = [data.pop(key, None) for key in ("current", "blocked")]
-    consumed.append(data.pop("decls", None) or None)
-    if any(v is not None for v in consumed):
-        try:
-            save(session_id, data)
-        except OSError:
-            pass
-    return n or 1
+def run_queue(cmds):
+    """Run player commands in turn under the play lock (the `queue` subcommand)."""
+    handle = None
+    try:
+        import fcntl
+        os.makedirs(cache_dir(), exist_ok=True)
+        handle = open(os.path.join(cache_dir(), "play.lock"), "a")
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    except (ImportError, OSError):
+        handle = None
+    try:
+        for i, cmd in enumerate(cmds):
+            if i:
+                time.sleep(QUEUE_GAP_SECONDS)
+            try:
+                subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=30)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if handle is not None:
+            time.sleep(QUEUE_GAP_SECONDS)  # a gap before the next queue's first sound
+    finally:
+        if handle is not None:
+            handle.close()
 
 
 def main(argv):
@@ -503,7 +310,15 @@ def main(argv):
                 secs = handle.getnframes() / float(handle.getframerate())
             print("{}  {:.3f} s  onsets {}".format(path, secs, onsets(n)))
         return 0
-    sys.stderr.write("usage: threadsound.py render DIR\n")
+    if len(argv) == 2 and argv[0] == "queue":
+        try:
+            cmds = json.loads(argv[1])
+        except ValueError:
+            return 2
+        run_queue([c for c in cmds if isinstance(c, list) and c
+                   and all(isinstance(a, str) for a in c)])
+        return 0
+    sys.stderr.write("usage: threadsound.py render DIR | queue JSON\n")
     return 2
 
 

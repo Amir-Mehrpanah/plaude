@@ -1,0 +1,715 @@
+"""Thread state (hooks/threads.py), bin/plaude-thread, the notify.py Stop and
+SubagentStop paths (per-completion sounds, the enforced declaration), id reuse, the
+status cue and the SessionStart injection of the thread-sounds micro skill."""
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "hooks"))
+import threads  # noqa: E402
+import threadsound  # noqa: E402
+
+HOOK = os.path.join(ROOT, "hooks", "notify.py")
+THREAD = os.path.join(ROOT, "bin", "plaude-thread")
+MUTE = os.path.join(ROOT, "bin", "plaude-mute")
+SETTLE = 0.8  # the detached play queue: python start, then the stub player
+BELL, BELL_OFF = "\U0001F514", "\U0001F515"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.config = os.path.join(self.tmp, "cfg")
+        self.cache = os.path.join(self.tmp, "cache")
+        os.makedirs(self.config)
+        self.src = os.path.join(self.tmp, "src.wav")
+        threadsound.write_wav(self.src, 1, 8000, [int(20000 * (1 - i / 800.0)) for i in range(800)])
+        self.saved = {k: os.environ.get(k) for k in (
+            "CLAUDE_CONFIG_DIR", "XDG_CACHE_HOME", "PLAUDE_THREAD_SOUND_FILE",
+            "PLAUDE_THREAD_STEP_MS", "PLAUDE_THREAD_GAP_MS")}
+        os.environ.update(CLAUDE_CONFIG_DIR=self.config, XDG_CACHE_HOME=self.cache,
+                          PLAUDE_THREAD_SOUND_FILE=self.src)
+        os.environ.pop("PLAUDE_THREAD_STEP_MS", None)
+        os.environ.pop("PLAUDE_THREAD_GAP_MS", None)
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+class Records(Base):
+    def test_per_session_and_consumed(self):
+        threads.declare("s1", 4, "widget docs")
+        threads.declare("s2", 2)
+        self.assertEqual(threads.take("s1"), 4)
+        self.assertEqual(threads.take("s1"), 1)  # consumed: an undeclared turn plays 1
+        self.assertEqual(threads.take("s2"), 2)
+        self.assertEqual(threads.take("nobody"), 1)
+        self.assertEqual(threads.take(None), 1)
+        self.assertEqual(threads.load("s1")["threads"]["4"]["label"], "widget docs")
+
+    def test_label_assignment_and_reuse_past_nine(self):
+        for i in range(9):
+            self.assertEqual(threads.declare("s", None, "t%d" % i, now=100 + i), i + 1)
+        self.assertEqual(threads.declare("s", None, "T3", now=200), 4)  # same label
+        self.assertEqual(threads.declare("s", None, "t0", now=201), 1)
+        # all nine taken: the least recently active (t1, number 2) is reused
+        self.assertEqual(threads.declare("s", None, "tenth", now=202), 2)
+        self.assertEqual(threads.load("s")["threads"]["2"]["label"], "tenth")
+
+
+class Command(Base):
+    def run_cmd(self, *args, **env):
+        e = dict(os.environ, CLAUDE_CODE_SESSION_ID="sess-1")
+        e.update(env)
+        return subprocess.run([sys.executable, THREAD] + list(args), env=e,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True)
+
+    def test_declare_by_env_session(self):
+        done = self.run_cmd("3", "the docs")
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "3\n", ""))
+        self.assertEqual(threads.load("sess-1")["current"], 3)
+        self.assertEqual(self.run_cmd("list").stdout, "3  the docs\n")
+        self.assertEqual(self.run_cmd("notes").stdout, "1\n")
+        self.run_cmd("--session", "other", "7")
+        self.assertEqual(threads.load("other")["current"], 7)
+
+    def test_muted_is_silent_noop(self):
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        done = self.run_cmd("5", "x")
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        self.assertFalse(os.path.exists(threads.state_path("sess-1")))
+
+    def test_no_session_noop(self):
+        done = self.run_cmd("5", CLAUDE_CODE_SESSION_ID="")
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+    def test_usage_errors(self):
+        self.assertEqual(self.run_cmd().returncode, 2)
+        self.assertEqual(self.run_cmd("12").returncode, 2)
+
+
+class StopHook(Base):
+    def setUp(self):
+        super().setUp()
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+        self.snd = os.path.join(self.tmp, "snd")
+        for name in ("canberra-gtk-play", "notify-send"):
+            path = os.path.join(self.bin, name)
+            with open(path, "w") as h:
+                h.write('#!/bin/sh\nprintf "%s %s\\n" "{}" "$*" >> "{}"\n'.format(name, self.snd))
+            os.chmod(path, stat.S_IRWXU)
+
+    def stop(self, sound="1", hook_env=None, **payload):
+        data = dict({"hook_event_name": "Stop", "cwd": "/x/p", "session_id": "sess-9"}, **payload)
+        env = dict(os.environ, PATH=self.bin, PLAUDE_NOTIFY_SOUND=sound)
+        # The suite itself may run inside a headless session: start from an attended one.
+        env.pop("CLAUDE_CODE_SESSION_ATTENDED", None)
+        env.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        env.update(hook_env or {})
+        p = subprocess.run([sys.executable, HOOK], input=json.dumps(data), env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.out = json.loads(p.stdout) if p.stdout else None
+        time.sleep(SETTLE)
+        lines = []
+        if os.path.exists(self.snd):
+            with open(self.snd) as handle:
+                lines = handle.read().splitlines()
+        if os.path.exists(self.snd):
+            os.remove(self.snd)
+        self.lines = lines
+        self.popups = [l for l in lines if l.startswith("notify-send")]
+        return [l for l in lines if l.startswith("canberra")]
+
+    def transcript(self, prompt_at, *extra):
+        """A transcript whose last user prompt was at epoch `prompt_at`; `extra` entries
+        (dicts) follow it."""
+        def stamp(t):
+            return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".000Z"
+        path = os.path.join(self.tmp, "t.jsonl")
+        with open(path, "w") as h:
+            h.write(json.dumps({"type": "user", "timestamp": stamp(prompt_at),
+                                "message": {"content": "do the thing"}}) + "\n")
+            for entry in extra:
+                h.write(json.dumps(entry) + "\n")
+        return path
+
+    def test_no_declaration_blocks_with_rule_and_list(self):
+        threads.declare("sess-9", 2, "red widgets", now=time.time() - 3600)
+        threads.declare("sess-9", 5, "blue gadgets", now=time.time() - 1800)
+        played = self.stop(transcript_path=self.transcript(time.time() - 60))
+        self.assertEqual(self.out["decision"], "block")
+        reason = self.out["reason"]
+        self.assertIn("plaude-thread <N> <short label>", reason)
+        self.assertIn("5  blue gadgets\n2  red widgets", reason)
+        self.assertIn("before launching it", reason)
+        self.assertIn("declare the thread this turn finished last", reason)
+        self.assertEqual((played, self.popups), ([], []))  # the turn is not over: no notice
+
+    def test_nothing_recorded_blocks(self):
+        self.stop()
+        self.assertEqual(self.out["decision"], "block")
+        self.assertIn("No live threads", self.out["reason"])
+
+    def test_declared_this_turn_plays_n(self):
+        transcript = self.transcript(time.time() - 60)
+        threads.declare("sess-9", 6, "x")
+        played = self.stop(transcript_path=transcript)
+        self.assertIsNone(self.out)
+        self.assertEqual(len(played), 1)
+        self.assertRegex(played[0], r"^canberra-gtk-play -f .*/thread-6-[0-9a-f]{12}\.wav$")
+        self.assertEqual(len(self.popups), 1)
+
+    def test_previous_turn_declaration_does_not_count(self):
+        threads.declare("sess-9", 6, "x", now=time.time() - 120)
+        self.stop(transcript_path=self.transcript(time.time() - 60))
+        self.assertEqual(self.out["decision"], "block")
+
+    def test_declaration_consumed(self):
+        threads.declare("sess-9", 6, "x")
+        self.stop()
+        self.assertIsNone(self.out)
+        self.stop()  # the next turn, no new declaration: blocked again
+        self.assertEqual(self.out["decision"], "block")
+
+    def test_reentered_never_blocks(self):
+        # declared after the block: plays it
+        threads.declare("sess-9", 4, "y")
+        played = self.stop(stop_hook_active=True)
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-4-")
+        # not declared: the session's most recent thread
+        threads.declare("sess-9", 7, "z", now=time.time() + 5)
+        threads.take("sess-9")
+        played = self.stop(stop_hook_active=True)
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-7-")
+        # nothing recorded at all: the plain sound
+        played = self.stop(session_id="fresh", stop_hook_active=True)
+        self.assertIsNone(self.out)
+        self.assertEqual(played, ["canberra-gtk-play -i complete"])
+
+    def test_block_then_reentry_full_cycle(self):
+        long_ago = time.time() - 60
+        self.stop(transcript_path=self.transcript(long_ago))
+        self.assertEqual(self.out["decision"], "block")
+        threads.declare("sess-9", 3, "t")
+        # the block reason lands in the transcript as a fresh user entry: not a prompt
+        feedback = {"type": "user", "timestamp": time.strftime(
+                        "%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                    "message": {"content": "Stop hook feedback:\n" + threads.MARKER + " ..."}}
+        played = self.stop(transcript_path=self.transcript(long_ago, feedback),
+                           stop_hook_active=True)
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-3-")
+        self.assertNotIn("blocked", threads.load("sess-9"))
+
+    def test_unattended_never_blocks(self):
+        for hook_env in ({"CLAUDE_CODE_SESSION_ATTENDED": "0"},
+                         {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"},
+                         {"CLAUDE_CODE_ENTRYPOINT": "sdk-py", "CLAUDE_CODE_SESSION_ATTENDED": "1"},
+                         {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CLAUDE_CODE_SESSION_ATTENDED": "0"}):
+            played = self.stop(hook_env=hook_env,
+                               transcript_path=self.transcript(time.time() - 60))
+            self.assertIsNone(self.out, hook_env)
+            self.assertEqual(played, ["canberra-gtk-play -i complete"], hook_env)
+            self.assertEqual(len(self.popups), 1)
+        threads.declare("sess-9", 4, "y")
+        played = self.stop(hook_env={"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"})
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-4-")  # a declaration still plays
+        # attended interactive sessions are still enforced
+        self.stop(hook_env={"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1"})
+        self.assertEqual(self.out["decision"], "block")
+
+    def test_harness_entries_are_not_turn_starts(self):
+        now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        injected = [{"type": "user", "timestamp": now, "message": {"content": text}}
+                    for text in ("<task-notification>\n<task-id>a1</task-id> done"
+                                 "</task-notification>",
+                                 "<system-reminder>x</system-reminder>",
+                                 "[Request interrupted by user]")]
+        injected.append({"type": "user", "timestamp": now, "message": {"content": [
+            {"type": "text", "text": "<task-notification>shell done</task-notification>"}]}})
+        path = self.transcript(time.time() - 60, *injected)
+        notify = __import__("importlib").import_module("notify")
+        self.assertLess(notify.turn_start(path), time.time() - 50)
+        # declared after the real prompt but before the notifications: the turn's own
+        # declaration plays (counted from a notification, the turn would read as short
+        # and stay silent, or the declaration as stale)
+        threads.declare("sess-9", 2, "x", now=time.time() - 30)
+        played = self.stop(transcript_path=path)
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-2-")
+        # a real prompt typed after them is the turn start
+        typed = {"type": "user", "timestamp": now, "message": {"content": "next please"}}
+        path = self.transcript(time.time() - 60, *(injected + [typed]))
+        self.assertGreater(notify.turn_start(path), time.time() - 10)
+
+    def test_bad_record_fields_degrade_to_no_declaration(self):
+        path = threads.state_path("sess-9")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        bad = [{"current": 3, "at": "bogus", "threads": {"3": {"label": "x", "last": "bogus"}}},
+               {"current": "seven", "at": time.time(), "threads": ["odd"]},
+               {"current": 3, "at": None, "blocked": "yes", "threads": {"x": 1, "4": "odd"}},
+               {"current": [3], "at": {}, "threads": "odd"}]
+        for record in bad:
+            with open(path, "w") as h:
+                json.dump(record, h)
+            self.stop()
+            self.assertEqual(self.out["decision"], "block", record)  # no declaration
+            self.assertEqual(self.lines, [])
+            with open(path, "w") as h:
+                json.dump(record, h)
+            played = self.stop(stop_hook_active=True)  # never loops, still sounds
+            self.assertIsNone(self.out, record)
+            self.assertEqual(len(played), 1, record)
+            self.assertEqual(len(self.popups), 1, record)
+        with open(path, "w") as h:
+            json.dump({"current": 3, "at": "bogus", "threads": {"5": {"label": "x", "last": 9}}}, h)
+        self.assertRegex(self.stop(stop_hook_active=True)[0], r"thread-5-")  # most recent
+
+    def test_short_turn_not_blocked(self):
+        played = self.stop(transcript_path=self.transcript(time.time() - 2))
+        self.assertEqual((self.out, played, self.popups), (None, [], []))
+
+    def test_sound_disabled_or_muted_not_blocked(self):
+        self.stop(sound="0")
+        self.assertIsNone(self.out)
+        self.assertEqual(len(self.popups), 1)
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.assertEqual(self.stop(), [])
+        self.assertIsNone(self.out)
+
+    def test_no_session_not_blocked(self):
+        self.assertEqual(self.stop(session_id=None), ["canberra-gtk-play -i complete"])
+        self.assertIsNone(self.out)
+
+    def test_skips_keep_rules(self):
+        threads.declare("sess-9", 3)
+        self.assertEqual(self.stop(agent_id="a1"), [])
+        self.assertIsNone(self.out)  # a subagent is never blocked
+        self.assertEqual(threads.load("sess-9")["current"], 3)  # nor consumes
+        self.assertEqual(self.stop(hook_event_name="SubagentStop", agent_id="a1"), [])
+        self.assertIsNone(self.out)
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.assertEqual(self.stop(), [])
+
+    def launch(self, task_id, shell=False, at=None):
+        """The user entry Claude Code writes when a background agent (or shell) starts."""
+        result = ({"stdout": "", "backgroundTaskId": task_id} if shell else
+                  {"isAsync": True, "status": "async_launched", "agentId": task_id})
+        return {"type": "user",
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at)),
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_x",
+                                         "content": "Async agent launched successfully."}]},
+                "toolUseResult": result}
+
+    def running(self, *ids):
+        return [{"id": i, "type": "subagent", "status": "running"} for i in ids]
+
+    def start_alpha_on_thread_2(self):
+        """A turn that declares thread 2 and launches agent alpha, still running."""
+        threads.declare("sess-9", 2, "red widgets")
+        played = self.stop(transcript_path=self.transcript(time.time() - 60,
+                                                           self.launch("alpha")),
+                           background_tasks=self.running("alpha"))
+        self.assertEqual((played, self.popups, self.out), ([], [], None))
+        self.assertEqual(threads.load("sess-9")["tasks"], {"alpha": 2})
+        self.assertNotIn("current", threads.load("sess-9"))  # consumed
+
+    def test_other_threads_work_does_not_silence(self):
+        self.start_alpha_on_thread_2()
+        threads.declare("sess-9", 3, "blue gadgets")
+        played = self.stop(transcript_path=self.transcript(time.time() - 60),
+                           background_tasks=self.running("alpha"))
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-3-")
+        self.assertEqual(len(self.popups), 1)
+
+    def test_own_threads_work_silences_without_block(self):
+        self.start_alpha_on_thread_2()
+        threads.declare("sess-9", 2, "red widgets")
+        path = self.transcript(time.time() - 60)
+        self.assertEqual(self.stop(transcript_path=path,
+                                   background_tasks=self.running("alpha", "beta")), [])
+        self.assertEqual((self.out, self.popups), (None, []))
+        # the shell-like case: no SubagentStop; the turn its notification wakes sees alpha
+        # gone, rings thread 2 once and declares 2 itself without a second sound
+        threads.declare("sess-9", 2, "red widgets")
+        done = [{"id": "alpha", "type": "subagent", "status": "completed"}]
+        played = self.stop(transcript_path=path, background_tasks=done)
+        self.assertIsNone(self.out)
+        self.assertEqual(len(played), 1)  # the completion rang; the report turn adds none
+        self.assertRegex(played[0], r"thread-2-")
+        self.assertEqual(threads.load("sess-9")["tasks"], {})  # finished work dropped
+
+    def test_launch_seen_again_keeps_its_thread(self):
+        self.start_alpha_on_thread_2()
+        # a later sub-turn (task notification, same user prompt) declares thread 3: the
+        # window still holds alpha's launch, which stays thread 2's
+        threads.declare("sess-9", 3, "blue gadgets")
+        played = self.stop(transcript_path=self.transcript(time.time() - 60,
+                                                           self.launch("alpha")),
+                           background_tasks=self.running("alpha"))
+        self.assertRegex(played[0], r"thread-3-")
+        self.assertEqual(threads.load("sess-9")["tasks"], {"alpha": 2})
+
+    def test_unattributed_work(self):
+        # running work no turn of this session launched: notifies (and enforces)
+        self.stop(transcript_path=self.transcript(time.time() - 60),
+                  background_tasks=self.running("stranger") + [{"status": "running"}])
+        self.assertEqual(self.out["decision"], "block")
+        threads.declare("sess-9", 4, "green gizmos")
+        played = self.stop(transcript_path=self.transcript(time.time() - 60),
+                           background_tasks=self.running("stranger"), stop_hook_active=True)
+        self.assertRegex(played[0], r"thread-4-")
+        # an undeclared turn that just launched work waits on it: silent, never blocked
+        played = self.stop(transcript_path=self.transcript(time.time() - 60,
+                                                           self.launch("gamma", shell=True)),
+                           background_tasks=self.running("gamma"))
+        self.assertEqual((played, self.out), ([], None))
+        self.assertEqual(threads.load("sess-9")["tasks"]["gamma"], 0)
+        # unattributed, it silences no later turn
+        threads.declare("sess-9", 5, "gray gears")
+        played = self.stop(transcript_path=self.transcript(time.time() - 60),
+                           background_tasks=self.running("gamma"))
+        self.assertRegex(played[0], r"thread-5-")
+
+    def test_one_turn_launches_for_two_threads(self):
+        # declare 4, launch red; declare 6, launch blue; finish thread 3 last
+        now = time.time()
+        threads.declare("sess-9", 4, "red widgets", now=now - 100)
+        threads.declare("sess-9", 6, "blue gadgets", now=now - 80)
+        threads.declare("sess-9", 3, "green gizmos", now=now - 60)
+        path = self.transcript(now - 120, self.launch("red", at=now - 90),
+                               self.launch("blue", shell=True, at=now - 70))
+        played = self.stop(transcript_path=path, background_tasks=self.running("red", "blue"))
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-3-")  # neither launch is thread 3's
+        self.assertEqual(threads.load("sess-9")["tasks"], {"red": 4, "blue": 6})
+        self.assertEqual(threads.load("sess-9")["decls"], [])  # consumed
+        # a later sub-turn finishing thread 4 while red runs waits on it
+        threads.declare("sess-9", 4, "red widgets")
+        self.assertEqual(self.stop(transcript_path=path,
+                                   background_tasks=self.running("red", "blue")), [])
+        self.assertEqual(self.popups, [])
+
+    def test_finish_one_thread_launch_another(self):
+        # thread 3's task reported; the same turn launches thread 5 work and declares 3 last
+        now = time.time()
+        threads.declare("sess-9", 5, "gray gears", now=now - 50)
+        threads.declare("sess-9", 3, "blue gadgets", now=now - 30)
+        path = self.transcript(now - 120, self.launch("five", at=now - 40))
+        done = [{"id": "three", "type": "subagent", "status": "completed"}]
+        played = self.stop(transcript_path=path, background_tasks=done + self.running("five"))
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-3-")
+        self.assertEqual(len(self.popups), 1)
+        self.assertEqual(threads.load("sess-9")["tasks"], {"five": 5})
+
+    def test_launch_before_any_declaration_falls_back_to_final(self):
+        now = time.time()
+        threads.declare("sess-9", 7, "teal tools", now=now - 50)
+        path = self.transcript(now - 120, self.launch("early", at=now - 90))
+        self.assertEqual(self.stop(transcript_path=path,
+                                   background_tasks=self.running("early")), [])
+        self.assertEqual((self.out, self.popups), (None, []))  # its own thread: a wait
+        self.assertEqual(threads.load("sess-9")["tasks"], {"early": 7})
+
+    def test_finished_launch_not_recorded(self):
+        threads.declare("sess-9", 2, "red widgets")
+        path = self.transcript(time.time() - 60, self.launch("quick"))
+        done = [{"id": "quick", "type": "subagent", "status": "completed"}]
+        played = self.stop(transcript_path=path, background_tasks=done)
+        self.assertRegex(played[0], r"thread-2-")
+        self.assertEqual(threads.load("sess-9")["tasks"], {})
+
+    def test_thread_at(self):
+        data = {"decls": [[4, 100.0], [6, 200.0], [3, 300.0]]}
+        self.assertEqual([threads.thread_at(data, t, final=3)
+                          for t in (50, 100, 150, 250, 350, None)], [3, 4, 4, 6, 3, 3])
+        self.assertEqual(threads.thread_at(data, 150, since=120, final=3), 3)
+        self.assertEqual(threads.sanitize({"decls": [[4, 1.0], ["x", 2], [5], "odd"]})["decls"],
+                         [[4, 1.0]])
+        self.assertEqual(threads.sanitize({"decls": "odd"})["decls"], [])
+
+    def test_unrenderable_falls_back_to_plain(self):
+        os.environ["PLAUDE_THREAD_SOUND_FILE"] = os.path.join(self.tmp, "missing.oga")
+        threads.declare("sess-9", 5)
+        self.assertEqual(self.stop(), ["canberra-gtk-play -i complete"])
+
+    def test_pw_play_only(self):
+        os.remove(os.path.join(self.bin, "canberra-gtk-play"))
+        path = os.path.join(self.bin, "pw-play")
+        with open(path, "w") as h:
+            h.write('#!/bin/sh\nprintf "%s\\n" "pw-play $*" >> "{}"\n'.format(self.snd))
+        os.chmod(path, stat.S_IRWXU)
+        threads.declare("sess-9", 2)
+        self.stop()
+        self.assertIsNone(self.out)
+        players = [l for l in self.lines if l.startswith("pw-play")]
+        self.assertEqual(len(players), 1)
+        self.assertRegex(players[0], r"^pw-play .*/thread-2-[0-9a-f]{12}\.wav$")
+        self.stop()
+        self.assertEqual(self.out["decision"], "block")  # enforced without canberra too
+
+
+    # --- per-completion sounds --------------------------------------------------------
+
+    def subagent_stop(self, agent, tasks=None):
+        payload = {"hook_event_name": "SubagentStop", "agent_id": agent,
+                   "agent_type": "general-purpose", "stop_hook_active": False}
+        if tasks is not None:
+            payload["background_tasks"] = tasks
+        return self.stop(**payload)
+
+    def two_threads_running(self):
+        """One turn: declare 2, launch agent alpha; declare 3, launch shell beta; finish
+        thread 4 inline (declared last). Rings 4 only."""
+        now = time.time()
+        threads.declare("sess-9", 2, "red widgets", now=now - 100)
+        threads.declare("sess-9", 3, "blue gadgets", now=now - 80)
+        threads.declare("sess-9", 4, "green gizmos", now=now - 60)
+        path = self.transcript(now - 120, self.launch("alpha", at=now - 90),
+                               self.launch("beta", shell=True, at=now - 70))
+        played = self.stop(transcript_path=path, background_tasks=self.running("alpha", "beta"))
+        self.assertEqual(len(played), 1)
+        self.assertRegex(played[0], r"thread-4-")
+        self.assertEqual(threads.load("sess-9")["tasks"], {"alpha": 2, "beta": 3})
+        return path
+
+    def test_agent_end_rings_its_thread_once(self):
+        self.start_alpha_on_thread_2()
+        # SubagentStop: alpha is still listed as running in its own payload
+        played = self.subagent_stop("alpha", self.running("alpha"))
+        self.assertIsNone(self.out)
+        self.assertEqual(len(played), 1)
+        self.assertRegex(played[0], r"thread-2-")
+        self.assertEqual(self.popups, ["notify-send -h string:sound-name:complete -a Claude Code "
+                                       "p \u00b7 thread 2 done red widgets"])
+        record = threads.load("sess-9")
+        self.assertEqual((record["tasks"], record["done"]), ({}, ["alpha"]))
+        self.assertEqual(threads.live(record), [])  # the number is free again
+        # the same agent ending again (resumed, or a re-fired hook): nothing
+        self.assertEqual(self.subagent_stop("alpha", []), [])
+        self.assertEqual(self.popups, [])
+        # the turn its task notification wakes reports thread 2: no second sound
+        threads.declare("sess-9", 2, "red widgets")
+        self.assertEqual(self.stop(transcript_path=self.transcript(time.time() - 60),
+                                   background_tasks=[]), [])
+        self.assertEqual((self.out, self.popups), (None, []))
+        # a later turn, after a new user prompt, finishing thread 2 rings it again
+        prompt = int(time.time()) + 1  # transcript stamps here are whole seconds
+        time.sleep(prompt - time.time() + 0.05)
+        threads.declare("sess-9", 2, "red widgets")
+        self.assertRegex(self.stop(transcript_path=self.transcript(prompt), background_tasks=[],
+                                   hook_env={"PLAUDE_NOTIFY_MIN_SECONDS": "0"})[0], r"thread-2-")
+
+    def test_untracked_agents_change_nothing(self):
+        threads.declare("sess-9", 2, "red widgets")
+        with open(threads.state_path("sess-9")) as handle:
+            before = handle.read()
+        self.assertEqual(self.subagent_stop("foreground-agent", []), [])
+        self.assertEqual(self.popups, [])
+        with open(threads.state_path("sess-9")) as handle:
+            self.assertEqual(handle.read(), before)
+        self.assertEqual(self.stop(hook_event_name="SubagentStop", session_id="nobody",
+                                   agent_id="x"), [])
+
+    def test_two_threads_finishing_ring_twice_in_sequence(self):
+        self.two_threads_running()
+        # alpha ends; its payload no longer lists the shell beta either: both threads end
+        played = self.subagent_stop("alpha", [])
+        self.assertEqual(len(played), 2)
+        self.assertRegex(played[0], r"thread-2-")
+        self.assertRegex(played[1], r"thread-3-")
+        self.assertEqual([p.split(" \u00b7 ")[1] for p in self.popups],
+                         ["thread 2 done red widgets", "thread 3 done blue gadgets"])
+        # nothing rings twice: the next Stop and SubagentStop see nothing new
+        self.assertEqual(self.subagent_stop("alpha", []), [])
+        threads.declare("sess-9", 3, "blue gadgets")
+        self.assertEqual(self.stop(transcript_path=self.transcript(time.time() - 60),
+                                   background_tasks=[]), [])
+
+    def test_concurrent_agent_ends_ring_each_thread_once(self):
+        self.two_threads_running()
+        # beta is an agent here too; both end at once, each hook seeing the other running
+        data = threads.load("sess-9")
+        env = dict(os.environ, PATH=self.bin, PLAUDE_NOTIFY_SOUND="1")
+        procs = []
+        for me, other in (("alpha", "beta"), ("beta", "alpha")):
+            payload = {"hook_event_name": "SubagentStop", "cwd": "/x/p", "session_id": "sess-9",
+                       "agent_id": me, "background_tasks": self.running(me, other)}
+            procs.append(subprocess.Popen([sys.executable, HOOK], stdin=subprocess.PIPE,
+                                          env=env, universal_newlines=True))
+            procs[-1].stdin.write(json.dumps(payload))
+            procs[-1].stdin.close()
+        for proc in procs:
+            self.assertEqual(proc.wait(), 0)
+        time.sleep(SETTLE + 0.5)
+        with open(self.snd) as handle:
+            lines = handle.read().splitlines()
+        sounds = sorted(l for l in lines if l.startswith("canberra"))
+        self.assertEqual(len(sounds), 2, lines)
+        self.assertRegex(sounds[0], r"thread-2-")
+        self.assertRegex(sounds[1], r"thread-3-")
+        self.assertEqual(data["tasks"], {"alpha": 2, "beta": 3})
+        self.assertEqual(threads.load("sess-9")["tasks"], {})
+
+    def test_shell_end_rings_at_the_next_stop(self):
+        # thread 5 launches a shell and waits on it: silent
+        threads.declare("sess-9", 5, "gray gears")
+        path = self.transcript(time.time() - 60, self.launch("sh1", shell=True))
+        self.assertEqual(self.stop(transcript_path=path, background_tasks=self.running("sh1")), [])
+        # no hook fires when the shell ends; the turn its notification wakes rings thread 5
+        # at once, and is still sent back for its own declaration
+        played = self.stop(transcript_path=path, background_tasks=[])
+        self.assertEqual(len(played), 1)
+        self.assertRegex(played[0], r"thread-5-")
+        self.assertEqual(self.out["decision"], "block")
+        threads.declare("sess-9", 5, "gray gears")
+        self.assertEqual(self.stop(transcript_path=path, background_tasks=[],
+                                   stop_hook_active=True), [])
+        self.assertIsNone(self.out)
+
+    def test_older_cli_without_task_list_never_ends_a_shell(self):
+        threads.declare("sess-9", 5, "gray gears")
+        path = self.transcript(time.time() - 60, self.launch("sh1", shell=True))
+        self.stop(transcript_path=path, background_tasks=self.running("sh1"))
+        self.assertEqual(self.subagent_stop("other-agent"), [])  # no background_tasks
+        self.assertEqual(threads.load("sess-9")["tasks"], {"sh1": 5})
+
+
+class Reuse(Base):
+    def test_freed_ids_are_reused_lowest_first(self):
+        threads.declare("s", None, "alpha docs")
+        threads.declare("s", None, "beta tests")
+        threads.declare("s", None, "gamma data")
+        record = threads.load("s")
+        threads.played(record, 2)
+        threads.played(record, 1)
+        threads.save("s", record)
+        self.assertEqual(threads.live(threads.load("s")), [3])
+        self.assertEqual(threads.listing(threads.load("s")), ["3  gamma data"])
+        self.assertEqual(threads.declare("s", None, "delta"), 1)  # lowest free
+        self.assertEqual(threads.declare("s", None, "beta tests"), 2)  # its free number back
+        self.assertEqual(threads.declare("s", None, "epsilon"), 4)
+        self.assertEqual(threads.live(threads.load("s")), [1, 2, 3, 4])
+
+    def test_explicit_number_reassigns(self):
+        threads.declare("s", 3, "old topic")
+        record = threads.load("s")
+        threads.played(record, 3, now=time.time())
+        threads.save("s", record)
+        self.assertTrue(threads.sounded_since(threads.load("s"), 3, 0))
+        threads.declare("s", 3, "new topic")
+        record = threads.load("s")
+        self.assertEqual(record["threads"]["3"]["label"], "new topic")
+        self.assertEqual(threads.live(record), [3])
+        # a new topic on the number: its done sound is not the old one's
+        self.assertFalse(threads.sounded_since(record, 3, 0))
+        # the same topic declared again keeps the record that it rang
+        threads.played(record, 3)
+        threads.save("s", record)
+        threads.declare("s", 3)
+        self.assertTrue(threads.sounded_since(threads.load("s"), 3, 0))
+
+    def test_past_nine_live_the_least_recent_is_reused(self):
+        for i in range(9):
+            threads.declare("s", None, "t%d" % i, now=100 + i)
+        self.assertEqual(threads.declare("s", None, "tenth", now=200), 1)
+
+    def test_long_labels_are_cut(self):
+        threads.declare("s", 1, "x" * 100)
+        self.assertEqual(len(threads.load("s")["threads"]["1"]["label"]), threads.LABEL_MAX)
+
+
+class Cue(Base):
+    def test_cue_strings(self):
+        self.assertEqual(threads.cue({}), "[" + BELL + "]")
+        self.assertEqual(threads.cue({}, True), "[" + BELL_OFF + "]")
+        record = threads.sanitize({"threads": {
+            "1": {"label": "Collecting data!"}, "3": {"label": "cleaning tests and more"},
+            "2": {"label": "gone", "free": True}, "4": {}}})
+        self.assertEqual(threads.cue(record),
+                         "[" + BELL + " 1:collecting-data 3:cleaning-tests-a 4]")
+        self.assertEqual(threads.cue(record, True),
+                         "[" + BELL_OFF + " 1:collecting-data 3:cleaning-tests-a 4]")
+        self.assertEqual(threads.slug("  --A/b  c-- "), "a-b-c")
+
+    def sh(self, *cmd, **env):
+        e = dict(os.environ, **env)
+        e.pop("CLAUDE_CODE_SESSION_ID", None)
+        return subprocess.run(list(cmd), env=e, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
+
+    def test_cue_commands(self):
+        self.assertEqual(self.sh("sh", MUTE, "--icon"), "[" + BELL + "]")
+        threads.declare("old", 1, "older session")
+        os.utime(threads.state_path("old"), (time.time() - 60, time.time() - 60))
+        threads.declare("s", 2, "cleaning tests")
+        cue = "[" + BELL + " 2:cleaning-tests]"
+        self.assertEqual(self.sh(sys.executable, THREAD, "--session", "s", "cue"), cue)
+        self.assertEqual(self.sh(sys.executable, THREAD, "--session", "old", "cue"),
+                         "[" + BELL + " 1:older-session]")
+        self.assertEqual(self.sh("sh", MUTE, "--icon"), cue)  # the most recent session
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.assertEqual(self.sh("sh", MUTE, "--icon"), "[" + BELL_OFF + " 2:cleaning-tests]")
+        # a stale record shows no map
+        os.utime(threads.state_path("s"), (0, 0))
+        os.utime(threads.state_path("old"), (0, 0))
+        self.assertEqual(self.sh("sh", MUTE, "--icon"), "[" + BELL_OFF + "]")
+
+    def test_statusline_shows_the_sessions_cue(self):
+        if not shutil.which("jq") or not shutil.which("bash"):
+            self.skipTest("no jq or bash")
+        threads.declare("s", 4, "collecting data")
+        out = subprocess.run(["bash", os.path.join(ROOT, "statusline-command.sh")],
+                             input=json.dumps({"session_id": "s", "cwd": self.tmp,
+                                               "model": {"display_name": "M"}}),
+                             env=dict(os.environ), stdout=subprocess.PIPE,
+                             universal_newlines=True).stdout
+        self.assertTrue(out.endswith("[" + BELL + " 4:collecting-data]"), out)
+
+
+class Injection(Base):
+    def brief(self):
+        env = dict(os.environ)
+        env.pop("PLANS_DIR", None)
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "plantree.py"), "brief", "--hook"],
+                              input=json.dumps({"cwd": self.tmp}), env=env,
+                              stdout=subprocess.PIPE, universal_newlines=True)
+        return json.loads(done.stdout) if done.stdout else None
+
+    def test_injected_only_when_unmuted(self):
+        answer = self.brief()
+        text = answer["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("plaude-thread <N>", text)
+        self.assertIn("thread sounds", answer["systemMessage"])
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.assertIsNone(self.brief())  # no skills installed here, muted: nothing at all
+
+    def test_skill_is_micro(self):
+        with open(os.path.join(ROOT, "templates", "thread-sounds.md"), encoding="utf-8") as h:
+            self.assertLessEqual(len(h.read().strip().splitlines()), 6)
+
+
+if __name__ == "__main__":
+    unittest.main()

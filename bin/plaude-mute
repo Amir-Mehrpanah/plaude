@@ -3,8 +3,12 @@
 # (default ~/.claude/plaude-muted): present means muted.
 #   plaude-mute          flip it, print "muted" or "unmuted"
 #   plaude-mute status   print the state
-#   plaude-mute --icon   print the plain-text label: [muted] or [notify]
-#   plaude-mute sync     push the label to the tmux servers (nothing printed)
+#   plaude-mute --icon   print the label: the bell and the live thread map of the most
+#                        recently active session, e.g. [🔔 1:docs 2:cleaning-tests],
+#                        [🔔] with no live thread, the struck bell [🔕 ...] while muted
+#                        (hooks/threads.py cue; without python3 just the bell)
+#   plaude-mute sync     push the label to the tmux servers (nothing printed); the
+#                        hooks and plaude-thread run it whenever the thread map changes
 #
 # Every toggle -- this command, `u` in the plaude TUI (which runs this script) and
 # a click on the status-bar label -- ends in `sync`: it sets the server option
@@ -14,7 +18,16 @@
 # No tmux, no server, or a failure: skipped silently -- the flag is what mutes.
 flag="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plaude-muted"
 
-label() { [ -e "$flag" ] && echo "[muted]" || echo "[notify]"; }
+self=$(readlink -f "$0" 2>/dev/null) || self=$0
+threads_py="$(dirname "$(dirname "$self")")/hooks/threads.py"
+
+label() {
+    if [ -f "$threads_py" ] && command -v python3 >/dev/null 2>&1 &&
+        python3 "$threads_py" cue 2>/dev/null; then
+        return 0
+    fi
+    [ -e "$flag" ] && printf '[\360\237\224\225]\n' || printf '[\360\237\224\224]\n'
+}
 
 sync() {
     command -v tmux >/dev/null 2>&1 || return 0
