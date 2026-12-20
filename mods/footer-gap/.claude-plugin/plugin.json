@@ -1,0 +1,5 @@
+{
+  "name": "footer-gap",
+  "version": "0.3.0",
+  "description": "Fullscreen terminal: draws the agent list under the hint line without the blank row above it (same rows, colours, per-second time, and the ↓ to manage keys: select, enter to view, x to stop or clear), and drops the blank row an empty status line keeps. In an agent's transcript view the engine's own list is shown."
+}

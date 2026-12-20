@@ -353,13 +353,16 @@ whose background work still runs; a waiting thread (`--wait`) carries `?` after 
 (`[♫?beta]`). Numbering is separate: `plaude-thread list` still shows every live number.
 A thread that rang (only `--done` rings) stays on the tmux band for `@plaude_linger` seconds (10 in
 `plaude.tmux.conf`), blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal
-that does not blink), then leaves. Each id is drawn as notes joined to its topic: as many
+that does not blink; VS Code's terminal blinks only with `"terminal.integrated.textBlinking": true`, off by default), then leaves. Each id is drawn as notes joined to its topic: as many
 `♫` (2 each) as fit, plus a `♪` for an odd id (`♪` 1, `♫` 2, `♫♪` 3, `♫♫` 4, `♫♫♪` 5), e.g.
 `[♪alpha, ♫beta, ♫♪gamma]`; `[♪]` with no active thread. On the band topics are slugged and
 cut to `@plaude_label_width` characters (16 in `plaude.tmux.conf`; the code keeps no width
 of its own). The band never runs past its room and is never cut: `plaude-mute sync` gives
-each tmux server's band its `status-right-length` (less the trailing space), at most half
-its narrowest client's width; a longer band marches, one cell left per second, round and
+each tmux server's band its `status-right-length` (less the trailing space; 1000 in
+`plaude.tmux.conf`, so it never caps a real terminal), no more than
+its narrowest client's width less the cells `status-left` and the window list actually
+render (tmux expands and measures them; both empty in `plaude.tmux.conf`) and one trailing cell
+(`@plaude_band_width`, a number, caps it lower; 0 in `plaude.tmux.conf`, no cap); a longer band marches, one cell left per second, round and
 round, its styles intact; one that fits stays put. The plaude project (the tree's
 directory name, `plaude` for the default tree; the server option `@plaude_project`) leads
 the band: `[demo: ♪alpha, ♫beta]`, `[demo]` with no active thread, `[demo: -alpha]` and
@@ -410,6 +413,31 @@ interpreter, without one it is `/usr/bin/python3`. `$PLAUDE_PYTHON` names one
 explicitly; `$PLAUDE_TOOLS` points at a checkout somewhere other than
 `~/.claude/tools`. When nothing qualifies, the shim says what it tried and why
 each candidate was rejected rather than failing as a traceback.
+
+## Mods
+
+`mods/` holds the Claude Code mods plaude ships, one plugin folder each, and
+every claude plaude starts (`claude_base` in `plantui.py`, which every plan,
+record and new-plan session goes through) gets `--plugin-dir <tools>/mods/<name>`
+for each one listed in `MODS`. A mod missing from the checkout is left out, not
+fatal. Nothing is registered in `~/.claude`: no marketplace, no `enabledPlugins`
+entry, no `CLAUDE_CODE_PLUGIN_DIRS`. The folder loads from this checkout, so a
+`git pull` updates it, and an interactive session watches it and reloads on a
+save. A claude you start yourself, outside plaude, does not load them; for that,
+pass the same `--plugin-dir` by hand.
+
+A mod written in a session sits in `~/.claude/dev-mods/<session id>/` and loads
+in that session alone. A new session has a new id, so it never sees that folder,
+and a restart loses the mod. To keep one, copy it here under `mods/<name>/` and
+add it to `MODS`.
+`.claude-plugin/types/` is left out: the engine writes it beside the mod at each
+load, along with a `.gitignore` that ignores it.
+
+- `footer-gap`: in a fullscreen terminal, it draws the background-agent list under the
+  hint line without the blank row the engine puts above it, and drops the blank
+  row an empty status line keeps. Check it with `claude plugin validate
+  mods/footer-gap` and `claude plugin test mods/footer-gap` (its tests are in
+  `mods/footer-gap/tests/`).
 
 ## Checking an install
 

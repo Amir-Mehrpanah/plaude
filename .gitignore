@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 .claude/worktrees/
 node_modules/
+# what Claude Code writes beside a mod at each load
+mods/*/.claude-plugin/types/

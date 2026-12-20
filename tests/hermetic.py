@@ -45,6 +45,15 @@ if "PLAUDE_TEST_HERMETIC" not in os.environ:
             _handle.write('#!/bin/sh\necho "$(basename "$0") $*" >> "${PLAUDE_TEST_NOTIFY_LOG:-/dev/null}" '
                           '2>/dev/null\nexit 0\n')
         os.chmod(_path, 0o755)
+    # A decoy plaude-mute ahead of any installed copy (~/.local/bin): plaude must call
+    # its own bin/plaude-mute by path, so a call that reaches PATH is a bug -- logged,
+    # never an older version redrawing a test server's band.
+    _path = os.path.join(_BIN, "plaude-mute")
+    with open(_path, "w", encoding="utf-8") as _handle:
+        _handle.write('#!/bin/sh\necho "plaude-mute(PATH) $*" >> "${PLAUDE_TEST_NOTIFY_LOG:-/dev/null}" '
+                      '2>/dev/null\nexit 0\n')
+    os.chmod(_path, 0o755)
+    os.environ["PLAUDE_TEST_PATH_MUTE"] = _path
     _TMUXDIR = os.path.join(_BASE, "tmux")
     os.makedirs(_TMUXDIR)
     os.environ["PLAUDE_TEST_TMUX_TMPDIR"] = _TMUXDIR

@@ -59,9 +59,8 @@ class SessionCwd(unittest.TestCase):
         self.assertEqual(self.read(), PLAN.format(""))
 
     def test_detail_line_shows_both_cases(self):
-        self.assertEqual(plantui.cwd_label({"cwd": "~/x"}, "/launch"), "cwd: ~/x")
-        self.assertEqual(plantui.cwd_label({}, "/launch"),
-                         "cwd: /launch (launch dir)")
+        self.assertEqual(plantui.cwd_parts({"cwd": "~/x"}, "/launch"), ("~/x", ""))
+        self.assertEqual(plantui.cwd_parts({}, "/launch"), ("/launch", " (launch dir)"))
         plan = {"plan": "a", "path": self.path, "cwd": "~/x", "status": "live"}
         rows = [{"kind": "plan", "key": "a", "plan": plan, "report": None}]
         text, _ = plantui.footer_for("", rows, 0, {}, {}, {"a": plan}, {}, [], "/launch")

@@ -1088,8 +1088,10 @@ class Cue(Base):
             h.write('#!/bin/sh\n[ "$2" = "{0}" ] || exit 0\ncase "$3" in\n'
                     '  show-options) case "$5" in @plaude_project) echo proj ;;\n'
                     '    @plaude_label_width) echo 16 ;; @plaude_linger) echo 10 ;;\n'
-                    '    @plaude_linger_style) echo blink ;; *) echo 160 ;; esac ;;\n'
-                    '  list-clients) printf "90\\n50\\n" ;;\n'
+                    '    @plaude_linger_style) echo blink ;; status-left-length) echo 10 ;;\n'
+                    '    *) echo 160 ;; esac ;;\n'
+                    '  list-clients) printf "a\\nb\\n" ;;\n'
+                    '  display-message) case "$6" in a) echo "90 10 0 1 1" ;; *) echo "50 10 0 1 1" ;; esac ;;\n'
                     '  set-option) printf "%s|%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(sockpath, log))
         os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
         for n in range(1, 10):
@@ -1099,11 +1101,46 @@ class Cue(Base):
         subprocess.run(["sh", MUTE, "sync"], env=e, stdout=subprocess.PIPE)
         with open(log, encoding="utf-8") as h:
             value, args = h.read().splitlines()[-1].split("|", 1)
-        self.assertEqual(len(value), 25, value)  # half the narrowest client (50)
+        self.assertEqual(len(value), 39, value)  # narrowest client (50) less 10 of status-left and 1 trailing cell
         self.assertIn("@plaude_tick 1", args)  # too long: it marches, so it ticks
         loop = threads.cue(threads.load("w"), project="proj", label_width=16, width=1000)
         self.assertTrue(loop.startswith("[proj: "))  # led by the server's project
         self.assertIn(value.strip(), (loop + "   ") * 2)  # a window on the whole band
+
+    def test_band_between_half_and_full_room_is_shown_whole(self):
+        import socket
+        sockdir = os.path.join(os.environ["TMUX_TMPDIR"], "tmux-%d" % os.getuid())
+        os.makedirs(sockdir, exist_ok=True)
+        sockpath = os.path.join(sockdir, "plaude-fulltest-%d" % os.getpid())
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(sockpath)
+        self.addCleanup(os.remove, sockpath)
+        self.addCleanup(server.close)
+        stubs = os.path.join(self.tmp, "stubs")
+        os.makedirs(stubs)
+        log = os.path.join(self.tmp, "tmux.log")
+        with open(os.path.join(stubs, "tmux"), "w") as h:
+            h.write('#!/bin/sh\n[ "$2" = "{0}" ] || exit 0\ncase "$3" in\n'
+                    '  show-options) case "$5" in @plaude_project) echo proj ;;\n'
+                    '    @plaude_label_width) echo 16 ;; @plaude_linger) echo 10 ;;\n'
+                    '    @plaude_linger_style) echo blink ;; @plaude_band_width) echo 0 ;; status-left-length) echo 10 ;;\n'
+                    '    *) echo 160 ;; esac ;;\n'
+                    '  list-clients) printf "a\\n" ;;\n'
+                    '  display-message) echo "100 0 0 1 1" ;;\n'
+                    '  set-option) printf "%s|%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(sockpath, log))
+        os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
+        threads.declare("w", 1, "first topic here")
+        threads.declare("w", 2, "second topic here")
+        threads.declare("w", 3, "third topic")
+        whole = threads.cue(threads.load("w"), project="proj", label_width=16, width=1000)
+        self.assertTrue(50 < len(whole) <= 86, whole)  # over half of 100, within room
+        e = dict(os.environ, PATH=stubs + os.pathsep + os.environ["PATH"])
+        e.pop("CLAUDE_CODE_SESSION_ID", None)
+        subprocess.run(["sh", MUTE, "sync"], env=e, stdout=subprocess.PIPE)
+        with open(log, encoding="utf-8") as h:
+            value, args = h.read().splitlines()[-1].split("|", 1)
+        self.assertEqual(value.strip(), whole)  # shown whole
+        self.assertNotIn("@plaude_tick 1", args)  # not marching
 
     def test_cue_fallback_respects_width(self):
         for width in range(4):
@@ -1299,7 +1336,7 @@ class Band(Base):
         self.assertRegex(conf, r"(?m)^set-option -g @plaude_linger 10$")
         self.assertRegex(conf, r"(?m)^set-option -g @plaude_linger_style blink$")
         self.assertRegex(conf, r"(?m)^set-option -g status-interval 1$")
-        self.assertIn("#{?@plaude_tick,#(plaude-mute tick", conf)
+        self.assertIn('#{?@plaude_tick,#(if [ -f "#{@plaude_mute_bin}" ]; then sh "#{@plaude_mute_bin}" tick', conf)
         # no label cap of its own in the code: the band passes the option
         with open(os.path.join(ROOT, "hooks", "threads.py"), encoding="utf-8") as h:
             code = h.read()
@@ -1369,8 +1406,9 @@ class BandOnTmux(Base):
         tag = "%d-%d" % (os.getpid(), int(time.time() * 1000) % 100000)
         self.inner = "plaude-bandtest-" + tag   # a plaude server: sync reaches it
         self.outer = "bandouter-" + tag         # the terminal it is seen in
-        self.env = dict(os.environ, PATH=os.path.join(ROOT, "bin") + os.pathsep
-                        + os.environ["PATH"], TERM="xterm-256color")
+        # PATH as the suite has it: its first plaude-mute is hermetic.py's decoy, so a
+        # call back through PATH, not this checkout's script, shows in the log
+        self.env = dict(os.environ, TERM="xterm-256color")
         self.env.pop("CLAUDE_CODE_SESSION_ID", None)
 
     def tmux(self, name, *args):
@@ -1413,6 +1451,9 @@ class BandOnTmux(Base):
         rang = time.time()
         subprocess.run(["sh", os.path.join(ROOT, "bin", "plaude-mute"), "sync"], env=self.env)
         self.assertEqual(self.option("@plaude_mute"), "[demo: #[blink]\u266bbeta#[default]]")
+        # the ticks call back this checkout's script, never a plaude-mute on PATH
+        self.assertEqual(self.option("@plaude_mute_bin"),
+                         os.path.realpath(os.path.join(ROOT, "bin", "plaude-mute")))
         self.assertEqual(self.option("@plaude_tick"), "1")
         # drawn blinking (SGR 5) on the status line of the attached client
         screen = lambda: self.tmux(self.outer, "capture-pane", "-e", "-p", "-t", "o").stdout
@@ -1424,6 +1465,10 @@ class BandOnTmux(Base):
         self.assertLess(time.time() - rang, 3 + 3)
         self.assertTrue(self.wait(lambda: self.option("@plaude_tick") == "", 3))
         self.assertTrue(self.wait(lambda: "beta" not in screen(), 3), screen())
+        log = os.environ.get("PLAUDE_TEST_NOTIFY_LOG", "")
+        if os.path.exists(log):
+            with open(log, encoding="utf-8") as handle:
+                self.assertNotIn("plaude-mute(PATH)", handle.read())
 
 
 class Injection(Base):

@@ -17,15 +17,16 @@
 #                        Each server gets a label led by its project (the server
 #                        option @plaude_project, which plaude sets as it starts) and
 #                        fitted to the room it gives the label: status-right-length less
-#                        the trailing space, and at most half its narrowest client's
-#                        width, so it never runs off screen. Labels are cut to the
+#                        the trailing space, and no more than its narrowest client leaves
+#                        after status-left and the window list, so it never runs off
+#                        screen; the server's @plaude_band_width (a number) caps it lower. Labels are cut to the
 #                        server's @plaude_label_width; a thread that rang stays for
 #                        @plaude_linger seconds in @plaude_linger_style (blink); a band
 #                        longer than its room marches (hooks/threads.py band). While
 #                        the band moves so, sync sets @plaude_tick on that server.
 #   plaude-mute tick SOCKET
 #                        sync that one server: the status bar runs it, through
-#                        #{?@plaude_tick,#(plaude-mute tick ...),}, once per
+#                        #{?@plaude_tick,#(... tick ...),}, once per
 #                        status-interval while @plaude_tick is set. Each run redraws the
 #                        moving band (the march's next step, a linger's end) and unsets
 #                        @plaude_tick once the band is still, which stops the runs: no
@@ -59,19 +60,37 @@ label() {
     fallback
 }
 
-# The cells a server's status-right gives the label: status-right-length less the
-# trailing space, at most half its narrowest client; empty when unknown.
+# The cells a server's status-right gives the band: status-right-length less the
+# trailing space (status-right draws only the band and that space), and no more than
+# each client leaves after what status-left and the window list actually render (tmux
+# expands their formats and measures them: #{w:...}), less one trailing cell so the
+# line never wraps. @plaude_band_width, a number, caps it lower still; empty when unknown.
 room() {
     length=$($run tmux -S "$1" show-options -gv status-right-length 2>/dev/null </dev/null)
     case "$length" in ''|*[!0-9]*) length="" ;; *) length=$((length - 1)) ;; esac
-    client=$($run tmux -S "$1" list-clients -F '#{client_width}' 2>/dev/null </dev/null |
-        sort -n | head -n 1)
-    case "$client" in ''|*[!0-9]*) client="" ;; *) client=$((client / 2)) ;; esac
+    client=""
+    sock=$1
+    for name in $($run tmux -S "$sock" list-clients -F '#{client_name}' 2>/dev/null </dev/null); do
+        used=$($run tmux -S "$sock" display-message -p -c "$name" \
+            '#{client_width} #{w:#{E:status-left}} #{w:#{W:#{E:window-status-format},#{E:window-status-current-format}}} #{session_windows} #{w:#{E:window-status-separator}}' \
+            2>/dev/null </dev/null)
+        set -- $used
+        [ "$#" -eq 5 ] || continue
+        case "$*" in *[!0-9\ ]*) continue ;; esac
+        gaps=0
+        [ "$4" -gt 1 ] && gaps=$((($4 - 1) * $5))
+        cells=$(($1 - $2 - $3 - gaps - 1))
+        if [ -z "$client" ] || [ "$cells" -lt "$client" ]; then client=$cells; fi
+    done
     if [ -n "$length" ] && [ -n "$client" ]; then
         [ "$client" -lt "$length" ] && length=$client
     elif [ -n "$client" ]; then
         length=$client
     fi
+    cap=$(option "$sock" @plaude_band_width)
+    case "$cap" in ''|*[!0-9]*|0) ;; *)
+        if [ -z "$length" ] || [ "$cap" -lt "$length" ]; then length=$cap; fi ;;
+    esac
     [ -n "$length" ] && [ "$length" -lt 3 ] && length=3
     printf '%s' "$length"
 }
@@ -101,11 +120,15 @@ push() {
     else
         value=$(fallback) moving=0
     fi
+    # @plaude_mute_bin: this very script, which the status bar's ticks and click run
+    # (never whatever plaude-mute is first on PATH, maybe an older copy).
     if [ "$moving" = 1 ]; then
         $run tmux -S "$1" set-option -g @plaude_mute "$value" ';' \
+            set-option -g @plaude_mute_bin "$self" ';' \
             set-option -g @plaude_tick 1 >/dev/null 2>&1 </dev/null
     else
         $run tmux -S "$1" set-option -g @plaude_mute "$value" ';' \
+            set-option -g @plaude_mute_bin "$self" ';' \
             set-option -gqu @plaude_tick >/dev/null 2>&1 </dev/null
     fi
 }
