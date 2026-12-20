@@ -5,10 +5,14 @@ Thread state (numbering, declarations, task attribution, finished detection) is
 hooks/threads.py; audio (patterns, players, the play queue) is hooks/threadsound.py.
 This hook reads the payload, asks the one, and hands the result to the other.
 
-Stop: "<project> . done" for the thread the turn declared (`plaude-thread <N>`), with
-pattern N (the sound N times, grouped in threes). Skipped when the turn took less than
-PLAUDE_NOTIFY_MIN_SECONDS (default 20, from the last real user prompt in the
-transcript; 0 notifies every time; an unreadable transcript notifies). Notification: a
+Stop: "<project> . thread N done" for each thread complete at this Stop
+(threads.completed(): marked `plaude-thread N --done`, nothing of it running), with
+pattern N (the sound N times, grouped in threes). A thread opened and finished within a
+turn shorter than PLAUDE_NOTIFY_MIN_SECONDS (default 20, from the last real user prompt in
+the transcript; 0 notifies every time; an unreadable transcript notifies) is freed
+silently. `plaude-thread N --wait <reason>` plays the needs-you notice itself, at once
+(needs_you()). A session that never declared a
+thread gets the plain "<project> . done" at a long turn's end. Notification: a
 critical "<project> . needs you" carrying the message, except notification_type
 "idle_prompt" (the 60 s idle reminder) and "auth_success".
 Muted while <config dir>/plaude-muted exists (`plaude-mute` toggles it; CLAUDE_CONFIG_DIR
@@ -27,50 +31,35 @@ reason). Past LOG_MAX_BYTES the file is moved to notify.jsonl.1 (one old file ke
 Only the user's main session notifies. A payload with `agent_id` comes from a subagent
 ("Present only when the hook fires from within a subagent"): its Stop is skipped.
 
-A thread rings when its work actually finishes, not when the orchestrator's turn ends:
+A thread rings once, when the orchestrator says its work is complete, never because an
+agent ended (a thread often runs several agents one after another):
   * Launches are attributed at the Stop of the turn that made them: the transcript
     after the last user prompt holds each background launch (an async Agent's
     `toolUseResult.agentId`, a background shell's `backgroundTaskId`; the tool_result
     text is the fallback), the same ids as the payload's `background_tasks` entries. A
-    launch is recorded under the latest `plaude-thread`
-    declaration made before it in the turn, else the turn's final declaration, else 0
-    (unattributed, never rings). A launch already over at that Stop (an agent that
-    ended inside its launching turn) is finished there: its thread rings at that Stop,
-    once, alongside the turn's own thread.
-  * A background agent's end: SubagentStop, whose payload carries the agent's
-    `agent_id` (= toolUseResult.agentId: the subagent transcript is
-    subagents/agent-<agent_id>.jsonl) and the parent session's `background_tasks`. This
-    is the earliest signal Claude Code gives (2.1.352 hook events; none exists for a
-    shell). The agent counts as ended even if still listed as running.
-  * A background shell's end: no hook event fires for it. The next main-session hook
-    whose payload lists background_tasks without it sees it ended: a SubagentStop of
-    any agent, else the Stop of the turn its <task-notification> wakes.
-  * When a thread's last tracked task ends, its pattern plays and it gets a pop-up
-    "<project> . thread N done" (finish() in threads.py). Several threads finishing at
-    once ring several times, queued so they play in sequence (threadsound.play). An
-    id rings once: ended ids move to `done` and are never tracked again.
-  * The sound frees the number (threads.played), so it can carry a new topic. The turn
-    that reports the result declares the thread again: a report (threads.is_report)
-    that neither revives the number nor rings it a second time.
-  * A Stop whose own thread (final declaration; for an undeclared turn, work it just
-    launched) still has a task running is a wait: silent, not blocked, declarations
-    consumed. Work of other threads, unattributed work and ids-less entries never
-    silence a Stop. A payload without `background_tasks` (an older CLI) never ends a
-    shell; agents still end on SubagentStop.
-  * Completion sounds skip the PLAUDE_NOTIFY_MIN_SECONDS rule: a task almost always
-    outlived the turn that launched it, so the user was already released from that
-    turn; the rule still applies to the Stop's own sound.
-Work done inline (no background task) rings at the Stop of the turn whose final
-declaration is that thread.
+    launch is recorded under the latest `plaude-thread` declaration made before it in
+    the turn, else the turn's final declaration, else 0 (unattributed).
+  * Tasks end on SubagentStop (an agent: its `agent_id`, the earliest signal Claude Code
+    gives) or at the next main-session hook whose `background_tasks` no longer lists
+    them (a shell: no hook fires for it). Ended ids move to `done`, never tracked again.
+    A task ending changes nothing audible by itself.
+  * "Thread finished" is decided in one place, threads.completed(), and sounded in one
+    place, ring(): a thread marked `--done` rings at the first Stop or SubagentStop where
+    nothing of it runs, once (the sound frees the number, threads.played). Marked done
+    while an agent of it still runs, it rings when that agent ends.
+  * A report (threads.is_report: declaring a number that rang since the prompt) neither
+    revives nor rings it again.
 
-Enforced: a Stop that would notify with sound on, from a session with an id, whose turn
-has no declaration made after its last user prompt, is blocked once
-({"decision": "block"}); the reason carries the rule and the live numbering. The Stop
-that follows (stop_hook_active) never blocks: it plays the thread declared now, else
-the session's most recent thread, else the plain sound. Subagents, waits, short turns,
-mute, PLAUDE_NOTIFY_SOUND=0 and unattended sessions (CLAUDE_CODE_SESSION_ATTENDED=0 or
-CLAUDE_CODE_ENTRYPOINT sdk-*, where a block would replace the final output) are never
-blocked. A wrongly typed record reads as no declaration and still notifies.
+Enforced: a Stop with sound on, from a session with an id, is blocked once
+({"decision": "block"}) when a thread is idle (threads.idle(): open, nothing of it
+running, neither `--done` nor `--wait`: it would stall silently) or, for a turn of at least
+PLAUDE_NOTIFY_MIN_SECONDS that launched nothing of its own, when it made no declaration
+after its last user prompt. The reason carries the rule, the idle threads and the live
+numbering; a blocked Stop rings nothing (the turn goes on). The Stop that follows
+(stop_hook_active) never blocks. Subagents, mute, PLAUDE_NOTIFY_SOUND=0 and unattended
+sessions (CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*, where a block
+would replace the final output) are never blocked. A wrongly typed record reads as no
+declaration.
 
 After a change to the record the status cue is pushed to the plaude tmux servers
 (`plaude-mute sync`, detached).
@@ -184,13 +173,29 @@ class Notices:
 
 
 def ring(project, record, numbers, notices):
-    """Done notices for the threads in `numbers`, in order; each number is then freed."""
+    """Done notices for the threads in `numbers`, in order; each number is then freed.
+    The one place a thread's finished sound is queued; `numbers` always comes from
+    threads.completed() (marked `--done`, nothing of it running)."""
     names = record.get("threads") or {}
     for n in numbers:
         label = (names.get(str(n)) or {}).get("label") or ""
         notices.add("{} {} thread {} done".format(project, DOT, n), label or "Waiting for you",
                     False, "complete", n)
         threads.played(record, n)
+
+
+def needs_you(project, n, reason, quiet=False):
+    """The needs-you notice for thread n waiting on the user (`plaude-thread N --wait`):
+    the critical pop-up "<project> . thread N needs you" with `reason`, and the one plaude
+    sound (threadsound.sound_file(), played once: never thread N's done pattern), at once.
+    "Needs you" differs from "done" in the pop-up text and the band's marker, not the
+    sound. Returns the Notices."""
+    notices = Notices(quiet)
+    notices.add("{} {} thread {} needs you".format(project, DOT, n), reason or "", True,
+                "complete")
+    notices.give()
+    log_event("Wait", os.environ.get("CLAUDE_CODE_SESSION_ID"), quiet, notices)
+    return notices
 
 
 def sync_cue():
@@ -255,41 +260,36 @@ def stop_turn(data, project, session, record, start, launched, notices):
     try:
         thread_now = threads.declared(record, start)
         # Every launch of the turn is attributed, including one already over (an agent
-        # that ended before this Stop, whose SubagentStop found it untracked): finish()
-        # then ends it here, so its thread rings now.
+        # that ended before this Stop, whose SubagentStop found it untracked).
         new = threads.attribute(record, launched, thread_now, start)
-        finished = threads.finish(record, set(running) if listed else None)
+        threads.finish(record, set(running) if listed else None)
+        stalled = threads.idle(record)
     except Exception:
-        thread_now, new, finished = None, [item[0] for item in launched], []
-    # Threads whose last task just ended ring now, each once: for a shell, or an agent
-    # launched and ended within the turn, this Stop is the earliest hook that sees it.
-    ring(project, record, finished, notices)
-    if threads.own_running(record, running, thread_now, new):
-        threads.consume(record, start)  # a wait, not the end
-        notices.reason = "wait: the turn's thread still runs"
-        return None
+        thread_now, new, stalled = None, [item[0] for item in launched], []
     # Re-entered after our own block: the turn was long enough when we blocked.
-    if not (reentered and record.get("blocked")):
-        if minimum > 0 and start is not None and time.time() - start < minimum:
-            threads.consume(record, start)
-            notices.reason = "short turn"
-            return None
-    sound = threadsound.sound_on()
-    if (sound and session and not reentered and not unattended() and not notices.quiet
-            and thread_now is None):
+    short = (not (reentered and record.get("blocked")) and minimum > 0
+             and start is not None and time.time() - start < minimum)
+    undeclared = (thread_now is None and not short
+                  and not threads.own_running(record, running, None, new))
+    if (threadsound.sound_on() and session and not reentered and not unattended()
+            and not notices.quiet and (stalled or undeclared)):
         record["blocked"] = time.time()  # enforced, not asked: back once, with the rule
-        notices.reason = "blocked: no thread declared"
-        return threads.block_reason(record)
-    n = thread_now
-    if n is None and reentered:
-        n = threads.latest(record)
-    if n and (n in finished or (start is not None and threads.sounded_since(record, n, start))):
-        notices.reason = "already rang (a report)"  # at this Stop, or since the prompt
-    else:
-        notices.add("{} {} done".format(project, DOT), "Waiting for you", False, "complete",
-                    n or 1)
-        if n:
-            threads.played(record, n)
+        notices.reason = ("blocked: thread {} idle".format(stalled) if stalled
+                          else "blocked: no thread declared")
+        return threads.block_reason(record, stalled)
+    done = threads.completed(record)
+    names = record.get("threads") or {}
+    quiet = [n for n in done if short and (names.get(str(n)) or {}).get("opened", 0) >= start]
+    for n in quiet:
+        threads.played(record, n)  # opened and done within a short turn: watched
+    ring(project, record, [n for n in done if n not in quiet], notices)
+    if not names and not short and not threads.own_running(record, running, None, new):
+        # A session that never declared a thread (no session id, headless, sound off):
+        # the plain turn-end notice, as before threads, unless its own launches still run.
+        notices.add("{} {} done".format(project, DOT), "Waiting for you", False, "complete")
+    if not notices.sounds:
+        notices.reason = ("short turn" if short else "wait: work still runs" if running
+                          else "no thread done")
     threads.consume(record, start)
     return None
 
@@ -341,13 +341,16 @@ def on_subagent_stop(data, project, quiet=False):
     with threads.locked(session):
         record = threads.load(session)
         before = snapshot(record)
-        finished = threads.finish(record, (set(running) - {agent}) if listed else None,
-                                  ended={agent})
+        tracked = set(record["tasks"])
+        threads.finish(record, (set(running) - {agent}) if listed else None, ended={agent})
+        # An agent's end rings only a thread already marked done (--done while it ran),
+        # and only when a tracked task ended here (else the turn's own Stop rings it).
+        finished = threads.completed(record) if tracked - set(record["tasks"]) else []
         notices = Notices(quiet)
         ring(project, record, finished, notices)
         changed = save_if_changed(session, record, before)
     if not finished:
-        notices.reason = "no thread finished"
+        notices.reason = "no thread complete"
     notices.give()
     if changed:
         sync_cue()
@@ -360,7 +363,7 @@ def on_notification(data, project, quiet=False):
         notices.reason = "quiet notification type " + data["notification_type"]
         return notices
     notices.add("{} {} needs you".format(project, DOT), data.get("message") or "", True,
-                "dialog-warning")
+                "complete")  # the one agreed sound; the pop-up text says "needs you"
     notices.give()
     return notices
 

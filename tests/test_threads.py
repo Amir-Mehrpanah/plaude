@@ -102,6 +102,22 @@ class Command(Base):
     def test_usage_errors(self):
         self.assertEqual(self.run_cmd().returncode, 2)
         self.assertEqual(self.run_cmd("12").returncode, 2)
+        self.assertEqual(self.run_cmd("3", "--done", "--wait").returncode, 2)
+        self.assertEqual(self.run_cmd("--done").returncode, 2)
+
+    def test_done_and_wait_flags(self):
+        self.assertEqual(self.run_cmd("3", "the docs").stdout, "3\n")
+        self.assertEqual(threads.load("sess-1")["threads"]["3"]["state"], threads.OPEN)
+        self.assertEqual(self.run_cmd("3", "--wait").stdout, "3\n")
+        record = threads.load("sess-1")
+        self.assertEqual((record["threads"]["3"]["state"], record["threads"]["3"]["reason"]),
+                         (threads.WAIT, ""))
+        self.assertEqual(self.run_cmd("the", "docs", "--done").stdout, "3\n")  # by label
+        record = threads.load("sess-1")
+        self.assertEqual(record["threads"]["3"]["state"], threads.DONE)
+        self.assertNotIn("reason", record["threads"]["3"])
+        self.assertEqual(record["threads"]["3"]["label"], "the docs")
+        self.assertEqual(threads.completed(record), [3])
 
 
 class StopHook(Base):
@@ -158,9 +174,12 @@ class StopHook(Base):
         self.assertEqual(self.out["decision"], "block")
         reason = self.out["reason"]
         self.assertIn("plaude-thread <N> <short label>", reason)
+        self.assertIn("plaude-thread <N> --done", reason)
+        self.assertIn("plaude-thread <N> --wait", reason)
+        self.assertIn("before launching", reason)
         self.assertIn("5  blue gadgets\n2  red widgets", reason)
-        self.assertIn("before launching it", reason)
-        self.assertIn("declare the thread this turn finished last", reason)
+        # both are open with nothing running: named as idle
+        self.assertIn("thread(s) 2 (red widgets), 5 (blue gadgets)", reason)
         self.assertEqual((played, self.popups), ([], []))  # the turn is not over: no notice
 
     def test_nothing_recorded_blocks(self):
@@ -168,40 +187,106 @@ class StopHook(Base):
         self.assertEqual(self.out["decision"], "block")
         self.assertIn("No live threads", self.out["reason"])
 
-    def test_declared_this_turn_plays_n(self):
+    def test_done_this_turn_plays_n(self):
         transcript = self.transcript(time.time() - 60)
-        threads.declare("sess-9", 6, "x")
+        threads.declare("sess-9", 6, "x", mark=threads.DONE)
         played = self.stop(transcript_path=transcript)
         self.assertIsNone(self.out)
         self.assertEqual(len(played), 1)
         self.assertRegex(played[0], r"^canberra-gtk-play -f .*/thread-6-[0-9a-f]{12}\.wav$")
-        self.assertEqual(len(self.popups), 1)
+        self.assertEqual(self.popups, ["notify-send -a Claude Code p \u00b7 thread 6 done x"])
+        self.assertEqual(threads.active(threads.load("sess-9")), [])
+
+    def test_open_thread_with_nothing_running_blocks(self):
+        # declared, no work launched, not marked: it would stall silently
+        threads.declare("sess-9", 3, "green gizmos")
+        played = self.stop(transcript_path=self.transcript(time.time() - 60))
+        self.assertEqual(self.out["decision"], "block")
+        self.assertIn("3 (green gizmos)", self.out["reason"])
+        self.assertEqual(played, [])
+        # even a short turn: the stall is not about this turn's length
+        threads.declare("sess-9", 3, "green gizmos")
+        self.stop(transcript_path=self.transcript(time.time() - 2))
+        self.assertEqual(self.out["decision"], "block")
+        # re-entered: never blocks, never rings done; still on the band
+        played = self.stop(stop_hook_active=True)
+        self.assertEqual((self.out, played), (None, []))
+        self.assertEqual(threads.active(threads.load("sess-9")), [3])
+
+    def wait_cmd(self, *args):
+        """Run plaude-thread in sess-9 with the logging stubs; returns (stdout, sounds)."""
+        e = dict(os.environ, CLAUDE_CODE_SESSION_ID="sess-9", PATH=self.bin,
+                 PLAUDE_NOTIFY_SOUND="1")
+        out = subprocess.run([sys.executable, THREAD] + list(args), env=e, cwd=self.tmp,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             universal_newlines=True).stdout
+        time.sleep(SETTLE)
+        lines = []
+        if os.path.exists(self.snd):
+            with open(self.snd) as handle:
+                lines = handle.read().splitlines()
+            os.remove(self.snd)
+        self.popups = [l for l in lines if l.startswith("notify-send")]
+        return out, [l for l in lines if l.startswith("canberra")]
+
+    def test_wait_plays_needs_you_at_once_and_stays(self):
+        project = os.path.basename(self.tmp)
+        out, played = self.wait_cmd("3", "green gizmos", "--wait", "approve the download")
+        self.assertEqual(out, "3\n")
+        self.assertEqual(len(played), 1)
+        # the one agreed sound, once (never thread 3's done pattern): "needs you" is told
+        # by the pop-up text and the band's "?" marker
+        self.assertEqual(played, ["canberra-gtk-play -f " + self.src])
+        self.assertEqual(self.popups, ["notify-send -u critical -a Claude Code "
+                                       + project + " \u00b7 thread 3 needs you "
+                                       "approve the download"])
+        record = threads.load("sess-9")
+        self.assertEqual((record["threads"]["3"]["state"], record["threads"]["3"]["reason"]),
+                         (threads.WAIT, "approve the download"))
+        # the same reason again: silent; another reason: rings again
+        self.assertEqual(self.wait_cmd("3", "--wait", "approve the download")[1], [])
+        self.assertEqual(len(self.wait_cmd("3", "--wait", "answer a question")[1]), 1)
+        # the turn's Stop rings nothing more; 3 waits, so it does not block either
+        played = self.stop(transcript_path=self.transcript(time.time() - 60))
+        self.assertEqual((self.out, played), (None, []))
+        record = threads.load("sess-9")
+        self.assertEqual(threads.active(record), [3])  # on the band, marked waiting
+        self.assertEqual(threads.cue(record), "[\u266b\u266a?green-gizmos]")
+        # a later turn on another thread: 3 waits, so it neither blocks nor rings
+        threads.declare("sess-9", 4, "teal tools", mark=threads.DONE)
+        played = self.stop(transcript_path=self.transcript(time.time() - 60))
+        self.assertIsNone(self.out)
+        self.assertEqual(len(played), 1)
+        self.assertRegex(played[0], r"thread-4-")
+        # the user acted; the work resumes and only --done rings it
+        threads.declare("sess-9", 3, "green gizmos", mark=threads.DONE)
+        self.assertRegex(self.stop(transcript_path=self.transcript(time.time() - 60))[0],
+                         r"thread-3-")
+        # muted: --wait is a silent no-op
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.assertEqual(self.wait_cmd("5", "--wait", "x"), ("", []))
 
     def test_previous_turn_declaration_does_not_count(self):
-        threads.declare("sess-9", 6, "x", now=time.time() - 120)
+        threads.declare("sess-9", 6, "x", now=time.time() - 120, mark=threads.DONE)
         self.stop(transcript_path=self.transcript(time.time() - 60))
         self.assertEqual(self.out["decision"], "block")
 
     def test_declaration_consumed(self):
-        threads.declare("sess-9", 6, "x")
+        threads.declare("sess-9", 6, "x", mark=threads.DONE)
         self.stop()
         self.assertIsNone(self.out)
         self.stop()  # the next turn, no new declaration: blocked again
         self.assertEqual(self.out["decision"], "block")
 
     def test_reentered_never_blocks(self):
-        # declared after the block: plays it
-        threads.declare("sess-9", 4, "y")
+        threads.declare("sess-9", 4, "y", mark=threads.DONE)
         played = self.stop(stop_hook_active=True)
         self.assertIsNone(self.out)
         self.assertRegex(played[0], r"thread-4-")
-        # not declared: the session's most recent thread
-        threads.declare("sess-9", 7, "z", now=time.time() + 5)
-        threads.take("sess-9")
+        # not declared: silent (no thread is done), never the most recent thread's sound
         played = self.stop(stop_hook_active=True)
-        self.assertIsNone(self.out)
-        self.assertRegex(played[0], r"thread-7-")
-        # nothing recorded at all: the plain sound
+        self.assertEqual((self.out, played), (None, []))
+        # nothing recorded at all (a session that never used threads): the plain sound
         played = self.stop(session_id="fresh", stop_hook_active=True)
         self.assertIsNone(self.out)
         self.assertEqual(played, ["canberra-gtk-play -f " + self.src])
@@ -210,7 +295,7 @@ class StopHook(Base):
         long_ago = time.time() - 60
         self.stop(transcript_path=self.transcript(long_ago))
         self.assertEqual(self.out["decision"], "block")
-        threads.declare("sess-9", 3, "t")
+        threads.declare("sess-9", 3, "t", mark=threads.DONE)
         # the block reason lands in the transcript as a fresh user entry: not a prompt
         feedback = {"type": "user", "timestamp": time.strftime(
                         "%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
@@ -231,10 +316,10 @@ class StopHook(Base):
             self.assertIsNone(self.out, hook_env)
             self.assertEqual(played, ["canberra-gtk-play -f " + self.src], hook_env)
             self.assertEqual(len(self.popups), 1)
-        threads.declare("sess-9", 4, "y")
+        threads.declare("sess-9", 4, "y", mark=threads.DONE)
         played = self.stop(hook_env={"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"})
         self.assertIsNone(self.out)
-        self.assertRegex(played[0], r"thread-4-")  # a declaration still plays
+        self.assertRegex(played[0], r"thread-4-")  # a done thread still plays
         # attended interactive sessions are still enforced
         self.stop(hook_env={"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1"})
         self.assertEqual(self.out["decision"], "block")
@@ -251,10 +336,9 @@ class StopHook(Base):
         path = self.transcript(time.time() - 60, *injected)
         notify = __import__("importlib").import_module("notify")
         self.assertLess(notify.turn_start(path), time.time() - 50)
-        # declared after the real prompt but before the notifications: the turn's own
-        # declaration plays (counted from a notification, the turn would read as short
-        # and stay silent, or the declaration as stale)
-        threads.declare("sess-9", 2, "x", now=time.time() - 30)
+        # declared after the real prompt but before the notifications: it counts (from a
+        # notification, the turn would read as short or the declaration as stale)
+        threads.declare("sess-9", 2, "x", now=time.time() - 30, mark=threads.DONE)
         played = self.stop(transcript_path=path)
         self.assertIsNone(self.out)
         self.assertRegex(played[0], r"thread-2-")
@@ -269,7 +353,8 @@ class StopHook(Base):
         bad = [{"current": 3, "at": "bogus", "threads": {"3": {"label": "x", "last": "bogus"}}},
                {"current": "seven", "at": time.time(), "threads": ["odd"]},
                {"current": 3, "at": None, "blocked": "yes", "threads": {"x": 1, "4": "odd"}},
-               {"current": [3], "at": {}, "threads": "odd"}]
+               {"current": [3], "at": {}, "threads": "odd"},
+               {"threads": {"2": {"state": "bogus", "opened": "x", "reason": 5}}}]
         for record in bad:
             with open(path, "w") as h:
                 json.dump(record, h)
@@ -278,17 +363,30 @@ class StopHook(Base):
             self.assertEqual(self.lines, [])
             with open(path, "w") as h:
                 json.dump(record, h)
-            played = self.stop(stop_hook_active=True)  # never loops, still sounds
+            self.stop(stop_hook_active=True)  # never loops, never fails
             self.assertIsNone(self.out, record)
-            self.assertEqual(len(played), 1, record)
-            self.assertEqual(len(self.popups), 1, record)
-        with open(path, "w") as h:
-            json.dump({"current": 3, "at": "bogus", "threads": {"5": {"label": "x", "last": 9}}}, h)
-        self.assertRegex(self.stop(stop_hook_active=True)[0], r"thread-5-")  # most recent
 
     def test_short_turn_not_blocked(self):
         played = self.stop(transcript_path=self.transcript(time.time() - 2))
         self.assertEqual((self.out, played, self.popups), (None, [], []))
+
+    def test_short_turn_done_inline_is_freed_silently(self):
+        # opened and done within a short turn: the user watched it
+        threads.declare("sess-9", 2, "quick answer", mark=threads.DONE)
+        played = self.stop(transcript_path=self.transcript(time.time() - 2))
+        self.assertEqual((self.out, played, self.popups), (None, [], []))
+        self.assertEqual(threads.live(threads.load("sess-9")), [])
+        # opened in an earlier turn, done in a short one: rings
+        threads.declare("sess-9", 3, "long work", now=time.time() - 600)
+        record = threads.load("sess-9")
+        record["tasks"]["agent-x"] = 3
+        threads.save("sess-9", record)
+        self.stop(transcript_path=self.transcript(time.time() - 300),
+                  background_tasks=self.running("agent-x"))
+        threads.declare("sess-9", 3, "long work", mark=threads.DONE)
+        played = self.stop(transcript_path=self.transcript(time.time() - 2), background_tasks=[])
+        self.assertIsNone(self.out)
+        self.assertRegex(played[0], r"thread-3-")
 
     def test_sound_disabled_or_muted_not_blocked(self):
         self.stop(sound="0")
@@ -325,47 +423,95 @@ class StopHook(Base):
     def running(self, *ids):
         return [{"id": i, "type": "subagent", "status": "running"} for i in ids]
 
-    def start_alpha_on_thread_2(self):
-        """A turn that declares thread 2 and launches agent alpha, still running."""
-        threads.declare("sess-9", 2, "red widgets")
+    def start_on_thread_2(self, agent="alpha", mark=None):
+        """A turn that declares thread 2 (with `mark`) and launches `agent`, still
+        running: silent, not blocked (thread 2 has work)."""
+        threads.declare("sess-9", 2, "red widgets", mark=mark)
         played = self.stop(transcript_path=self.transcript(time.time() - 60,
-                                                           self.launch("alpha")),
-                           background_tasks=self.running("alpha"))
+                                                           self.launch(agent)),
+                           background_tasks=self.running(agent))
         self.assertEqual((played, self.popups, self.out), ([], [], None))
-        self.assertEqual(threads.load("sess-9")["tasks"], {"alpha": 2})
+        self.assertEqual(threads.load("sess-9")["tasks"], {agent: 2})
         self.assertNotIn("current", threads.load("sess-9"))  # consumed
 
+    def start_alpha_on_thread_2(self):
+        self.start_on_thread_2("alpha", threads.DONE)
+
     def test_other_threads_work_does_not_silence(self):
-        self.start_alpha_on_thread_2()
-        threads.declare("sess-9", 3, "blue gadgets")
+        self.start_on_thread_2()
+        threads.declare("sess-9", 3, "blue gadgets", mark=threads.DONE)
         played = self.stop(transcript_path=self.transcript(time.time() - 60),
                            background_tasks=self.running("alpha"))
         self.assertIsNone(self.out)
         self.assertRegex(played[0], r"thread-3-")
         self.assertEqual(len(self.popups), 1)
 
-    def test_own_threads_work_silences_without_block(self):
-        self.start_alpha_on_thread_2()
-        threads.declare("sess-9", 2, "red widgets")
+    def test_agent_end_never_rings_done(self):
+        # Regression: a thread runs several agents one after another (collect, write,
+        # review). Each agent's end used to ring "thread 2 done" and drop it off the band.
+        self.start_on_thread_2("collect")
+        self.assertEqual(self.subagent_stop("collect", self.running("collect")), [])
+        self.assertEqual(self.popups, [])
+        record = threads.load("sess-9")
+        self.assertEqual((record["tasks"], threads.active(record), threads.live(record)),
+                         ({}, [2], [2]))  # still on the band in the gap
         path = self.transcript(time.time() - 60)
-        self.assertEqual(self.stop(transcript_path=path,
-                                   background_tasks=self.running("alpha", "beta")), [])
-        self.assertEqual((self.out, self.popups), (None, []))
-        # the shell-like case: no SubagentStop; the turn its notification wakes sees alpha
-        # gone, rings thread 2 once and declares 2 itself without a second sound
+        # the turn its notification wakes, doing nothing for it: sent back, naming it
+        self.assertEqual(self.stop(transcript_path=path, background_tasks=[]), [])
+        self.assertEqual(self.out["decision"], "block")
+        self.assertIn("2 (red widgets)", self.out["reason"])
+        # it launches the next step instead: a wait, silent
         threads.declare("sess-9", 2, "red widgets")
-        done = [{"id": "alpha", "type": "subagent", "status": "completed"}]
-        played = self.stop(transcript_path=path, background_tasks=done)
-        self.assertIsNone(self.out)
-        self.assertEqual(len(played), 1)  # the completion rang; the report turn adds none
+        self.assertEqual(self.stop(transcript_path=self.transcript(
+            time.time() - 60, self.launch("write")), background_tasks=self.running("write"),
+            stop_hook_active=True), [])
+        self.assertEqual(self.subagent_stop("write", []), [])  # its end: silent again
+        self.assertEqual(threads.active(threads.load("sess-9")), [2])
+        # the shell-like path (no SubagentStop): a Stop seeing the task gone is silent too
+        threads.declare("sess-9", 2, "red widgets")
+        self.stop(transcript_path=self.transcript(time.time() - 60, self.launch("review")),
+                  background_tasks=self.running("review"))
+        threads.declare("sess-9", 2, "red widgets", mark=threads.WAIT)  # parked
+        self.assertEqual(self.stop(transcript_path=path, background_tasks=[]), [])
+        self.assertIsNone(self.out)  # waiting: not idle, not done
+        # the orchestrator says the work is complete: thread 2 rings, once, then leaves
+        threads.declare("sess-9", 2, "red widgets", mark=threads.DONE)
+        played = self.stop(transcript_path=path, background_tasks=[])
+        self.assertEqual(len(played), 1)
         self.assertRegex(played[0], r"thread-2-")
-        self.assertEqual(threads.load("sess-9")["tasks"], {})  # finished work dropped
+        record = threads.load("sess-9")
+        self.assertEqual((threads.active(record), threads.live(record)), ([], []))
+        self.assertEqual(self.subagent_stop("collect", []), [])
+        threads.declare("sess-9", 2, "red widgets")  # the report: neither rings nor revives
+        self.assertEqual(self.stop(transcript_path=path, background_tasks=[]), [])
+        self.assertIsNone(self.out)
+
+    def test_done_while_its_agent_runs_rings_when_it_ends(self):
+        self.start_alpha_on_thread_2()  # declared --done before the launch
+        played = self.subagent_stop("alpha", self.running("alpha"))
+        self.assertIsNone(self.out)
+        self.assertEqual(len(played), 1)
+        self.assertRegex(played[0], r"thread-2-")
+        self.assertEqual(self.popups, ["notify-send -a Claude Code "
+                                       "p \u00b7 thread 2 done red widgets"])
+        record = threads.load("sess-9")
+        self.assertEqual((record["tasks"], record["done"]), ({}, ["alpha"]))
+        self.assertEqual(threads.live(record), [])  # the number is free again
+        self.assertEqual(self.subagent_stop("alpha", []), [])  # never twice
+        # marked done in a later sub-turn while the agent still runs: silent until it ends
+        self.setUp_clean()
+        self.start_on_thread_2("beta")
+        threads.declare("sess-9", 2, "red widgets", mark=threads.DONE)
+        self.assertEqual(self.stop(transcript_path=self.transcript(time.time() - 60),
+                                   background_tasks=self.running("beta")), [])
+        self.assertIsNone(self.out)
+        self.assertRegex(self.subagent_stop("beta", [])[0], r"thread-2-")
 
     def test_launch_seen_again_keeps_its_thread(self):
-        self.start_alpha_on_thread_2()
-        # a later sub-turn (task notification, same user prompt) declares thread 3: the
+        self.start_on_thread_2()
+        # a later sub-turn (task notification, same user prompt) finishes thread 3: the
         # window still holds alpha's launch, which stays thread 2's
-        threads.declare("sess-9", 3, "blue gadgets")
+        threads.declare("sess-9", 3, "blue gadgets", mark=threads.DONE)
         played = self.stop(transcript_path=self.transcript(time.time() - 60,
                                                            self.launch("alpha")),
                            background_tasks=self.running("alpha"))
@@ -373,11 +519,11 @@ class StopHook(Base):
         self.assertEqual(threads.load("sess-9")["tasks"], {"alpha": 2})
 
     def test_unattributed_work(self):
-        # running work no turn of this session launched: notifies (and enforces)
+        # running work no turn of this session launched: enforced
         self.stop(transcript_path=self.transcript(time.time() - 60),
                   background_tasks=self.running("stranger") + [{"status": "running"}])
         self.assertEqual(self.out["decision"], "block")
-        threads.declare("sess-9", 4, "green gizmos")
+        threads.declare("sess-9", 4, "green gizmos", mark=threads.DONE)
         played = self.stop(transcript_path=self.transcript(time.time() - 60),
                            background_tasks=self.running("stranger"), stop_hook_active=True)
         self.assertRegex(played[0], r"thread-4-")
@@ -388,7 +534,7 @@ class StopHook(Base):
         self.assertEqual((played, self.out), ([], None))
         self.assertEqual(threads.load("sess-9")["tasks"]["gamma"], 0)
         # unattributed, it silences no later turn
-        threads.declare("sess-9", 5, "gray gears")
+        threads.declare("sess-9", 5, "gray gears", mark=threads.DONE)
         played = self.stop(transcript_path=self.transcript(time.time() - 60),
                            background_tasks=self.running("gamma"))
         self.assertRegex(played[0], r"thread-5-")
@@ -398,32 +544,21 @@ class StopHook(Base):
         now = time.time()
         threads.declare("sess-9", 4, "red widgets", now=now - 100)
         threads.declare("sess-9", 6, "blue gadgets", now=now - 80)
-        threads.declare("sess-9", 3, "green gizmos", now=now - 60)
+        threads.declare("sess-9", 3, "green gizmos", now=now - 60, mark=threads.DONE)
         path = self.transcript(now - 120, self.launch("red", at=now - 90),
                                self.launch("blue", shell=True, at=now - 70))
         played = self.stop(transcript_path=path, background_tasks=self.running("red", "blue"))
         self.assertIsNone(self.out)
+        self.assertEqual(len(played), 1)
         self.assertRegex(played[0], r"thread-3-")  # neither launch is thread 3's
         self.assertEqual(threads.load("sess-9")["tasks"], {"red": 4, "blue": 6})
         self.assertEqual(threads.load("sess-9")["decls"], [])  # consumed
-        # a later sub-turn finishing thread 4 while red runs waits on it
+        self.assertEqual(threads.active(threads.load("sess-9")), [4, 6])
+        # a later sub-turn on thread 4 while red runs: silent, not blocked
         threads.declare("sess-9", 4, "red widgets")
         self.assertEqual(self.stop(transcript_path=path,
                                    background_tasks=self.running("red", "blue")), [])
-        self.assertEqual(self.popups, [])
-
-    def test_finish_one_thread_launch_another(self):
-        # thread 3's task reported; the same turn launches thread 5 work and declares 3 last
-        now = time.time()
-        threads.declare("sess-9", 5, "gray gears", now=now - 50)
-        threads.declare("sess-9", 3, "blue gadgets", now=now - 30)
-        path = self.transcript(now - 120, self.launch("five", at=now - 40))
-        done = [{"id": "three", "type": "subagent", "status": "completed"}]
-        played = self.stop(transcript_path=path, background_tasks=done + self.running("five"))
-        self.assertIsNone(self.out)
-        self.assertRegex(played[0], r"thread-3-")
-        self.assertEqual(len(self.popups), 1)
-        self.assertEqual(threads.load("sess-9")["tasks"], {"five": 5})
+        self.assertEqual((self.popups, self.out), ([], None))
 
     def test_launch_before_any_declaration_falls_back_to_final(self):
         now = time.time()
@@ -435,7 +570,7 @@ class StopHook(Base):
         self.assertEqual(threads.load("sess-9")["tasks"], {"early": 7})
 
     def test_finished_launch_not_recorded(self):
-        threads.declare("sess-9", 2, "red widgets")
+        threads.declare("sess-9", 2, "red widgets", mark=threads.DONE)
         path = self.transcript(time.time() - 60, self.launch("quick"))
         done = [{"id": "quick", "type": "subagent", "status": "completed"}]
         played = self.stop(transcript_path=path, background_tasks=done)
@@ -453,7 +588,7 @@ class StopHook(Base):
 
     def test_unrenderable_falls_back_to_plain(self):
         os.environ["PLAUDE_THREAD_SOUND_FILE"] = os.path.join(self.tmp, "missing.oga")
-        threads.declare("sess-9", 5)
+        threads.declare("sess-9", 5, mark=threads.DONE)
         # a missing source falls back to the freedesktop file, played by path
         self.assertEqual(self.stop(), ["canberra-gtk-play -f "
                                        "/usr/share/sounds/freedesktop/stereo/complete.oga"])
@@ -464,7 +599,7 @@ class StopHook(Base):
         with open(path, "w") as h:
             h.write('#!/bin/sh\nprintf "%s\\n" "pw-play $*" >> "{}"\n'.format(self.snd))
         os.chmod(path, stat.S_IRWXU)
-        threads.declare("sess-9", 2)
+        threads.declare("sess-9", 2, mark=threads.DONE)
         self.stop()
         self.assertIsNone(self.out)
         players = [l for l in self.lines if l.startswith("pw-play")]
@@ -474,7 +609,7 @@ class StopHook(Base):
         self.assertEqual(self.out["decision"], "block")  # enforced without canberra too
 
 
-    # --- per-completion sounds --------------------------------------------------------
+    # --- completion sounds --------------------------------------------------------------
 
     def subagent_stop(self, agent, tasks=None):
         payload = {"hook_event_name": "SubagentStop", "agent_id": agent,
@@ -484,12 +619,12 @@ class StopHook(Base):
         return self.stop(**payload)
 
     def two_threads_running(self):
-        """One turn: declare 2, launch agent alpha; declare 3, launch shell beta; finish
-        thread 4 inline (declared last). Rings 4 only."""
+        """One turn: declare 2 done, launch agent alpha; declare 3 done, launch shell
+        beta; finish thread 4 inline (declared done last). Rings 4 only."""
         now = time.time()
-        threads.declare("sess-9", 2, "red widgets", now=now - 100)
-        threads.declare("sess-9", 3, "blue gadgets", now=now - 80)
-        threads.declare("sess-9", 4, "green gizmos", now=now - 60)
+        threads.declare("sess-9", 2, "red widgets", now=now - 100, mark=threads.DONE)
+        threads.declare("sess-9", 3, "blue gadgets", now=now - 80, mark=threads.DONE)
+        threads.declare("sess-9", 4, "green gizmos", now=now - 60, mark=threads.DONE)
         path = self.transcript(now - 120, self.launch("alpha", at=now - 90),
                                self.launch("beta", shell=True, at=now - 70))
         played = self.stop(transcript_path=path, background_tasks=self.running("alpha", "beta"))
@@ -497,33 +632,6 @@ class StopHook(Base):
         self.assertRegex(played[0], r"thread-4-")
         self.assertEqual(threads.load("sess-9")["tasks"], {"alpha": 2, "beta": 3})
         return path
-
-    def test_agent_end_rings_its_thread_once(self):
-        self.start_alpha_on_thread_2()
-        # SubagentStop: alpha is still listed as running in its own payload
-        played = self.subagent_stop("alpha", self.running("alpha"))
-        self.assertIsNone(self.out)
-        self.assertEqual(len(played), 1)
-        self.assertRegex(played[0], r"thread-2-")
-        self.assertEqual(self.popups, ["notify-send -a Claude Code "
-                                       "p \u00b7 thread 2 done red widgets"])
-        record = threads.load("sess-9")
-        self.assertEqual((record["tasks"], record["done"]), ({}, ["alpha"]))
-        self.assertEqual(threads.live(record), [])  # the number is free again
-        # the same agent ending again (resumed, or a re-fired hook): nothing
-        self.assertEqual(self.subagent_stop("alpha", []), [])
-        self.assertEqual(self.popups, [])
-        # the turn its task notification wakes reports thread 2: no second sound
-        threads.declare("sess-9", 2, "red widgets")
-        self.assertEqual(self.stop(transcript_path=self.transcript(time.time() - 60),
-                                   background_tasks=[]), [])
-        self.assertEqual((self.out, self.popups), (None, []))
-        # a later turn, after a new user prompt, finishing thread 2 rings it again
-        prompt = int(time.time()) + 1  # transcript stamps here are whole seconds
-        time.sleep(prompt - time.time() + 0.05)
-        threads.declare("sess-9", 2, "red widgets")
-        self.assertRegex(self.stop(transcript_path=self.transcript(prompt), background_tasks=[],
-                                   hook_env={"PLAUDE_NOTIFY_MIN_SECONDS": "0"})[0], r"thread-2-")
 
     def test_untracked_agents_change_nothing(self):
         threads.declare("sess-9", 2, "red widgets")
@@ -576,21 +684,20 @@ class StopHook(Base):
         self.assertEqual(data["tasks"], {"alpha": 2, "beta": 3})
         self.assertEqual(threads.load("sess-9")["tasks"], {})
 
-    def test_shell_end_rings_at_the_next_stop(self):
+    def test_shell_end_is_silent_until_done(self):
         # thread 5 launches a shell and waits on it: silent
         threads.declare("sess-9", 5, "gray gears")
         path = self.transcript(time.time() - 60, self.launch("sh1", shell=True))
         self.assertEqual(self.stop(transcript_path=path, background_tasks=self.running("sh1")), [])
-        # no hook fires when the shell ends; the turn its notification wakes rings thread 5
-        # at once, and is still sent back for its own declaration
-        played = self.stop(transcript_path=path, background_tasks=[])
+        # no hook fires when the shell ends; the turn its notification wakes rings nothing
+        # and is sent back: thread 5 is idle
+        self.assertEqual(self.stop(transcript_path=path, background_tasks=[]), [])
+        self.assertEqual(self.out["decision"], "block")
+        threads.declare("sess-9", 5, "gray gears", mark=threads.DONE)
+        played = self.stop(transcript_path=path, background_tasks=[], stop_hook_active=True)
+        self.assertIsNone(self.out)
         self.assertEqual(len(played), 1)
         self.assertRegex(played[0], r"thread-5-")
-        self.assertEqual(self.out["decision"], "block")
-        threads.declare("sess-9", 5, "gray gears")
-        self.assertEqual(self.stop(transcript_path=path, background_tasks=[],
-                                   stop_hook_active=True), [])
-        self.assertIsNone(self.out)
 
     def test_older_cli_without_task_list_never_ends_a_shell(self):
         threads.declare("sess-9", 5, "gray gears")
@@ -630,7 +737,7 @@ class StopHook(Base):
         self.assertRegex(self.subagent_stop("alpha", [])[0], r"thread-2-")
         prompt = int(time.time()) + 1  # a new user prompt; transcript stamps are whole seconds
         time.sleep(prompt - time.time() + 0.05)
-        threads.declare("sess-9", 2, "other topic", since=prompt)
+        threads.declare("sess-9", 2, "other topic", since=prompt, mark=threads.DONE)
         self.assertEqual(threads.live(threads.load("sess-9")), [2])  # live again, in the cue
         played = self.stop(transcript_path=self.transcript(prompt), background_tasks=[],
                            hook_env={"PLAUDE_NOTIFY_MIN_SECONDS": "0"})
@@ -648,7 +755,9 @@ class StopHook(Base):
         self.assertEqual(self.stop(transcript_path=path, background_tasks=self.running("beta")),
                          [])  # its own work runs: a wait
         self.assertEqual(threads.live(threads.load("sess-9")), [2])
-        self.assertRegex(self.subagent_stop("beta", [])[0], r"thread-2-")
+        self.assertEqual(self.subagent_stop("beta", []), [])  # revived open: not done yet
+        threads.declare("sess-9", 2, "red widgets", mark=threads.DONE)
+        self.assertRegex(self.stop(transcript_path=path, background_tasks=[])[0], r"thread-2-")
 
     def test_report_by_command_reads_the_transcript(self):
         self.start_alpha_on_thread_2()
@@ -657,7 +766,7 @@ class StopHook(Base):
         os.makedirs(project)
         shutil.copy(self.transcript(time.time() - 60), os.path.join(project, "sess-9.jsonl"))
         e = dict(os.environ, CLAUDE_CODE_SESSION_ID="sess-9", PATH=self.bin)
-        done = subprocess.run([sys.executable, THREAD, "2", "red widgets"], env=e,
+        done = subprocess.run([sys.executable, THREAD, "2", "red widgets", "--done"], env=e,
                               stdout=subprocess.PIPE, universal_newlines=True)
         self.assertEqual(done.stdout, "2\n")
         self.assertEqual(threads.live(threads.load("sess-9")), [])  # a report
@@ -680,19 +789,19 @@ class StopHook(Base):
         os.remove(flag)
         # no late ring after unmuting
         self.assertEqual(self.subagent_stop("other-agent", []), [])
-        threads.declare("sess-9", 4, "green gizmos")
+        threads.declare("sess-9", 4, "green gizmos", mark=threads.DONE)
         played = self.stop(transcript_path=self.transcript(time.time() - 60),
                            background_tasks=[])
         self.assertEqual(len(played), 1)
         self.assertRegex(played[0], r"thread-4-")
 
     def test_launch_over_before_its_stop_rings_its_thread(self):
-        # declare 2, launch quick (it ends inside the turn: its SubagentStop finds it
-        # untracked); declare 3 last. The Stop rings 2 and 3, each once.
+        # declare 2 done, launch quick (it ends inside the turn: its SubagentStop finds it
+        # untracked); declare 3 done last. The Stop rings 2 and 3, each once.
         now = time.time()
-        threads.declare("sess-9", 2, "red widgets", now=now - 100)
+        threads.declare("sess-9", 2, "red widgets", now=now - 100, mark=threads.DONE)
         self.assertEqual(self.subagent_stop("quick", []), [])
-        threads.declare("sess-9", 3, "blue gadgets", now=now - 60)
+        threads.declare("sess-9", 3, "blue gadgets", now=now - 60, mark=threads.DONE)
         path = self.transcript(now - 120, self.launch("quick", at=now - 90))
         done = [{"id": "quick", "type": "subagent", "status": "completed"}]
         played = self.stop(transcript_path=path, background_tasks=done)
@@ -812,6 +921,41 @@ class Cue(Base):
         record["decls"] = [[3, 2.0]]
         threads.consume(record)
         self.assertEqual(threads.cue(record), ON)
+
+    def test_linger_starts_at_the_done_ring_not_an_agent_end(self):
+        threads.declare("s", 2, "alpha", now=100)
+        record = threads.load("s")
+        record["tasks"]["agent-1"] = 2
+        threads.consume(record)
+        self.assertEqual(threads.finish(record, ended={"agent-1"}), [2])  # an agent ends
+        self.assertEqual((threads.completed(record), threads.lingering(record, 10, now=200)),
+                         ([], []))  # not finished, not lingering: still plainly shown
+        self.assertEqual(threads.band(record, now=200, style="blink")[0], "[\u266balpha]")
+        record["threads"]["2"]["state"] = threads.DONE  # plaude-thread 2 --done
+        self.assertEqual(threads.completed(record), [2])
+        threads.played(record, 2, now=300)  # ring() frees it: the linger starts here
+        self.assertEqual(threads.lingering(record, 10, now=305), [2])
+        self.assertEqual(threads.band(record, linger=10, now=305, style="blink"),
+                         ("[#[blink]\u266balpha#[default]]", True))
+        self.assertEqual(threads.cue(record, linger=10, now=311), ON)
+
+    def test_declared_thread_stays_until_done_rings(self):
+        # from its declaration, across turn ends and the gaps between its agents, until
+        # its done sound: on the band
+        threads.declare("s", 2, "docs", now=100)
+        for _ in range(2):
+            with threads.locked("s"):
+                record = threads.load("s")
+                threads.consume(record)  # a turn ends with nothing running
+                threads.save("s", record)
+            self.assertEqual(threads.cue(threads.load("s")), "[\u266bdocs]")
+        threads.declare("s", 2, "docs", mark=threads.WAIT)
+        self.assertEqual(threads.cue(threads.load("s")), "[\u266b?docs]")  # marked waiting
+        threads.declare("s", 2, "docs", mark=threads.DONE)
+        record = threads.load("s")
+        self.assertEqual((threads.cue(record), threads.completed(record)), ("[\u266bdocs]", [2]))
+        threads.played(record, 2)
+        self.assertEqual((threads.cue(record), threads.completed(record)), (ON, []))
 
     def test_thread_with_running_agent_stays(self):
         record = threads.sanitize({"threads": {"4": {"label": "build", "last": 1.0}},

@@ -1,18 +1,24 @@
 """Thread (topic) state for plaude's per-thread notifications. No audio here: the sound
 of a thread is hooks/threadsound.py's job; hooks/notify.py joins the two.
 
-One chat can run several threads (topics), numbered 1..9. The main session declares
-which thread a turn finished (`plaude-thread <N> [label]`), and, before launching
-background work, which thread that work is for. This module keeps that record and
-answers, from hook payloads, which threads have just finished.
+One chat can run several threads (topics), numbered 1..9. The main session declares a
+thread (`plaude-thread <N> [label]`) before launching background work for it, and says
+explicitly when the thread's whole work is complete (`plaude-thread <N> --done`) or when
+it waits on the user (`--wait`). This module keeps that record and answers, from hook
+payloads, which threads are complete (completed()) and which have stalled (idle()).
 
 Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload's
 `session_id` (the CLAUDE_CODE_SESSION_ID of the session's Bash commands). Fields:
-  threads   {"N": {"label", "last", "free", "rang"}}: label, last activity and last ring
-            (epoch, for the band's linger) per number. A thread is live until its done
-            sound has played; then it is marked free and its number may be given to a
-            new topic (the old label stays only so that `plaude-thread <same label>`
-            gets the same number back while it is free).
+  threads   {"N": {"label", "last", "free", "rang", "state", "opened", "reason"}}: label,
+            last activity and last ring (epoch, for the band's linger) per number. A
+            thread is live until its done sound has played; then it is marked free and
+            its number may be given to a new topic (the old label stays only so that
+            `plaude-thread <same label>` gets the same number back while it is free).
+            `state` (live threads only): "open" (declared, being worked on), "wait"
+            (parked on the user, `--wait`) or "done" (`--done`: rings once nothing of it
+            runs). `opened`: when the topic started (a short Stop does not ring a thread
+            opened and done within it). `reason` (waiting only): what the user is asked
+            for (`--wait <reason>`).
   current, at   the declaration the next Stop consumes and its time; it counts only if
             made after the turn's last user prompt.
   decls     the turn's declarations as [n, at] pairs, oldest first (consumed with
@@ -29,7 +35,9 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             before that and declares N stays silent (the completion already rang).
   blocked   when the Stop hook last sent the turn back for a declaration.
 
-Finished: a thread finishes when its last tracked task ends (finish()). Ids: free ones
+Finished: a thread is complete only when marked done and nothing of it runs
+(completed()); a task ending (finish()) never completes a thread by itself, however many
+agents run one after another for it. Ids: free ones
 are reused lowest first (assign()); past 9 live threads the least recently active
 live one is reused.
 
@@ -41,11 +49,13 @@ user turn (its ring predates the prompt), a label-only declaration with another 
 or a launch attributed to n; it revives n, and its own done sound plays.
 
 The cue shows active threads (active()): work attributed to the thread still runs, or
-the thread was declared in the current turn (since the last Stop) and has not rung. A
-thread whose turn ended with nothing running for it leaves the cue at once; `live` (not
-free) only decides numbering. One that rang stays for the band's linger time, marked
-(blinking), then leaves (lingering(): `rang` in its entry). The cue fits its width by
-marching, never by cutting (band(), marquee()).
+the thread is open, waiting (marked WAIT_MARK) or done-but-not-rung (from its declaration
+until its done sound, including the gaps between its agents), or it was declared in the
+current turn and has not rung. A record from before thread states (no `state`) shows only
+running work. `live` (not free) only decides numbering. One that rang (only an explicit
+`--done` rings) stays for the band's linger time, marked (blinking), then leaves
+(lingering(): `rang` in its entry). The cue fits its width by marching, never by cutting
+(band(), marquee()).
 
     python3 threads.py cue [--session ID] [--width N] [--project NAME] [--label-width N]
                                             the status cue, e.g. [\u266adocs, \u266btests]
@@ -75,6 +85,9 @@ CUE_WIDTH = 60       # the cue's width (cells) when the caller gives none
 CUE_FRESH_SECONDS = 12 * 3600  # the tmux cue ignores records older than this
 NOTE1, NOTE2, MUTED_ID = "\u266a", "\u266b", "-"  # the cue's ids: one, two; muted
 MARKER = "[plaude thread sound]"
+OPEN, WAIT, DONE = "open", "wait", "done"  # a live thread's state (see the module doc)
+STATES = (OPEN, WAIT, DONE)
+WAIT_MARK = "?"  # the cue's marker after a waiting thread's id: [\u266b?docs]
 
 
 def config_dir():
@@ -285,6 +298,12 @@ def sanitize(data):
                 entry["free"] = True
             if _number(info.get("rang")) is not None:
                 entry["rang"] = _number(info.get("rang"))
+            if info.get("state") in STATES:
+                entry["state"] = info["state"]
+            if isinstance(info.get("reason"), str):
+                entry["reason"] = info["reason"]
+            if _number(info.get("opened")) is not None:
+                entry["opened"] = _number(info.get("opened"))
             clean[str(n)] = entry
     data["threads"] = clean
     current, at = _thread_no(data.get("current")), _number(data.get("at"))
@@ -349,9 +368,31 @@ def active(data):
                 if isinstance(item, (list, tuple)) and item}
     declared.add(_thread_no(data.get("current")))
     declared.discard(None)
+    declared.update(int(k) for k, info in threads.items() if info.get("state") in STATES)
     shown = set(running)
     shown.update(n for n in declared if not (threads.get(str(n)) or {}).get("free"))
     return sorted(shown)
+
+
+def idle(data):
+    """The open threads with nothing running, ascending: declared (state open), not
+    rung, no tracked task attributed to them, and neither marked done nor waiting. The
+    Stop hook sends a turn back while any is idle: such a thread would stall silently."""
+    running = set((data.get("tasks") or {}).values())
+    return sorted(int(k) for k, info in (data.get("threads") or {}).items()
+                  if info.get("state") == OPEN and not info.get("free")
+                  and int(k) not in running)
+
+
+def completed(data):
+    """The threads whose work is complete, ascending: THE decision of "thread finished".
+    A thread is complete when the orchestrator marked it done (`plaude-thread N --done`)
+    and no tracked task of it still runs, and it has not rung yet. An agent's end alone
+    never completes a thread. hooks/notify.py rings exactly these (ring())."""
+    running = set((data.get("tasks") or {}).values())
+    return sorted(int(k) for k, info in (data.get("threads") or {}).items()
+                  if info.get("state") == DONE and not info.get("free")
+                  and int(k) not in running)
 
 
 def assign(data, label):
@@ -390,9 +431,14 @@ def is_report(data, n, label="", since=None, by_label=False):
     return True
 
 
-def declare(session_id, n=None, label="", now=None, since=None):
-    """Record that the current turn finished thread n (or the label's thread); returns n.
-    `since` is the turn's last user prompt (epoch), when known.
+def declare(session_id, n=None, label="", now=None, since=None, mark=None, reason="",
+            changed=None):
+    """Declare thread n (or the label's thread) for the current turn; returns n.
+    `since` is the turn's last user prompt (epoch), when known. `mark`: None (the
+    thread is open: work for it is about to start or goes on), DONE (its work is
+    complete: it rings once nothing of it runs) or WAIT (parked: it waits on the user,
+    for `reason`). `changed`, a list, gets True appended when this WAIT is new (the thread
+    was not already waiting for the same reason): the caller then plays needs-you.
 
     A new topic on n (n live, or free and not a report): n is live, a label replaces
     the old one, and a free n forgets its last ring, so its own done sound plays. A
@@ -410,12 +456,23 @@ def declare(session_id, n=None, label="", now=None, since=None):
         at = time.time() if now is None else now
         if not is_report(data, n, label, since, by_label):
             info = data["threads"].get(str(n), {})
-            if info.pop("free", False):
+            if info.pop("free", False) or str(n) not in data["threads"]:
                 data["sounded"].pop(str(n), None)  # a new topic on a freed number
                 info.pop("rang", None)
+                info["opened"] = at
             if label:
                 info["label"] = label
             info["last"] = at
+            reason = " ".join((reason or "").split())[:200]
+            fresh = not (info.get("state") == WAIT and info.get("reason", "") == reason)
+            info["state"] = mark if mark in (DONE, WAIT) else OPEN
+            info.setdefault("opened", at)
+            if mark == WAIT:
+                info["reason"] = reason
+                if fresh and changed is not None:
+                    changed.append(True)
+            else:
+                info.pop("reason", None)
             data["threads"][str(n)] = info
         data["current"] = n
         data["at"] = at
@@ -490,21 +547,33 @@ def listing(data):
             for k in sorted(keys, key=lambda k: -threads[k].get("last", 0))]
 
 
-def block_reason(data):
+def block_reason(data, stalled=()):
     """The Stop hook's block reason: the whole rule, so a session that never saw the
-    SessionStart micro skill still learns it, plus the live numbering."""
+    SessionStart micro skill still learns it, the idle threads (`stalled`) by name, and
+    the live numbering."""
     lines = listing(data)
     known = ("Live threads (`plaude-thread list`, most recent first):\n" + "\n".join(lines)
              if lines else "No live threads in this session.")
-    return (MARKER + " Before this turn ends, declare which conversation thread (topic) it "
-            "finished: run `plaude-thread <N> <short label>` with the Bash tool, then end the "
-            "turn with no further reply. A number is freed once its done sound plays; "
+    names = data.get("threads") or {}
+    idle_text = ""
+    if stalled:
+        idle_text = ("Nothing runs for thread(s) {} and none is marked done or waiting. For "
+                     "each: launch its next step, or run `plaude-thread <N> --done` if its "
+                     "work is complete, or `plaude-thread <N> --wait` if it waits on the "
+                     "user.\n").format(", ".join(
+                         "{} ({})".format(n, (names.get(str(n)) or {}).get("label") or "-")
+                         for n in stalled))
+    return (MARKER + " " + idle_text + "Every turn declares its thread (topic) with the "
+            "Bash tool: `plaude-thread <N> <short label>` before launching that thread's "
+            "background work (work belongs to the thread declared before its launch), and "
+            "as the turn's last call `plaude-thread <N> --done` once the thread's whole work "
+            "is complete (its done sound plays N times, then the number is free), or "
+            "`plaude-thread <N> --wait \"<what you need>\"` when it waits on the user (plays the "
+            "needs-you sound at once). An "
+            "agent finishing never rings done: a thread with nothing running that is neither "
+            "done nor waiting sends the turn back. Then end the turn with no further reply. "
             "`plaude-thread <label>` alone picks the label's live number, else the lowest "
-            "free one. The done sound plays N times. Background work belongs to the thread "
-            "declared before it was launched: in a turn that launches work, run "
-            "`plaude-thread <M>` for that work's thread before launching it, and declare the "
-            "thread this turn finished last. Its sound plays when its last task finishes.\n"
-            + known)
+            "free one.\n" + known)
 
 
 # --- background tasks ------------------------------------------------------------------
@@ -526,7 +595,13 @@ def attribute(data, launches, n, since=None):
         k = _thread_no(thread_at(data, when, since, n)) or 0
         tasks[i] = k
         if k:
-            data["threads"].setdefault(str(k), {"last": time.time()}).pop("free", None)
+            info = data["threads"].setdefault(str(k), {"last": time.time()})
+            if info.pop("free", None):
+                info["opened"] = time.time()  # a new topic on a freed number
+            info.setdefault("opened", time.time())
+            if info.get("state") != DONE:
+                info["state"] = OPEN  # it works now: no longer parked on the user
+                info.pop("reason", None)
         new.append(i)
     while len(tasks) > MAX_TASKS:
         tasks.pop(next(iter(tasks)))
@@ -578,6 +653,8 @@ def played(data, n, now=None):
     info = data["threads"].setdefault(str(n), {"last": now})
     info["free"] = True
     info["rang"] = now  # the band keeps it, marked, for its linger time (lingering())
+    info.pop("state", None)
+    info.pop("reason", None)
     data["sounded"][str(n)] = now
 
 
@@ -653,7 +730,8 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     The entries are the active threads (active()) and those still lingering after
     their ring (lingering(), `linger` seconds), by number, each id drawn by glyph()
     and joined to its topic slugged to `label_width` characters (None: whole):
-    [♪docs, ♫cleaning-tests]; [♪] with none. Muted, every id is "-": [-docs], [-].
+    [♪docs, ♫cleaning-tests]; [♪] with none. A thread waiting on the user (`--wait`)
+    carries WAIT_MARK after its id: [♫?cleaning-tests]. Muted, every id is "-": [-docs], [-].
     With `project` (the tmux band) the name leads: [demo: ♪docs], [demo] with none,
     [demo: -] muted with none.
 
@@ -669,8 +747,9 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     width = max(1, int(CUE_WIDTH if width is None else width))
     shown = set(active(data))
     after = set(lingering(data, linger, now)) - shown
-    entries = [(glyph(n, is_muted) + slug((threads.get(str(n)) or {}).get("label", ""),
-                                          label_width), n in after)
+    entries = [(glyph(n, is_muted)
+                + (WAIT_MARK if (threads.get(str(n)) or {}).get("state") == WAIT else "")
+                + slug((threads.get(str(n)) or {}).get("label", ""), label_width), n in after)
                for n in sorted(shown | after)]
     if project:
         head = "[" + project

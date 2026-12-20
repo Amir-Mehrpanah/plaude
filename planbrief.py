@@ -17,8 +17,9 @@ file edits out of the main session everywhere, so the role is loaded everywhere.
 Missing skills print nothing for that part.
 
 While notifications are not muted (no <config dir>/plaude-muted), every session also
-gets templates/thread-sounds.md, the micro skill that has the session declare each
-turn's thread with `plaude-thread` so the Stop sound says which thread finished.
+gets templates/thread-sounds.md, the micro skill that has the session declare its
+threads with `plaude-thread`, mark one `--done` when its whole work is complete (only
+that rings its done sound) and `--wait` when it needs the user (needs-you at once).
 
 Which project: the session's `PLANS_DIR` (a project fence) when set; else the
 project whose root's `cwd:` contains the session's directory (the deepest such

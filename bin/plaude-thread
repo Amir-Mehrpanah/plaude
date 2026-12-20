@@ -1,15 +1,27 @@
 #!/usr/bin/env python3
-"""Declare which conversation thread this turn finished, or which thread the work about
-to be launched is for.
+"""Declare a conversation thread: the one the work about to be launched is for, or the
+one whose whole work is now complete (--done) or that waits on the user (--wait).
 
-    plaude-thread <N> [label]   thread N (1..9); a label (re)names it: N gets the topic
+    plaude-thread <N> [label]   thread N (1..9) is open (work for it starts or goes on);
+                                a label (re)names it: N gets the topic
+    plaude-thread <N> [label] --done
+                                N's whole work is complete: its done sound (N times)
+                                plays at this turn's end, or when its last running task
+                                ends; then N leaves the band and is free
+    plaude-thread <N> [label] --wait [reason]
+                                N waits on the user (an approval, a download, a
+                                question): the needs-you sound and a critical pop-up
+                                carrying the reason play at once (again only when the
+                                reason changes); N stays on the band, waiting
     plaude-thread <label>       the label's live number, else the lowest free one
                                 (past 9 live threads: the least recently active one)
     plaude-thread list          the live numbering, most recently active first
     plaude-thread cue           the status cue, e.g. [♪docs, ♫cleaning-tests]
     --session ID                the session (default: $CLAUDE_CODE_SESSION_ID)
 
-A number is freed once its done sound has played (hooks/notify.py), and may then carry
+An agent finishing never rings a thread: only --done does. A turn that ends while a
+declared thread has nothing running and is neither --done nor --wait is sent back once by
+the Stop hook. A number is freed once its done sound has played (hooks/notify.py), and may then carry
 a new topic. Declaring a number that rang since the last user prompt (the turn reporting
 that thread's result) is a report: it stays free and does not ring again; the prompt
 time comes from the session transcript (<config dir>/projects/*/<session id>.jsonl). The state is hooks/threads.py's. A turn that ends without a declaration
@@ -24,7 +36,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
                                 "hooks"))
 import threads  # noqa: E402
 
-USAGE = "usage: plaude-thread [--session ID] (<N> [label] | <label> | list | cue)\n"
+USAGE = ("usage: plaude-thread [--session ID] (<N> [label] | <label>) "
+         "[--done | --wait [reason]]\n"
+         "       plaude-thread [--session ID] (list | cue)\n")
 
 
 def main(argv):
@@ -39,6 +53,22 @@ def main(argv):
         return 0
     if threads.muted() or not session:
         return 0
+    marks = {"--done": threads.DONE, "--wait": threads.WAIT}
+    given = [a for a in argv if a in marks]
+    if len(given) > 1:
+        sys.stderr.write("plaude-thread: --done and --wait exclude each other\n")
+        return 2
+    mark = marks[given[0]] if given else None
+    reason = ""
+    if mark == threads.WAIT:
+        at = argv.index("--wait")
+        if at + 1 < len(argv):
+            reason = argv[at + 1]
+            del argv[at + 1]
+    argv = [a for a in argv if a not in marks]
+    if not argv:
+        sys.stderr.write(USAGE)
+        return 2
     if argv == ["list"]:
         for line in threads.listing(threads.load(session)):
             print(line)
@@ -55,10 +85,20 @@ def main(argv):
         sys.stderr.write(USAGE)
         return 2
     try:
-        n = threads.declare(session, n, label, since=threads.prompt_start(session))
+        changed = []
+        n = threads.declare(session, n, label, since=threads.prompt_start(session), mark=mark,
+                            reason=reason, changed=changed)
     except OSError:
         return 0
     print(n)
+    if changed:
+        try:
+            import notify
+            name = os.path.basename(os.getcwd().rstrip("/")) or "claude"
+            notify.needs_you(name, n, reason or threads.load(session)["threads"]
+                             .get(str(n), {}).get("label", ""))
+        except Exception:
+            pass
     sync()
     return 0
 

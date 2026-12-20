@@ -109,7 +109,7 @@ class Sound(Base):
                          ["canberra-gtk-play -f " + FREEDESKTOP + "/complete.oga"])
         os.remove(self.log + ".snd")
         self.assertEqual(self.go({"hook_event_name": "Notification", "cwd": "/x/p"}),
-                         ["canberra-gtk-play -f " + FREEDESKTOP + "/dialog-warning.oga"])
+                         ["canberra-gtk-play -f " + FREEDESKTOP + "/complete.oga"])
 
     def test_plain_sound_is_the_pattern_source_by_path(self):
         # thread 1 plays the same file the patterns are rendered from, never a theme id

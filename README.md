@@ -159,14 +159,16 @@ server as it starts.
 
 `hooks/notify.py`, registered by `install.sh` on `Stop`, `SubagentStop` and `Notification`,
 pops a desktop notification (`notify-send`, else `osascript` on macOS, else nothing):
-"<project> · done" when a thread finishes, and a critical "<project> · needs you"
-with Claude's message when it wants a decision. A `Stop` after a turn shorter
+"<project> · thread N done" when the orchestrator marks a thread's work complete, and a
+critical "<project> · needs you" with Claude's message when it wants a decision (or
+"<project> · thread N needs you" with the reason given to `plaude-thread N --wait`). A `Stop` after a turn shorter
 than 20 s is skipped (the time since the last user prompt in the transcript);
 set `PLAUDE_NOTIFY_MIN_SECONDS` in the environment to change it, 0 for every reply.
 
-Sound: `complete.oga` for done, `dialog-warning.oga` for needs-you, played by file path
-from `/usr/share/sounds/freedesktop/stereo` (done: `PLAUDE_THREAD_SOUND_FILE` if set; Glass on
-macOS) via `canberra-gtk-play -f`, else `pw-play`, `paplay`, or `afplay` on macOS. The plain
+Sound: one sound for everything, `complete.oga` played by file path from
+`/usr/share/sounds/freedesktop/stereo` (`PLAUDE_THREAD_SOUND_FILE` if set; Glass on macOS);
+done plays it N times for thread N, needs-you once, and the pop-up text tells them apart.
+It is played via `canberra-gtk-play -f`, else `pw-play`, `paplay`, or `afplay` on macOS. The plain
 sound (thread 1) and the thread patterns come from the same file, never from a desktop theme
 sound id, so thread 1 is the same bell the patterns repeat. plaude's player is the only sound
 source: the pop-up carries no `sound-name` hint, since GNOME Shell plays that hint from the
@@ -178,34 +180,40 @@ Event log: each `Stop`, `SubagentStop` and `Notification` call appends one JSON 
 `<config dir>/plaude-logs/notify.jsonl` (`$CLAUDE_CONFIG_DIR`, default `~/.claude`): `time`,
 `event`, `session`, `muted`, `threads` (the thread numbers it rang), and `sounds`, the files
 queued, or `"silent"` with a `reason` (muted, sound off, no player, short turn, wait,
-blocked, already rang, subagent, untracked agent, quiet notification type, ...). Past 1 MB
+blocked, no thread done, no thread complete, subagent, untracked agent, quiet notification type, ...). Past 1 MB
 it moves to `notify.jsonl.1` (one old file kept), so it stays bounded.
 
 Thread sounds: one chat often runs several threads (topics). While notifications are not
 muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
-`templates/thread-sounds.md`: the session runs `plaude-thread <N> <label>` before ending
-each turn for the thread it finished, and before launching background work for the thread
-that work is for (`plaude-thread <label>` alone picks the label's live number, else the lowest
-free one; `plaude-thread list` shows the live map). Thread N plays the sound N times in groups
-of at most 3 (4 = 2+2, 5 = 2+3, 6 = 3+3, 7 = 3+2+2, 8 = 3+3+2, 9 = 3+3+3).
+`templates/thread-sounds.md`, with the contract:
+
+- `plaude-thread <N> <label>` declares (opens) thread N; run it before launching N's
+  background work, which then belongs to N (`plaude-thread <label>` alone picks the label's
+  live number, else the lowest free one; `plaude-thread list` shows the live map).
+- `plaude-thread <N> --done`: N's whole work is complete. Its done sound plays N times in
+  groups of at most 3 (4 = 2+2, 5 = 2+3, 6 = 3+3, 7 = 3+2+2, 8 = 3+3+2, 9 = 3+3+3) at the
+  turn's `Stop`, or, if a task of N still runs, when that task ends; then the number is free.
+- `plaude-thread <N> --wait "<what you need>"`: N waits on the user (an approval, a
+  download or permission only they can grant outside the terminal, a question). The sound
+  and a critical pop-up "<project> · thread N needs you" carrying the text play at once;
+  the same text again does not ring again. N stays on the band, marked `?`.
+- An agent or shell ending never rings: a thread usually runs several agents one after
+  another (collect, write, review), and only the orchestrator knows when it is done.
+
 Three modules: `hooks/threads.py` keeps the thread state (the record
 `~/.claude/plaude-threads/<session id>.json`, keyed by `$CLAUDE_CODE_SESSION_ID`, the
-declarations, id assignment, which background task belongs to which thread, which thread
-just finished); `hooks/threadsound.py` is audio only (render, mix, play queue);
-`hooks/notify.py` reads the hook payloads and joins the two.
+declarations and each thread's state, id assignment, which background task belongs to which
+thread, and the one decision of which threads are complete, `threads.completed()`: marked
+`--done` with nothing of it running); `hooks/threadsound.py` is audio only (render, mix,
+play queue); `hooks/notify.py` reads the hook payloads and joins the two (`ring()` is the
+one place a done sound is queued).
 
-A thread rings when its work actually finishes, not when the orchestrator's turn ends.
-Each main-session `Stop` records the turn's background launches still running (an async
-Agent's `agentId`, a background shell's `backgroundTaskId`, the ids the payload's
-`background_tasks` carry) under the `plaude-thread` declaration made before each launch, else
-the turn's final one. A background agent's end fires `SubagentStop`, whose `agent_id` is that
-id: the earliest signal Claude Code gives. A background shell's end fires no hook; the next
-hook whose `background_tasks` no longer lists it (another agent's `SubagentStop`, else the
-`Stop` of the turn its task notification wakes) sees it. When a thread's last task ends, its
-sound plays with a pop-up "<project> · thread N done"; two threads finishing ring twice, in
-sequence, and each id rings once. The number is then free for a new topic. An agent that
-ends inside the turn that launched it rings its thread at that turn's `Stop`, once, along with
-the turn's own thread.
+Each main-session `Stop` records the turn's background launches (an async Agent's `agentId`,
+a background shell's `backgroundTaskId`, the ids the payload's `background_tasks` carry)
+under the `plaude-thread` declaration made before each launch, else the turn's final one. A
+background agent's end fires `SubagentStop`, whose `agent_id` is that id; a shell's end fires
+no hook, and the next hook whose `background_tasks` no longer lists it sees it. A task's end
+only matters to a thread already marked `--done`: that thread rings then, once.
 
 Report or new topic: the turn that reports a finished thread declares it again. A declaration
 of a number that rang since the user's last prompt, with nothing running for it, is a report:
@@ -215,15 +223,17 @@ predates the prompt), a label-only `plaude-thread <other label>` in the same tur
 attributed to it: the number is live again and its own done sound plays. `plaude-thread` reads
 the prompt time from the session transcript (`~/.claude/projects/*/<session id>.jsonl`);
 without it any recorded ring counts, and the `Stop` (which reads the transcript it is given)
-still rings a real reuse. Work done inline rings at the `Stop` of the turn whose final
-declaration is that thread; a `Stop` whose own thread still has a task running is silent.
-Completion sounds skip `PLAUDE_NOTIFY_MIN_SECONDS`: a tracked task always outlived the turn
-that launched it, so you were no longer watching that turn.
+still rings a real reuse. A thread opened and marked `--done` within a turn shorter than
+`PLAUDE_NOTIFY_MIN_SECONDS` is freed silently (you watched it); one opened earlier rings
+whatever the turn's length. A session that never declared a thread gets the plain sound at
+the end of a long turn, as before threads.
 
-The declaration is enforced: a main-session `Stop` that would notify and finds no declaration
-made after the turn's last user prompt answers `{"decision": "block"}` once, with the rule and
-the live list; the `Stop` that follows (`stop_hook_active`) never blocks and plays the thread
-declared now, else the most recently active one, else the plain sound. Subagents,
+The contract is enforced: a main-session `Stop` answers `{"decision": "block"}` once, with
+the rule, the idle threads and the live list, when a declared thread is idle (nothing of it
+running, neither `--done` nor `--wait`: it would stall silently), or when a turn of at least
+`PLAUDE_NOTIFY_MIN_SECONDS` that launched nothing made no declaration after the last user
+prompt. A blocked `Stop` rings nothing; the `Stop` that follows (`stop_hook_active`) never
+blocks and rings only threads marked `--done`. Subagents,
 `PLAUDE_NOTIFY_SOUND=0` and unattended sessions (headless `claude -p` / SDK:
 `CLAUDE_CODE_SESSION_ATTENDED=0` or `CLAUDE_CODE_ENTRYPOINT` `sdk-*`) are never blocked. Task
 notifications, system reminders and command output do not count as user prompts. A malformed
@@ -238,11 +248,11 @@ render /tmp/plaude-thread-sounds`. Muted, `plaude-thread` does nothing and exits
 hooks still end tasks and free finished threads, silently, so nothing rings late after
 unmuting.
 
-The cue: the threads actively being worked on (note-glyph id plus topic): a thread whose
-background work (an agent or shell launched for it) still runs, or one declared in the
-current turn that has not rung yet. A thread whose turn ended with nothing running for it
-leaves the cue at once (numbering is separate: `plaude-thread list` still shows every live
-number). A thread that rang stays on the tmux band for `@plaude_linger` seconds (10 in
+The cue: the threads being worked on (note-glyph id plus topic): from a thread's
+declaration until its done sound, including the gaps between its agents, and any thread
+whose background work still runs; a waiting thread (`--wait`) carries `?` after its id
+(`[♫?beta]`). Numbering is separate: `plaude-thread list` still shows every live number.
+A thread that rang (only `--done` rings) stays on the tmux band for `@plaude_linger` seconds (10 in
 `plaude.tmux.conf`), blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal
 that does not blink), then leaves. Each id is drawn as notes joined to its topic: as many
 `♫` (2 each) as fit, plus a `♪` for an odd id (`♪` 1, `♫` 2, `♫♪` 3, `♫♫` 4, `♫♫♪` 5), e.g.
