@@ -33,6 +33,36 @@ def read(path):
         return handle.read()
 
 
+class ShareWithoutIdentity(unittest.TestCase):
+    """`share` with no git identity says so instead of failing at the push with
+    "src refspec HEAD does not match any"."""
+
+    def test_missing_identity_is_reported(self):
+        root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        remote = os.path.join(root, "remote.git")
+        git(root, "init", "-q", "--bare", "-b", "main", remote)
+        tree = os.path.join(root, "t")
+        os.makedirs(tree)
+        with open(os.path.join(tree, "t.md"), "w") as handle:
+            handle.write(plan("t", "live"))
+        home = os.path.join(root, "home")
+        os.makedirs(home)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(HOME=home, GIT_CONFIG_NOSYSTEM="1")
+        env.pop("XDG_CONFIG_HOME", None)
+        with mock.patch.dict(os.environ, env, clear=True):
+            git(tree, "init", "-q", "-b", "main")
+            # no guessing a name from the host: the identity must come from config
+            git(tree, "config", "user.useConfigOnly", "true")
+            with self.assertRaises(ValueError) as caught:
+                plansync.share(tree, remote)
+        message = str(caught.exception)
+        self.assertIn("user.name", message)
+        self.assertNotIn("refspec", message)
+        self.assertEqual(git(remote, "branch", "--list"), "")
+
+
 class Team(unittest.TestCase):
     """Two people: `a` shares the tree, `b` joins it; the remote is a bare repo."""
 

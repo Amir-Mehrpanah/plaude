@@ -287,7 +287,15 @@ def share(tree, url):
         write_ignore(tree)
         git(tree, "remote", "add", "origin", url)
         git(tree, "add", "-A")
-        git(tree, "commit", "-q", "-m", "plans: the tree, shared")
+        code, _, err = git(tree, "commit", "-q", "-m", "plans: the tree, shared")
+        # A failed commit leaves no HEAD, and the push would only say "src refspec
+        # HEAD does not match any"; nothing to commit in a repo with history is fine.
+        if code != 0 and git(tree, "rev-parse", "-q", "--verify", "HEAD")[0] != 0:
+            if not me(tree) or "identity" in err:
+                raise ValueError("commit failed: git has no user.name/user.email here: set "
+                                 "them (git config --global user.name ...; user.email ...) "
+                                 "and share again")
+            raise ValueError("commit failed: " + err)
         code, _, err = git(tree, "push", "-q", "-u", "origin", "HEAD:main", timeout=120)
         if code != 0:
             raise ValueError("push failed: " + err)
