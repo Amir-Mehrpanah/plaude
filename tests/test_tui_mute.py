@@ -262,5 +262,108 @@ class WideBandRoom(BandRoom):
     WIDTH = 240
 
 
+class ClickRunsOwnScript(unittest.TestCase):
+    """A click on the band runs this checkout's plaude-mute, never one on PATH: the
+    binding survives tmux's parsing intact (no $ eaten) and the click toggles the flag
+    with a decoy plaude-mute first on PATH. Real tmux, own server, a pty client."""
+
+    WIDTH = 60
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.addCleanup(shutil.rmtree, self.tmpdir, True)
+        self.saved = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "TMUX_TMPDIR", "TMUX")}
+        self.addCleanup(self.restore)
+        os.environ.update(CLAUDE_CONFIG_DIR=self.dir, TMUX_TMPDIR=self.tmpdir)
+        os.environ.pop("TMUX", None)
+        stubs = os.path.join(self.tmpdir, "stubs")
+        os.makedirs(stubs)
+        self.decoy_log = os.path.join(self.tmpdir, "decoy.log")
+        for name in ("notify-send", "paplay", "aplay", "pw-play", "canberra-gtk-play"):
+            self.stub(stubs, name, "exit 0")
+        self.stub(stubs, "plaude-mute", 'echo "$*" >> "%s"; exit 0' % self.decoy_log)
+        self.env = dict(os.environ, PATH=stubs + os.pathsep + os.environ["PATH"], TERM="xterm")
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.socket = "plaude-click-" + uuid.uuid4().hex[:8]
+        self.assertEqual(self.tmux("new-session", "-d", "-s", "t", "-x", str(self.WIDTH),
+                                   "-y", "10").returncode, 0)
+        self.addCleanup(self.tmux, "kill-server")
+        self.assertEqual(self.tmux("source-file", os.path.join(TOOLS, "plaude.tmux.conf")).returncode, 0)
+        self.tmux("set-option", "-g", "@plaude_project", "p")
+        self.tmux("set-option", "-g", "mouse", "on")
+
+    @staticmethod
+    def stub(where, name, body):
+        path = os.path.join(where, name)
+        with open(path, "w") as handle:
+            handle.write("#!/bin/sh\n%s\n" % body)
+        os.chmod(path, stat.S_IRWXU)
+
+    def restore(self):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def tmux(self, *args):
+        return subprocess.run(["tmux", "-L", self.socket, "-f", "/dev/null"] + list(args),
+                              env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, universal_newlines=True)
+
+    def test_conf_has_no_dollar_for_tmux_to_eat(self):
+        with open(os.path.join(TOOLS, "plaude.tmux.conf"), encoding="utf-8") as handle:
+            lines = [line for line in handle if not line.lstrip().startswith("#")]
+        self.assertEqual([line for line in lines if "$" in line], [])
+
+    def test_parsed_binding_keeps_the_script_path(self):
+        keys = self.tmux("list-keys", "-T", "root", "MouseDown1Status").stdout
+        self.assertIn("plaude_mute", keys)
+        self.assertEqual(keys.count("#{@plaude_mute_bin}"), 2, keys)
+        self.assertNotIn('""', keys.replace('\\"', '"').replace('[ -f "#{', ''), keys)
+
+    def test_click_toggles_through_own_script_not_path(self):
+        self.tmux("set-option", "-g", "@plaude_mute", "[p]")
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 10, self.WIDTH, 0, 0))
+        client = subprocess.Popen(
+            ["tmux", "-L", self.socket, "-f", "/dev/null", "attach", "-t", "t"],
+            stdin=slave, stdout=slave, stderr=slave, env=self.env, start_new_session=True)
+        os.close(slave)
+        self.addCleanup(os.close, master)
+        self.addCleanup(client.wait)
+        self.addCleanup(client.kill)
+        drain = lambda: self.drain(master)
+        deadline = time.time() + 5
+        while not self.tmux("list-clients").stdout.strip() and time.time() < deadline:
+            time.sleep(0.05)
+            drain()
+        time.sleep(0.3)
+        drain()
+        flag = os.path.join(self.dir, "plaude-muted")
+        self.assertFalse(os.path.exists(flag))
+        # the band "[p] " ends the bottom row: press and release on its "p"
+        x, y = self.WIDTH - 2, 10
+        os.write(master, ("\x1b[<0;%d;%dM\x1b[<0;%d;%dm" % (x, y, x, y)).encode())
+        deadline = time.time() + 5
+        while not os.path.exists(flag) and time.time() < deadline:
+            time.sleep(0.05)
+            drain()
+        self.assertTrue(os.path.exists(flag))
+        self.assertFalse(os.path.exists(self.decoy_log))
+
+    @staticmethod
+    def drain(fd):
+        import select
+        while select.select([fd], [], [], 0)[0]:
+            try:
+                if not os.read(fd, 65536):
+                    return
+            except OSError:
+                return
+
+
 if __name__ == "__main__":
     unittest.main()

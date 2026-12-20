@@ -1316,7 +1316,7 @@ class Band(Base):
         self.assertRegex(conf, r"(?m)^set-option -g @plaude_linger 10$")
         self.assertRegex(conf, r"(?m)^set-option -g @plaude_linger_style blink$")
         self.assertRegex(conf, r"(?m)^set-option -g status-interval 1$")
-        self.assertIn('#{?@plaude_tick,#(m="#{@plaude_mute_bin}"', conf)
+        self.assertIn('#{?@plaude_tick,#(if [ -f "#{@plaude_mute_bin}" ]; then sh "#{@plaude_mute_bin}" tick', conf)
         # no label cap of its own in the code: the band passes the option
         with open(os.path.join(ROOT, "hooks", "threads.py"), encoding="utf-8") as h:
             code = h.read()
