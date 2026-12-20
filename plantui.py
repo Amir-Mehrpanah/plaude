@@ -1030,8 +1030,8 @@ def short_path(path):
     """A path cut to fit a bottom row: home as `~`, and at most its last two
     components, as `.../X/Y`, once anything comes before them -- so `/usr/bin`,
     `~/x` and `/` stay whole, and `~/a/b/c` reads `.../b/c`. The same rule as
-    `statusline-command.sh`'s `shorten_dir` and the tmux status-right in
-    `plaude.tmux.conf`, so the three rows never disagree on how a path reads."""
+    `statusline-command.sh`'s `shorten_dir`, so the two rows never disagree on how a
+    path reads."""
     if not path:
         return path or ""
     home = os.path.expanduser("~").rstrip("/")
@@ -3686,9 +3686,9 @@ def mute_flag():
 
 
 def mute_label():
-    """The tmux status cue: a bell (struck while muted) and the live id:topic map of
-    the most recently active session, e.g. `[🔔 1:docs 2:cleaning-tests]`
-    (hooks/threads.py, the same text `plaude-mute --icon` prints)."""
+    """The tmux status cue: the live id:topic map of the most recently active session,
+    ids as notes, e.g. `[♪docs, ♫cleaning-tests]`, `-` for every id while muted
+    (hooks/threads.py cue, the same text `plaude-mute --icon` prints)."""
     muted = os.path.exists(mute_flag())
     try:
         hooks = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks")
@@ -3697,7 +3697,7 @@ def mute_label():
         import threads
         return threads.cue(threads.latest_record(), muted)
     except Exception:
-        return "[\U0001F515]" if muted else "[\U0001F514]"
+        return "[-]" if muted else "[\u266a]"
 
 
 MUTE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "plaude-mute")

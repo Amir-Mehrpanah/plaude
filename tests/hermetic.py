@@ -13,6 +13,10 @@ On first import it puts into os.environ, which every subprocess inherits or copi
 - a git identity in $HOME/.gitconfig (not GIT_CONFIG_GLOBAL: many tests strip GIT_*
   from the environment they hand to git), so commits work on a machine without one;
 - PLAUDE_INSTALL_NO_DOCTOR=1: install.sh skips its closing `plans doctor`;
+- TMUX_TMPDIR: a temp dir, and no TMUX: `plaude-mute sync` (run by the notify hook and
+  plaude-thread on every thread change) sets @plaude_mute on every plaude tmux server in
+  tmux's socket dir and on the one $TMUX names, and any test tmux server lands there too,
+  so tests see only the suite's own sockets, never the user's running servers;
 - stub aplay first on PATH (notifyguard stubs the other players and notify-send).
 """
 
@@ -40,6 +44,9 @@ if "PLAUDE_TEST_HERMETIC" not in os.environ:
             _handle.write('#!/bin/sh\necho "$(basename "$0") $*" >> "${PLAUDE_TEST_NOTIFY_LOG:-/dev/null}" '
                           '2>/dev/null\nexit 0\n')
         os.chmod(_path, 0o755)
+    _TMUXDIR = os.path.join(_BASE, "tmux")
+    os.makedirs(_TMUXDIR)
+    os.environ["PLAUDE_TEST_TMUX_TMPDIR"] = _TMUXDIR
     os.environ["PLAUDE_TEST_HERMETIC"] = _BASE
     os.environ["HOME"] = _HOME
     os.environ["CLAUDE_CONFIG_DIR"] = _CONFIG
@@ -48,3 +55,5 @@ os.environ.pop("PLANS_DIR", None)
 os.environ.pop("XDG_CONFIG_HOME", None)
 os.environ["PLAUDE_TOOLS"] = TOOLS
 os.environ["PLAUDE_INSTALL_NO_DOCTOR"] = "1"
+os.environ["TMUX_TMPDIR"] = os.environ["PLAUDE_TEST_TMUX_TMPDIR"]
+os.environ.pop("TMUX", None)

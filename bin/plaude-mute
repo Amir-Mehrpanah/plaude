@@ -3,10 +3,11 @@
 # (default ~/.claude/plaude-muted): present means muted.
 #   plaude-mute          flip it, print "muted" or "unmuted"
 #   plaude-mute status   print the state
-#   plaude-mute --icon   print the label: the bell and the live thread map of the most
-#                        recently active session, e.g. [🔔 1:docs 2:cleaning-tests],
-#                        [🔔] with no live thread, the struck bell [🔕 ...] while muted
-#                        (hooks/threads.py cue; without python3 just the bell)
+#   plaude-mute --icon   print the label: the live thread map of the most recently
+#                        active session, ids as notes (♪ 1, ♫ 2, ♫♪ 3, ♫♫ 4, ...), e.g.
+#                        [♪docs, ♫cleaning-tests]; [♪] with no live thread; every id
+#                        a "-" while muted: [-docs, -cleaning-tests], [-]
+#                        (hooks/threads.py cue; without python3 just [♪] or [-])
 #   plaude-mute sync     push the label to the tmux servers (nothing printed); the
 #                        hooks and plaude-thread run it whenever the thread map changes
 #
@@ -26,7 +27,7 @@ label() {
         python3 "$threads_py" cue 2>/dev/null; then
         return 0
     fi
-    [ -e "$flag" ] && printf '[\360\237\224\225]\n' || printf '[\360\237\224\224]\n'
+    [ -e "$flag" ] && printf '[-]\n' || printf '[\342\231\252]\n'
 }
 
 sync() {

@@ -251,11 +251,11 @@ class Mute(Base):
 
     def test_toggle(self):
         flag = os.path.join(self.config, "plaude-muted")
-        self.assertEqual(self.run_mute("--icon"), "[\U0001F514]")
+        self.assertEqual(self.run_mute("--icon"), "[\u266a]")
         self.assertEqual(self.run_mute(), "muted")
         self.assertTrue(os.path.exists(flag))
         self.assertEqual(self.run_mute("status"), "muted")
-        self.assertEqual(self.run_mute("--icon"), "[\U0001F515]")
+        self.assertEqual(self.run_mute("--icon"), "[-]")
         self.assertEqual(self.run_mute(), "unmuted")
         self.assertFalse(os.path.exists(flag))
 

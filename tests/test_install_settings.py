@@ -67,6 +67,10 @@ class InstallSettings(unittest.TestCase):
         return [entry["command"] for group in json.loads(self.read())["hooks"]["SessionStart"]
                 for entry in group["hooks"]]
 
+    def subagent_stops(self):
+        return [entry["command"] for group in json.loads(self.read())["hooks"]["SubagentStop"]
+                for entry in group["hooks"]]
+
     def prompts(self):
         return [entry["command"] for group in json.loads(self.read())["hooks"]["UserPromptSubmit"]
                 for entry in group["hooks"]]
@@ -83,12 +87,16 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("added          hook plans-fence.py", out)
         self.assertIn("added          the orchestrator briefing on SessionStart", out)
         self.assertIn("added          hook kwmatch.py on UserPromptSubmit", out)
+        # notify.py on SubagentStop: a background agent's end rings its thread at once
+        self.assertIn("added          hook notify.py on SubagentStop", out)
+        want_subagent = [guarded("hooks/notify.py")]
         want = [guarded(os.path.join("hooks", s)) for s in HOOKS]
         want_starts = [guarded("plantree.py", " brief --hook")]
         want_prompts = [guarded("hooks/kwmatch.py")]
         self.assertEqual(self.commands(), want)
         self.assertEqual(self.starts(), want_starts)
         self.assertEqual(self.prompts(), want_prompts)
+        self.assertEqual(self.subagent_stops(), want_subagent)
         out = self.install()
         self.assertIn("already        the planner hook on PreToolUse", out)
         self.assertIn("already        hook orchestrator-no-edits.py", out)
@@ -98,6 +106,8 @@ class InstallSettings(unittest.TestCase):
         self.assertEqual(self.commands(), want)
         self.assertEqual(self.starts(), want_starts)
         self.assertEqual(self.prompts(), want_prompts)
+        self.assertIn("already        hook notify.py on SubagentStop", out)
+        self.assertEqual(self.subagent_stops(), want_subagent)
 
     def test_hook_entry_user_edited_is_kept_and_other_hooks_survive(self):
         original = {"hooks": {"PreToolUse": [

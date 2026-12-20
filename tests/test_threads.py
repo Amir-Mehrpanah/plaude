@@ -21,7 +21,7 @@ HOOK = os.path.join(ROOT, "hooks", "notify.py")
 THREAD = os.path.join(ROOT, "bin", "plaude-thread")
 MUTE = os.path.join(ROOT, "bin", "plaude-mute")
 SETTLE = 0.8  # the detached play queue: python start, then the stub player
-BELL, BELL_OFF = "\U0001F514", "\U0001F515"
+ON, OFF = "[\u266a]", "[-]"  # the empty cue: sound on, muted
 
 
 class Base(unittest.TestCase):
@@ -597,6 +597,114 @@ class StopHook(Base):
         self.assertEqual(threads.load("sess-9")["tasks"], {"sh1": 5})
 
 
+    # --- reports, mute, launches over before their Stop ---------------------------------
+
+    def test_report_turn_neither_revives_nor_rerings(self):
+        for label in ("red widgets", "red widgets done"):
+            self.setUp_clean()
+            prompt = time.time() - 60
+            self.start_alpha_on_thread_2()
+            self.assertRegex(self.subagent_stop("alpha", [])[0], r"thread-2-")
+            # the turn the task notification wakes (same user prompt) reports thread 2
+            threads.declare("sess-9", 2, label, since=prompt)
+            self.assertEqual(threads.live(threads.load("sess-9")), [], label)
+            self.assertEqual(self.stop(transcript_path=self.transcript(prompt),
+                                       background_tasks=[]), [], label)
+            self.assertEqual((self.out, self.popups), (None, []), label)
+            record = threads.load("sess-9")
+            self.assertEqual(threads.live(record), [], label)  # not stuck in the cue
+            self.assertEqual(threads.cue(record), ON)
+            # so new topics get the freed number: 1 (never used), then 2
+            self.assertEqual(threads.declare("sess-9", None, "fresh topic", since=prompt), 1)
+            self.assertEqual(threads.declare("sess-9", None, "other topic", since=prompt), 2)
+
+    def setUp_clean(self):
+        for name in os.listdir(self.config):
+            shutil.rmtree(os.path.join(self.config, name), True)
+
+    def test_new_topic_on_a_rung_number_in_a_later_turn_rings(self):
+        self.start_alpha_on_thread_2()
+        self.assertRegex(self.subagent_stop("alpha", [])[0], r"thread-2-")
+        prompt = int(time.time()) + 1  # a new user prompt; transcript stamps are whole seconds
+        time.sleep(prompt - time.time() + 0.05)
+        threads.declare("sess-9", 2, "other topic", since=prompt)
+        self.assertEqual(threads.live(threads.load("sess-9")), [2])  # live again, in the cue
+        played = self.stop(transcript_path=self.transcript(prompt), background_tasks=[],
+                           hook_env={"PLAUDE_NOTIFY_MIN_SECONDS": "0"})
+        self.assertEqual(len(played), 1)
+        self.assertRegex(played[0], r"thread-2-")
+        self.assertEqual(threads.live(threads.load("sess-9")), [])  # rang: free again
+
+    def test_report_turn_launching_new_work_revives(self):
+        now = time.time()
+        prompt = now - 120
+        self.start_alpha_on_thread_2()
+        self.subagent_stop("alpha", [])
+        threads.declare("sess-9", 2, "red widgets", now=now - 50, since=prompt)  # report
+        path = self.transcript(prompt, self.launch("beta", at=now - 40))
+        self.assertEqual(self.stop(transcript_path=path, background_tasks=self.running("beta")),
+                         [])  # its own work runs: a wait
+        self.assertEqual(threads.live(threads.load("sess-9")), [2])
+        self.assertRegex(self.subagent_stop("beta", [])[0], r"thread-2-")
+
+    def test_report_by_command_reads_the_transcript(self):
+        self.start_alpha_on_thread_2()
+        self.subagent_stop("alpha", [])
+        project = os.path.join(self.config, "projects", "-x-p")
+        os.makedirs(project)
+        shutil.copy(self.transcript(time.time() - 60), os.path.join(project, "sess-9.jsonl"))
+        e = dict(os.environ, CLAUDE_CODE_SESSION_ID="sess-9", PATH=self.bin)
+        done = subprocess.run([sys.executable, THREAD, "2", "red widgets"], env=e,
+                              stdout=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual(done.stdout, "2\n")
+        self.assertEqual(threads.live(threads.load("sess-9")), [])  # a report
+        # a new user prompt after the ring: the same command starts a new topic
+        prompt = int(time.time()) + 1
+        time.sleep(prompt - time.time() + 0.05)
+        shutil.copy(self.transcript(prompt), os.path.join(project, "sess-9.jsonl"))
+        subprocess.run([sys.executable, THREAD, "2", "next topic"], env=e,
+                       stdout=subprocess.PIPE)
+        self.assertEqual(threads.live(threads.load("sess-9")), [2])
+
+    def test_muted_completion_is_processed_silently(self):
+        self.start_alpha_on_thread_2()
+        flag = os.path.join(self.config, "plaude-muted")
+        open(flag, "w").close()
+        self.assertEqual(self.subagent_stop("alpha", []), [])
+        self.assertEqual(self.popups, [])
+        record = threads.load("sess-9")
+        self.assertEqual((record["tasks"], threads.live(record)), ({}, []))
+        os.remove(flag)
+        # no late ring after unmuting
+        self.assertEqual(self.subagent_stop("other-agent", []), [])
+        threads.declare("sess-9", 4, "green gizmos")
+        played = self.stop(transcript_path=self.transcript(time.time() - 60),
+                           background_tasks=[])
+        self.assertEqual(len(played), 1)
+        self.assertRegex(played[0], r"thread-4-")
+
+    def test_launch_over_before_its_stop_rings_its_thread(self):
+        # declare 2, launch quick (it ends inside the turn: its SubagentStop finds it
+        # untracked); declare 3 last. The Stop rings 2 and 3, each once.
+        now = time.time()
+        threads.declare("sess-9", 2, "red widgets", now=now - 100)
+        self.assertEqual(self.subagent_stop("quick", []), [])
+        threads.declare("sess-9", 3, "blue gadgets", now=now - 60)
+        path = self.transcript(now - 120, self.launch("quick", at=now - 90))
+        done = [{"id": "quick", "type": "subagent", "status": "completed"}]
+        played = self.stop(transcript_path=path, background_tasks=done)
+        self.assertIsNone(self.out)
+        self.assertEqual(len(played), 2)
+        self.assertRegex(played[0], r"thread-2-")
+        self.assertRegex(played[1], r"thread-3-")
+        record = threads.load("sess-9")
+        self.assertEqual((record["tasks"], record["done"], threads.live(record)),
+                         ({}, ["quick"], []))
+        # seen again by a later sub-turn: never twice
+        threads.declare("sess-9", 3, "blue gadgets")
+        self.assertEqual(self.stop(transcript_path=path, background_tasks=done), [])
+
+
 class Reuse(Base):
     def test_freed_ids_are_reused_lowest_first(self):
         threads.declare("s", None, "alpha docs")
@@ -608,9 +716,11 @@ class Reuse(Base):
         threads.save("s", record)
         self.assertEqual(threads.live(threads.load("s")), [3])
         self.assertEqual(threads.listing(threads.load("s")), ["3  gamma data"])
-        self.assertEqual(threads.declare("s", None, "delta"), 1)  # lowest free
-        self.assertEqual(threads.declare("s", None, "beta tests"), 2)  # its free number back
-        self.assertEqual(threads.declare("s", None, "epsilon"), 4)
+        later = time.time() + 1  # a later user turn's prompt: the rings predate it
+        self.assertEqual(threads.declare("s", None, "delta", since=later), 1)  # lowest free
+        # its free number back
+        self.assertEqual(threads.declare("s", None, "beta tests", since=later), 2)
+        self.assertEqual(threads.declare("s", None, "epsilon", since=later), 4)
         self.assertEqual(threads.live(threads.load("s")), [1, 2, 3, 4])
 
     def test_explicit_number_reassigns(self):
@@ -619,17 +729,29 @@ class Reuse(Base):
         threads.played(record, 3, now=time.time())
         threads.save("s", record)
         self.assertTrue(threads.sounded_since(threads.load("s"), 3, 0))
-        threads.declare("s", 3, "new topic")
+        threads.declare("s", 3, "new topic", since=time.time() + 1)  # a later user turn
         record = threads.load("s")
         self.assertEqual(record["threads"]["3"]["label"], "new topic")
         self.assertEqual(threads.live(record), [3])
         # a new topic on the number: its done sound is not the old one's
         self.assertFalse(threads.sounded_since(record, 3, 0))
-        # the same topic declared again keeps the record that it rang
+        # declared again in the turn it rang (a report, any label): stays free, keeps
+        # the record that it rang and its label
         threads.played(record, 3)
         threads.save("s", record)
-        threads.declare("s", 3)
-        self.assertTrue(threads.sounded_since(threads.load("s"), 3, 0))
+        prompt = time.time() - 60
+        for label in ("", "new topic", "renamed"):
+            self.assertEqual(threads.declare("s", 3, label, since=prompt), 3)
+            record = threads.load("s")
+            self.assertEqual(threads.live(record), [])
+            self.assertTrue(threads.sounded_since(record, 3, prompt))
+            self.assertEqual(record["threads"]["3"]["label"], "new topic")
+            self.assertEqual(record["current"], 3)  # still a declaration for the Stop
+        # a label-only declaration of another topic in that turn is a new topic
+        threads.declare("s", 1, "one")
+        threads.declare("s", 2, "two")
+        self.assertEqual(threads.declare("s", None, "third topic", since=prompt), 3)
+        self.assertEqual(threads.live(threads.load("s")), [1, 2, 3])
 
     def test_past_nine_live_the_least_recent_is_reused(self):
         for i in range(9):
@@ -643,16 +765,62 @@ class Reuse(Base):
 
 class Cue(Base):
     def test_cue_strings(self):
-        self.assertEqual(threads.cue({}), "[" + BELL + "]")
-        self.assertEqual(threads.cue({}, True), "[" + BELL_OFF + "]")
+        self.assertEqual(threads.cue({}), ON)
+        self.assertEqual(threads.cue({}, True), OFF)
         record = threads.sanitize({"threads": {
             "1": {"label": "Collecting data!"}, "3": {"label": "cleaning tests and more"},
             "2": {"label": "gone", "free": True}, "4": {}}})
         self.assertEqual(threads.cue(record),
-                         "[" + BELL + " 1:collecting-data 3:cleaning-tests-a 4]")
+                         "[\u266acollecting-data, \u266b\u266acleaning-tests-a, \u266b\u266b]")
         self.assertEqual(threads.cue(record, True),
-                         "[" + BELL_OFF + " 1:collecting-data 3:cleaning-tests-a 4]")
+                         "[-collecting-data, -cleaning-tests-a, -]")
         self.assertEqual(threads.slug("  --A/b  c-- "), "a-b-c")
+
+    def test_glyph_encoding(self):
+        # ids as notes: as many \u266b (2) as fit, plus \u266a for an odd id; "-" muted
+        self.assertEqual([threads.glyph(n) for n in range(1, 6)],
+                         ["\u266a", "\u266b", "\u266b\u266a", "\u266b\u266b",
+                          "\u266b\u266b\u266a"])
+        self.assertEqual({threads.glyph(n, True) for n in range(1, 10)}, {"-"})
+        record = threads.sanitize({"threads": {str(n): {"label": "t%d" % n}
+                                               for n in range(1, 6)}})
+        self.assertEqual(threads.cue(record), "[\u266at1, \u266bt2, \u266b\u266at3, "
+                                              "\u266b\u266bt4, \u266b\u266b\u266at5]")
+        self.assertEqual(threads.cue(record, True), "[-t1, -t2, -t3, -t4, -t5]")
+        self.assertEqual((threads.cue({}), threads.cue({}, True)), (ON, OFF))
+        # monochrome text glyphs only: no emoji, no variation selector
+        for text in (threads.cue(record), threads.cue(record, True)):
+            self.assertFalse([c for c in text if ord(c) >= 0x1F000 or 0xFE00 <= ord(c) <= 0xFE0F])
+
+    def test_sync_reaches_only_the_suites_tmux_dir(self):
+        # hermetic.py: TMUX_TMPDIR is a temp dir and TMUX is unset, for every test
+        self.assertTrue(os.environ["TMUX_TMPDIR"].startswith(os.environ["PLAUDE_TEST_HERMETIC"]))
+        self.assertNotIn("TMUX", os.environ)
+        import socket
+        sockdir = os.path.join(os.environ["TMUX_TMPDIR"], "tmux-%d" % os.getuid())
+        os.makedirs(sockdir, exist_ok=True)
+        sockpath = os.path.join(sockdir, "plaude-threadtest-%d" % os.getpid())
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(sockpath)
+        self.addCleanup(os.remove, sockpath)
+        self.addCleanup(server.close)
+        stubs = os.path.join(self.tmp, "stubs")
+        os.makedirs(stubs)
+        log = os.path.join(self.tmp, "tmux.log")
+        with open(os.path.join(stubs, "tmux"), "w") as h:
+            h.write('#!/bin/sh\necho "$2" >> "{}"\n'.format(log))
+        os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
+        e = dict(os.environ, CLAUDE_CODE_SESSION_ID="s",
+                 PATH=stubs + os.pathsep + os.environ["PATH"])
+        subprocess.run([sys.executable, THREAD, "2", "x"], env=e, stdout=subprocess.PIPE)
+        deadline = time.time() + 5
+        while not os.path.exists(log) and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.3)  # the other sockets other tests left in the suite's dir
+        with open(log) as h:
+            reached = h.read().splitlines()
+        self.assertIn(sockpath, reached)
+        self.assertTrue(all(r.startswith(sockdir + os.sep) for r in reached), reached)
 
     def sh(self, *cmd, **env):
         e = dict(os.environ, **env)
@@ -661,21 +829,21 @@ class Cue(Base):
                               stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
 
     def test_cue_commands(self):
-        self.assertEqual(self.sh("sh", MUTE, "--icon"), "[" + BELL + "]")
+        self.assertEqual(self.sh("sh", MUTE, "--icon"), ON)
         threads.declare("old", 1, "older session")
         os.utime(threads.state_path("old"), (time.time() - 60, time.time() - 60))
         threads.declare("s", 2, "cleaning tests")
-        cue = "[" + BELL + " 2:cleaning-tests]"
+        cue = "[\u266bcleaning-tests]"
         self.assertEqual(self.sh(sys.executable, THREAD, "--session", "s", "cue"), cue)
         self.assertEqual(self.sh(sys.executable, THREAD, "--session", "old", "cue"),
-                         "[" + BELL + " 1:older-session]")
+                         "[\u266aolder-session]")
         self.assertEqual(self.sh("sh", MUTE, "--icon"), cue)  # the most recent session
         open(os.path.join(self.config, "plaude-muted"), "w").close()
-        self.assertEqual(self.sh("sh", MUTE, "--icon"), "[" + BELL_OFF + " 2:cleaning-tests]")
+        self.assertEqual(self.sh("sh", MUTE, "--icon"), "[-cleaning-tests]")
         # a stale record shows no map
         os.utime(threads.state_path("s"), (0, 0))
         os.utime(threads.state_path("old"), (0, 0))
-        self.assertEqual(self.sh("sh", MUTE, "--icon"), "[" + BELL_OFF + "]")
+        self.assertEqual(self.sh("sh", MUTE, "--icon"), OFF)
 
     def test_statusline_shows_the_sessions_cue(self):
         if not shutil.which("jq") or not shutil.which("bash"):
@@ -686,7 +854,7 @@ class Cue(Base):
                                                "model": {"display_name": "M"}}),
                              env=dict(os.environ), stdout=subprocess.PIPE,
                              universal_newlines=True).stdout
-        self.assertTrue(out.endswith("[" + BELL + " 4:collecting-data]"), out)
+        self.assertTrue(out.endswith("[\u266b\u266bcollecting-data]"), out)
 
 
 class Injection(Base):

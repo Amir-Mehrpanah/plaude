@@ -10,7 +10,9 @@ to be launched is for.
     --session ID                the session (default: $CLAUDE_CODE_SESSION_ID)
 
 A number is freed once its done sound has played (hooks/notify.py), and may then carry
-a new topic. The state is hooks/threads.py's. A turn that ends without a declaration
+a new topic. Declaring a number that rang since the last user prompt (the turn reporting
+that thread's result) is a report: it stays free and does not ring again; the prompt
+time comes from the session transcript (<config dir>/projects/*/<session id>.jsonl). The state is hooks/threads.py's. A turn that ends without a declaration
 made during it is sent back once by the Stop hook with the rule and the live list.
 Muted (~/.claude/plaude-muted) or no session id: a silent no-op (`cue` still prints).
 Always exits 0 except on a usage error (2).
@@ -53,7 +55,7 @@ def main(argv):
         sys.stderr.write(USAGE)
         return 2
     try:
-        n = threads.declare(session, n, label)
+        n = threads.declare(session, n, label, since=threads.prompt_start(session))
     except OSError:
         return 0
     print(n)

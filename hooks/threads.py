@@ -20,8 +20,9 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             background_tasks entry; for an agent also SubagentStop's `agent_id`) under
             the thread it was launched for: the latest declaration made before the
             launch in the same turn, else the turn's final declaration, else 0
-            (unattributed). Recorded at the Stop of the launching turn, only while the
-            task still runs, so every tracked task outlived the turn that launched it.
+            (unattributed). Recorded at the Stop of the launching turn; a launch that
+            already ended by then is recorded and finished at that same Stop, so its
+            thread rings there.
   done      ids already finished: never recorded, nor sounded, again.
   sounded   {"N": epoch}: when N's done sound last played; a Stop whose turn started
             before that and declares N stays silent (the completion already rang).
@@ -31,7 +32,14 @@ Finished: a thread finishes when its last tracked task ends (finish()). Ids: fre
 are reused lowest first (assign()); past 9 live threads the least recently active
 live one is reused.
 
-    python3 threads.py cue [--session ID]   the status cue, e.g. [\U0001F514 1:docs 2:tests]
+Report or new topic (is_report()): the turn that reports a finished thread declares it
+again. When n has rung since the declaring turn's last user prompt and nothing runs for
+it, that declaration is a report: it neither revives n (it stays free, out of the cue)
+nor rings it again, whatever its label. A new topic on n is a declaration in a later
+user turn (its ring predates the prompt), a label-only declaration with another label,
+or a launch attributed to n; it revives n, and its own done sound plays.
+
+    python3 threads.py cue [--session ID]   the status cue, e.g. [\u266adocs, \u266btests]
 """
 import contextlib
 import datetime
@@ -53,7 +61,7 @@ MAX_DONE = 200
 LABEL_MAX = 40       # a stored label
 CUE_LABEL_MAX = 16   # a label in the cue
 CUE_FRESH_SECONDS = 12 * 3600  # the tmux cue ignores records older than this
-BELL, BELL_OFF = "\U0001F514", "\U0001F515"
+NOTE1, NOTE2, MUTED_ID = "\u266a", "\u266b", "-"  # the cue's ids: one, two; muted
 MARKER = "[plaude thread sound]"
 
 
@@ -332,29 +340,81 @@ def assign(data, label):
     return int(min(threads, key=lambda k: (threads[k].get("last", 0), int(k))))
 
 
-def declare(session_id, n=None, label="", now=None):
+def is_report(data, n, label="", since=None, by_label=False):
+    """True when declaring thread n is a report on finished work, not a new topic: n
+    has rung (`free`, with a `sounded` time) at or after `since` (the declaring turn's
+    last user prompt; None: unknown, any recorded ring counts) and nothing runs for it.
+    A label-only declaration (`by_label`) whose label differs from n's names a new topic:
+    it got n only because n is the lowest free number."""
+    info = (data.get("threads") or {}).get(str(n)) or {}
+    if not info.get("free"):
+        return False
+    rang = (data.get("sounded") or {}).get(str(n))
+    if rang is None or (since is not None and rang < since):
+        return False
+    if n in (data.get("tasks") or {}).values():
+        return False
+    if by_label and label and label.lower() != (info.get("label") or "").strip().lower():
+        return False
+    return True
+
+
+def declare(session_id, n=None, label="", now=None, since=None):
     """Record that the current turn finished thread n (or the label's thread); returns n.
-    An explicit n reassigns it: a new label replaces the old one."""
+    `since` is the turn's last user prompt (epoch), when known.
+
+    A new topic on n (n live, or free and not a report): n is live, a label replaces
+    the old one, and a free n forgets its last ring, so its own done sound plays. A
+    report (is_report: n rang since the prompt, nothing runs for it): only the
+    declaration is recorded, so the Stop is not sent back and stays silent; n stays
+    free and keeps its label and ring time. A launch the turn attributes to n revives
+    n either way (attribute())."""
     label = " ".join(label.split())[:LABEL_MAX]
     with locked(session_id):
         data = load(session_id)
-        if n is None:
+        by_label = n is None
+        if by_label:
             n = assign(data, label)
         n = clamp(n)
-        info = data["threads"].get(str(n), {})
-        if info.pop("free", False) and label and label != info.get("label"):
-            data["sounded"].pop(str(n), None)  # a new topic on a freed number
-        if label:
-            info["label"] = label
-        info["last"] = time.time() if now is None else now
-        data["threads"][str(n)] = info
+        at = time.time() if now is None else now
+        if not is_report(data, n, label, since, by_label):
+            info = data["threads"].get(str(n), {})
+            if info.pop("free", False):
+                data["sounded"].pop(str(n), None)  # a new topic on a freed number
+            if label:
+                info["label"] = label
+            info["last"] = at
+            data["threads"][str(n)] = info
         data["current"] = n
-        data["at"] = info["last"]
+        data["at"] = at
         decls = data.setdefault("decls", [])
-        decls.append([n, info["last"]])
+        decls.append([n, at])
         del decls[:-MAX_DECLS]
         save(session_id, data)
     return n
+
+
+def find_transcript(session_id):
+    """The session's transcript, <config dir>/projects/*/<session id>.jsonl (the most
+    recently changed if several), else None."""
+    import glob
+    safe = "".join(c for c in str(session_id) if c.isalnum() or c in "-_.")
+    if not safe:
+        return None
+    paths = glob.glob(os.path.join(glob.escape(config_dir()), "projects", "*", safe + ".jsonl"))
+    try:
+        return max(paths, key=os.path.getmtime) if paths else None
+    except OSError:
+        return None
+
+
+def prompt_start(session_id):
+    """Epoch of the session's last user prompt (from its transcript), else None."""
+    try:
+        path = find_transcript(session_id)
+        return turn_start(path) if path else None
+    except Exception:
+        return None
 
 
 def declared(data, since=None):
@@ -503,12 +563,6 @@ def consume(data, since=None):
         data["sounded"] = {k: v for k, v in data["sounded"].items() if v >= since}
 
 
-def mark_blocked(session_id, data, now=None):
-    """Record that the Stop hook blocked this turn for a declaration."""
-    data["blocked"] = time.time() if now is None else now
-    save(session_id, data)
-
-
 def take(session_id, since=None, fallback=False):
     """The thread for the turn that just ended, consumed: the declaration made since
     `since`; else, with `fallback`, the session's most recent thread; else 1."""
@@ -536,14 +590,21 @@ def slug(label, limit=CUE_LABEL_MAX):
 
 
 def cue(data, is_muted=False):
-    """The minimal live map: [<bell> 1:docs 2:cleaning-tests]; [<bell>] with no live
-    thread; the struck bell while muted."""
+    """The minimal live map, each id drawn by glyph() and joined to its slugged topic:
+    [♪docs, ♫cleaning-tests]; [♪] with no live thread. Muted, every id is "-":
+    [-docs, -cleaning-tests], [-]."""
     threads = (data or {}).get("threads") or {}
-    items = []
-    for n in live(data or {}):
-        name = slug(threads[str(n)].get("label", ""))
-        items.append("{}:{}".format(n, name) if name else str(n))
-    return "[" + " ".join([BELL_OFF if is_muted else BELL] + items) + "]"
+    items = [glyph(n, is_muted) + slug(threads[str(n)].get("label", ""))
+             for n in live(data or {})]
+    return "[" + (", ".join(items) or glyph(1, is_muted)) + "]"
+
+
+def glyph(n, is_muted=False):
+    """Thread id n as the cue draws it: as many ♫ (2 each) as fit, plus ♪ for an odd n
+    (1 ♪, 2 ♫, 3 ♫♪, 4 ♫♫, 5 ♫♫♪); "-" while muted. Monochrome, single-width."""
+    if is_muted:
+        return MUTED_ID
+    return NOTE2 * (n // 2) + NOTE1 * (n % 2)
 
 
 def latest_record(max_age=CUE_FRESH_SECONDS):

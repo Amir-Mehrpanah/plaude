@@ -6,10 +6,9 @@ tests/.  On first import it
 
 1. prepends a temp dir of stub notify-send, canberra-gtk-play, pw-play, paplay, afplay and
    osascript to PATH; each stub only appends its argv to the file in PLAUDE_TEST_NOTIFY_LOG;
-2. sets PLAUDE_NOTIFY_SOUND=0;
-3. points TMUX_TMPDIR at a temp dir and drops TMUX, so `plaude-mute` (which sets
-   @plaude_mute on every plaude tmux server it finds) and any test tmux server see only
-   the suite's own sockets, never the user's running plaude servers.
+2. sets PLAUDE_NOTIFY_SOUND=0.
+
+tmux isolation (TMUX_TMPDIR, no TMUX) is hermetic.py's, imported first.
 
 Both go into os.environ, so every subprocess that inherits or copies the environment gets
 them.  Tests that need their own stubs (test_notify) still override PATH themselves.
@@ -41,9 +40,3 @@ else:
     BIN = os.environ["PLAUDE_TEST_NOTIFY_GUARD"]
     LOG = os.environ["PLAUDE_TEST_NOTIFY_LOG"]
 os.environ["PLAUDE_NOTIFY_SOUND"] = "0"
-if "PLAUDE_TEST_TMUX_TMPDIR" not in os.environ:
-    _TMUXDIR = tempfile.mkdtemp(prefix="plaude-tmuxguard-")
-    atexit.register(shutil.rmtree, _TMUXDIR, True)
-    os.environ["PLAUDE_TEST_TMUX_TMPDIR"] = _TMUXDIR
-os.environ["TMUX_TMPDIR"] = os.environ["PLAUDE_TEST_TMUX_TMPDIR"]
-os.environ.pop("TMUX", None)

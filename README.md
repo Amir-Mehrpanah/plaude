@@ -191,9 +191,19 @@ id: the earliest signal Claude Code gives. A background shell's end fires no hoo
 hook whose `background_tasks` no longer lists it (another agent's `SubagentStop`, else the
 `Stop` of the turn its task notification wakes) sees it. When a thread's last task ends, its
 sound plays with a pop-up "<project> · thread N done"; two threads finishing ring twice, in
-sequence, and each id rings once. The number is then free for a new topic. A `Stop` whose
-final declaration is a thread that already rang since the user's prompt (the turn that reports
-the result) stays silent. Work done inline rings at the `Stop` of the turn whose final
+sequence, and each id rings once. The number is then free for a new topic. An agent that
+ends inside the turn that launched it rings its thread at that turn's `Stop`, once, along with
+the turn's own thread.
+
+Report or new topic: the turn that reports a finished thread declares it again. A declaration
+of a number that rang since the user's last prompt, with nothing running for it, is a report:
+the number stays free (out of the cue), keeps its label, and the `Stop` stays silent, whatever
+label was given. A new topic on that number is a declaration in a later user turn (the ring
+predates the prompt), a label-only `plaude-thread <other label>` in the same turn, or a launch
+attributed to it: the number is live again and its own done sound plays. `plaude-thread` reads
+the prompt time from the session transcript (`~/.claude/projects/*/<session id>.jsonl`);
+without it any recorded ring counts, and the `Stop` (which reads the transcript it is given)
+still rings a real reuse. Work done inline rings at the `Stop` of the turn whose final
 declaration is that thread; a `Stop` whose own thread still has a task running is silent.
 Completion sounds skip `PLAUDE_NOTIFY_MIN_SECONDS`: a tracked task always outlived the turn
 that launched it, so you were no longer watching that turn.
@@ -212,13 +222,18 @@ one WAV (stdlib mixing, peak-limited to the source's peak), cached in
 `~/.cache/plaude/thread-sounds/`. The source `complete.oga` is decoded with `ffmpeg`, else
 `gst-launch-1.0` (`afconvert` on macOS); without one, every thread plays the plain sound.
 `PLAUDE_THREAD_SOUND_FILE` picks another source. To listen: `python3 hooks/threadsound.py
-render /tmp/plaude-thread-sounds`. Muted, `plaude-thread` does nothing and exits 0.
+render /tmp/plaude-thread-sounds`. Muted, `plaude-thread` does nothing and exits 0; the
+hooks still end tasks and free finished threads, silently, so nothing rings late after
+unmuting.
 
-The cue: a bell and the live id:topic map, labels slugged to 16 characters, e.g.
-`[🔔 1:docs 2:collecting-data 3:cleaning-tests]`; `[🔔]` with no live thread, `[🔕 ...]`
-while muted. The Claude status line (`statusline-command.sh`) shows the session's own map; the
-tmux status bar shows the most recently active session's (records older than 12 hours are
-ignored). `plaude-thread cue` and `plaude-mute --icon` print it.
+The cue: the live id:topic map, labels slugged to 16 characters, each id drawn as notes
+joined to its topic: as many `♫` (2 each) as fit, plus a `♪` for an odd id (`♪` 1, `♫` 2,
+`♫♪` 3, `♫♫` 4, `♫♫♪` 5), e.g. `[♪docs, ♫collecting-data, ♫♪cleaning-tests]`; `[♪]` with no
+live thread. Muted, every id becomes `-`: `[-docs, -collecting-data, -cleaning-tests]`,
+`[-]`. Ids stay numbers everywhere else (`plaude-thread N`, the record). The Claude status
+line (`statusline-command.sh`) shows the session's own map; the tmux status bar shows the
+most recently active session's (records older than 12 hours are ignored), alone at its
+right: the working directory is not repeated there, since Claude's status line shows it. `plaude-thread cue` and `plaude-mute --icon` print it.
 
 Mute: press `u` in the plaude TUI (its bottom line shows `? for help` at the left and the 5h/7d
 quota figures at the right), click the cue at the right of the tmux status bar (tmux 3.2+), or

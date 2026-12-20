@@ -94,32 +94,14 @@ class ShortPath(unittest.TestCase):
         self.assertEqual(plantui.cwd_label({"cwd": "/a/b/c/d"}, "/l"), "cwd: .../c/d")
         self.assertEqual(plantui.cwd_label({}, "/a/b/c"), "cwd: .../b/c (launch dir)")
 
-    @unittest.skipUnless(shutil.which("tmux"), "no tmux")
-    def test_tmux_status_right_agrees(self):
+    def test_tmux_status_right_has_no_cwd(self):
+        # Claude's own status line shows the working directory: the tmux bar gives
+        # that width to the thread cue
         conf = os.path.join(TOOLS, "plaude.tmux.conf")
         with open(conf, encoding="utf-8") as handle:
             line = next(l for l in handle if l.startswith("set-option -g status-right "))
-        fmt = re.search(r"#\{s\|\^\.\*.*:pane_current_path\}+", line).group(0)
-        socket = "plaude-path-test-{}".format(os.getpid())
-        env = dict(os.environ, HOME=self.home)
-        env.pop("TMUX", None)
-
-        def tmux(*args):
-            return subprocess.run(["tmux", "-L", socket, "-f", os.devnull] + list(args),
-                                  env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, universal_newlines=True)
-
-        self.assertEqual(tmux("new-session", "-d", "-s", "t").returncode, 0)
-        self.addCleanup(tmux, "kill-server")
-        for path, shown in CASES:
-            real = self.real(path)
-            os.makedirs(real, exist_ok=True)
-            tmux("new-window", "-d", "-t", "t", "-n", "w", "-c", real)
-            got = tmux("display", "-p", "-t", "t:w", fmt).stdout.strip()
-            tmux("kill-window", "-t", "t:w")
-            self.assertEqual(got, shown, path)
-            self.assertEqual(plantui.short_path(real), shown, path)
-
+        self.assertNotIn("pane_current_path", line)
+        self.assertIn("@plaude_mute", line)
 
 if __name__ == "__main__":
     unittest.main()
