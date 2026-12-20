@@ -40,7 +40,7 @@ HOOKS = (
          "hook agent-named.py"),
     Hook("PostToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow|SendMessage", None,
          "hook agent-named.py on PostToolUse"),
-    Hook("PostToolUseFailure", "hooks/agent-named.py", "", 10, "Agent|Workflow", None,
+    Hook("PostToolUseFailure", "hooks/agent-named.py", "", 10, "Agent|Workflow|SendMessage", None,
          "hook agent-named.py on PostToolUseFailure"),
     # Every agent has a time limit, whatever tool it calls (no matcher).
     Hook("PreToolUse", "hooks/agent-time-limit.py", "", 10, None, None,

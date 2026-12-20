@@ -191,6 +191,11 @@ class ThreadTypes(Base):
         threads.declare(S, 3, "gamma")
         out = self.launch("verifier", "t3", description="\u266b\u266a-verifier")
         self.assertEqual(out["updatedInput"]["description"], "verifier")  # never the name
+        for n, typed, task in ((4, "\u266b-verifier:band fix", "band fix"),
+                               (5, "\u266a-implementer:x y", "x y")):  # no space after ':'
+            threads.declare(S, n, "delta")
+            out = self.launch("verifier", "t%d" % (n + 10), description=typed)
+            self.assertEqual(out["updatedInput"]["description"], task)
         threads.declare(S, 9, "delta")  # no copy for thread 9: the name leads the description
         out = self.launch("verifier", "t4")
         self.assertEqual((out["updatedInput"]["subagent_type"], out["updatedInput"]["description"]),
@@ -284,6 +289,38 @@ class Resumes(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.strip(), b"")  # not sent back: thread 3 is not idle
         self.assertEqual(threads.idle(threads.load(S)), [])
+
+    def test_a_resume_and_a_launch_in_one_message_cannot_share_a_thread(self):
+        self.start(6, "alpha", "t1", "a6")
+        self.subagent_stop("a6")
+        threads.declare(S, 6, "alpha")
+        self.assertIsNone(self.message("a6", "s1"))  # resume first: it reserves thread 6
+        out = self.launch("verifier", "t2")  # same message, not yet returned
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("\u266b\u266b\u266b-implementer", out["permissionDecisionReason"])
+        self.assertIsNone(self.message("a6", "s1"))  # its own retry is not a clash
+        self.resume("a6", "s1")  # its PostToolUse: the reservation becomes the task
+        record = threads.load(S)
+        self.assertEqual((record["tasks"], record["threads"]["6"].get("pending")),
+                         ({"a6": 6}, None))
+        self.assertEqual(self.launch("verifier", "t3")["permissionDecision"], "deny")
+
+    def test_a_launch_then_a_resume_in_one_message_is_refused(self):
+        self.start(5, "alpha", "t1", "a5")
+        self.subagent_stop("a5")
+        threads.declare(S, 5, "alpha")
+        self.assertIn("updatedInput", self.launch("verifier", "t2"))  # pending, not returned
+        out = self.message("a5", "s1")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("\u266b\u266b\u266a-verifier", out["permissionDecisionReason"])
+
+    def test_a_failed_resume_frees_its_reservation(self):
+        self.start(4, "alpha", "t1", "a4")
+        self.subagent_stop("a4")
+        threads.declare(S, 4, "alpha")
+        self.assertIsNone(self.message("a4", "s1"))
+        self.posted("s1", {"error": "x"}, event="PostToolUseFailure", name="SendMessage")
+        self.assertIn("updatedInput", self.launch("verifier", "t2"))
 
     def test_an_unmarked_user_file_is_never_the_threads_type(self):
         agents = os.path.join(self.config, "agents")

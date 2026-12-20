@@ -621,8 +621,35 @@ def resume_conflict(data, agent, n=None, now=None, done_tools=()):
               if t == k and i in names and i != agent}
     info = (data.get("threads") or {}).get(str(k)) or {}
     others.update(p["name"] for p in info.get("pending") or ()
-                  if p["tool"] not in done_tools and now - p["at"] < PENDING_SECONDS)
+                  if p["tool"] not in done_tools and now - p["at"] < PENDING_SECONDS
+                  and p.get("agent") != agent)
     return (k, sorted(others)[0]) if others else None
+
+
+def reserve_resume(data, agent, n, tool, now=None, done_tools=()):
+    """Reserve the thread a SendMessage `tool` resuming ended agent `agent` runs on, as
+    reserve() does for a launch, so a launch or another resume in the same message is
+    refused until its PostToolUse (unreserve()). Returns (thread, None), (thread, held)
+    when another agent is live or launching there, or (None, None) when no reservation is
+    needed (a running or unknown agent, no thread)."""
+    now = time.time() if now is None else now
+    if agent in (data.get("tasks") or {}):
+        return None, None
+    clash = resume_conflict(data, agent, n, now, done_tools)
+    if clash:
+        return clash
+    k = resume_target(data, agent, n, now)
+    if not k:
+        return None, None
+    info = data["threads"].setdefault(str(k), {"last": now})
+    info["pending"] = [p for p in info.get("pending") or ()
+                       if p["tool"] not in done_tools and now - p["at"] < PENDING_SECONDS
+                       and p.get("agent") != agent]
+    role = (data.get("roles") or {}).get(agent) or RESUMED_ROLE
+    info["pending"].append({"name": agent_name(k, role), "tool": tool or "", "at": now,
+                            "agent": agent})
+    del info["pending"][:-MAX_QUEUE]
+    return k, None
 
 
 def find_agent(data, to):

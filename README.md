@@ -297,11 +297,10 @@ muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
 - Each thread keeps a queue: its running agents, workflows and shells, and the
   orchestrator's own open tasks (`plaude-thread <N> --task "<text>"`, closed by `--close
   "<text>"`; `--done` closes them all, the declaration counting as one). When the queue goes
-  from non-empty to empty, N's done sound plays once, N times in the order of its glyph, pairs
-  first and the single copy last (3 = 2+1 ♫♪, 5 = 2+2+1 ♫♫♪, 7 = 2+2+2+1 ♫♫♫♪, an even N
-  all pairs): at the `SubagentStop` of the
-  agent whose end emptied it, or at the turn's `Stop` when `--close`/`--done` did; then the
-  number is free. An own task holds the thread open between its agents.
+  from non-empty to empty, N's done sound plays once, N times in the order of its glyph,
+  pairs first and the single copy last (3 = 2+1 ♫♪, 5 = 2+2+1 ♫♫♪, 7 = 2+2+2+1 ♫♫♫♪, an
+  even N all pairs): at the `SubagentStop` of the agent whose end emptied it, or at the
+  turn's `Stop` when `--close`/`--done` did; then the number is free. An own task holds the thread open between its agents.
 - Agent names (`hooks/agent-named.py`, the one place that decides them): in the main
   session each launch is named `<glyph>-<role>`, the role being `subagent_type` (`workflow`
   for a Workflow), e.g. `♫♫-implementer`. When the thread's own agent type exists (below),
@@ -327,7 +326,11 @@ muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
   (fable for writing, haiku or sonnet for simple tasks, opus for complex work). Agents a
   Workflow script starts are not `Agent` calls and are not checked.
 - A `SendMessage` that resumes an ended agent (`resumedAgentId`) puts it back on the
-  thread it first ran for (else the turn's declaration) until its `SubagentStop`.
+  thread it first ran for (else the turn's declaration) until its `SubagentStop`, under
+  its `<glyph>-<role>` name, so it holds the thread like a launch. A resume onto a thread
+  where another agent is live or launching is refused (one agent per thread; parallel
+  agents run as a Workflow); a resume that passes reserves the thread until its call
+  returns, so a launch or another resume in the same message is refused too.
 - A tool banned in one project only is a `check:` on that project's plan, routed by
   `plans route`: e.g. `PreToolUse:mcp__claude-in-chrome__computer echo 'Use
   javascript_tool, get_page_text or navigate instead'; exit 1`.

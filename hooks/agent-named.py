@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""PreToolUse / PostToolUse / PostToolUseFailure hook (matcher "Agent|Workflow", plus
-SendMessage on PreToolUse and PostToolUse): the one place that decides agent names.
+"""PreToolUse / PostToolUse / PostToolUseFailure hook (matcher "Agent|Workflow|SendMessage"):
+the one place that decides agent names.
 
 PreToolUse, every session:
   Agent: denied when tool_input.subagent_type is missing, empty, "general-purpose" or
@@ -50,7 +50,9 @@ PreToolUse on SendMessage (main session, same exemptions): a message to an ended
 thread (threads.resume_target()). It is denied when another agent is live or launching on
 that thread (threads.resume_conflict()): one live agent per thread, parallel agents must
 run as a Workflow. A message to a running agent, a resume onto a free thread, or to an
-unknown recipient passes.
+unknown recipient passes; a resume that passes reserves its thread under the agent's name
+(threads.reserve_resume()), so a launch or another resume in the same message is refused,
+until its PostToolUse or PostToolUseFailure drops the reservation (or it lapses).
 
 PostToolUse on SendMessage (main session): a reply that resumed an ended agent
 (tool_response.resumedAgentId) puts it back on its thread's queue (the thread it first
@@ -154,7 +156,7 @@ def thread_type(n, role):
 
 def strip_name(text):
     """A description without a leading `<glyph>-<role>` (a retried call keeps one)."""
-    return re.sub(r"^[\u266a\u266b]+-\S+:?\s*", "", text or "").strip()
+    return re.sub(r"^[\u266a\u266b]+-[^\s:]+:?\s*", "", text or "").strip()
 
 
 def label(name, tool_input, kind=None):
@@ -242,11 +244,12 @@ def check_resume(data):
         agent = threads.find_agent(record, data["tool_input"].get("to"))
         if agent is None:
             return None
-        clash = threads.resume_conflict(record, agent, threads.declared(record, since),
-                                        done_tools=done_tools)
-    if not clash:
+        n, taken = threads.reserve_resume(record, agent, threads.declared(record, since),
+                                          data.get("tool_use_id"), done_tools=done_tools)
+        if n and not taken:
+            threads.save(session, record)
+    if not taken:
         return None
-    n, taken = clash
     return ("{0} is live on thread {1}, and a thread runs one agent at a time: resuming "
             "{2} there would run two. Parallel agents in a thread must run as a Workflow "
             "(its agents may run side by side). Otherwise wait for {0} to end, or give "
@@ -275,6 +278,10 @@ def post(data):
         return
     if data.get("tool_name") == "SendMessage":
         resumed = threads.resumes({"type": "user", "toolUseResult": data.get("tool_response")})
+        with threads.locked(session):  # its PreToolUse reservation is done either way
+            record = threads.load(session)
+            if threads.unreserve(record, data["tool_use_id"]):
+                threads.save(session, record)
         if data.get("hook_event_name") != "PostToolUse" or not resumed:
             return
         since = None
@@ -304,9 +311,6 @@ def post(data):
 def main():
     data = json.load(sys.stdin)
     if not isinstance(data, dict) or data.get("tool_name") not in TOOLS + ("SendMessage",):
-        return
-    if data.get("tool_name") == "SendMessage" and data.get("hook_event_name") not in (
-            "PreToolUse", "PostToolUse"):
         return
     if data.get("hook_event_name") in ("PostToolUse", "PostToolUseFailure"):
         post(data)
