@@ -33,7 +33,8 @@ on `Read|Grep|Glob|Edit|Write|NotebookEdit|MultiEdit|Bash`; see
 [The project fence](#the-project-fence)), a second `PreToolUse` hook, `hooks/orchestrator-no-edits.py`,
 which refuses file edits
 and file-writing Bash in the main session: calls with `agent_id` pass, as does a
-session started with `CLAUDE_ALLOW_DIRECT_EDITS=1`, a third `PreToolUse` hook,
+session started with `CLAUDE_ALLOW_DIRECT_EDITS=1` (and the plan autosync run's file tools
+inside its own `PLANS_DIR`), a third `PreToolUse` hook,
 `hooks/agent-named.py` on `Agent|Workflow`, which refuses an agent with a generic
 name (no `subagent_type`, `general-purpose` or `claude`, or a workflow script that
 sets such an `agentType`), a `UserPromptSubmit` hook, `hooks/kwmatch.py`, which
@@ -182,6 +183,69 @@ Event log: each `Stop`, `SubagentStop` and `Notification` call appends one JSON 
 queued, or `"silent"` with a `reason` (muted, sound off, no player, short turn, wait,
 blocked, no thread done, no thread complete, subagent, untracked agent, quiet notification type, ...). Past 1 MB
 it moves to `notify.jsonl.1` (one old file kept), so it stays bounded.
+
+Plan autosync (`hooks/autosync.py`): background work that finishes also wakes the planner,
+which records it in the session's plan tree, so the plan needs no manual sync. The trigger
+is the notify hook's decision that work finished, muted or not (mute silences only the
+sound), numbered or not: a thread's done ring (`ring()`, after `plaude-thread N --done`: at
+the turn's `Stop`, or at the `SubagentStop` of N's own last task), a tracked background
+agent launched under no thread when it ends, and a `Stop` that would give the plain
+turn-end notice (a session that never declared a thread). Each carries its own report,
+capped at 6000 characters. A thread's report comes from its own record, whichever hook
+rings it: the report of every task attributed to it since it opened (a background agent's
+`SubagentHandback` message read from its transcript, else its last message; agents that
+ended at an earlier hook included), then the orchestrator's last message of the turn that
+marked it done. An undeclared turn's report is its last message; an unthreaded agent's is
+its own. A shell has no report; work without a report starts no planner run. `--wait`,
+an agent or shell ending (other than an unthreaded agent's), blocks, short turns and
+reports that already rang sync nothing. The hook queues them under
+`<config dir>/plaude-autosync/<tree>/` and starts a detached runner that holds the tree's
+lock, merges what is queued and runs `claude -p --agent planner --agents <planner.md as
+JSON> --no-session-persistence --restricted --setting-sources "" --strict-mcp-config
+--settings <JSON> --permission-mode dontAsk --permission-prompts none --tools
+Read,Edit,Write,Bash --add-dir <tree>` in the tree, with `PLANS_DIR` set to it and the
+prompt on stdin.
+
+What confines the planner to that tree is the command line, not the prompt. The run reads
+no user, project or local settings file (`--restricted` and the empty `--setting-sources`),
+so no allow rule, hook, plugin, agent or MCP server from your settings or a project's
+reaches it, whatever they hold: an allow rule such as `Bash(plaude-land:*)` or a broad
+`Read` rule in `~/.claude/settings.json` does not apply to it. Its whole settings are the
+`--settings` JSON: plaude's own hook entries, generated from this checkout's hook table
+(`hooks/hooktable.py`, the same table `install.sh` writes into `settings.json`; nothing is
+copied from any settings file, so none of your hooks, which could approve a call, reaches
+it), and the allow rules `Read`, `Edit` and
+`Write` on `//<tree>/**` (a leading `//` is an absolute path in a permission rule) and the
+`plans` words `plans`, `plans --live`, `plans path *`, `plans check`, `plans status *`,
+`plans rollup` and `plans rollup --dry-run`. `dontAsk` refuses, without asking, every
+call no allow rule names; `--tools` leaves the built-in tools `Read`, `Edit`, `Write` and
+`Bash`; `--restricted` also keeps the file tools inside the working directories (the
+tree). The planner itself comes from this checkout's `agents/planner.md` through `--agents`.
+No other `plans` word is allowed: `gate` and `probe` run commands, `sync` pushes, `lock
+--off` lifts the guard, `tui`, `watch` and `wait` start processes. What still reaches past
+the tree: your organization's managed settings apply, as in every session; and plaude's
+hooks run, so in a shared tree (plansync) a planner edit is committed and pushed by the
+`planner-owns-plans` hook like any planner write; what it pushes can only be text from the
+tree or the reports. The plans fence keeps the `plans` words to the tree;
+`orchestrator-no-edits` lets the run's file tools through inside its `PLANS_DIR` only (the
+run gets no `CLAUDE_ALLOW_DIRECT_EDITS`); `planner-owns-plans` sees `agent_type: planner`,
+which Claude Code sets on the main thread of a `--agent` session.
+Each report sits between two lines carrying a random per-run token that occurs in no
+report, so a report cannot fake the end of its fence; the planner is told the reports are
+data. It updates the status and note of the one node a report clearly names, or answers
+`no match`; it never creates nodes. One run at a time per tree: events that arrive
+meanwhile run next, merged. The run's process group is killed when it exits, and after
+`PLAUDE_PLAN_AUTOSYNC_TIMEOUT` seconds (default 600) if it has not. Nothing syncs when the
+session has no `PLANS_DIR`, or the plans fence is not exactly that directory. Inside the run
+(`PLAUDE_AUTOSYNC_CHILD=1`) the notify hook, `plaude-thread` and the SessionStart briefing do
+nothing, so the planner session never rings, declares threads or syncs itself; plaude's tmux
+server and sessions and the detached `plans watch` never inherit `PLAUDE_AUTOSYNC_CHILD` or
+`CLAUDE_ALLOW_DIRECT_EDITS`, whoever starts them.
+`PLAUDE_PLAN_AUTOSYNC=0` turns it off (on by default). Logs: `plaude-logs/autosync.jsonl`
+gets a `start` and an `end` line per run (tree, threads with labels and sessions, `exit`,
+`seconds`; past 1 MB it moves to `autosync.jsonl.1`); the planner's output is kept in
+`plaude-logs/autosync-runs/<run>.log` (the last 256 KB of each, the newest 20 runs); the
+`autosync` field of a `notify.jsonl` line says whether that ring was queued or why not.
 
 Thread sounds: one chat often runs several threads (topics). While notifications are not
 muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,

@@ -349,8 +349,10 @@ def ensure(plans_dir, project, interval=None, lifetime=None, timeout=None):
         if timeout is not None:
             command += ["--timeout", str(timeout)]
         with open(state_path(plans_dir, project, LOG_FILE), "ab") as log:
+            # detached, it outlives its starter: no session-only variable goes with it
             subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                             start_new_session=True, close_fds=True)
+                             start_new_session=True, close_fds=True,
+                             env=plantree.detached_env())
     return status_line(plans_dir, project)
 
 

@@ -64,6 +64,20 @@ def claude_dir():
 
 PLANS_DIR = os.path.join(claude_dir(), "plans")
 
+# Variables that belong to the one process they were set for and must never reach a
+# long-lived process started from it (a tmux server and its sessions, a detached
+# watch): PLAUDE_AUTOSYNC_CHILD, the plan autosync run's recursion guard, would
+# silence every later session's notifications and syncs; CLAUDE_ALLOW_DIRECT_EDITS
+# would let every later main session edit files.
+SESSION_ONLY_ENV = ("PLAUDE_AUTOSYNC_CHILD", "CLAUDE_ALLOW_DIRECT_EDITS")
+
+
+def detached_env(env=None):
+    """A copy of `env` (default os.environ) without SESSION_ONLY_ENV, for a process
+    that outlives its starter."""
+    return {k: v for k, v in (os.environ if env is None else env).items()
+            if k not in SESSION_ONLY_ENV}
+
 
 def default_plans_dir():
     """What a bare `plans` reads: `PLANS_DIR` from the environment when it names a

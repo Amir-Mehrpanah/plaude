@@ -19,7 +19,11 @@ Missing skills print nothing for that part.
 While notifications are not muted (no <config dir>/plaude-muted), every session also
 gets templates/thread-sounds.md, the micro skill that has the session declare its
 threads with `plaude-thread`, mark one `--done` when its whole work is complete (only
-that rings its done sound) and `--wait` when it needs the user (needs-you at once).
+that rings its done sound, and that ring also hands the thread's work to the plan
+autosync, hooks/autosync.py) and `--wait` when it needs the user (needs-you at once;
+never a sync). Inside the autosync planner run itself (PLAUDE_AUTOSYNC_CHILD=1) the
+hook prints nothing: that session is the planner, not an orchestrator, so it gets no
+role, no relay and no thread-sound rule (plaude-thread is a no-op there).
 
 Which project: the session's `PLANS_DIR` (a project fence) when set; else the
 project whose root's `cwd:` contains the session's directory (the deepest such
@@ -228,6 +232,10 @@ def main(argv):
     parser.add_argument("--project", default=None)
     args = parser.parse_args(argv)
     cwd = args.cwd
+    if args.hook and os.environ.get("PLAUDE_AUTOSYNC_CHILD", "").strip() not in ("", "0"):
+        # the plan autosync's headless planner (hooks/autosync.py) is the planner, not an
+        # orchestrator: no role, no relay, no thread-sound rule
+        return 0
     if args.hook:
         try:
             event = json.load(sys.stdin)

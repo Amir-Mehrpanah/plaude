@@ -79,6 +79,20 @@ class OrchestratorNoEdits(unittest.TestCase):
         write["tool_input"]["file_path"] = other
         self.assertEqual(self.run_hook(write), "deny")
 
+    def test_autosync_run_edits_its_tree_only(self):
+        # the plan autosync run (a main session): file tools inside PLANS_DIR, nothing else
+        tree = os.path.join(self.config, "plans", "demo")
+        os.makedirs(tree)
+        env = {"PLAUDE_AUTOSYNC_CHILD": "1", "PLANS_DIR": tree}
+        self.assertEqual(self.run_hook(edit(os.path.join(tree, "01-docs.md")), env), "allow")
+        self.assertEqual(self.run_hook(edit(os.path.join(tree, "..", "other", "x.md")), env),
+                         "deny")
+        self.assertEqual(self.run_hook(edit("/home/u/x.py"), env), "deny")
+        self.assertEqual(self.run_hook(bash("echo x > n.md"), env), "deny")
+        # the same edit outside an autosync run is the orchestrator's: refused
+        self.assertEqual(self.run_hook(edit(os.path.join(tree, "01-docs.md")),
+                                       {"PLANS_DIR": tree}), "deny")
+
 
 if __name__ == "__main__":
     unittest.main()

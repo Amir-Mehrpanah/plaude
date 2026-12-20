@@ -9,7 +9,8 @@ payloads, which threads are complete (completed()) and which have stalled (idle(
 
 Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload's
 `session_id` (the CLAUDE_CODE_SESSION_ID of the session's Bash commands). Fields:
-  threads   {"N": {"label", "last", "free", "rang", "state", "opened", "reason"}}: label,
+  threads   {"N": {"label", "last", "free", "rang", "state", "opened", "reason", "work",
+            "closed"}}: label,
             last activity and last ring (epoch, for the band's linger) per number. A
             thread is live until its done sound has played; then it is marked free and
             its number may be given to a new topic (the old label stays only so that
@@ -18,7 +19,10 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             (parked on the user, `--wait`) or "done" (`--done`: rings once nothing of it
             runs). `opened`: when the topic started (a short Stop does not ring a thread
             opened and done within it). `reason` (waiting only): what the user is asked
-            for (`--wait <reason>`).
+            for (`--wait <reason>`). `work`: the task ids attributed to the topic since it
+            opened, kept after they end (its plan autosync report, history()). `closed`
+            (done only): when the Stop of the turn that marked it done ran (close()); that
+            turn's last message is the thread's closing message.
   current, at   the declaration the next Stop consumes and its time; it counts only if
             made after the turn's last user prompt.
   decls     the turn's declarations as [n, at] pairs, oldest first (consumed with
@@ -80,6 +84,7 @@ MAX_THREADS = 9
 MAX_TASKS = 200
 MAX_DECLS = 20
 MAX_DONE = 200
+MAX_WORK = 50        # task ids a thread's `work` keeps
 LABEL_MAX = 40       # a stored label
 CUE_WIDTH = 60       # the cue's width (cells) when the caller gives none
 CUE_FRESH_SECONDS = 12 * 3600  # the tmux cue ignores records older than this
@@ -304,6 +309,10 @@ def sanitize(data):
                 entry["reason"] = info["reason"]
             if _number(info.get("opened")) is not None:
                 entry["opened"] = _number(info.get("opened"))
+            if _number(info.get("closed")) is not None:
+                entry["closed"] = _number(info.get("closed"))
+            if isinstance(info.get("work"), list):
+                entry["work"] = [i for i in info["work"] if isinstance(i, str) and i][-MAX_WORK:]
             clean[str(n)] = entry
     data["threads"] = clean
     current, at = _thread_no(data.get("current")), _number(data.get("at"))
@@ -460,7 +469,9 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             if info.pop("free", False) or str(n) not in data["threads"]:
                 data["sounded"].pop(str(n), None)  # a new topic on a freed number
                 info.pop("rang", None)
+                info.pop("work", None)
                 info["opened"] = at
+            info.pop("closed", None)  # declared again: the turn closing it is a later one
             if label:
                 info["label"] = label
             info["last"] = at
@@ -591,7 +602,11 @@ def attribute(data, launches, n, since=None):
             info = data["threads"].setdefault(str(k), {"last": time.time()})
             if info.pop("free", None):
                 info["opened"] = time.time()  # a new topic on a freed number
+                info.pop("work", None)
             info.setdefault("opened", time.time())
+            work = info.setdefault("work", [])
+            work.append(i)
+            del work[:-MAX_WORK]
             if info.get("state") != DONE:
                 info["state"] = OPEN  # it works now: no longer parked on the user
                 info.pop("reason", None)
@@ -643,9 +658,31 @@ def played(data, n, now=None):
     info = data["threads"].setdefault(str(n), {"last": now})
     info["free"] = True
     info["rang"] = now  # the band keeps it, marked, for its linger time (lingering())
-    info.pop("state", None)
-    info.pop("reason", None)
+    for key in ("state", "reason", "work", "closed"):
+        info.pop(key, None)
     data["sounded"][str(n)] = now
+
+
+def close(data, now=None):
+    """The turn ends (a Stop that does not send it back): every live thread marked done
+    and not yet closed is closed now (`closed`), so its closing message is this turn's
+    last one even when it rings later, at its last agent's end. Returns the closed
+    numbers, ascending."""
+    now = time.time() if now is None else now
+    out = []
+    for key, info in (data.get("threads") or {}).items():
+        if info.get("state") == DONE and not info.get("free") and "closed" not in info:
+            info["closed"] = now
+            out.append(int(key))
+    return sorted(out)
+
+
+def history(data, n):
+    """(work, closed) of thread n: the task ids attributed to it since it opened (ended
+    ones included, oldest first) and when its closing turn ended (None: not yet closed).
+    Read before played(), which clears both."""
+    info = (data.get("threads") or {}).get(str(n)) or {}
+    return list(info.get("work") or []), _number(info.get("closed"))
 
 
 def consume(data, since=None):

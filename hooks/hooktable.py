@@ -1,0 +1,100 @@
+"""plaude's hook entries: the one table install.sh writes into settings.json and autosync
+gives the planner run (hooks/autosync.py child_settings).
+
+Each row is one group: (event, script relative to the checkout, args, timeout, matcher,
+statusMessage, label). The label is how install.sh names the hook in its output. Every
+command fails open: a missing script exits 0 with no output (python's own exit 2 would
+read as "block" to Claude Code).
+"""
+import collections
+import os
+
+EDITS = "Edit|Write|NotebookEdit|MultiEdit|Bash"
+
+Hook = collections.namedtuple("Hook", "event script args timeout matcher status label")
+
+HOOKS = (
+    # The planner hook: PreToolUse refuses and holds a guarded tree open; the two Post
+    # events release it.
+    Hook("PreToolUse", "hooks/planner-owns-plans.py", "", 30, EDITS, None,
+         "the planner hook on PreToolUse"),
+    Hook("PostToolUse", "hooks/planner-owns-plans.py", "", 30, EDITS, None,
+         "the planner hook on PostToolUse"),
+    Hook("PostToolUseFailure", "hooks/planner-owns-plans.py", "", 30, EDITS, None,
+         "the planner hook on PostToolUseFailure"),
+    # A fenced session (PLANS_DIR) and its agents read and write their own project's
+    # plans only: file tools and Bash reaching another project's tree are refused.
+    Hook("PreToolUse", "hooks/plans-fence.py", "", 10,
+         "Read|Grep|Glob|Edit|Write|NotebookEdit|MultiEdit|Bash", None,
+         "hook plans-fence.py"),
+    # The main session hands every file edit to an agent.
+    Hook("PreToolUse", "hooks/orchestrator-no-edits.py", "", 10, EDITS, None,
+         "hook orchestrator-no-edits.py"),
+    # No agent is spawned with a generic name: Agent and Workflow calls that would run
+    # general-purpose (or claude, or no type) are refused.
+    Hook("PreToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow", None,
+         "hook agent-named.py"),
+    # Every agent has a time limit, whatever tool it calls (no matcher).
+    Hook("PreToolUse", "hooks/agent-time-limit.py", "", 10, None, None,
+         "hook agent-time-limit.py"),
+    # Desktop notification when a thread finishes (Stop; SubagentStop, the earliest
+    # signal that a background agent ended) or Claude needs a decision (Notification);
+    # `plaude-mute` silences it.
+    Hook("Stop", "hooks/notify.py", "", 10, None, None, "hook notify.py on Stop"),
+    Hook("SubagentStop", "hooks/notify.py", "", 10, None, None,
+         "hook notify.py on SubagentStop"),
+    Hook("Notification", "hooks/notify.py", "", 10, None, None,
+         "hook notify.py on Notification"),
+    # Keywords from /kw found verbatim in a prompt are handed to Claude with their
+    # meaning and ref (hooks/kwmatch.py), so the user need not say "this is a keyword".
+    Hook("UserPromptSubmit", "hooks/kwmatch.py", "", 10, None, None,
+         "hook kwmatch.py on UserPromptSubmit"),
+    # One SessionStart hook: the orchestrator role and the relay in every session, and
+    # the project's orchestrator briefing in a plaude project's directory (planbrief.py).
+    Hook("SessionStart", "plantree.py", " brief --hook", 20, None,
+         "Loading the plaude briefing", "the orchestrator briefing on SessionStart"),
+)
+
+
+def needle(hook):
+    """What recognises the hook in a settings file: the script's name, plus its first
+    argument when it has one (`plantree.py brief`)."""
+    words = hook.args.split()
+    return os.path.basename(hook.script) + (" " + words[0] if words else "")
+
+
+def plain_for(tools, script, args=""):
+    """plaude's earlier, unguarded command for `script`."""
+    return "python3 {}/{}{}".format(tools, script, args)
+
+
+def command_for(tools, script, args=""):
+    """The fail-open command for `script` under `tools`."""
+    return "[ -f {0}/{1} ] || exit 0; python3 {0}/{1}{2}".format(tools, script, args)
+
+
+def entry(tools, hook):
+    """The settings group for one row, as install.sh appends it."""
+    item = collections.OrderedDict((("type", "command"),
+                                    ("command", command_for(tools, hook.script, hook.args)),
+                                    ("timeout", hook.timeout)))
+    if hook.status:
+        item["statusMessage"] = hook.status
+    group = collections.OrderedDict()
+    if hook.matcher:
+        group["matcher"] = hook.matcher
+    group["hooks"] = [item]
+    return group
+
+
+def settings_hooks(tools):
+    """Every row as the `hooks` value of a settings file: {event: [group, ...]}."""
+    out = collections.OrderedDict()
+    for hook in HOOKS:
+        out.setdefault(hook.event, []).append(entry(tools, hook))
+    return out
+
+
+def scripts(tools):
+    """The absolute paths of every script the table runs."""
+    return sorted({os.path.join(tools, hook.script) for hook in HOOKS})

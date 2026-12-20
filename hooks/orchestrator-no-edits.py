@@ -7,7 +7,10 @@ edit, mechanical ones included, goes to an agent briefed through a workflow.
 Who is who: hook input from a subagent (Agent tool or Workflow agent) carries
 `agent_id` (and `agent_type`); a call without `agent_id` is the main session.
 Subagents always pass. A main session started with CLAUDE_ALLOW_DIRECT_EDITS=1
-in its environment (the review desk's `claude -p` sessions) passes too.
+in its environment (the review desk's `claude -p` sessions) passes too. The plan
+autosync run (hooks/autosync.py: PLAUDE_AUTOSYNC_CHILD=1, a `claude -p --agent
+planner` main session) passes for Edit/Write/MultiEdit/NotebookEdit on files inside
+its PLANS_DIR only; everything else it does is judged like any main session's.
 
 Denied in the main session:
   * Edit, Write, MultiEdit, NotebookEdit -- except files under
@@ -87,13 +90,26 @@ def bash_writes(command):
     return False
 
 
+def autosync_tree_file(path):
+    """The plan autosync run editing a file inside its own PLANS_DIR."""
+    if os.environ.get("PLAUDE_AUTOSYNC_CHILD", "").strip() in ("", "0"):
+        return False
+    tree = os.environ.get("PLANS_DIR")
+    if not tree or not path:
+        return False
+    tree = os.path.realpath(os.path.expanduser(tree))
+    return os.path.realpath(os.path.expanduser(path)).startswith(tree + os.sep)
+
+
 def decide(event):
     if event.get("agent_id") or os.environ.get(ENV_EXEMPT) == "1":
         return None
     tool, args = event.get("tool_name"), event.get("tool_input") or {}
     if tool in FILE_TOOLS:
         path = args.get("file_path") or args.get("notebook_path") or ""
-        return None if path and memory_file(path) else "deny"
+        if path and (memory_file(path) or autosync_tree_file(path)):
+            return None
+        return "deny"
     if tool == "Bash" and bash_writes(args.get("command") or ""):
         return "deny"
     return None

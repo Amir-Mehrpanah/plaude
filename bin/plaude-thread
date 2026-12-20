@@ -27,7 +27,8 @@ that thread's result) is a report: it stays free and does not ring again; the pr
 time comes from the session transcript (<config dir>/projects/*/<session id>.jsonl). The state is hooks/threads.py's. A turn of at least PLAUDE_NOTIFY_MIN_SECONDS
 that made no declaration and launched nothing still running is also sent back once by the
 Stop hook, with the rule and the live list.
-Muted (~/.claude/plaude-muted) or no session id: a silent no-op (`cue` still prints).
+Muted (~/.claude/plaude-muted), no session id, or inside a plan autosync run
+(PLAUDE_AUTOSYNC_CHILD=1): a silent no-op (`cue` still prints; no --done, no --wait).
 Always exits 0 except on a usage error (2).
 """
 import os
@@ -54,6 +55,8 @@ def main(argv):
         return 0
     if threads.muted() or not session:
         return 0
+    if os.environ.get("PLAUDE_AUTOSYNC_CHILD", "").strip() not in ("", "0"):
+        return 0  # the plan autosync's planner run (hooks/autosync.py) has no threads
     marks = {"--done": threads.DONE, "--wait": threads.WAIT}
     given = [a for a in argv if a in marks]
     if len(given) > 1:

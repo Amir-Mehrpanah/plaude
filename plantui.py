@@ -709,11 +709,14 @@ def tmux(*args, ambient=False):
     tree is run from inside another's session, and only questions about the
     terminal itself want the ambient one."""
     try:
+        # Any call may be the one that starts the server, whose environment every
+        # later session inherits: never a session-only variable (SESSION_ONLY_ENV).
         done = subprocess.run(
             (["tmux"] + list(args)) if ambient else tmux_argv(*args),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             universal_newlines=True,
+            env=plantree.detached_env(),
         )
     except OSError:
         return 1, ""
@@ -3116,7 +3119,7 @@ def run_detached(stdscr, argv, cwd=None):
     curses.def_prog_mode()
     curses.endwin()
     try:
-        subprocess.call(argv, cwd=cwd)
+        subprocess.call(argv, cwd=cwd, env=plantree.detached_env())  # may be tmux
     except OSError:
         pass
     curses.reset_prog_mode()
@@ -3354,7 +3357,7 @@ def hand_off_to_plaude_session(plans_dir, project):
         # session: `switch-client` cannot move a client between servers, so
         # crossing to this tree means attaching, and tmux refuses to attach while
         # `$TMUX` is set no matter which server the variable names.
-        env = dict(os.environ)
+        env = plantree.detached_env()
         env.pop("TMUX", None)
         os.execvpe("tmux",
                    tmux_argv("attach-session", "-d", "-t", EXACT + PLAUDE_SESSION),

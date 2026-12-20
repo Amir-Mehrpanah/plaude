@@ -63,6 +63,19 @@ declaration.
 
 After a change to the record the status cue is pushed to the plaude tmux servers
 (`plaude-mute sync`, detached).
+
+Plan autosync (hooks/autosync.py): every thread that rings done (ring(), only after
+`plaude-thread N --done`), muted or not (mute silences the sound and pop-up, not the
+decision), is handed with its label and report to the planner, which records it in the
+session's PLANS_DIR tree; so is work no thread number names: a tracked agent launched
+under no thread when it ends, and a Stop that gives the plain turn-end notice (a session
+that never declared a thread). A thread's report is built from its own record
+(threads.history), never from what ended in the ringing call: every task attributed to
+it since it opened (an agent's SubagentHandback, else its last message; a shell has
+none), then the last message of the turn that marked it done. `--wait`, an agent's end
+that empties no done thread, blocks and short turns sync nothing. The outcome is the
+event log's `autosync` field. Inside the planner run (PLAUDE_AUTOSYNC_CHILD=1)
+this hook does nothing at all: no record, no sound, no sync.
 """
 import json
 import os
@@ -73,6 +86,7 @@ import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
+import autosync  # noqa: E402  (the planner records finished threads)
 import threads  # noqa: E402  (thread state)
 import threadsound  # noqa: E402  (audio)
 
@@ -110,6 +124,8 @@ def log_event(event, session, muted, notices):
     else:
         entry["sounds"] = "silent"
         entry["reason"] = notices.silent_reason()
+    if notices.autosync:
+        entry["autosync"] = notices.autosync
     try:
         path = log_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -150,6 +166,8 @@ class Notices:
     def __init__(self, quiet=False):
         self.sounds, self.popups, self.quiet = [], [], quiet
         self.threads, self.played, self.reason = [], [], None  # for the event log
+        self.finished = []  # [{"thread", "label", "report": () -> text}]: for autosync
+        self.autosync = None  # what autosync.request did, for the event log
 
     def add(self, title, body, critical, sound, thread=1, pattern=None):
         """Queue `sound` as pattern `pattern` (default: the thread number) and its pop-up;
@@ -175,15 +193,35 @@ class Notices:
             popup(*args)
 
 
-def ring(project, record, numbers, notices):
+def ring(project, record, numbers, notices, data=None, closing=None, known=None,
+         ended=None):
     """Done notices for the threads in `numbers`, in order; each number is then freed.
     The one place a thread's finished sound is queued; `numbers` always comes from
-    threads.completed() (marked `--done`, nothing of it running)."""
+    threads.completed() (marked `--done`, nothing of it running). The one place, too,
+    where a finished thread is handed to autosync (notices.finished, given out by
+    sync_plans()), with a report built from that thread's own record
+    (threads.history()), whichever hook rings it: the reports of every task attributed
+    to it since it opened (agents that ended at earlier hooks included), then the
+    message that closed the turn which marked it done. `data` is the payload (the
+    transcripts' paths); `closing` (epoch, getter): this Stop's close time and last
+    message, used for a thread this Stop closed; `known` {task id: getter}: reports the
+    hook already holds (the SubagentStop's own agent); `ended` {task id: thread}: the
+    tasks that ended in this call, counted in their thread's work too (a record written
+    before `work` was kept)."""
     names = record.get("threads") or {}
+    data = data or {}
     for n in numbers:
         label = (names.get(str(n)) or {}).get("label") or ""
         notices.add("{} {} thread {} done".format(project, DOT, n), label or "Waiting for you",
                     False, "complete", n)
+        work, closed = threads.history(record, n)
+        work += [i for i, k in (ended or {}).items() if k == n and i not in work]
+        if closing is not None and closed == closing[0]:
+            last = closing[1]
+        else:
+            last = (lambda closed=closed: autosync.closing_report(data, closed))
+        notices.finished.append({"thread": n, "label": label, "report": lazy(
+            lambda work=work, last=last: autosync.thread_report(data, work, last, known))})
         threads.played(record, n)
 
 
@@ -201,6 +239,16 @@ def needs_you(project, n, reason, quiet=False):
     return notices
 
 
+def sync_plans(notices, data, event):
+    """Hand the threads that rang to the planner (hooks/autosync.py), after the record's
+    lock is released (a report, a transcript read, is taken only once a sync is due).
+    Never raises."""
+    try:
+        notices.autosync = autosync.request(notices.finished, data, event)
+    except Exception:
+        notices.autosync = "skipped: error"
+
+
 def sync_cue():
     """Push the status cue to the plaude tmux servers (`plaude-mute sync`), detached."""
     if not shutil.which("tmux") or not os.path.exists(MUTE_SCRIPT):
@@ -211,6 +259,21 @@ def sync_cue():
                          start_new_session=True)
     except OSError:
         pass
+
+
+def lazy(compute):
+    """`compute`, run at most once, on first call (a transcript is read only when a
+    thread actually rang)."""
+    cache = []
+
+    def get():
+        if not cache:
+            try:
+                cache.append(compute())
+            except Exception:
+                cache.append("")
+        return cache[0]
+    return get
 
 
 def running_tasks(data):
@@ -260,15 +323,23 @@ def stop_turn(data, project, session, record, start, launched, notices):
     reentered = bool(data.get("stop_hook_active"))
     running, _ = running_tasks(data)
     listed = isinstance(data.get("background_tasks"), list)
+    owners = {}
     try:
         thread_now = threads.declared(record, start)
         # Every launch of the turn is attributed, including one already over (an agent
         # that ended before this Stop, whose SubagentStop found it untracked).
         new = threads.attribute(record, launched, thread_now, start)
+        owners = dict(record.get("tasks") or {})  # task id -> thread, before ending any
         threads.finish(record, set(running) if listed else None)
         stalled = threads.idle(record)
     except Exception:
         thread_now, new, stalled = None, [item[0] for item in launched], []
+    ended = [i for i in owners if i not in (record.get("tasks") or {})]
+    report = lazy(lambda: autosync.stop_report(data))
+    for i in ended:  # undeclared work: an agent tracked under no thread is synced alone
+        if not owners.get(i):
+            notices.finished.append({"thread": None, "label": "",
+                                     "report": lazy(lambda i=i: autosync.agent_report(data, i))})
     # Re-entered after our own block: the turn was long enough when we blocked.
     short = (not (reentered and record.get("blocked")) and minimum > 0
              and start is not None and time.time() - start < minimum)
@@ -280,16 +351,21 @@ def stop_turn(data, project, session, record, start, launched, notices):
         notices.reason = ("blocked: thread {} idle".format(stalled) if stalled
                           else "blocked: no thread declared")
         return threads.block_reason(record, stalled)
+    closed = time.time()
+    threads.close(record, closed)  # this turn's end closes the threads it marked done
     done = threads.completed(record)
     names = record.get("threads") or {}
     quiet = [n for n in done if short and (names.get(str(n)) or {}).get("opened", 0) >= start]
     for n in quiet:
         threads.played(record, n)  # opened and done within a short turn: watched
-    ring(project, record, [n for n in done if n not in quiet], notices)
+    ring(project, record, [n for n in done if n not in quiet], notices, data,
+         closing=(closed, report), ended={i: owners.get(i) for i in ended})
     if not names and not short and not threads.own_running(running, new):
         # A session that never declared a thread (no session id, headless, sound off):
         # the plain turn-end notice, as before threads, unless its own launches still run.
+        # Its turn syncs too, under no thread number.
         notices.add("{} {} done".format(project, DOT), "Waiting for you", False, "complete")
+        notices.finished.append({"thread": None, "label": "", "report": report})
     if not notices.sounds:
         notices.reason = ("short turn" if short else "wait: work still runs" if running
                           else "no thread done")
@@ -320,6 +396,7 @@ def on_stop(data, project, quiet=False):
         reason = stop_turn(data, project, session, record, start, launched, notices)
         changed = save_if_changed(session, record, before)
     notices.give()
+    sync_plans(notices, data, "Stop")
     if reason is not None:
         sys.stdout.write(json.dumps({"decision": "block", "reason": reason}))
     if changed:
@@ -345,19 +422,25 @@ def on_subagent_stop(data, project, quiet=False):
         return untracked
     running, _ = running_tasks(data)
     listed = isinstance(data.get("background_tasks"), list)
+    report = lazy(lambda: autosync.subagent_report(data))
     with threads.locked(session):
         record = threads.load(session)
         before = snapshot(record)
+        owner = (record.get("tasks") or {}).get(agent)  # 0: tracked under no thread
         emptied = threads.finish(record, (set(running) - {agent}) if listed else None,
                                  ended={agent})
         # Only a thread whose own last task ended here, already marked done, rings.
         finished = [n for n in threads.completed(record) if n in emptied]
         notices = Notices(quiet)
-        ring(project, record, finished, notices)
+        ring(project, record, finished, notices, data, known={agent: report},
+             ended={agent: owner})
+        if owner is not None and not owner:  # tracked, launched under no thread
+            notices.finished.append({"thread": None, "label": "", "report": report})
         changed = save_if_changed(session, record, before)
     if not finished:
         notices.reason = "no thread complete"
     notices.give()
+    sync_plans(notices, data, "SubagentStop")
     if changed:
         sync_cue()
     return notices
@@ -375,6 +458,8 @@ def on_notification(data, project, quiet=False):
 
 
 def main():
+    if autosync.is_child():  # the autosync planner run: never a record, sound or sync
+        return
     # Muted: completions are still processed (tasks end, threads are marked rung and
     # freed), silently, so nothing rings late after unmuting; nothing blocks.
     muted = os.path.exists(flag_path())

@@ -315,14 +315,14 @@ TOOLS_SHOWN="$TOOLS"
 case "$TOOLS_SHOWN" in
     "$HOME"/*) TOOLS_SHOWN="~${TOOLS_SHOWN#$HOME}" ;;
 esac
-"$PY" - "$SETTINGS" "bash $STATUSLINE_PATH" "$BACKUP_SUFFIX" "$TOOLS_SHOWN" "$HERE/templates/settings.json" <<'PYEOF'
+"$PY" - "$SETTINGS" "bash $STATUSLINE_PATH" "$BACKUP_SUFFIX" "$TOOLS_SHOWN" "$HERE/templates/settings.json" "$HERE" <<'PYEOF'
 import collections
 import json
 import os
 import shutil
 import sys
 
-path, statusline, suffix, tools, template_path = sys.argv[1:6]
+path, statusline, suffix, tools, template_path, here = sys.argv[1:7]
 try:
     with open(path, encoding="utf-8") as handle:
         settings = json.load(handle, object_pairs_hook=collections.OrderedDict)
@@ -349,15 +349,21 @@ else:
 hooks = settings.setdefault("hooks", collections.OrderedDict())
 
 
+# plaude's hook entries come from hooks/hooktable.py, the one table autosync also gives
+# its planner run.
+sys.path.insert(0, os.path.join(here, "hooks"))
+import hooktable  # noqa: E402
+
+
 def plain_for(script, args=""):
-    return "python3 {}/{}{}".format(tools, script, args)
+    return hooktable.plain_for(tools, script, args)
 
 
 def command_for(script, args=""):
     # Fail open: a hook whose file is missing (a checkout mid-rebase, a moved
     # checkout) exits 0 with no output instead of python's exit 2, which Claude Code
     # reads as "block" -- every tool call in every session would be refused.
-    return "[ -f {0}/{1} ] || exit 0; python3 {0}/{1}{2}".format(tools, script, args)
+    return hooktable.command_for(tools, script, args)
 
 
 def guard(event, script, args=""):
@@ -377,130 +383,42 @@ def entries(event, needle):
             if needle in (entry.get("command") or "")]
 
 
-def append(event, command, timeout, matcher=None, status=None):
-    entry = collections.OrderedDict((("type", "command"), ("command", command),
-                                     ("timeout", timeout)))
-    if status:
-        entry["statusMessage"] = status
-    group = collections.OrderedDict()
-    if matcher:
-        group["matcher"] = matcher
-    group["hooks"] = [entry]
-    hooks.setdefault(event, []).append(group)
+def drop_old_session_start():
+    """plaude's earlier SessionStart hook loaded only the role; the briefing replaces it."""
+    global changed
+    starts = hooks.setdefault("SessionStart", [])
+    for group in list(starts):
+        kept = [entry for entry in group.get("hooks", [])
+                if not any(old in (entry.get("command") or "") for old in
+                           ("orchestrator-session-start.sh", "relay.py resolve orchestrator"))]
+        if len(kept) != len(group.get("hooks", [])):
+            say("removed", "the old orchestrator SessionStart hook (the briefing loads the role)")
+            changed = True
+            if kept:
+                group["hooks"] = kept
+            else:
+                starts.remove(group)
 
 
-EDITS = "Edit|Write|NotebookEdit|MultiEdit|Bash"
-
-# The planner hook: PreToolUse refuses and holds a guarded tree open; the two Post
-# events release it.
-planner = "hooks/planner-owns-plans.py"
-for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
-    guard(event, planner)
-    ours = entries(event, os.path.basename(planner))
-    if ours and any(entry.get("timeout") == 10 for entry in ours):
+for hook in hooktable.HOOKS:
+    if hook.event == "SessionStart":
+        drop_old_session_start()
+    guard(hook.event, hook.script, hook.args)
+    ours = entries(hook.event, hooktable.needle(hook))
+    if hook.script == "hooks/planner-owns-plans.py" and any(
+            entry.get("timeout") == 10 for entry in ours):
         # 10 was this script's own old default: a shared tree's pull needs longer
         for entry in ours:
             if entry.get("timeout") == 10:
                 entry["timeout"] = 30
-        say("raised", "the planner hook's timeout to 30s on " + event)
+        say("raised", "the planner hook's timeout to 30s on " + hook.event)
         changed = True
     elif ours:
-        say("already", "the planner hook on " + event)
+        say("already", hook.label)
     else:
-        append(event, command_for(planner), 30, EDITS)
-        say("added", "the planner hook on " + event)
+        hooks.setdefault(hook.event, []).append(hooktable.entry(tools, hook))
+        say("added", hook.label)
         changed = True
-
-# A fenced session (PLANS_DIR) and its agents read and write their own project's
-# plans only: file tools and Bash reaching another project's tree are refused.
-fence_hook = "hooks/plans-fence.py"
-guard("PreToolUse", fence_hook)
-if entries("PreToolUse", os.path.basename(fence_hook)):
-    say("already", "hook plans-fence.py")
-else:
-    append("PreToolUse", command_for(fence_hook), 10,
-           "Read|Grep|Glob|Edit|Write|NotebookEdit|MultiEdit|Bash")
-    say("added", "hook plans-fence.py")
-    changed = True
-
-# The main session hands every file edit to an agent.
-no_edits = "hooks/orchestrator-no-edits.py"
-guard("PreToolUse", no_edits)
-if entries("PreToolUse", os.path.basename(no_edits)):
-    say("already", "hook orchestrator-no-edits.py")
-else:
-    append("PreToolUse", command_for(no_edits), 10, EDITS)
-    say("added", "hook orchestrator-no-edits.py")
-    changed = True
-
-# No agent is spawned with a generic name: Agent and Workflow calls that would run
-# general-purpose (or claude, or no type) are refused.
-named = "hooks/agent-named.py"
-guard("PreToolUse", named)
-if entries("PreToolUse", os.path.basename(named)):
-    say("already", "hook agent-named.py")
-else:
-    append("PreToolUse", command_for(named), 10, "Agent|Workflow")
-    say("added", "hook agent-named.py")
-    changed = True
-
-# Every agent has a time limit, whatever tool it calls (no matcher).
-limit = "hooks/agent-time-limit.py"
-guard("PreToolUse", limit)
-if entries("PreToolUse", os.path.basename(limit)):
-    say("already", "hook agent-time-limit.py")
-else:
-    append("PreToolUse", command_for(limit), 10)
-    say("added", "hook agent-time-limit.py")
-    changed = True
-
-# Desktop notification when a thread finishes (Stop; SubagentStop, the earliest signal
-# that a background agent ended) or Claude needs a decision (Notification);
-# `plaude-mute` silences it.
-notify = "hooks/notify.py"
-for event in ("Stop", "SubagentStop", "Notification"):
-    guard(event, notify)
-    if entries(event, os.path.basename(notify)):
-        say("already", "hook notify.py on " + event)
-    else:
-        append(event, command_for(notify), 10)
-        say("added", "hook notify.py on " + event)
-        changed = True
-
-# Keywords from /kw found verbatim in a prompt are handed to Claude with their
-# meaning and ref (hooks/kwmatch.py), so the user need not say "this is a keyword".
-kwmatch = "hooks/kwmatch.py"
-guard("UserPromptSubmit", kwmatch)
-if entries("UserPromptSubmit", os.path.basename(kwmatch)):
-    say("already", "hook kwmatch.py on UserPromptSubmit")
-else:
-    append("UserPromptSubmit", command_for(kwmatch), 10)
-    say("added", "hook kwmatch.py on UserPromptSubmit")
-    changed = True
-
-# One SessionStart hook: the orchestrator role and the relay in every session, and the
-# project's orchestrator briefing in a plaude project's directory (planbrief.py).
-# plaude's earlier SessionStart hook loaded only the role; the briefing replaces it.
-starts = hooks.setdefault("SessionStart", [])
-for group in list(starts):
-    kept = [entry for entry in group.get("hooks", [])
-            if not any(old in (entry.get("command") or "") for old in
-                       ("orchestrator-session-start.sh", "relay.py resolve orchestrator"))]
-    if len(kept) != len(group.get("hooks", [])):
-        say("removed", "the old orchestrator SessionStart hook (the briefing loads the role)")
-        changed = True
-        if kept:
-            group["hooks"] = kept
-        else:
-            starts.remove(group)
-guard("SessionStart", "plantree.py", " brief --hook")
-if entries("SessionStart", "plantree.py brief"):
-    say("already", "the orchestrator briefing on SessionStart")
-else:
-    append("SessionStart", command_for("plantree.py") + " brief --hook", 20,
-           status="Loading the plaude briefing")
-    say("added", "the orchestrator briefing on SessionStart")
-    changed = True
 
 allow = settings.setdefault("permissions", collections.OrderedDict()).setdefault("allow", [])
 for rule in ("Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)",
