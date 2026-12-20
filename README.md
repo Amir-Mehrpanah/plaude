@@ -34,7 +34,9 @@ and file-writing Bash in the main session: calls with `agent_id` pass, as does a
 session started with `CLAUDE_ALLOW_DIRECT_EDITS=1`, a third `PreToolUse` hook,
 `hooks/agent-named.py` on `Agent|Workflow`, which refuses an agent with a generic
 name (no `subagent_type`, `general-purpose` or `claude`, or a workflow script that
-sets such an `agentType`), one `SessionStart` hook
+sets such an `agentType`), a `UserPromptSubmit` hook, `hooks/kwmatch.py`, which
+hands Claude the meaning of any `/kw` keyword found in a prompt (see
+[Keywords](#keywords-kw)), one `SessionStart` hook
 (`plans brief --hook`, see [The orchestrator briefing](#the-orchestrator-briefing);
 it replaces plaude's earlier role-only SessionStart entry, `orchestrator-session-start.sh`
 or an inline copy running `relay.py resolve orchestrator`), and the `permissions.allow`
@@ -100,18 +102,18 @@ stay at 40 lines or fewer; check them with
 ### Keywords (`/kw`)
 
 `skills/kw` is a small plain skill (no `routing.json`) for the shortcut words
-you define in chat ("when I say *data collection*, do ..."). Keywords belong to
+you define in chat ("when I say *backup run*, do ..."). Keywords belong to
 a plaude project: `/kw` lists the current project's keywords plus the global
 ones, sorted, each as a labelled block:
 
-    data collection
-      meaning  Collect a course session's ISIS materials: ...
-      ref      course-session-phases.md
+    backup run
+      meaning  Snapshot the database, then copy it off-site: ...
+      ref      backup.md
 
-    post drafting
-      aliases  forum post loop
-      meaning  Forum post: stats -> proposals -> ...
-      ref      forum-post-loop.md
+    release check
+      aliases  ship gate
+      meaning  Run the tests, bump the version, tag: ...
+      ref      release.md
 
 The current project is found the way the SessionStart briefing finds it (the
 session's `PLANS_DIR` fence, else the plan tree whose root `cwd:` holds the
@@ -126,6 +128,15 @@ not the repo's: it lives in `~/.claude/keywords.md` (or `$PLAUDE_KEYWORDS`),
 plain markdown with one `## <keyword>` section each, written atomically by
 `skills/kw/scripts/kw.py`. The skill's `allowed-tools` lets it run that script
 without a new permission rule.
+
+You never have to say "this is a keyword": `hooks/kwmatch.py`, which `install.sh`
+registers on `UserPromptSubmit`, looks for every keyword and alias visible in the
+current project (its own plus the global ones) in each prompt you send -- verbatim,
+case-insensitive, whole words, any whitespace between words, so *backup run* matches
+"Backup  run" but not "backup runner" -- and adds one line per match to Claude's
+context: `Keyword match (from /kw): "<keyword>": <meaning>. Full procedure: <ref>.
+Follow it.` A `/kw` command itself is not matched; no match adds nothing; a missing or
+unreadable keyword file adds nothing (the hook fails open).
 
 ## Key bindings
 

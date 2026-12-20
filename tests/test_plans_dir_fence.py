@@ -34,10 +34,10 @@ def fence_of(argv):
 class Fence(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.proj = os.path.join(self.tmp, "ent")
+        self.proj = os.path.join(self.tmp, "demo")
         os.makedirs(self.proj)
 
-    def plan(self, project="ent", path=None):
+    def plan(self, project="demo", path=None):
         return {"plan": "p1", "project": project, "status": "live", "title": "t",
                 "path": path or os.path.join(self.proj, "p1.md")}
 
@@ -83,10 +83,10 @@ class Fence(unittest.TestCase):
                             project=project, parent=parent)
 
     def test_new_root_in_project(self):
-        self.assertEqual(fence_of(list(self.create(project="ent"))), self.proj)
+        self.assertEqual(fence_of(list(self.create(project="demo"))), self.proj)
 
     def test_new_child(self):
-        self.assertEqual(fence_of(list(self.create(project="ent", parent=self.plan()))),
+        self.assertEqual(fence_of(list(self.create(project="demo", parent=self.plan()))),
                          self.proj)
 
     def test_new_project_is_unfenced(self):

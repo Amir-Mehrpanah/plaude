@@ -22,10 +22,10 @@ class Kw(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
         self.file = os.path.join(self.dir, "sub", "keywords.md")
-        os.makedirs(os.path.join(self.dir, "plans", "ent"))
+        os.makedirs(os.path.join(self.dir, "plans", "demo"))
         patcher = mock.patch.dict(os.environ, {"PLAUDE_KEYWORDS": self.file,
                                                "CLAUDE_CONFIG_DIR": self.dir,
-                                               "PLANS_DIR": os.path.join(self.dir, "plans", "ent")})
+                                               "PLANS_DIR": os.path.join(self.dir, "plans", "demo")})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -46,32 +46,32 @@ class Kw(unittest.TestCase):
         self.assertFalse(os.path.exists(self.file))
 
     def test_add_creates_file_with_header(self):
-        code, out, _ = self.run_kw("add", "data collection", "--meaning", "collect a session",
-                                   "--scope", "ent", "--ref", "~/m.md")
-        self.assertEqual((code, out.strip()), (0, "added data collection"))
+        code, out, _ = self.run_kw("add", "backup run", "--meaning", "snapshot the db",
+                                   "--scope", "demo", "--ref", "~/m.md")
+        self.assertEqual((code, out.strip()), (0, "added backup run"))
         text = self.text()
         self.assertTrue(text.startswith("# Keywords\n"))
-        self.assertIn("## data collection\n- scope: ent\n- meaning: collect a session\n- ref: ~/m.md\n- added: ",
+        self.assertIn("## backup run\n- scope: demo\n- meaning: snapshot the db\n- ref: ~/m.md\n- added: ",
                       text)
 
     def add_sample(self):
-        self.run_kw("add", "post drafting", "--meaning", "draft a post",
-                    "--alias", "forum post loop", "--alias", "fpl", "--ref", "/x/loop.md")
-        self.run_kw("add", "data collection", "--meaning", "collect")
+        self.run_kw("add", "release check", "--meaning", "tag a build",
+                    "--alias", "ship gate", "--alias", "sg", "--ref", "/x/loop.md")
+        self.run_kw("add", "backup run", "--meaning", "snapshot")
         self.run_kw("add", "ship it", "--meaning", "commit and push", "--global")
         self.run_kw("add", "other", "--meaning", "x", "--project", "zz")
 
     def test_list_current_project_plus_global_without_headers(self):
         self.add_sample()
-        self.assertIn("## data collection\n- scope: ent\n", self.text())
+        self.assertIn("## backup run\n- scope: demo\n", self.text())
         self.assertIn("## ship it\n- scope: global\n", self.text())
         _, out, _ = self.run_kw()
-        self.assertEqual(out, "data collection\n"
-                              "  meaning  collect\n"
+        self.assertEqual(out, "backup run\n"
+                              "  meaning  snapshot\n"
                               "\n"
-                              "post drafting\n"
-                              "  aliases  forum post loop, fpl\n"
-                              "  meaning  draft a post\n"
+                              "release check\n"
+                              "  aliases  ship gate, sg\n"
+                              "  meaning  tag a build\n"
                               "  ref      loop.md\n"
                               "\n"
                               "ship it\n"
@@ -87,13 +87,13 @@ class Kw(unittest.TestCase):
                     "  ship it\n"
                     "    meaning  commit and push\n"
                     "\n"
-                    "ent\n"
-                    "  data collection\n"
-                    "    meaning  collect\n"
+                    "demo\n"
+                    "  backup run\n"
+                    "    meaning  snapshot\n"
                     "\n"
-                    "  post drafting\n"
-                    "    aliases  forum post loop, fpl\n"
-                    "    meaning  draft a post\n"
+                    "  release check\n"
+                    "    aliases  ship gate, sg\n"
+                    "    meaning  tag a build\n"
                     "    ref      loop.md\n"
                     "\n"
                     "zz\n"
@@ -118,7 +118,7 @@ class Kw(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PLANS_DIR": ""}):
             self.assertEqual(kw.detect_project(work), "proj")
             self.assertIsNone(kw.detect_project(self.dir))
-        self.assertEqual(kw.detect_project(self.dir), "ent")
+        self.assertEqual(kw.detect_project(self.dir), "demo")
 
     def test_list_wraps_long_meaning_under_value_column(self):
         meaning = " ".join(["word%02d" % i for i in range(30)])
@@ -139,21 +139,21 @@ class Kw(unittest.TestCase):
         ref = os.path.join(self.dir, "ref.md")
         with open(ref, "w", encoding="utf-8") as handle:
             handle.write("full procedure\n")
-        self.run_kw("add", "post drafting", "--meaning", "draft", "--alias", "forum post loop",
-                    "--alias", "fpl", "--ref", ref)
-        code, out, _ = self.run_kw("show", "Forum Post Loop")
+        self.run_kw("add", "release check", "--meaning", "tag", "--alias", "ship gate",
+                    "--alias", "sg", "--ref", ref)
+        code, out, _ = self.run_kw("show", "ship gate")
         self.assertEqual(code, 0)
-        self.assertTrue(out.startswith("post drafting\n  aliases  forum post loop, fpl\n"
-                                       "  scope    ent\n  meaning  draft\n  ref      " + ref + "\n"
+        self.assertTrue(out.startswith("release check\n  aliases  ship gate, sg\n"
+                                       "  scope    demo\n  meaning  tag\n  ref      " + ref + "\n"
                                        "  added    "))
         self.assertIn("full procedure", out)
-        code, _, err = self.run_kw("add", "fpl", "--meaning", "other")
+        code, _, err = self.run_kw("add", "sg", "--meaning", "other")
         self.assertEqual(code, 1)
         self.assertIn("clashes", err)
-        code, out, _ = self.run_kw("remove", "fpl")
-        self.assertEqual((code, out.strip()), (0, "removed post drafting"))
-        self.assertNotIn("post drafting", self.text())
-        code, _, err = self.run_kw("remove", "fpl")
+        code, out, _ = self.run_kw("remove", "sg")
+        self.assertEqual((code, out.strip()), (0, "removed release check"))
+        self.assertNotIn("release check", self.text())
+        code, _, err = self.run_kw("remove", "sg")
         self.assertEqual(code, 1)
 
     def test_add_existing_updates_and_keeps_date_and_hand_edits(self):
@@ -169,11 +169,11 @@ class Kw(unittest.TestCase):
 
     def test_add_existing_merges_only_given_fields(self):
         self.run_kw("add", "k", "--meaning", "m", "--alias", "a1", "--alias", "a2",
-                    "--scope", "ent", "--ref", "/r.md")
+                    "--scope", "demo", "--ref", "/r.md")
         self.run_kw("add", "k", "--meaning", "m2")
-        self.assertIn("## k\n- aliases: a1, a2\n- scope: ent\n- meaning: m2\n- ref: /r.md\n", self.text())
+        self.assertIn("## k\n- aliases: a1, a2\n- scope: demo\n- meaning: m2\n- ref: /r.md\n", self.text())
         self.run_kw("add", "k", "--alias", "a3")
-        self.assertIn("## k\n- aliases: a3\n- scope: ent\n- meaning: m2\n- ref: /r.md\n", self.text())
+        self.assertIn("## k\n- aliases: a3\n- scope: demo\n- meaning: m2\n- ref: /r.md\n", self.text())
         code, _, _ = self.run_kw("add", "k", "--no-alias", "--no-ref", "--global")
         self.assertEqual(code, 0)
         self.assertIn("## k\n- scope: global\n- meaning: m2\n- added: ", self.text())

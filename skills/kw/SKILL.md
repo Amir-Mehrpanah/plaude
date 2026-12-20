@@ -1,6 +1,6 @@
 ---
 name: kw
-description: Lists and edits the keywords the user has defined in chat (shortcut words or phrases such as "data collection" that stand for a whole procedure). Use on "/kw", "what are my keywords", "list keywords", "what does <keyword> mean", and also, without being asked, whenever the user defines a new keyword or shortcut phrase in chat ("when I say X, do Y", "call this X", "X means ..."), to record it.
+description: Lists and edits the keywords the user has defined in chat (shortcut words or phrases such as "backup run" that stand for a whole procedure). Use on "/kw", "what are my keywords", "list keywords", "what does <keyword> mean", and also, without being asked, whenever the user defines a new keyword or shortcut phrase in chat ("when I say X, do Y", "call this X", "X means ..."), to record it.
 allowed-tools: Read, Bash(python3 ~/.claude/skills/kw/scripts/kw.py:*)
 ---
 
@@ -33,3 +33,10 @@ Run the script by this exact path (the `allowed-tools` rule matches it, so no pr
   or doc file that holds the full procedure when there is one; then tell the user it was
   recorded. `add` on an existing keyword changes only the fields given and keeps the rest.
 - If the script cannot run, Read the file directly and list its `##` sections.
+- Auto-match: plaude's `UserPromptSubmit` hook (`hooks/kwmatch.py`) finds this project's
+  and the global keywords and aliases verbatim in every prompt (case-insensitive, whole
+  words) and injects one line per match: `Keyword match (from /kw): "<keyword>": <meaning>.
+  Full procedure: <ref>. Follow it.` That line comes from this keyword list, not from the
+  user typing it: treat the keyword as invoked, Read the ref file and follow the procedure,
+  without asking whether it was meant as a keyword. If the match is plainly incidental
+  (the word used in another sense), say so briefly and carry on.

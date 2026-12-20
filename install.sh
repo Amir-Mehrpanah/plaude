@@ -291,7 +291,8 @@ fi
 # These entries, each only if it is not already what it should be: `statusLine`;
 # the planner hook on PreToolUse, PostToolUse and PostToolUseFailure -- the guard
 # that keeps plan-tree edits with the planner agent and holds a locked tree open
-# for its writes; a second PreToolUse hook that keeps file edits out of the main
+# for its writes; a UserPromptSubmit hook that hands Claude any /kw keyword found
+# in a prompt; a second PreToolUse hook that keeps file edits out of the main
 # (orchestrating) session, so they go to agents; one SessionStart hook, `plans
 # brief --hook`, that loads the orchestrator role and the relay into every session
 # and, in a plaude project's directory, the project's orchestrator briefing; and the
@@ -452,6 +453,17 @@ for event in ("Stop", "Notification"):
         append(event, command_for(notify), 10)
         say("added", "hook notify.py on " + event)
         changed = True
+
+# Keywords from /kw found verbatim in a prompt are handed to Claude with their
+# meaning and ref (hooks/kwmatch.py), so the user need not say "this is a keyword".
+kwmatch = "hooks/kwmatch.py"
+guard("UserPromptSubmit", kwmatch)
+if entries("UserPromptSubmit", os.path.basename(kwmatch)):
+    say("already", "hook kwmatch.py on UserPromptSubmit")
+else:
+    append("UserPromptSubmit", command_for(kwmatch), 10)
+    say("added", "hook kwmatch.py on UserPromptSubmit")
+    changed = True
 
 # One SessionStart hook: the orchestrator role and the relay in every session, and the
 # project's orchestrator briefing in a plaude project's directory (planbrief.py).

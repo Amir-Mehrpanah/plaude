@@ -112,6 +112,19 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("already        the orchestrator briefing on SessionStart", out)
         self.assertEqual(self.starts(), want)
 
+    def prompts(self):
+        return [entry["command"] for group in json.loads(self.read())["hooks"]["UserPromptSubmit"]
+                for entry in group["hooks"]]
+
+    def test_kwmatch_hook_added_once(self):
+        out = self.install()
+        self.assertIn("added          hook kwmatch.py on UserPromptSubmit", out)
+        want = [guarded("hooks/kwmatch.py")]
+        self.assertEqual(self.prompts(), want)
+        out = self.install()
+        self.assertIn("already        hook kwmatch.py on UserPromptSubmit", out)
+        self.assertEqual(self.prompts(), want)
+
     def test_old_orchestrator_session_start_is_replaced(self):
         # plaude's earlier role-only hook, as a script or an inline copy, gives way to
         # the briefing, which loads the role; a user's own entry stays.
@@ -156,7 +169,7 @@ class InstallSettings(unittest.TestCase):
                       "tool_input": {"file_path": "/home/x/a.txt", "content": "x"}}
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
-        self.assertEqual(len(commands), 9)
+        self.assertEqual(len(commands), 10)
         logged = os.path.getsize(notifyguard.LOG) if os.path.exists(notifyguard.LOG) else 0
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,

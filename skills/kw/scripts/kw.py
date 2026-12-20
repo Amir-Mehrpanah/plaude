@@ -14,7 +14,7 @@
 The file is plain markdown, one `## <keyword>` section per keyword with `- field: value`
 lines, so it reads well by itself. A keyword's `scope` is a plaude project name or
 `global`. The current project is found the way plaude's SessionStart briefing finds it:
-the session's `PLANS_DIR` fence (~/.claude/plans/ent -> "ent"), else the plan tree whose
+the session's `PLANS_DIR` fence (~/.claude/plans/demo -> "demo"), else the plan tree whose
 root plan's `cwd:` contains the working directory (deepest wins). Writes are atomic (temp file in the same directory,
 then os.replace). Standard library only.
 """
