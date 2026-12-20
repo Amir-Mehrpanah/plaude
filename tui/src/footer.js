@@ -6,8 +6,8 @@ import { C, fg, bold, faint, width, truncate, padEnd } from './ansi.js';
 
 export const MODE_LABEL = {
   default: ['⏸ manual mode on', C.dim],
-  acceptEdits: ['⏵⏵ accept edits on', C.purple],
-  plan: ['⏸ plan mode on', 80],
+  acceptEdits: ['⏵⏵ accept edits on', 147],
+  plan: ['⏸ plan mode on', 73],
   auto: ['⏵⏵ auto mode on', C.yellow],
   bypassPermissions: ['⏵⏵ bypass permissions on', C.red],
   dontAsk: ['⏵⏵ don\'t ask mode on', C.red],
