@@ -168,12 +168,15 @@ class StopHook(Base):
                 h.write(json.dumps(entry) + "\n")
         return path
 
-    def prompt(self, event="UserPromptSubmit", sound="1", session="sess-9"):
+    def prompt(self, event="UserPromptSubmit", sound="1", session="sess-9", env=None):
         """The notify hook on UserPromptSubmit (or SessionStart): its additionalContext."""
         data = {"hook_event_name": event, "cwd": "/x/p", "session_id": session,
                 "prompt": "next"}
-        env = dict(os.environ, PATH=self.bin, PLAUDE_NOTIFY_SOUND=sound)
-        p = subprocess.run([sys.executable, HOOK], input=json.dumps(data), env=env,
+        hook_env = dict(os.environ, PATH=self.bin, PLAUDE_NOTIFY_SOUND=sound)
+        hook_env.pop("CLAUDE_CODE_SESSION_ATTENDED", None)
+        hook_env.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        hook_env.update(env or {})
+        p = subprocess.run([sys.executable, HOOK], input=json.dumps(data), env=hook_env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
         self.assertEqual((p.returncode, p.stderr), (0, ""))
         if not p.stdout:
@@ -230,6 +233,19 @@ class StopHook(Base):
         self.stop(transcript_path=self.transcript(time.time() - 60))
         self.assertIsNone(self.prompt())
 
+    def test_no_nudge_with_sound_off_or_unattended(self):
+        threads.declare("sess-9", 2, "red widgets", now=time.time() - 3600)
+        for sound, hook_env in (("0", {}), ("1", {"CLAUDE_CODE_SESSION_ATTENDED": "0"}),
+                                ("1", {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"})):
+            played = self.stop(sound=sound, hook_env=hook_env,
+                               transcript_path=self.transcript(time.time() - 60))
+            self.assertEqual((self.out, played, self.popups), (None, [], []), hook_env)
+            self.assertNotIn("nudged", threads.load("sess-9")["threads"]["2"])
+        self.assertIsNone(self.prompt(sound="0"))
+        self.assertIsNone(self.prompt(env={"CLAUDE_CODE_SESSION_ATTENDED": "0"}))
+        self.assertIsNone(self.prompt(env={"CLAUDE_CODE_ENTRYPOINT": "sdk-py"}))
+        self.assertIn("red widgets", self.prompt())  # attended, sound on: said
+
     def test_block_reason_carries_the_rule_and_list(self):
         threads.declare("sess-9", 2, "red widgets", now=time.time() - 3600)
         threads.declare("sess-9", 5, "blue gadgets", now=time.time() - 1800)
@@ -241,6 +257,10 @@ class StopHook(Base):
         self.assertIn("only replies or sends a message needs no declaration", reason)
         self.assertIn("5  blue gadgets\n2  red widgets", reason)
         self.assertIn("thread(s) 2 (red widgets) and leaves", reason)
+        self.assertIn("leaves its queue empty: nothing runs for it", reason)
+        both = threads.block_reason(threads.load("sess-9"), [2, 5])
+        self.assertIn("leaves their queues empty: nothing runs for them", both)
+        self.assertIn("they are neither done nor waiting", both)
 
     def test_own_task_ended_this_turn_left_idle_blocks(self):
         # a thread opened in an earlier turn whose task ended during this turn and that

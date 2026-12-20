@@ -72,6 +72,7 @@ launched): "no thread declared" is a log reason only. Nor idle threads from earl
 (the event log's `idle`) and rings the needs-you notice once for each (`nudged`, cleared
 when the thread is declared again), and the next UserPromptSubmit or SessionStart hands
 Claude their names and the commands that close them as additionalContext (on_prompt()).
+Neither nudge comes with sound off or in an unattended session, where nothing blocks.
 
 After a change to the record the status cue is pushed to the plaude tmux servers
 (`plaude-mute sync`, detached).
@@ -248,7 +249,7 @@ def nudge_idle(project, record, older, notices):
     """Idle threads left from earlier turns (`older`): never a block. Each rings the
     needs-you notice once (marked `nudged`, cleared when it is declared again), muted or
     not, so it neither repeats every turn nor rings late after unmuting; the next prompt
-    carries the reminder (on_prompt())."""
+    carries the reminder (on_prompt()). Not called with sound off or unattended."""
     now = time.time()
     for n in older:
         info = names_of(record).get(str(n))
@@ -451,7 +452,8 @@ def stop_turn(data, project, session, record, start, launched, notices):
         record["blocked"] = time.time()  # enforced, not asked: back once, with the rule
         notices.reason = "blocked: thread {} idle".format(stalled)
         return threads.block_reason(record, stalled)
-    nudge_idle(project, record, older, notices)
+    if threadsound.sound_on() and not unattended():  # as the block: no one to tell
+        nudge_idle(project, record, older, notices)
     closed = time.time()
     threads.close(record, closed)  # this turn's end closes the threads it marked done
     done = threads.completed(record)
@@ -559,11 +561,12 @@ def on_prompt(data, event, quiet=False):
     """UserPromptSubmit / SessionStart: the idle threads of the session (open, empty
     queue, neither done nor waiting: threads.idle()) named in additionalContext with the
     commands that close them. Context, not a block, so Claude Code shows no hook-problem
-    label. Nothing while muted or with sound off (plaude-thread is then a no-op, nothing
-    is enforced), nor without a record. Returns the Notices (event log), None when there
+    label. Nothing where nothing is enforced (muted, sound off, unattended: no block, no
+    nudge), nor without a record. Returns the Notices (event log), None when there
     was nothing to say."""
     session = data.get("session_id")
-    if quiet or not threadsound.sound_on() or not session or data.get("agent_id"):
+    if (quiet or not threadsound.sound_on() or unattended() or not session
+            or data.get("agent_id")):
         return None
     if not os.path.exists(threads.state_path(session)):
         return None

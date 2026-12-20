@@ -29,13 +29,13 @@ N's queue holds its running agents (named <glyph>-<role> by hooks/agent-named.py
 workflows and shells, and your own open tasks. When it goes from non-empty to empty, N's
 done sound (N times) plays once: at the SubagentStop of the agent whose end emptied it,
 or at this turn's end when --close or --done emptied it. Then N leaves the band and its
-number is free. A turn that ends while a declared thread's queue is empty and it is
-neither done nor waiting is sent back once by the Stop hook. Declaring a number that
+number is free. A turn that worked on a thread (declared it, or saw one of its tasks end)
+and ends while its queue is empty and it is neither done nor waiting is sent back once by
+the Stop hook; a turn that only replies or messages is never sent back. An idle thread left
+from an earlier turn rings needs-you once and is named at the next prompt. Declaring a number that
 rang since the last user prompt (the turn reporting that thread's result) is a report: it
 stays free and does not ring again; the prompt time comes from the session transcript
-(<config dir>/projects/*/<session id>.jsonl). The state is hooks/threads.py's. A turn of
-at least PLAUDE_NOTIFY_MIN_SECONDS that made no declaration and launched nothing still
-running is also sent back once by the Stop hook, with the rule and the live list.
+(<config dir>/projects/*/<session id>.jsonl). The state is hooks/threads.py's.
 Muted (~/.claude/plaude-muted), no session id, or inside a plan autosync run
 (PLAUDE_AUTOSYNC_CHILD=1): a silent no-op (`cue` still prints).
 Always exits 0 except on a usage error (2).

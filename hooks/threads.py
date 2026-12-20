@@ -942,9 +942,12 @@ def block_reason(data, stalled=()):
              if lines else "No live threads in this session.")
     idle_text = ""
     if stalled:
-        idle_text = ("This turn worked on thread(s) {} and leaves its queue empty: nothing "
-                     "runs for it, no own task is open, and it is neither done nor "
-                     "waiting.\n").format(idle_names(data, stalled))
+        one = len(stalled) == 1
+        idle_text = ("This turn worked on thread(s) {} and leaves {} empty: nothing runs "
+                     "for {}, no own task is open, and {} neither done nor waiting.\n"
+                     ).format(idle_names(data, stalled),
+                              "its queue" if one else "their queues",
+                              "it" if one else "them", "it is" if one else "they are")
     return (MARKER + " " + idle_text + CLOSE_RULE + " Declare a thread with the Bash tool, "
             "`plaude-thread <N> <short label>`, before launching its agents (a launch with "
             "no declaration in the turn is refused). Each thread keeps a queue: its running "
