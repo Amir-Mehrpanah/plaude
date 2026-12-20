@@ -165,6 +165,136 @@ class MuteTmuxLabel(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("tmux"), "no tmux")
+class SyncScope(unittest.TestCase):
+    """`plaude-mute sync` writes only to the servers of its own install: marked with
+    its config dir and checkout, or unmarked but started by this install (adopted).
+    A run under a throwaway CLAUDE_CONFIG_DIR -- a test, a sandbox, another checkout --
+    leaves every other server's options untouched. Real tmux, a scratch TMUX_TMPDIR."""
+
+    WRITTEN = ("@plaude_mute", "@plaude_mute_bin", "@plaude_tick",
+               "@plaude_config_dir", "@plaude_tools_dir")
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        self.other = os.path.realpath(tempfile.mkdtemp())
+        self.tmpdir = tempfile.mkdtemp()
+        for path in (self.dir, self.other, self.tmpdir):
+            self.addCleanup(shutil.rmtree, path, True)
+        self.saved = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "TMUX_TMPDIR", "TMUX")}
+        self.addCleanup(self.restore)
+        os.environ.update(CLAUDE_CONFIG_DIR=self.dir, TMUX_TMPDIR=self.tmpdir)
+        os.environ.pop("TMUX", None)
+        self.tools = os.path.realpath(TOOLS)
+        self.tag = uuid.uuid4().hex[:8]
+
+    def restore(self):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def tmux(self, socket, *args, env=None):
+        return subprocess.run(["tmux", "-L", socket, "-f", "/dev/null"] + list(args),
+                              env=env or os.environ, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              universal_newlines=True)
+
+    def server(self, name, config=None, tools=None, started_with=None, mute_bin=None):
+        """A server `plaude-<name>-<tag>`: marked with `config`/`tools` when given,
+        started under CLAUDE_CONFIG_DIR=`started_with` (default this test's)."""
+        socket = "plaude-%s-%s" % (name, self.tag)
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=started_with or self.dir)
+        self.assertEqual(self.tmux(socket, "new-session", "-d", "-s", "t", env=env).returncode, 0)
+        self.addCleanup(self.tmux, socket, "kill-server")
+        if config:
+            self.tmux(socket, "set-option", "-g", "@plaude_config_dir", config)
+        if tools:
+            self.tmux(socket, "set-option", "-g", "@plaude_tools_dir", tools)
+        if mute_bin:
+            self.tmux(socket, "set-option", "-g", "@plaude_mute_bin", mute_bin)
+        return socket
+
+    def options(self, socket):
+        return {name: self.tmux(socket, "show-options", "-gqv", name).stdout.strip()
+                for name in self.WRITTEN}
+
+    def sync(self, **extra):
+        env = dict(os.environ, **extra)
+        env.pop("CLAUDE_CODE_SESSION_ID", None)
+        done = subprocess.run(["sh", plantui.MUTE_SCRIPT, "sync"], env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_temp_config_changes_only_the_matching_server(self):
+        foreign = self.server("foreign", config=self.other, tools=self.tools,
+                              started_with=self.other)
+        mine = self.server("mine", config=self.dir, tools=self.tools)
+        before = self.options(foreign)
+        self.sync()
+        self.assertEqual(self.options(foreign), before)
+        self.assertEqual(self.options(mine)["@plaude_mute"], "[\u266a]")
+        self.assertEqual(os.path.realpath(self.options(mine)["@plaude_mute_bin"]),
+                         os.path.realpath(plantui.MUTE_SCRIPT))
+
+    def test_every_server_of_the_same_install_is_synced(self):
+        mines = [self.server("mine%d" % n, config=self.dir, tools=self.tools)
+                 for n in range(3)]
+        open(os.path.join(self.dir, "plaude-muted"), "w").close()
+        self.sync()
+        self.assertEqual([self.options(s)["@plaude_mute"] for s in mines], ["[-]"] * 3)
+
+    def test_another_checkout_is_left_alone(self):
+        other_tools = self.server("tools", config=self.dir, tools=self.other)
+        before = self.options(other_tools)
+        self.sync()
+        self.assertEqual(self.options(other_tools), before)
+
+    def test_unmarked_server_of_this_install_is_adopted(self):
+        old = self.server("old", mute_bin=plantui.MUTE_SCRIPT)
+        self.sync()
+        got = self.options(old)
+        self.assertEqual((got["@plaude_config_dir"], got["@plaude_tools_dir"], got["@plaude_mute"]),
+                         (self.dir, self.tools, "[\u266a]"))
+
+    def test_unmarked_server_of_another_config_or_checkout_is_left_alone(self):
+        theirs = self.server("theirs", started_with=self.other, mute_bin=plantui.MUTE_SCRIPT)
+        elsewhere = self.server("elsewhere",
+                                mute_bin=os.path.join(self.other, "bin", "plaude-mute"))
+        bare = self.server("bare")
+        before = {s: self.options(s) for s in (theirs, elsewhere, bare)}
+        self.sync()
+        self.assertEqual({s: self.options(s) for s in (theirs, elsewhere, bare)}, before)
+
+    def test_tmux_naming_a_foreign_server_does_not_reach_it(self):
+        # An agent inside a plaude pane of the real install, with a throwaway config
+        # dir: $TMUX names the real server, which is marked with another config dir.
+        foreign = self.server("foreign", config=self.other, tools=self.tools,
+                              started_with=self.other)
+        path = self.tmux(foreign, "display", "-p", "#{socket_path}").stdout.strip()
+        before = self.options(foreign)
+        self.sync(TMUX=path + ",1,0")
+        self.assertEqual(self.options(foreign), before)
+        done = subprocess.run(["sh", plantui.MUTE_SCRIPT, "tick", path],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.options(foreign), before)
+
+    def test_plaude_start_marks_its_server(self):
+        socket = self.server("start")
+        old = plantui._SOCKET
+        plantui._SOCKET = socket
+        try:
+            plantui.install_tmux_conf(os.path.join(self.dir, "plans"))
+        finally:
+            plantui._SOCKET = old
+        got = self.options(socket)
+        self.assertEqual((got["@plaude_config_dir"], got["@plaude_tools_dir"]),
+                         (self.dir, self.tools))
+
+
+@unittest.skipUnless(shutil.which("tmux"), "no tmux")
 class BandRoom(unittest.TestCase):
     """The band gets the client width less what status-left and the window list render
     and one trailing cell -- measured by tmux, not the length caps. Real tmux, own server,

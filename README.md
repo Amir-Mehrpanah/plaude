@@ -443,7 +443,11 @@ run `plaude-mute` (also `plaude-mute status`). Muted means the file `~/.claude/p
 exists (under `$CLAUDE_CONFIG_DIR` if set). The tmux cue is the option `@plaude_mute`: plaude
 sets it as it starts, and every toggle (all three go through `plaude-mute`), declaration and
 thread change sets it on each plaude tmux server (`plaude-mute sync`), so the status bar changes
-at once. Nothing else is shown on a toggle.
+at once. Nothing else is shown on a toggle. Sync reaches only the servers of its own install:
+plaude marks each server it starts with `@plaude_config_dir` and `@plaude_tools_dir`, and a run
+under another `CLAUDE_CONFIG_DIR` or from another checkout (a test, a sandbox) leaves the others
+alone. A server started before the marks existed is adopted only by a sync from the checkout its
+`@plaude_mute_bin` names and with the config dir it was started with.
 
 ## Live paths
 

@@ -1180,12 +1180,14 @@ class Cue(Base):
         with open(os.path.join(stubs, "tmux"), "w") as h:
             h.write('#!/bin/sh\n[ "$2" = "{0}" ] || exit 0\ncase "$3" in\n'
                     '  show-options) case "$5" in @plaude_project) echo proj ;;\n'
+                    '    @plaude_config_dir) echo "{2}" ;; @plaude_tools_dir) echo "{3}" ;;\n'
                     '    @plaude_label_width) echo 16 ;; @plaude_linger) echo 10 ;;\n'
                     '    @plaude_linger_style) echo blink ;; status-left-length) echo 10 ;;\n'
                     '    *) echo 160 ;; esac ;;\n'
                     '  list-clients) printf "a\\nb\\n" ;;\n'
                     '  display-message) case "$6" in a) echo "90 10 0 1 1" ;; *) echo "50 10 0 1 1" ;; esac ;;\n'
-                    '  set-option) printf "%s|%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(sockpath, log))
+                    '  set-option) printf "%s|%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(
+                        sockpath, log, os.path.realpath(self.config), os.path.realpath(ROOT)))
         os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
         for n in range(1, 10):
             threads.declare("w", n, "a rather long topic label %d" % n)
@@ -1215,12 +1217,14 @@ class Cue(Base):
         with open(os.path.join(stubs, "tmux"), "w") as h:
             h.write('#!/bin/sh\n[ "$2" = "{0}" ] || exit 0\ncase "$3" in\n'
                     '  show-options) case "$5" in @plaude_project) echo proj ;;\n'
+                    '    @plaude_config_dir) echo "{2}" ;; @plaude_tools_dir) echo "{3}" ;;\n'
                     '    @plaude_label_width) echo 16 ;; @plaude_linger) echo 10 ;;\n'
                     '    @plaude_linger_style) echo blink ;; @plaude_band_width) echo 0 ;; status-left-length) echo 10 ;;\n'
                     '    *) echo 160 ;; esac ;;\n'
                     '  list-clients) printf "a\\n" ;;\n'
                     '  display-message) echo "100 0 0 1 1" ;;\n'
-                    '  set-option) printf "%s|%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(sockpath, log))
+                    '  set-option) printf "%s|%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(
+                        sockpath, log, os.path.realpath(self.config), os.path.realpath(ROOT)))
         os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
         threads.declare("w", 1, "first topic here")
         threads.declare("w", 2, "second topic here")

@@ -34,11 +34,25 @@
 #
 # Every toggle -- this command, `u` in the plaude TUI (which runs this script) and
 # a click on the status-bar label -- ends in `sync`: it sets the server option
-# @plaude_mute on every plaude tmux server (sockets plaude* in tmux's socket dir)
-# and on the one $TMUX names. The status bar reads #{@plaude_mute}, and setting an
+# @plaude_mute on every plaude tmux server of this install (sockets plaude* in
+# tmux's socket dir) and on the one $TMUX names.
+#
+# "Of this install": a run with another CLAUDE_CONFIG_DIR or HOME (a test, a
+# sandbox) or from another checkout must not write to servers it does not belong
+# to. plaude marks each server it starts with @plaude_config_dir and
+# @plaude_tools_dir (plantui.py install_tmux_conf); sync and tick write only to a
+# server whose marks equal this run's resolved config dir and this script's
+# checkout. A server without marks (started before they existed) is adopted --
+# marked, then written -- only when both its @plaude_mute_bin is this very script
+# and the config dir its own environment names (CLAUDE_CONFIG_DIR, else
+# HOME/.claude, as the server was started with) is this run's; otherwise it is
+# left alone. The one exception: an unmarked server not called plaude* that $TMUX
+# names (a plain tmux the user runs claude in) is written as before, unmarked. The status bar reads #{@plaude_mute}, and setting an
 # option redraws it at once; a #(...) job would only rerun every status-interval.
 # No tmux, no server, or a failure: skipped silently -- the flag is what mutes.
-flag="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plaude-muted"
+config="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+case "$config" in "~") config=$HOME ;; "~/"*) config="$HOME/${config#\~/}" ;; esac
+flag="$config/plaude-muted"
 
 self=$(readlink -f "$0" 2>/dev/null) || self=$0
 threads_py="$(dirname "$(dirname "$self")")/hooks/threads.py"
@@ -137,23 +151,75 @@ tools() {
     command -v tmux >/dev/null 2>&1 || return 1
     run=""
     command -v timeout >/dev/null 2>&1 && run="timeout 2"
+    my_config=$(canon "$config")
+    my_tools=$(canon "$(dirname "$(dirname "$self")")")
     return 0
+}
+
+# canon PATH: the path with symlinks resolved, as plantui's os.path.realpath does;
+# the path itself when it cannot be resolved.
+canon() {
+    readlink -f -- "$1" 2>/dev/null || printf '%s\n' "$1"
+}
+
+# server_env SOCKET NAME: NAME in the server's global environment (the one it was
+# started with); empty when unset or removed.
+server_env() {
+    $run tmux -S "$1" show-environment -g "$2" 2>/dev/null </dev/null | sed -n "s/^$2=//p"
+}
+
+# belongs SOCKET: whether this run may write to that server -- see the header.
+belongs() {
+    marked_config=$(option "$1" @plaude_config_dir)
+    marked_tools=$(option "$1" @plaude_tools_dir)
+    if [ -n "$marked_config" ] || [ -n "$marked_tools" ]; then
+        [ "$(canon "$marked_config")" = "$my_config" ] \
+            && [ "$(canon "$marked_tools")" = "$my_tools" ]
+        return
+    fi
+    # Unmarked: adopt only a server of this script and this config dir.
+    bin=$(option "$1" @plaude_mute_bin)
+    [ -n "$bin" ] && [ "$(canon "$bin")" = "$self" ] || return 1
+    theirs=$(server_env "$1" CLAUDE_CONFIG_DIR)
+    if [ -z "$theirs" ]; then
+        home=$(server_env "$1" HOME)
+        [ -n "$home" ] || return 1
+        theirs="$home/.claude"
+    fi
+    case "$theirs" in "~"*) return 1 ;; esac
+    [ "$(canon "$theirs")" = "$my_config" ] || return 1
+    $run tmux -S "$1" set-option -g @plaude_config_dir "$my_config" ';' \
+        set-option -g @plaude_tools_dir "$my_tools" >/dev/null 2>&1 </dev/null
+    return 0
+}
+
+# current_ok SOCKET: the server $TMUX names -- the rule above, except that an
+# unmarked server not called plaude* is written as before (not adopted).
+current_ok() {
+    case "${1##*/}" in plaude*) belongs "$1"; return ;; esac
+    [ -z "$(option "$1" @plaude_config_dir)$(option "$1" @plaude_tools_dir)" ] && return 0
+    belongs "$1"
 }
 
 sync() {
     tools || return 0
     dir="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
     current="${TMUX%%,*}"
-    for sock in "$dir"/plaude* ${current:+"$current"}; do
+    for sock in "$dir"/plaude*; do
         [ -S "$sock" ] || continue
-        push "$sock"
+        [ "$sock" = "$current" ] && continue
+        belongs "$sock" && push "$sock"
     done
+    if [ -n "$current" ] && [ -S "$current" ]; then
+        current_ok "$current" && push "$current"
+    fi
     return 0
 }
 
 tick() {
     tools || return 0
-    [ -S "$1" ] && push "$1"
+    [ -S "$1" ] || return 0
+    current_ok "$1" && push "$1"
     return 0
 }
 

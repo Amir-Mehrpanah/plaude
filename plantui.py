@@ -3550,6 +3550,12 @@ def install_tmux_conf(plans_dir):
     tmux("set-option", "-g", "@plaude_project", project_name(plans_dir))
     # The plaude-mute the status bar calls back: this checkout's, not one on PATH.
     tmux("set-option", "-g", "@plaude_mute_bin", MUTE_SCRIPT)
+    # Whose server this is: `plaude-mute sync` writes only to servers marked with its
+    # own config dir and checkout, so a run under another CLAUDE_CONFIG_DIR (a test,
+    # a sandbox) or from another checkout never reaches this one.
+    tmux("set-option", "-g", "@plaude_config_dir", os.path.realpath(plantree.claude_dir()))
+    tmux("set-option", "-g", "@plaude_tools_dir",
+         os.path.dirname(os.path.realpath(os.path.abspath(__file__))))
     tmux("source-file", tmux_conf())
     # After the source: the labels are cut to the conf's @plaude_label_width.
     width = tmux("show-options", "-gqv", "@plaude_label_width")[1].strip()
