@@ -25,11 +25,25 @@ plan autosync run, where `plaude-thread` cannot declare:
     ring, when its last agent has ended). So live names are unique: the glyph names the
     thread, and a thread holds one.
   * Agent: the call goes on with updatedInput (no permissionDecision, so the permission
-    flow is unchanged): `name` set to the name (the label Claude Code lists the agent
-    under instead of its type; PLAUDE_AGENT_SET_NAME=0 leaves `name` alone) and
-    `description` led by it, `♫♫-implementer: <short task>`. A Workflow call keeps its
+    flow is unchanged): `description` led by the name, `♫♫-implementer: <short task>`
+    (one already led by it is kept as is). Only `description` is touched: the Agent
+    tool's schema allows no extra key (additionalProperties false), so an unknown `name`
+    would fail every launch. PLAUDE_AGENT_SET_NAME=1 also sets `name`, for a Claude Code
+    whose Agent schema has it. A Workflow call keeps its
     input (it has no label field); its name is held on the thread all the same.
+  * The thread's own agent type: when install.sh wrote <config dir>/agents/
+    ♫♫-implementer.md (hooks/threadagents.py: one copy of each role per thread 1..8),
+    subagent_type becomes it, so the agent list's first column, which shows the type,
+    reads ♫♫-implementer. Without the copy (thread 9, another role) the type stays.
+  * The model is a deliberate pick: an Agent call without `model` is refused (fable
+    for writing, haiku or sonnet for simple tasks, opus for complex work). Agents a
+    Workflow script starts are not Agent calls and are not checked here.
   The name is reserved on the thread (threads.reserve(); pending, not yet a task).
+
+PostToolUse on SendMessage (main session): a reply that resumed an ended agent
+(tool_response.resumedAgentId) puts it back on its thread's queue (the thread it first
+ran for, else the turn's declaration) until its SubagentStop; the Stop reads the same
+from the transcript (threads.resumes()).
 
 PostToolUse (main session): an async launch (the response's agentId, or a workflow's
 "Task ID") joins its thread's queue under its name (threads.bind()); a foreground call has
@@ -45,6 +59,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import threadagents  # noqa: E402
 import threads  # noqa: E402
 
 GENERIC = ("general-purpose", "claude")
@@ -112,7 +127,16 @@ def role_of(data):
     if data.get("tool_name") == "Workflow":
         return WORKFLOW_ROLE
     kind = data["tool_input"].get("subagent_type")
-    return re.sub(r"\s+", "-", kind.strip()) if isinstance(kind, str) else ""
+    kind = re.sub(r"\s+", "-", kind.strip()) if isinstance(kind, str) else ""
+    return threadagents.base_role(kind)
+
+
+def thread_type(n, role):
+    """The thread's own agent type for `role` (♫♫-implementer), when installed
+    (hooks/threadagents.py wrote <config dir>/agents/<it>.md), else None."""
+    name = threads.agent_name(n, role)
+    path = os.path.join(threads.config_dir(), "agents", name + ".md")
+    return name if os.path.isfile(path) else None
 
 
 def strip_name(text):
@@ -120,14 +144,18 @@ def strip_name(text):
     return re.sub(r"^[\u266a\u266b]+-\S+:?\s*", "", text or "").strip()
 
 
-def label(name, tool_input):
-    """updatedInput for an Agent call named `name`."""
+def label(name, tool_input, kind=None):
+    """updatedInput for an Agent call named `name`, run as agent type `kind` (the
+    thread's own copy of the role, which the agent list shows) when given."""
     out = dict(tool_input)
-    task = strip_name(tool_input.get("description") if isinstance(
-        tool_input.get("description"), str) else "")
-    out["description"] = name + (": " + task if task else "")
-    if os.environ.get("PLAUDE_AGENT_SET_NAME", "1").strip() != "0":
-        out["name"] = name
+    if kind:
+        out["subagent_type"] = kind
+    given = tool_input.get("description") if isinstance(tool_input.get("description"), str) else ""
+    if given.strip() != name and not given.startswith(name + ":"):
+        task = strip_name(given)
+        out["description"] = name + (": " + task if task else "")
+    if os.environ.get("PLAUDE_AGENT_SET_NAME", "").strip() == "1":
+        out["name"] = name  # opt-in: only where the Agent tool's schema has `name`
     return out
 
 
@@ -160,23 +188,56 @@ def name_launch(data):
                     "(SendMessage).".format(taken, n)), None
         threads.save(session, record)
     if data["tool_name"] == "Agent":
-        return None, label(name, data["tool_input"])
+        return None, label(name, data["tool_input"], thread_type(n, role))
     return None, None
+
+
+MODEL_REASON = ("Pick the model for this agent deliberately and pass it as `model`: "
+                "fable for writing, haiku or sonnet for simple tasks, opus for complex "
+                "work. A launch without one is refused.")
+
+
+def no_model(data):
+    """The refusal of a main-session Agent call that leaves `model` unset, or None."""
+    if data.get("tool_name") != "Agent":
+        return None
+    model = data["tool_input"].get("model")
+    return None if isinstance(model, str) and model.strip() else MODEL_REASON
 
 
 def pre(data):
     why = check(data)
     if why or not threaded(data) or not isinstance(data.get("tool_input"), dict):
         return why, None
+    why = no_model(data)
+    if why:
+        return why, None
     return name_launch(data)
 
 
 def post(data):
-    """Bind (PostToolUse) or lapse (PostToolUseFailure) the call's reservation."""
+    """Bind (PostToolUse) or lapse (PostToolUseFailure) the call's reservation; a
+    SendMessage that resumed an ended agent puts it back on its thread's queue."""
     if not threaded(data) or not data.get("tool_use_id"):
         return
     session = data["session_id"]
     if not os.path.exists(threads.state_path(session)):
+        return
+    if data.get("tool_name") == "SendMessage":
+        resumed = threads.resumes({"type": "user", "toolUseResult": data.get("tool_response")})
+        if data.get("hook_event_name") != "PostToolUse" or not resumed:
+            return
+        since = None
+        if isinstance(data.get("transcript_path"), str) and data["transcript_path"]:
+            try:
+                since = threads.turn_start(data["transcript_path"])
+            except OSError:
+                pass
+        with threads.locked(session):
+            record = threads.load(session)
+            threads.attribute(record, [(resumed[0][0], None, data["tool_use_id"])],
+                              threads.declared(record, since), since)
+            threads.save(session, record)
         return
     ids = []
     if data.get("hook_event_name") == "PostToolUse":
@@ -192,7 +253,9 @@ def post(data):
 
 def main():
     data = json.load(sys.stdin)
-    if not isinstance(data, dict) or data.get("tool_name") not in TOOLS:
+    if not isinstance(data, dict) or data.get("tool_name") not in TOOLS + ("SendMessage",):
+        return
+    if data.get("tool_name") == "SendMessage" and data.get("hook_event_name") != "PostToolUse":
         return
     if data.get("hook_event_name") in ("PostToolUse", "PostToolUseFailure"):
         post(data)

@@ -293,6 +293,18 @@ class Gate(Tree):
         """Nothing matched or only silent rules: exit 0 and the one verdict line."""
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "GATES GO\n", ""))
 
+    def test_project_rule_refuses_a_browser_tool(self):
+        # A per-project tool ban is a `check:` on that project's plan (no hook code):
+        # here the browser's click tool, with the alternatives in the refusal.
+        self.write("a", "check:\n  - PreToolUse:mcp__claude-in-chrome__computer "
+                        "echo 'Use javascript_tool, get_page_text or navigate instead'; exit 1")
+        result = self.gate("PreToolUse:mcp__claude-in-chrome__computer",
+                           stdin=b'{"tool_name": "mcp__claude-in-chrome__computer"}')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("GATES NO-GO: Use javascript_tool, get_page_text or navigate instead",
+                      result.stderr)
+        self.assertBareGo(self.gate("PreToolUse:mcp__claude-in-chrome__navigate"))
+
     def test_pass_and_fail(self):
         self.check_script("ok.sh", "exit 0")
         self.check_script("bad.sh", "echo first reason\necho second reason >&2\nexit 3")

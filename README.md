@@ -304,13 +304,31 @@ muted, the SessionStart hook (`plans brief --hook`) loads a micro skill,
   number is free. An own task holds the thread open between its agents.
 - Agent names (`hooks/agent-named.py`, the one place that decides them): in the main
   session each launch is named `<glyph>-<role>`, the role being `subagent_type` (`workflow`
-  for a Workflow), e.g. `♫♫-implementer`. The hook sets the Agent call's `name` (the label
-  Claude Code lists the agent under; `PLAUDE_AGENT_SET_NAME=0` leaves it) and leads its
-  `description` with it (`♫♫-implementer: <task>`) through `updatedInput`, leaving the
-  permission flow alone. A thread runs one agent at a time: a second Agent or Workflow
+  for a Workflow), e.g. `♫♫-implementer`. The hook leads the Agent call's `description`
+  with it (`♫♫-implementer: <task>`; one already led by it is kept) through
+  `updatedInput`, leaving the permission flow alone. It adds no other key, since the Agent
+  tool's schema refuses unknown ones; `PLAUDE_AGENT_SET_NAME=1` also sets `name`, for a
+  Claude Code whose Agent schema has it. A thread runs one agent at a time: a second Agent or Workflow
   launch while one is live on the thread is refused; parallel agents in a thread run as a
   Workflow, which is one task on the queue until its last agent ends. Its PostToolUse puts
   the launched agent on the queue; a refused or failed launch's reservation lapses.
+- Thread agent types: `install.sh` writes one copy of each role agent (implementer,
+  verifier, auditor, planner) per thread 1..8 into the agents directory
+  (`hooks/threadagents.py`): `♪-implementer.md`, `♫-implementer.md`, ... with `name:` set
+  to that and the body unchanged, marked as plaude's, refreshed and pruned on every
+  install (a file of the same name without the mark is left alone). The naming hook
+  rewrites a launch's `subagent_type` to its thread's copy, so the agent list's first
+  column, which shows the type, reads `♫♫-implementer`. Claude Code accepts these names
+  (measured: a session given `♪-implementer.md` lists it among its agent types). The
+  planner hook treats `♪-planner` as the planner.
+- The model is a deliberate pick: a main-session `Agent` call without `model` is refused
+  (fable for writing, haiku or sonnet for simple tasks, opus for complex work). Agents a
+  Workflow script starts are not `Agent` calls and are not checked.
+- A `SendMessage` that resumes an ended agent (`resumedAgentId`) puts it back on the
+  thread it first ran for (else the turn's declaration) until its `SubagentStop`.
+- A tool banned in one project only is a `check:` on that project's plan, routed by
+  `plans route`: e.g. `PreToolUse:mcp__claude-in-chrome__computer echo 'Use
+  javascript_tool, get_page_text or navigate instead'; exit 1`.
 - A subagent never starts a background shell (`hooks/agent-time-limit.py` refuses its
   `run_in_background` Bash): such a shell outlived the agent, kept it listed ("waiting on 1
   shell") long after its reply and kept its thread's queue open.

@@ -50,7 +50,8 @@ class Base(unittest.TestCase):
 
     def launch(self, role="implementer", tool="t1", description="fix the parser",
                name="Agent"):
-        tool_input = {"subagent_type": role, "description": description, "prompt": "do x"}
+        tool_input = {"subagent_type": role, "description": description, "prompt": "do x",
+                      "model": "sonnet"}
         if name == "Workflow":
             tool_input = {"script": "await agent('x', { agentType: 'implementer' })"}
         return self.hook(NAMED, {"hook_event_name": "PreToolUse", "session_id": S,
@@ -90,14 +91,22 @@ class Names(Base):
         threads.declare(S, 4, "alpha")
         out = self.launch(description="fix the parser")
         self.assertNotIn("permissionDecision", out)  # the permission flow is unchanged
-        self.assertEqual((out["updatedInput"]["name"], out["updatedInput"]["description"]),
-                         ("\u266b\u266b-implementer", "\u266b\u266b-implementer: fix the parser"))
-        self.assertEqual(out["updatedInput"]["subagent_type"], "implementer")
+        # only description changes: the Agent schema refuses unknown keys such as `name`
+        self.assertEqual(out["updatedInput"], {
+            "subagent_type": "implementer", "prompt": "do x", "model": "sonnet",
+            "description": "\u266b\u266b-implementer: fix the parser"})
+        threads.declare(S, 3, "beta")
+        out = self.launch(description="\u266b\u266a-implementer: fix the lexer", tool="t2")
+        self.assertEqual(out["updatedInput"]["description"],
+                         "\u266b\u266a-implementer: fix the lexer")  # kept, not doubled
+        threads.declare(S, 2, "gamma")
         out = self.hook(NAMED, {"hook_event_name": "PreToolUse", "session_id": S,
                                 "tool_name": "Agent", "tool_use_id": "t9", "tool_input": {
-                                    "subagent_type": "verifier", "prompt": "x"}},
-                        env={"PLAUDE_AGENT_SET_NAME": "0"})
-        self.assertEqual(out["permissionDecision"], "deny")  # thread 4 is taken
+                                    "subagent_type": "verifier", "prompt": "x",
+                                    "model": "haiku"}},
+                        env={"PLAUDE_AGENT_SET_NAME": "1"})  # opt-in
+        self.assertEqual((out["updatedInput"]["name"], out["updatedInput"]["description"]),
+                         ("\u266b-verifier", "\u266b-verifier"))
 
     def test_one_live_agent_per_thread(self):
         threads.declare(S, 1, "alpha")
@@ -110,8 +119,8 @@ class Names(Base):
         self.assertEqual(self.launch("verifier", "t3", name="Workflow")["permissionDecision"],
                          "deny")
         threads.declare(S, 2, "beta")  # another thread: another glyph, its own agent
-        self.assertEqual(self.launch("implementer", "t4")["updatedInput"]["name"],
-                         "\u266b-implementer")
+        self.assertEqual(self.launch("implementer", "t4")["updatedInput"]["description"],
+                         "\u266b-implementer: fix the parser")
 
     def test_post_binds_and_the_end_frees_the_name(self):
         threads.declare(S, 1, "alpha")
@@ -122,7 +131,8 @@ class Names(Base):
         self.assertEqual(self.launch("verifier", "t2")["permissionDecision"], "deny")
         self.subagent_stop("a1")
         threads.declare(S, 1, "alpha")  # a new turn on the thread
-        self.assertEqual(self.launch("verifier", "t3")["updatedInput"]["name"], "\u266a-verifier")
+        self.assertEqual(self.launch("verifier", "t3")["updatedInput"]["description"],
+                         "\u266a-verifier: fix the parser")
 
     def test_failed_or_foreground_launch_lapses(self):
         threads.declare(S, 1, "alpha")
@@ -148,6 +158,111 @@ class Names(Base):
             self.assertIsNone(self.hook(NAMED, payload))
         open(os.path.join(self.config, "plaude-muted"), "w").close()
         self.assertIsNone(self.launch())
+
+
+class ThreadTypes(Base):
+    def test_model_is_required(self):
+        threads.declare(S, 1, "alpha")
+        out = self.hook(NAMED, {"hook_event_name": "PreToolUse", "session_id": S,
+                                "tool_name": "Agent", "tool_use_id": "t1", "tool_input": {
+                                    "subagent_type": "implementer", "prompt": "x"}})
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("fable for writing", out["permissionDecisionReason"])
+        self.assertIn("updatedInput", self.launch())  # with a model: named, no reservation lost
+
+    def test_launch_runs_the_threads_own_agent_type(self):
+        import threadagents
+        agents = os.path.join(self.config, "agents")
+        written = threadagents.write(agents)
+        self.assertEqual(len(written), 32)  # 4 roles x threads 1..8
+        with open(os.path.join(agents, "\u266b\u266a-verifier.md"), encoding="utf-8") as h:
+            text = h.read()
+        self.assertIn("\nname: \u266b\u266a-verifier\n", text)
+        self.assertIn(threadagents.MARKER, text)
+        threads.declare(S, 1, "alpha")
+        out = self.launch("implementer", "t1")
+        self.assertEqual((out["updatedInput"]["subagent_type"], out["updatedInput"]["description"]),
+                         ("\u266a-implementer", "\u266a-implementer: fix the parser"))
+        threads.declare(S, 2, "beta")  # a type already glyphed is read as its role
+        self.assertEqual(self.launch("\u266a-verifier", "t2")["updatedInput"]["subagent_type"],
+                         "\u266b-verifier")
+        # a refresh prunes its own stale copies and never touches the user's files
+        own = os.path.join(agents, "\u266b\u266b\u266b\u266b\u266a-implementer.md")
+        shutil.copy(os.path.join(agents, "\u266a-implementer.md"), own)
+        mine = os.path.join(agents, "\u266a-writer.md")
+        with open(mine, "w") as h:
+            h.write("---\nname: x\n---\n")
+        threadagents.write(agents)
+        self.assertEqual((os.path.exists(own), os.path.exists(mine)), (False, True))
+
+    def test_sendmessage_resume_runs_on_its_thread_again(self):
+        threads.declare(S, 6, "alpha")
+        self.launch("implementer", "t1")
+        self.posted("t1", {"isAsync": True, "status": "async_launched", "agentId": "a6"})
+        self.assertEqual(self.subagent_stop("a6"), [6])  # its end rang thread 6
+        threads.declare(S, 3, "beta")  # the resume comes in a turn declaring another thread
+        self.posted("s1", {"success": True, "resumedAgentId": "a6"}, name="SendMessage")
+        record = threads.load(S)
+        self.assertEqual((record["tasks"], threads.idle(record)), ({"a6": 6}, [3]))
+        self.posted("s1", {"success": True, "resumedAgentId": "a6"}, name="SendMessage")
+        self.assertEqual(self.subagent_stop("a6"), [6])  # running until its end, rings again
+        # the Stop reads the same resume from the transcript, once per call
+        with threads.locked(S):
+            record = threads.load(S)
+            entry = {"type": "user", "toolUseResult": {"resumedAgentId": "a6"},
+                     "message": {"content": [{"type": "tool_result", "tool_use_id": "s1"}]}}
+            self.assertEqual(threads.attribute(record, threads.resumes(entry), 3), [])
+            entry["message"]["content"][0]["tool_use_id"] = "s2"
+            self.assertEqual(threads.attribute(record, threads.resumes(entry), 3), ["a6"])
+            self.assertEqual(record["tasks"], {"a6": 6})
+
+
+class Slots(Base):
+    """A thread number is a slot: held 10 s after its ring for the same topic, then free."""
+
+    def test_held_ten_seconds_then_reused(self):
+        threads.declare(S, 1, "alpha", now=90)
+        threads.declare(S, 2, "beta", now=90)
+        with threads.locked(S):
+            record = threads.load(S)
+            threads.played(record, 2, now=100)  # thread 2 rang at t=100
+            threads.save(S, record)
+        self.assertEqual(threads.declare(S, None, "gamma", now=105), 3)  # 2 is held
+        self.assertEqual(threads.declare(S, None, "beta", now=109), 2)  # same topic keeps it
+        with threads.locked(S):
+            record = threads.load(S)
+            threads.played(record, 2, now=200)
+            threads.save(S, record)
+        self.assertEqual(threads.declare(S, None, "delta", now=210.5), 2)  # freed: reused
+
+    def test_resume_keeps_the_slot_only_within_the_hold(self):
+        threads.declare(S, 6, "alpha")
+        with threads.locked(S):
+            record = threads.load(S)
+            threads.attribute(record, ["a6"], 6)
+            threads.finish(record, ended={"a6"})
+            threads.played(record, 6, now=time.time() - 3)  # rang 3 s ago
+            threads.attribute(record, [("a6", None, "s1")], 2)
+            self.assertEqual(record["tasks"], {"a6": 6})  # within 10 s: its own slot
+            threads.finish(record, ended={"a6"})
+            threads.played(record, 6, now=time.time() - 30)  # rang 30 s ago
+            threads.attribute(record, [("a6", None, "s2")], 2)
+            self.assertEqual(record["tasks"], {"a6": 2})  # a fresh slot: the declaration
+
+    def test_a_stale_thread_gives_its_slot_up(self):
+        now = time.time()
+        threads.declare(S, 1, "alpha", now=now - 13 * 3600)  # never rang, idle 13 h
+        threads.declare(S, 2, "beta", now=now)
+        n = threads.declare(S, None, "gamma", now=now)
+        record = threads.load(S)
+        self.assertEqual((n, record["threads"]["1"]["label"]), (1, "gamma"))
+        with threads.locked(S):  # one with an agent still running keeps it
+            record = threads.load(S)
+            record["threads"]["1"]["last"] = now - 13 * 3600
+            threads.attribute(record, ["a1"], 1)
+            record["threads"]["1"]["last"] = now - 13 * 3600
+            threads.save(S, record)
+        self.assertEqual(threads.declare(S, None, "delta", now=now), 3)
 
 
 class Queue(Base):

@@ -17,8 +17,10 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             "closed"}}: label,
             last activity and last ring (epoch, for the band's linger) per number. A
             thread is live until its done sound has played; then it is marked free and
-            its number may be given to a new topic (the old label stays only so that
-            `plaude-thread <same label>` gets the same number back while it is free).
+            its number is a slot: held SLOT_HOLD_SECONDS (10 s) after the ring, when the
+            same topic (`plaude-thread <same label>`, a resumed agent of it) keeps it,
+            then free for any topic, lowest first (assign()). A live thread idle
+            STALE_SLOT_SECONDS with nothing queued gives its slot up too (stale()).
             `state` (live threads only): "open" (declared, being worked on), "wait"
             (parked on the user, `--wait`: a drained queue does not finish it) or "done"
             (its queue drained: it rings at the next ringing hook). `opened`: when the topic started (a short Stop does not ring a thread
@@ -43,6 +45,8 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             already ended by then is recorded and finished at that same Stop, so its
             thread rings there.
   done      ids already finished: never recorded, nor sounded, again.
+  owners    {task id: N}: the thread each task first ran for, kept after it ends, so a
+            SendMessage that resumes an ended agent puts it back on that thread.
   names     {task id: agent name}: the `<glyph>-<role>` of each tracked agent (bind()).
   sounded   {"N": epoch}: when N's done sound last played; a Stop whose turn started
             before that and declares N stays silent (the completion already rang).
@@ -254,14 +258,32 @@ def scan_turn(path):
             break
         when = epoch(entry.get("timestamp"))
         found.extend((i, when) for i in reversed(launched_ids(entry)))
+        found.extend(reversed(resumes(entry, when)))
     else:
         start = None
     seen, launches = set(), []
-    for i, when in reversed(found):
-        if i not in seen:
-            seen.add(i)
-            launches.append((i, when))
+    for item in reversed(found):
+        key = item[0] if len(item) == 2 else item
+        if key not in seen:
+            seen.add(key)
+            launches.append(item)
     return start, launches
+
+
+def resumes(entry, when=None):
+    """[(agent id, epoch, tool_use_id)] for a SendMessage result in the transcript that
+    resumed an ended agent (toolUseResult.resumedAgentId): it runs again."""
+    if entry.get("type") != "user" or entry.get("isSidechain"):
+        return []
+    result = entry.get("toolUseResult")
+    agent = result.get("resumedAgentId") if isinstance(result, dict) else None
+    if not (isinstance(agent, str) and agent):
+        return []
+    content = (entry.get("message") or {}).get("content")
+    tools = [p.get("tool_use_id") for p in content if isinstance(p, dict)
+             and p.get("type") == "tool_result"] if isinstance(content, list) else []
+    tool = next((t for t in tools if isinstance(t, str) and t), "")
+    return [(agent, when, tool or "{}@{}".format(agent, when))]
 
 
 def turn_start(path):
@@ -398,6 +420,9 @@ def sanitize(data):
                 data["tasks"][key] = 0 if value == 0 else _thread_no(value)
     done = data.get("done")
     data["done"] = [i for i in done if isinstance(i, str) and i] if isinstance(done, list) else []
+    owners = data.get("owners")
+    data["owners"] = {k: _thread_no(v) for k, v in owners.items() if isinstance(k, str)
+                      and _thread_no(v)} if isinstance(owners, dict) else {}
     names = data.get("names")
     data["names"] = {k: v for k, v in names.items() if isinstance(k, str) and k
                      and isinstance(v, str) and k in data["tasks"]} if isinstance(names, dict) else {}
@@ -566,17 +591,43 @@ def close_tasks(info, texts=None):
     return closed
 
 
-def assign(data, label):
-    """The number for `label`: the live thread with that label; else the free number
-    that last carried it; else the lowest free number; else (9 live threads) the least
-    recently active live one."""
+SLOT_HOLD_SECONDS = 10      # a rung thread's number stays its own this long
+STALE_SLOT_SECONDS = 12 * 3600  # a live thread idle this long, nothing running, frees its slot
+
+
+def held(data, n, now=None):
+    """True while thread n's number is still its own after its ring: rang less than
+    SLOT_HOLD_SECONDS ago. Then the same topic (its label, or a resumed agent of it) keeps
+    the number; afterwards the slot is free for anyone, lowest first."""
+    info = (data.get("threads") or {}).get(str(n)) or {}
+    rang = _number(info.get("rang"))
+    now = time.time() if now is None else now
+    return bool(info.get("free")) and rang is not None and 0 <= now - rang < SLOT_HOLD_SECONDS
+
+
+def stale(data, n, now=None):
+    """True for a live thread that never rang and has been idle STALE_SLOT_SECONDS with
+    nothing of it running and no own task open: its slot may go to a new topic."""
+    info = (data.get("threads") or {}).get(str(n)) or {}
+    now = time.time() if now is None else now
+    return (not info.get("free") and now - (info.get("last") or 0) >= STALE_SLOT_SECONDS
+            and empty(data, n))
+
+
+def assign(data, label, now=None):
+    """The number (slot) for `label`: the live thread with that label; else the slot it
+    rang on less than SLOT_HOLD_SECONDS ago; else the lowest slot neither live nor held
+    (a stale live thread's slot counts as free); else (9 live threads) the least recently
+    active live one."""
     threads = data["threads"]
+    now = time.time() if now is None else now
     wanted = label.strip().lower()
-    for free in (False, True):
-        for key, info in threads.items():
-            if bool(info.get("free")) == free and (info.get("label") or "").strip().lower() == wanted:
+    for key, info in threads.items():
+        if (info.get("label") or "").strip().lower() == wanted:
+            if not info.get("free") or held(data, int(key), now):
                 return int(key)
-    taken = set(live(data))
+    taken = {n for n in live(data) if not stale(data, n, now)}
+    taken.update(int(k) for k in threads if held(data, int(k), now))
     for n in range(1, MAX_THREADS + 1):
         if n not in taken:
             return n
@@ -626,7 +677,9 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
         data = load(session_id)
         by_label = n is None
         if by_label:
-            n = assign(data, label)
+            n = assign(data, label, now)
+            if stale(data, n, now):  # an abandoned topic's slot: a new topic now
+                data["threads"].pop(str(n), None)
         n = clamp(n)
         at = time.time() if now is None else now
         if task or not is_report(data, n, label, since, by_label):
@@ -780,16 +833,32 @@ def attribute(data, launches, n, since=None):
     thread_at(): the latest declaration made before it in the turn (since `since`), else
     the turn's final declaration n, else 0 (unattributed). Returns the newly seen ids.
     An id keeps the thread it was first recorded under; a finished id (`done`) is never
-    recorded again. A thread given work is live again."""
+    recorded again, except by a resume: an (id, epoch, tool_use_id) triple (resumes(), a
+    SendMessage that woke the ended agent) tracks it again, once per tool_use_id, under
+    the thread it first ran for (`owners`), else as a launch. A thread given work is live
+    again."""
     tasks = data.setdefault("tasks", {})
-    done = set(data.get("done") or ())
+    done = data.setdefault("done", [])
+    owners = data.setdefault("owners", {})
     new = []
     for item in launches:
-        i, when = (item, None) if isinstance(item, str) else item
-        if i in tasks or i in done:
+        i, when = (item, None) if isinstance(item, str) else item[:2]
+        resume = None if isinstance(item, str) or len(item) < 3 else "resume:" + item[2]
+        if i in tasks or (resume or i) in done:
             continue
-        k = _thread_no(thread_at(data, when, since, n)) or 0
+        if resume:
+            done.append(resume)
+            if i in done:
+                done.remove(i)
+        k = (_thread_no(owners.get(i)) if resume else None)
+        if k and (data["threads"].get(str(k)) or {}).get("free") and not held(data, k):
+            k = None  # its slot was freed SLOT_HOLD_SECONDS after its ring: a fresh one
+        k = k or _thread_no(thread_at(data, when, since, n)) or 0
         tasks[i] = k
+        if k:
+            owners[i] = k
+            while len(owners) > MAX_DONE:
+                owners.pop(next(iter(owners)))
         if k:
             info = data["threads"].setdefault(str(k), {"last": time.time()})
             if info.pop("free", None):

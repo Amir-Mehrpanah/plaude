@@ -32,11 +32,12 @@ HOOKS = (
          "hook orchestrator-no-edits.py"),
     # The one place agents are named: Agent and Workflow calls that would run
     # general-purpose (or claude, or no type) are refused; in the main session each launch
-    # needs a declared thread and is named <thread glyph>-<role>, one live per role and
-    # thread. Its Post events put the launched agent on its thread's queue.
+    # needs a declared thread, a model and runs as <thread glyph>-<role>, one live agent per
+    # thread. Its Post events put the launched (or, by SendMessage, resumed) agent on its
+    # thread's queue.
     Hook("PreToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow", None,
          "hook agent-named.py"),
-    Hook("PostToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow", None,
+    Hook("PostToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow|SendMessage", None,
          "hook agent-named.py on PostToolUse"),
     Hook("PostToolUseFailure", "hooks/agent-named.py", "", 10, "Agent|Workflow", None,
          "hook agent-named.py on PostToolUseFailure"),

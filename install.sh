@@ -103,6 +103,10 @@ link "$TOOLS/bin/plaude-thread"    "$BIN/plaude-thread"    || exit 1
 for agent in "$TOOLS"/agents/*.md; do
     link "$agent" "$CONFIG/agents/$(basename "$agent")" || exit 1
 done
+# One copy of each role agent per thread (♪-implementer, ♫-implementer, ...): Claude
+# Code lists an agent under its type, and hooks/agent-named.py launches the thread's
+# copy. Written, not linked (the name differs); refreshed and pruned on every install.
+"$PY" "$TOOLS/hooks/threadagents.py" "$CONFIG/agents" || exit 1
 # The contract `STATUS_LINE_RE` and friends parse, and the writer of the
 # per-session JSON that plaude prefers over scraping a pane.
 link "$TOOLS/statusline-command.sh" "$CONFIG/statusline-command.sh" || exit 1

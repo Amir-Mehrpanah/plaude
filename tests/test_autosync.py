@@ -539,7 +539,8 @@ class Confinement(Base):
             "Bash(plans rollup)", "Bash(plans rollup --dry-run)"]})
         self.assertTrue(root.startswith("//"))  # an absolute path in a permission rule
         # not one of the user's rules, directories or plugins reaches the run
-        whole = " ".join(argv)
+        # the checkout's own path (the hook commands) is no leak, whatever its name says
+        whole = " ".join(argv).replace(os.path.realpath(ROOT), "<tools>").replace(ROOT, "<tools>")
         for rule in user["permissions"]["allow"]:
             self.assertNotIn(rule, settings["permissions"]["allow"])
         for leak in ("plaude-land", "plaude-ff", "plaude-thread", "plaude-step-loop",

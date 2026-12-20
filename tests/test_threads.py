@@ -775,7 +775,9 @@ class StopHook(Base):
             self.assertEqual(threads.cue(record), ON)
             # so new topics get the freed number: 1 (never used), then 2
             self.assertEqual(threads.declare("sess-9", None, "fresh topic", since=prompt), 1)
-            self.assertEqual(threads.declare("sess-9", None, "other topic", since=prompt), 2)
+            # once its 10 s hold has passed (threads.SLOT_HOLD_SECONDS)
+            self.assertEqual(threads.declare("sess-9", None, "other topic", since=prompt,
+                                             now=time.time() + 11), 2)
 
     def setUp_clean(self):
         for name in os.listdir(self.config):
@@ -876,11 +878,10 @@ class Reuse(Base):
         threads.save("s", record)
         self.assertEqual(threads.live(threads.load("s")), [3])
         self.assertEqual(threads.listing(threads.load("s")), ["3  gamma data"])
-        later = time.time() + 1  # a later user turn's prompt: the rings predate it
-        self.assertEqual(threads.declare("s", None, "delta", since=later), 1)  # lowest free
-        # its free number back
-        self.assertEqual(threads.declare("s", None, "beta tests", since=later), 2)
-        self.assertEqual(threads.declare("s", None, "epsilon", since=later), 4)
+        later = time.time() + 11  # a later prompt, past the 10 s hold of the freed slots
+        self.assertEqual(threads.declare("s", None, "delta", since=later, now=later), 1)
+        self.assertEqual(threads.declare("s", None, "beta tests", since=later, now=later), 2)
+        self.assertEqual(threads.declare("s", None, "epsilon", since=later, now=later), 4)
         self.assertEqual(threads.live(threads.load("s")), [1, 2, 3, 4])
 
     def test_explicit_number_reassigns(self):
@@ -910,7 +911,8 @@ class Reuse(Base):
         # a label-only declaration of another topic in that turn is a new topic
         threads.declare("s", 1, "one")
         threads.declare("s", 2, "two")
-        self.assertEqual(threads.declare("s", None, "third topic", since=prompt), 3)
+        self.assertEqual(threads.declare("s", None, "third topic", since=prompt,
+                                         now=time.time() + 11), 3)  # after 3's 10 s hold
         self.assertEqual(threads.live(threads.load("s")), [1, 2, 3])
 
     def test_past_nine_live_the_least_recent_is_reused(self):
