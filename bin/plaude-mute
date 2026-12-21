@@ -31,7 +31,7 @@
 #                        its session (the UserPromptSubmit hook clears it and syncs); a
 #                        band longer than its room marches (hooks/threads.py band).
 #                        While the band marches, sync sets @plaude_tick on that server.
-#   plaude-mute click RANGE SOCKET WINDOW [CLIENT]
+#   plaude-mute click RANGE SOCKET WINDOW [CLIENT [COLUMN]]
 #                        a click on the band (plaude.tmux.conf MouseDown1Status, RANGE
 #                        its #{mouse_status_range}): plaude_mute (the project head)
 #                        toggles as above; plaude_tN (thread N's entry) asks the
@@ -43,7 +43,9 @@
 #                        @plaude_sel. It counts as seeing thread
 #                        N: its blink stops, as
 #                        on the user's next prompt (hooks/threads.py band_seen), and
-#                        the band is synced.
+#                        the band is synced. With COLUMN (#{mouse_x}), a click soon
+#                        after another on the same entry or column is the same physical
+#                        double click and does nothing (repeated, below).
 #   plaude-mute seen SESSION N...
 #                        the interface (tui/) opened or left the chats of threads N: they
 #                        count as seen, as above, and the band is synced. It keeps the
@@ -341,8 +343,56 @@ toggle() {
     echo "$state"
 }
 
-# click RANGE SOCKET WINDOW [CLIENT]: see the header.
+# now_ms: the time in milliseconds (a date without %N: python3's).
+now_ms() {
+    ms=$(date +%s%3N 2>/dev/null)
+    case "$ms" in ''|*[!0-9]*)
+        ms=$(python3 -c 'import time; print(int(time.time() * 1000))' 2>/dev/null) || ms=0 ;;
+    esac
+    printf '%s' "$ms"
+}
+
+# repeated RANGE SOCKET COLUMN: whether this click is the last one again: a double or
+# triple click, up to 0.6s from press to press. The column counts, not only the entry: the
+# first click can move the band under the still mouse (a finished thread leaves it with
+# its chat), and the second would switch to another thread, or mute on the head.
+# @plaude_click is the last click: "RANGE COLUMN START END", its handling's times. tmux
+# runs a client's clicks one after another, so one pressed while the last was being
+# handled starts right at its END, however long that took.
+repeated() {
+    start=$(now_ms)
+    set -- "$1" "$2" "$3" $(option "$2" @plaude_click)
+    again=1
+    if [ "$#" -eq 7 ]; then
+        moved=$(($3 - $5))
+        if [ "$1" = "$4" ] || { [ "$moved" -ge -1 ] && [ "$moved" -le 1 ]; }; then
+            if [ $((start - $6)) -lt 600 ] || [ $((start - $7)) -lt 100 ]; then again=0; fi
+        fi
+    fi
+    clicked "$1" "$2" "$3" "$start"
+    return $again
+}
+
+# clicked RANGE SOCKET COLUMN START: note that click, handled by now.
+clicked() {
+    $run tmux -S "$2" set-option -g @plaude_click "$1 $3 $4 $(now_ms)" >/dev/null 2>&1 </dev/null
+}
+
+# click RANGE SOCKET WINDOW [CLIENT [COLUMN]]: see the header.
 click() {
+    case "$5" in ''|*[!0-9]*) act "$@"; return 0 ;; esac
+    if tools && [ -S "$2" ]; then
+        repeated "$1" "$2" "$5" && return 0
+        pressed=$start
+        act "$@"
+        clicked "$1" "$2" "$5" "$pressed"
+    else
+        act "$@"
+    fi
+    return 0
+}
+
+act() {
     case "$1" in
         plaude_mute) toggle ;;
         plaude_t[1-9])
@@ -398,8 +448,8 @@ case "${1:-toggle}" in
     --icon) label "$2" "$3" "$4" ;;
     sync) sync ;;
     tick) tick "${2:-${TMUX%%,*}}" ;;
-    click) click "$2" "$3" "$4" "$5" ;;
+    click) click "$2" "$3" "$4" "$5" "$6" ;;
     seen) shift; seen "$@" ;;
     toggle) toggle ;;
-    *) echo "usage: plaude-mute [status|--icon|sync|tick SOCKET|seen SESSION N...|click RANGE SOCKET WINDOW [CLIENT]]" >&2; exit 2 ;;
+    *) echo "usage: plaude-mute [status|--icon|sync|tick SOCKET|seen SESSION N...|click RANGE SOCKET WINDOW [CLIENT [COLUMN]]]" >&2; exit 2 ;;
 esac

@@ -49,7 +49,7 @@ click beta; check "a click opens the chat" "[ \"\$(sel)\" = 2 ] && screen | grep
 check "no tab row in a thread chat" "! screen | grep -qE 'alpha|gamma'"
 sleep 1; click gamma; check "a click on another thread switches" "[ \"\$(sel)\" = 3 ]"
 sleep 1; click gamma; check "a click on the shown one goes back to main" "[ \"\$(sel)\" = 0 ]"
-for gap in 0 0.1 0.2 0.35; do for t in 2 3; do
+for gap in 0 0.1 0.2 0.35 0.45 0.5; do for t in 2 3; do
   sleep 1; click alpha $t $gap; rest; check "$t clicks ${gap}s apart open the thread" "[ \"\$(sel)\" = 1 ]"
   click alpha $t $gap; rest; check "and $t on the shown one end on main" "[ \"\$(sel)\" = 0 ]"
 done; done
@@ -59,6 +59,18 @@ sleep 1; click alpha 2 0.1; rest; check "a double click opens it" "[ \"\$(sel)\"
 sleep 1; click alpha; check "clicked again: main" "[ \"\$(sel)\" = 0 ]"; check "and it left the band" "! on alpha"
 $I send-keys -t s M-1; check "Alt+1 on it: back on the band while shown" "[ \"\$(sel)\" = 1 ] && on alpha"
 sleep 1; click beta 2 0.15; rest; check "a double click on another one, as it leaves the band" "[ \"\$(sel)\" = 2 ] && ! on alpha"
+# The band moves under the still mouse as the finished thread leaves it with its chat.
+MUTED=$SB/cfg/plaude-muted
+for gap in 0.1 0.35 0.45 0.5; do for t in 2 3; do
+  th open 1 alpha; th done 1; sleep 1; click alpha; check "the finished thread's chat is open" "[ \"\$(sel)\" = 1 ] && on alpha"
+  sleep 1; click alpha $t $gap; rest; check "$t clicks ${gap}s apart on it, leaving: main, not muted" "[ \"\$(sel)\" = 0 ] && ! on alpha && [ ! -e $MUTED ]"
+  th open 4 delta; th done 4; sleep 1; click delta; check "the last one's too" "[ \"\$(sel)\" = 4 ] && on delta"
+  sleep 1; click delta $t $gap; rest; check "$t clicks ${gap}s apart on it: main, not its neighbour" "[ \"\$(sel)\" = 0 ] && ! on delta && [ ! -e $MUTED ]"
+  th open 4 delta; th done 4; sleep 1; click delta; check "and open again" "[ \"\$(sel)\" = 4 ] && on delta"
+  sleep 1; click beta $t $gap; rest; check "$t clicks ${gap}s apart on another one: that one, not muted" "[ \"\$(sel)\" = 2 ] && ! on delta && [ ! -e $MUTED ]"
+  $I send-keys -t s M-0; until_ '[ "$(sel)" = 0 ]'
+done; done
+$I send-keys -t s M-2; check "beta open" "[ \"\$(sel)\" = 2 ]"; rest
 th done 2; check "finishing while shown: it blinks" "blinks && on beta"; rest; check "and stays" "on beta"
 $I send-keys -t s M-0; check "Alt+0 leaves the chat, and it the band" "[ \"\$(sel)\" = 0 ] && ! on beta && ! blinks"
 rest; check "gamma still there" "on gamma && ! on beta"

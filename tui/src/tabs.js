@@ -21,10 +21,6 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 // tui/ and hooks/ sit side by side in the repo and in ~/.claude/tools.
 export const threadviewScript = () => process.env.PLAUDE_THREADVIEW || path.resolve(HERE, '../../hooks/threadview.py');
 
-// tmux drops the repeats of a double click up to its 0.3s (plaude.tmux.conf). A slower
-// one arrives as two requests, read at most one poll of @plaude_req (0.4s) apart.
-const CLICK_REPEAT = 600;
-
 const statSig = f => { try { const s = fs.statSync(f); return `${s.size}:${s.mtimeMs}`; } catch { return '-'; } };
 
 export class ThreadModel {
@@ -65,7 +61,7 @@ export class ThreadModel {
 }
 
 export class Tabs {
-  constructor() { this.view = null; this.sel = 0; this.prev = 0; this.clicked = null; }
+  constructor() { this.view = null; this.sel = 0; this.prev = 0; }
   threads() { return Object.keys(this.view?.threads || {}).map(Number).filter(n => n >= 1 && n <= 9).sort((a, b) => a - b); }
   // The thread shown, { n, label }, or null on main.
   current() {
@@ -78,7 +74,7 @@ export class Tabs {
   }
   select(n) {
     if (n === this.sel || (n !== 0 && !this.threads().includes(n))) return false;
-    this.prev = this.sel; this.sel = n; this.clicked = null;
+    this.prev = this.sel; this.sel = n;
     return true;
   }
   // { last: true } | { goto: n } (tabkeys.js) | { click: n } (the band's @plaude_req)
@@ -88,12 +84,8 @@ export class Tabs {
     return Number.isInteger(r?.goto) ? this.select(r.goto) : false;
   }
   // A click on thread n's band entry shows it, or goes back to main when it is shown.
-  click(n, now = Date.now()) {
-    const repeat = this.clicked?.n === n && now - this.clicked.at < CLICK_REPEAT;
-    const changed = !repeat && this.select(n === this.sel ? 0 : n);
-    this.clicked = { n, at: now };
-    return changed;
-  }
+  // The repeats of a double click never get here: `plaude-mute click` drops them.
+  click(n) { return this.select(n === this.sel ? 0 : n); }
 }
 
 // ---- thread view: blocks { at, agent?, lines(cols) }, sorted by time

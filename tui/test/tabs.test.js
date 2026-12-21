@@ -52,13 +52,11 @@ test('SGR mouse reports parse; keys around them still parse', () => {
 test('band clicks: another thread switches, the shown one goes back to main', () => {
   const { view } = fixture();
   const t = new Tabs(); t.setView(view);
-  let now = 0; const click = (n, after = 1000) => t.click(n, now += after);
-  assert.equal(click(2), false, 'unknown thread');
-  assert.ok(click(1)); assert.equal(t.sel, 1);
-  assert.equal(click(1, 420), false); assert.equal(click(1, 420), false); assert.equal(t.sel, 1, 'a slow triple click counts once');
-  assert.ok(click(3, 0)); assert.equal(t.sel, 3, 'another thread at once');
-  assert.ok(click(3)); assert.equal(t.sel, 0, 'the shown thread: main');
-  t.select(1); assert.ok(click(1, 0)); assert.equal(t.sel, 0, 'opened by a key, closed by a click');
+  assert.equal(t.click(2), false, 'unknown thread');
+  assert.ok(t.click(1)); assert.equal(t.sel, 1);
+  assert.ok(t.click(3)); assert.equal(t.sel, 3, 'another thread');
+  assert.ok(t.click(3)); assert.equal(t.sel, 0, 'the shown thread: main');
+  t.select(1); assert.ok(t.click(1)); assert.equal(t.sel, 0, 'opened by a key, closed by a click');
 });
 
 test('tab requests: goto, last, unknown thread, thread that disappears', () => {
@@ -182,7 +180,7 @@ test('App: no tab row; Alt+N / Alt+` / band clicks switch, the hint row names th
   for (const k of parseKeys('\x1b`')) app.onKey(k);
   assert.equal(app.tabs.sel, 0);
   app.onTabKey(parseRequest('3')); assert.equal(app.tabs.sel, 3);
-  app.tabs.clicked.at -= 1000; app.onTabKey(parseRequest('3'));
+  app.onTabKey(parseRequest('3'));
   assert.equal(app.tabs.sel, 0, 'a click on the shown thread: main');
   app.onTabKey({ goto: 3 });
   for (let y = 1; y <= 24; y++) for (const k of parseKeys(`\x1b[<0;4;${y}M\x1b[<0;4;${y}m`)) app.onKey(k);

@@ -542,7 +542,7 @@ alone. A server started before the marks existed is adopted only by a sync from 
 
 Clicking a thread on the band (`plaude-mute click`) switches plaude's own interface (tui/) of
 the session the band draws to the thread's chat (clicking the thread it already shows goes back to
-the main chat; a double click counts once) and shows its window -- `plaude-mute sync` finds
+the main chat; a double click, up to 0.6 s between presses, counts once) and shows its window -- `plaude-mute sync` finds
 that pane by its `@plaude_session` and keeps it as `@plaude_band_pane`; with none found, the
 interface in the clicked window (the pane that publishes `@plaude_sel`) -- and counts as seeing
 the thread: a blinking or waiting entry stops blinking, as on your next prompt. So does opening or

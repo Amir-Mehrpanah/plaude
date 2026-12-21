@@ -1844,9 +1844,9 @@ class BandClick(Base):
             again = [line for line in conf.splitlines()
                      if line.startswith("bind-key -n " + key)]
             self.assertEqual(len(again), 1)
-            self.assertIn("#{m:plaude_t*,#{mouse_status_range}}", again[0])
-            self.assertIn("@plaude_click", again[0])
-            self.assertIn("click", again[0])
+            # the same call as the first click's: plaude-mute drops the repeats
+            self.assertEqual(binding[0].replace("MouseDown1Status", key),
+                             again[0] + ' "select-window -t="')
 
 
 @unittest.skipUnless(shutil.which("tmux"), "no tmux")
@@ -1901,8 +1901,8 @@ class BandClickOnTmux(Base):
         req = lambda: self.tmux(self.inner, "display", "-p", "-t", "demo",
                                 "#{@plaude_req}").stdout.strip()
 
-        def click(x, wait=0.6):  # x: 0-based column on the bottom row, as SGR's 1-based
-            time.sleep(wait)  # past tmux's double-click time: a single click each
+        def click(x, wait=0.8):  # x: 0-based column on the bottom row, as SGR's 1-based
+            time.sleep(wait)  # past plaude-mute's double-click time: a single click each
             self.tmux(self.outer, "send-keys", "-t", "o", "-l",
                       "\x1b[<0;%d;10M\x1b[<0;%d;10m" % (x + 1, x + 1))
 
@@ -1938,6 +1938,48 @@ class BandClickOnTmux(Base):
         click(row().index("demo") + 1)
         self.assertTrue(self.wait(lambda: os.path.exists(flag), 5))
         self.assertEqual(req(), "")  # and asks for no tab
+
+    def test_a_repeated_click_does_nothing_wherever_the_band_moved(self):
+        """A slow double click (each press tmux's MouseDown1Status) whose second press is on
+        another entry, or the head, because the first one moved the band."""
+        conf = os.path.join(ROOT, "plaude.tmux.conf")
+        self.assertEqual(self.tmux(self.inner, "-f", conf, "new-session", "-d", "-s", "demo",
+                                   "-x", "80", "-y", "10", "sleep 600").returncode, 0)
+        self.addCleanup(self.tmux, self.inner, "kill-server")
+        self.tmux(self.inner, "set-option", "-p", "-t", "demo", "@plaude_sel", "0")
+        sock = os.path.join(self.sockdir, self.inner)
+        window = self.tmux(self.inner, "display", "-p", "-t", "demo", "#{window_id}").stdout.strip()
+        flag = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "plaude-muted")
+
+        def click(entry, column, last=None):
+            """What the click did: the tab asked for, "mute", or "". `last`: the click before
+            it, as (entry, column, ms since its press, ms since it was handled)."""
+            if last:
+                now = int(time.time() * 1000)
+                self.tmux(self.inner, "set-option", "-g", "@plaude_click", "%s %d %d %d" % (
+                    last[0], last[1], now - last[2], now - last[3]))
+            self.tmux(self.inner, "set-option", "-p", "-u", "-t", "demo", "@plaude_req")
+            subprocess.run(["sh", MUTE, "click", entry, sock, window, "", str(column)],
+                           env=self.env)
+            if os.path.exists(flag):
+                os.remove(flag)
+                return "mute"
+            return self.tmux(self.inner, "display", "-p", "-t", "demo",
+                             "#{@plaude_req}").stdout.strip()
+
+        self.assertEqual(click("plaude_t3", 50), "3")  # no click before it
+        gone = ("plaude_t3", 50, 400, 200)
+        self.assertEqual(click("plaude_mute", 50, gone), "")
+        self.assertEqual(click("plaude_mute", 50), "")  # the third: that one was noted too
+        self.assertEqual(click("plaude_t2", 51, gone), "")
+        self.assertEqual(click("plaude_t3", 58, gone), "")  # the same entry, moved
+        # another entry elsewhere, at once: a click of its own
+        self.assertEqual(click("plaude_t2", 40, gone), "2")
+        self.assertEqual(click("plaude_mute", 30, gone), "mute")
+        # later, at the same place: too
+        self.assertEqual(click("plaude_t3", 50, ("plaude_t3", 50, 900, 500)), "3")
+        # pressed while the one before was being handled, slowly: tmux held it back
+        self.assertEqual(click("plaude_mute", 50, ("plaude_t3", 50, 3000, 0)), "")
 
     def attach(self, session):
         """A client of the inner server's `session`, seen in an outer server's pane:
