@@ -187,7 +187,7 @@ class InstallSettings(unittest.TestCase):
             if "orchestrator-no-edits" in command:
                 self.assertEqual(json.loads(present.stdout)["hookSpecificOutput"]
                                  ["permissionDecision"], "deny")
-            elif "brief" in command:
+            elif command.endswith(" brief --hook"):  # not the path: a checkout may be named *brief*
                 json.loads(present.stdout)  # the role, from the linked skills
             else:
                 self.assertEqual(present.stdout, "")
