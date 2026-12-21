@@ -359,8 +359,11 @@ class BandRoom(unittest.TestCase):
         env.pop("CLAUDE_CODE_SESSION_ID", None)
         subprocess.run(["sh", os.path.join(TOOLS, "bin", "plaude-mute"), "sync"], env=env,
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-        # nine long topics outrun any room, so the band is exactly the room wide
-        return len(self.tmux("show", "-gqv", "@plaude_mute").stdout.rstrip("\n"))
+        # nine long topics outrun any room, so the band is exactly the room wide: the
+        # cells it draws, without its click ranges and selected-thread styles
+        band = self.tmux("show", "-gqv", "@plaude_mute").stdout.rstrip("\n")
+        band = re.sub(r"#\{\?#\{==:#\{@plaude_sel\},\d\},#\[.*?\],\}", "", band)
+        return len(re.sub(r"#\[[^\]]*\]", "", band).replace("####", "#"))
 
     def test_empty_status_left_costs_only_the_trailing_cell(self):
         self.assertEqual(self.tmux("show", "-gqv", "status-left").stdout.strip(), "")

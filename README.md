@@ -518,8 +518,8 @@ band is still, which stops the ticks. Tick jobs are tmux's own short-lived jobs:
 background process, nothing runs while the band is still.
 
 Mute: press `u` in the plaude TUI (its bottom line shows `? for help` at the left and the 5h/7d
-quota figures at the right), click the cue at the right of the tmux status bar (tmux 3.2+), or
-run `plaude-mute` (also `plaude-mute status`). Muted means the file `~/.claude/plaude-muted`
+quota figures at the right), click the project name at the head of the cue at the right of the
+tmux status bar (tmux 3.2+), or run `plaude-mute` (also `plaude-mute status`). Muted means the file `~/.claude/plaude-muted`
 exists (under `$CLAUDE_CONFIG_DIR` if set). The tmux cue is the option `@plaude_mute`: plaude
 sets it as it starts, and every toggle (all three go through `plaude-mute`), declaration and
 thread change sets it on each plaude tmux server (`plaude-mute sync`), so the status bar changes
@@ -528,6 +528,17 @@ plaude marks each server it starts with `@plaude_config_dir` and `@plaude_tools_
 under another `CLAUDE_CONFIG_DIR` or from another checkout (a test, a sandbox) leaves the others
 alone. A server started before the marks existed is adopted only by a sync from the checkout its
 `@plaude_mute_bin` names and with the config dir it was started with.
+
+Clicking a thread on the band (`plaude-mute click`) switches plaude's own interface (tui/) in
+that window to the thread's tab -- it sets `@plaude_req` on the pane that publishes
+`@plaude_sel` -- and counts as seeing the thread: a blinking or waiting entry stops blinking, as
+on your next prompt. The thread that interface shows is drawn in `@plaude_sel_style`, the bright
+shade of the band's colour. This needs tmux's mouse, which `plaude.tmux.conf` turns on (`set -g
+mouse on`): programs that take the mouse (Claude Code, the tree, tui/) still get every click,
+drag and wheel; in a shell pane a drag selects in tmux copy-mode and letting go copies, also to
+the system clipboard through OSC 52 where the terminal accepts it; Shift+drag still uses the
+terminal's own selection. `set -g mouse off` in `~/.tmux-plaude.conf` turns it back off, and with
+it the band's clicks.
 
 ## Live paths
 

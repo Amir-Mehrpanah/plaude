@@ -23,6 +23,23 @@ import threadview  # noqa: E402
 HOOK = os.path.join(ROOT, "hooks", "notify.py")
 THREAD = os.path.join(ROOT, "bin", "plaude-thread")
 MUTE = os.path.join(ROOT, "bin", "plaude-mute")
+
+
+def bare(text):
+    """A band format without its click ranges and selected-thread styles, '####' (a '#'
+    under the status line's #{E:...}) back to '##': the drawing alone."""
+    text = re.sub(r"#\[(?:range=user\|plaude_(?:mute|t\d)|norange)\]", "", text)
+    text = re.sub(r"#\{\?#\{==:#\{@plaude_sel\},\d\},#\[.*?\],\}", "", text)
+    out, opened = [], False
+    for token in re.split(r"(#\[[a-z]+\])", text):
+        if token == "#[default]":
+            if not opened:
+                continue  # it closed only a selected-thread style
+            opened = False
+        elif re.fullmatch(r"#\[[a-z]+\]", token):
+            opened = True
+        out.append(token)
+    return "".join(out).replace("####", "##")
 SETTLE = 0.8  # the detached play queue: python start, then the stub player
 ON, OFF = "[\u266a]", "[\u2801]"  # the empty cue: sound on, muted (braille thread 1)
 
@@ -1089,11 +1106,11 @@ class Cue(Base):
         self.assertEqual(threads.finish(record, ended={"agent-1"}), [2])  # its queue empties
         self.assertEqual((threads.completed(record), threads.lingering(record)),
                          ([2], []))  # finished, not rung yet: not lingering, plainly shown
-        self.assertEqual(threads.band(record, now=200, style="blink")[0], "[\u266balpha]")
+        self.assertEqual(bare(threads.band(record, now=200, style="blink")[0]), "[\u266balpha]")
         threads.played(record, 2, now=300)  # ring() frees it: the blink starts here
         self.assertEqual(threads.lingering(record), [2])
-        self.assertEqual(threads.band(record, linger=True, now=305, style="blink"),
-                         ("[#[blink]\u266balpha#[default]]", False))
+        text, moving = threads.band(record, linger=True, now=305, style="blink")
+        self.assertEqual((bare(text), moving), ("[#[blink]\u266balpha#[default]]", False))
         self.assertEqual(threads.cue(record, now=305), ON)  # the plain cue: gone at once
         self.assertTrue(threads.seen(record))  # the user's next prompt
         self.assertEqual(threads.cue(record, linger=True, now=306), ON)
@@ -1191,7 +1208,7 @@ class Cue(Base):
                     '    *) echo 160 ;; esac ;;\n'
                     '  list-clients) printf "a\\nb\\n" ;;\n'
                     '  display-message) case "$6" in a) echo "90 10 0 1 1" ;; *) echo "50 10 0 1 1" ;; esac ;;\n'
-                    '  set-option) printf "%s|%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(
+                    '  set-option) printf "%s\\t%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(
                         sockpath, log, os.path.realpath(self.config), os.path.realpath(ROOT)))
         os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
         for n in range(1, 10):
@@ -1200,7 +1217,8 @@ class Cue(Base):
         e.pop("CLAUDE_CODE_SESSION_ID", None)
         subprocess.run(["sh", MUTE, "sync"], env=e, stdout=subprocess.PIPE)
         with open(log, encoding="utf-8") as h:
-            value, args = h.read().splitlines()[-1].split("|", 1)
+            value, args = h.read().splitlines()[-1].split("\t", 1)
+        value = bare(value)
         self.assertEqual(len(value), 39, value)  # narrowest client (50) less 10 of status-left and 1 trailing cell
         self.assertIn("@plaude_tick 1", args)  # too long: it marches, so it ticks
         loop = threads.cue(threads.load("w"), project="proj", label_width=16, width=1000)
@@ -1228,7 +1246,7 @@ class Cue(Base):
                     '    *) echo 160 ;; esac ;;\n'
                     '  list-clients) printf "a\\n" ;;\n'
                     '  display-message) echo "100 0 0 1 1" ;;\n'
-                    '  set-option) printf "%s|%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(
+                    '  set-option) printf "%s\\t%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(
                         sockpath, log, os.path.realpath(self.config), os.path.realpath(ROOT)))
         os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
         threads.declare("w", 1, "first topic here")
@@ -1240,8 +1258,8 @@ class Cue(Base):
         e.pop("CLAUDE_CODE_SESSION_ID", None)
         subprocess.run(["sh", MUTE, "sync"], env=e, stdout=subprocess.PIPE)
         with open(log, encoding="utf-8") as h:
-            value, args = h.read().splitlines()[-1].split("|", 1)
-        self.assertEqual(value.strip(), whole)  # shown whole
+            value, args = h.read().splitlines()[-1].split("\t", 1)
+        self.assertEqual(bare(value).strip(), whole)  # shown whole
         self.assertNotIn("@plaude_tick 1", args)  # not marching
 
     def test_cue_fallback_respects_width(self):
@@ -1375,9 +1393,10 @@ class Band(Base):
         record = self.rung()
         kw = dict(project="demo", width=80, linger=True, style="blink")
         blinking = ("[demo: \u266aalpha, #[blink]\u266bbeta#[default]]", False)
+        drawn = lambda t: (lambda out: (bare(out[0]), out[1]))(threads.band(record, now=t, **kw))
         # still (no tick needed: the terminal blinks it), however long the user is away
-        self.assertEqual(threads.band(record, now=100.0, **kw), blinking)
-        self.assertEqual(threads.band(record, now=100000.0, **kw), blinking)
+        self.assertEqual(drawn(100.0), blinking)
+        self.assertEqual(drawn(100000.0), blinking)
         # plain (no style): the entry is there, unmarked
         self.assertEqual(threads.cue(record, project="demo", width=80, linger=True, now=101.0),
                          "[demo: \u266aalpha, \u266bbeta]")
@@ -1387,7 +1406,7 @@ class Band(Base):
         # the user's next prompt: gone
         self.assertTrue(threads.seen(record))
         self.assertFalse(threads.seen(record))
-        self.assertEqual(threads.band(record, now=100.0, **kw), ("[demo: \u266aalpha]", False))
+        self.assertEqual(drawn(100.0), ("[demo: \u266aalpha]", False))
 
     def test_ring_is_recorded_and_survives_reload(self):
         threads.declare("s", 2, "beta", now=50.0)
@@ -1431,6 +1450,7 @@ class Band(Base):
             self.assertEqual(text, (loop * 2)[t % len(loop):t % len(loop) + width])
         self.assertEqual(plain[0], full[:width])
         self.assertEqual(plain[1], full[1:width + 1])  # one cell left per second
+        frames = [(bare(text), moving) for text, moving in frames]
         for text, _ in frames:
             # every mark opens and closes, none cut, and the cells are the plain frame's
             self.assertEqual(text.count("#[blink]"), text.count("#[default]"))
@@ -1439,15 +1459,17 @@ class Band(Base):
             for tag in re.findall(r"#\[(blink|default)\]", text):
                 self.assertNotEqual(opened, tag == "blink")
                 opened = tag == "blink"
-        bare = [re.sub(r"#\[[a-z]+\]", "", text) for text, _ in frames]
-        self.assertEqual(bare, plain)
+        stripped = [re.sub(r"#\[[a-z]+\]", "", text) for text, _ in frames]
+        self.assertEqual(stripped, plain)
         # the frames that show part of the rung entry mark it
         self.assertTrue(any("#[blink]\u266bbeta" in text for text, _ in frames))
 
     def test_hash_in_project_is_escaped(self):
         record = self.rung()
-        self.assertEqual(threads.cue(record, project="de#mo", width=80, style="blink"),
+        # '####': the status line expands the band once more (#{E:@plaude_mute})
+        self.assertEqual(bare(threads.cue(record, project="de#mo", width=80, style="blink")),
                          "[de##mo: \u266aalpha]")
+        self.assertIn("de####mo", threads.cue(record, project="de#mo", width=80, style=""))
         self.assertEqual(threads.cue(record, project="de#mo", width=80), "[de#mo: \u266aalpha]")
 
     def test_label_width_lives_in_the_tmux_conf(self):
@@ -1507,8 +1529,8 @@ class Band(Base):
             threads.save("s", record)
         cmd = [sys.executable, os.path.join(ROOT, "hooks", "threads.py"), "band",
                "--width", "80", "--project", "demo", "--label-width", "16"]
-        run = lambda *extra: subprocess.run(cmd + list(extra), stdout=subprocess.PIPE,
-                                            universal_newlines=True).stdout.splitlines()
+        run = lambda *extra: [bare(line) for line in subprocess.run(
+            cmd + list(extra), stdout=subprocess.PIPE, universal_newlines=True).stdout.splitlines()]
         self.assertEqual(run(), ["[demo: #[blink]\u266bbeta#[default]]", "0"])
         self.assertEqual(run("--style", "reverse"),
                          ["[demo: #[reverse]\u266bbeta#[default]]", "0"])
@@ -1568,12 +1590,12 @@ class BandOnTmux(Base):
         self.assertEqual(subprocess.run([sys.executable, THREAD, "3", "gamma"], env=env,
                                         stdout=subprocess.PIPE, universal_newlines=True
                                         ).stdout, "3\n")
-        self.assertTrue(self.wait(lambda: self.option("@plaude_mute") == "[demo: \u2807gamma]"),
-                        self.option("@plaude_mute"))
+        band = lambda: bare(self.option("@plaude_mute"))
+        self.assertTrue(self.wait(lambda: band() == "[demo: \u2807gamma]"), band())
         self.assertEqual(toggle(), "unmuted")
-        self.assertEqual(self.option("@plaude_mute"), "[demo: \u266b\u266agamma]")
+        self.assertEqual(band(), "[demo: \u266b\u266agamma]")
         self.assertEqual(toggle(), "muted")
-        self.assertEqual(self.option("@plaude_mute"), "[demo: \u2807gamma]")
+        self.assertEqual(band(), "[demo: \u2807gamma]")
 
     def test_rung_thread_blinks_until_the_next_prompt(self):
         conf = os.path.join(ROOT, "plaude.tmux.conf")
@@ -1596,7 +1618,7 @@ class BandOnTmux(Base):
             threads.consume(record)
             threads.save("s", record)
         subprocess.run(["sh", os.path.join(ROOT, "bin", "plaude-mute"), "sync"], env=self.env)
-        self.assertEqual(self.option("@plaude_mute"), "[demo: #[blink]\u266bbeta#[default]]")
+        self.assertEqual(bare(self.option("@plaude_mute")), "[demo: #[blink]\u266bbeta#[default]]")
         self.assertEqual(self.option("@plaude_mute_bin"),
                          os.path.realpath(os.path.join(ROOT, "bin", "plaude-mute")))
         # still: the terminal blinks it, no tick runs
@@ -1605,7 +1627,7 @@ class BandOnTmux(Base):
         screen = lambda: self.tmux(self.outer, "capture-pane", "-e", "-p", "-t", "o").stdout
         self.assertTrue(self.wait(lambda: "\x1b[5m\u266bbeta" in screen(), 5), screen())
         time.sleep(1.5)  # time alone does not end it
-        self.assertEqual(self.option("@plaude_mute"), "[demo: #[blink]\u266bbeta#[default]]")
+        self.assertEqual(bare(self.option("@plaude_mute")), "[demo: #[blink]\u266bbeta#[default]]")
         # the user's next prompt: the UserPromptSubmit hook clears it and redraws the band
         data = {"hook_event_name": "UserPromptSubmit", "cwd": "/x/demo", "session_id": "s",
                 "prompt": "next"}
@@ -1613,13 +1635,310 @@ class BandOnTmux(Base):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            universal_newlines=True)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertTrue(self.wait(lambda: self.option("@plaude_mute") == "[demo]", 8),
+        self.assertTrue(self.wait(lambda: bare(self.option("@plaude_mute")) == "[demo]", 8),
                         self.option("@plaude_mute"))
         self.assertTrue(self.wait(lambda: "beta" not in screen(), 3), screen())
         log = os.environ.get("PLAUDE_TEST_NOTIFY_LOG", "")
         if os.path.exists(log):
             with open(log, encoding="utf-8") as handle:
                 self.assertNotIn("plaude-mute(PATH)", handle.read())
+
+
+SEL = "bg=bright#{s/.*bg=//;s/,.*//:status-style}"  # plaude.tmux.conf's @plaude_sel_style
+
+
+def owned_runs(text):
+    """[(range or None, drawn text)] of a band format: each run of cells under one click
+    range, in order (styles and the selected-thread conditionals dropped)."""
+    runs, current = [], None
+    for token in re.split(r"(#\[[^\]]*\]|#\{\?#\{==:#\{@plaude_sel\},\d\},#\[.*?\],\})", text):
+        if token.startswith("#[range=user|"):
+            current = token[len("#[range=user|"):-1]
+        elif token == "#[norange]":
+            current = None
+        elif token.startswith("#[") or token.startswith("#{?"):
+            continue
+        elif token:
+            if runs and runs[-1][0] == current:
+                runs[-1] = (current, runs[-1][1] + token)
+            else:
+                runs.append((current, token))
+    return runs
+
+
+class BandClick(Base):
+    """The band's click ranges: the project head mutes, thread n's entry is plaude_t<n>
+    (a tab switch, plaude-mute click), the rest none; the thread the interface shows
+    (@plaude_sel) is drawn in @plaude_sel_style."""
+
+    def record(self):
+        record = threads.sanitize({"threads": {"1": {"label": "alpha", "last": 1.0},
+                                               "2": {"label": "beta", "last": 1.0},
+                                               "3": {"label": "gamma", "last": 1.0}},
+                                   "decls": [[1, 1.0], [3, 1.0]]})
+        threads.played(record, 2, now=100.0)
+        return record
+
+    def test_each_entry_is_its_own_range(self):
+        text, _ = threads.band(self.record(), project="demo", width=80, linger=True,
+                               style="blink", sel_style=SEL, now=100.0)
+        self.assertEqual(owned_runs(text), [
+            ("plaude_mute", "[demo:"), (None, " "),  # closed a cell early: see below
+            ("plaude_t1", "\u266aalpha"), (None, ", "),
+            ("plaude_t2", "\u266bbeta"), (None, ", "),
+            ("plaude_t3", "\u266b\u266agamma"), (None, "]")])
+        # every thread run, and only those, says how to draw it when selected
+        for n in (1, 2, 3):
+            self.assertEqual(text.count("#{?#{==:#{@plaude_sel},%d},#[%s],}" % (n, SEL)), 1)
+        self.assertEqual(text.count("@plaude_sel"), 3)
+        # the lingering one still blinks, inside its range
+        self.assertIn("#[blink]\u266bbeta#[default]#[norange]", text)
+
+    def test_range_closed_a_cell_early_before_the_next_range(self):
+        # tmux 3.4 counts the cell past a range's end as the range's: the head's
+        # range ends before its last cell, so the first glyph cell is the thread's
+        text, _ = threads.band(self.record(), project="demo", width=80, linger=True,
+                               style="blink", now=100.0)
+        self.assertTrue(text.startswith("#[range=user|plaude_mute][demo:#[norange] "
+                                        "#[range=user|plaude_t1]\u266aalpha#[norange],"),
+                        text)
+
+    def test_no_sel_style_no_conditionals(self):
+        text, _ = threads.band(self.record(), project="demo", width=80, linger=True,
+                               style="blink", now=100.0)
+        self.assertNotIn("@plaude_sel", text)
+        self.assertNotIn("range", threads.cue(self.record(), project="demo", width=80))
+
+    def test_unowned_entry_has_no_range(self):
+        record = self.record()
+        record["tasks"] = {"t-x": None}
+        record["running"] = ["t-x"]
+        if not threads.unowned(record):
+            self.skipTest("no unowned task in this record shape")
+        runs = owned_runs(threads.band(record, project="demo", width=80, linger=True,
+                                       style="blink", now=100.0)[0])
+        self.assertEqual(runs[-1], (None, ", ?]"))
+
+    def test_cut_entries_keep_their_range_while_marching(self):
+        record = self.record()
+        full = threads.cue(record, project="demo", width=500, linger=True, now=100.0)
+        loop = full + " " * threads.MARQUEE_GAP
+        entries = {"plaude_mute": "[demo: ", "plaude_t1": "\u266aalpha",
+                   "plaude_t2": "\u266bbeta", "plaude_t3": "\u266b\u266agamma"}
+        width, cut = 9, set()
+        for t in range(len(loop)):
+            text, moving = threads.band(record, project="demo", width=width, linger=True,
+                                        style="blink", sel_style=SEL, now=t)
+            self.assertTrue(moving)
+            runs = owned_runs(text)
+            self.assertEqual("".join(drawn for _, drawn in runs),
+                             threads.cue(record, project="demo", width=width, linger=True,
+                                         now=t))
+            # ranges never nest or dangle: opened and closed in turn, closed at the end
+            tags = re.findall(r"#\[(range=user\|\w+|norange)\]", text)
+            self.assertEqual(tags[-1], "norange", text)
+            for before, after in zip(tags, tags[1:]):
+                self.assertFalse(before.startswith("range") and after.startswith("range"),
+                                 text)
+            for name, drawn in runs:
+                if name is None:
+                    self.assertNotRegex(drawn, r"[a-z]", text)
+                    continue
+                self.assertIn(drawn, entries[name], (t, text))
+                if name != "plaude_mute" and drawn != entries[name]:
+                    cut.add(name)
+                    # a cut entry keeps its selected style too
+                    self.assertIn("@plaude_sel},%s" % name[len("plaude_t"):], text)
+        self.assertEqual(cut, {"plaude_t1", "plaude_t2", "plaude_t3"})
+
+    def test_byte_budget(self):
+        record = threads.sanitize({
+            "threads": {str(n): {"label": "a rather long topic label %d" % n, "last": 1.0}
+                        for n in range(1, 10)},
+            "decls": [[n, 1.0] for n in range(1, 10)]})
+        for width in (40, 1000):
+            text, _ = threads.band(record, project="a-project-name", width=width,
+                                   linger=True, style="blink", sel_style=SEL, label_width=16)
+            self.assertLess(len(text.encode("utf-8")), 4096, len(text.encode("utf-8")))
+        for name in re.findall(r"#\[range=user\|(\w+)\]", text):
+            self.assertLessEqual(len(name), 15)  # tmux 3.4 keeps 15 bytes of a user range
+        self.assertEqual(len(re.findall(r"plaude_t\d", text)), 9)
+
+    def test_seen_one_thread(self):
+        record = self.record()
+        record["threads"]["3"]["blink"] = True
+        self.assertTrue(threads.seen(record, 2))
+        self.assertNotIn("blink", record["threads"]["2"])
+        self.assertIs(record["threads"]["3"].get("blink"), True)  # only the clicked one
+        self.assertFalse(threads.seen(record, 2))
+
+    def test_seen_command_clears_the_clicked_threads_blink(self):
+        threads.declare("s", 2, "beta")
+        threads.declare("s", 3, "gamma", mark=threads.WAIT)  # waiting: blinks too
+        with threads.locked("s"):
+            record = threads.load("s")
+            threads.played(record, 2)
+            threads.save("s", record)
+        cmd = [sys.executable, os.path.join(ROOT, "hooks", "threads.py"), "seen"]
+        run = lambda *a: subprocess.run(cmd + list(a), stdout=subprocess.PIPE,
+                                        universal_newlines=True).stdout.strip()
+        self.assertEqual(threads.calling(threads.load("s")), [3])
+        self.assertEqual(run("3", "--session", "s"), "1")
+        self.assertEqual(threads.calling(threads.load("s")), [])
+        self.assertEqual(threads.lingering(threads.load("s")), [2])
+        self.assertEqual(run("2"), "1")  # no session: the one the band shows
+        self.assertEqual(threads.lingering(threads.load("s")), [])
+        self.assertEqual(run("2"), "0")
+        self.assertEqual(run("x"), "0")
+
+    def test_conf_wires_the_click(self):
+        with open(os.path.join(ROOT, "plaude.tmux.conf"), encoding="utf-8") as h:
+            conf = h.read()
+        self.assertRegex(conf, r"(?m)^set-option -g mouse on$")
+        self.assertIn("set-option -g @plaude_sel_style '%s'" % SEL, conf)
+        self.assertIn("#{E:@plaude_mute}", conf)
+        binding = [line for line in conf.splitlines()
+                   if line.startswith("bind-key -n MouseDown1Status")]
+        self.assertEqual(len(binding), 1)
+        self.assertIn('if-shell -F "#{m:plaude_*,#{mouse_status_range}}"', binding[0])
+        self.assertEqual(binding[0].count(
+            'click \\"#{mouse_status_range}\\" \\"#{socket_path}\\" \\"#{window_id}\\"'), 2)
+        self.assertTrue(binding[0].endswith('"select-window -t="'))
+        for key in ("DoubleClick1Status", "TripleClick1Status"):
+            again = [line for line in conf.splitlines()
+                     if line.startswith("bind-key -n " + key)]
+            self.assertEqual(len(again), 1)
+            self.assertIn('if-shell -F "#{m:plaude_t*,#{mouse_status_range}}"', again[0])
+            self.assertIn("click", again[0])
+
+
+@unittest.skipUnless(shutil.which("tmux"), "no tmux")
+class BandClickOnTmux(Base):
+    """A real click on a real status line: thread 2's entry asks the window's interface
+    for tab 2 (@plaude_req) and stops its blink; the head still mutes; the selected
+    thread is drawn in the bright shade of the band's colour."""
+
+    tmux, option, wait = BandOnTmux.tmux, BandOnTmux.option, BandOnTmux.wait
+
+    def setUp(self):
+        Base.setUp(self)
+        self.sockdir = os.path.join(os.environ["TMUX_TMPDIR"], "tmux-%d" % os.getuid())
+        tag = "%d-%d" % (os.getpid(), int(time.time() * 1000) % 100000)
+        self.inner = "plaude-clicktest-" + tag   # a plaude server: sync reaches it
+        self.outer = "clickouter-" + tag
+        self.env = dict(os.environ, TERM="xterm-256color")
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+
+    def test_click_switches_tab_and_stops_the_blink(self):
+        conf = os.path.join(ROOT, "plaude.tmux.conf")
+        self.assertEqual(self.tmux(self.inner, "-f", conf, "new-session", "-d", "-s", "demo",
+                                   "-x", "80", "-y", "10", "sleep 600").returncode, 0)
+        self.addCleanup(self.tmux, self.inner, "kill-server")
+        self.assertEqual(self.option("mouse"), "on")
+        self.tmux(self.inner, "set-option", "-g", "@plaude_project", "demo")
+        self.tmux(self.inner, "set-option", "-t", "demo", "status-style", "fg=white,bg=blue")
+        # the interface's pane, as tui/src/plaude.js leaves it: on tab 3
+        self.tmux(self.inner, "set-option", "-p", "-t", "demo", "@plaude_sel", "3")
+        threads.declare("s", 2, "beta")
+        threads.declare("s", 3, "gamma")
+        with threads.locked("s"):
+            record = threads.load("s")
+            threads.played(record, 2)
+            threads.save("s", record)
+        subprocess.run(["sh", MUTE, "sync"], env=self.env)
+        self.assertIn("#[range=user|plaude_t2]", self.option("@plaude_mute"))
+        inner_sock = os.path.join(self.sockdir, self.inner)
+        self.assertEqual(self.tmux(self.outer, "-f", os.devnull, "new-session", "-d", "-s", "o",
+                                   "-x", "80", "-y", "10",
+                                   "env -u TMUX tmux -S %s attach -t demo" % inner_sock
+                                   ).returncode, 0)
+        self.addCleanup(self.tmux, self.outer, "kill-server")
+        self.assertTrue(self.wait(lambda: self.tmux(self.inner, "list-clients").stdout.strip()))
+        screen = lambda: self.tmux(self.outer, "capture-pane", "-e", "-p", "-t", "o").stdout
+        # thread 3, the selected one, in brightblue (SGR 104) on the blue band
+        self.assertTrue(self.wait(lambda: "\x1b[104m\u266b\u266agamma" in screen(), 5),
+                        screen())
+        row = lambda: self.tmux(self.outer, "capture-pane", "-p", "-t", "o"
+                                ).stdout.splitlines()[-1]
+        self.assertTrue(self.wait(lambda: "beta" in row(), 5), row())
+        req = lambda: self.tmux(self.inner, "display", "-p", "-t", "demo",
+                                "#{@plaude_req}").stdout.strip()
+
+        def click(x):  # x: 0-based column on the bottom row, as SGR's 1-based
+            time.sleep(0.6)  # past tmux's double-click time: a single click each
+            self.tmux(self.outer, "send-keys", "-t", "o", "-l",
+                      "\x1b[<0;%d;10M\x1b[<0;%d;10m" % (x + 1, x + 1))
+
+        line = row()
+        # thread 3 (active: it stays): its first glyph cell, then its label
+        for x in (line.index("\u266b\u266agamma"), line.index("gamma") + 2):
+            self.tmux(self.inner, "set-option", "-p", "-u", "-t", "demo", "@plaude_req")
+            click(x)
+            self.assertTrue(self.wait(lambda: req() == "3", 5), (x, line, req()))
+        self.assertEqual(threads.lingering(threads.load("s")), [2])  # 2 still blinks
+        # a second click at once is tmux's DoubleClick1Status: still a switch
+        self.tmux(self.inner, "set-option", "-p", "-u", "-t", "demo", "@plaude_req")
+        self.tmux(self.outer, "send-keys", "-t", "o", "-l",
+                  "\x1b[<0;%d;10M\x1b[<0;%d;10m" % (x + 1, x + 1))
+        self.assertTrue(self.wait(lambda: req() == "3", 5), (x, line, req()))
+        # thread 2, which rang and blinks: tab 2, and seen
+        click(line.index("beta"))
+        self.assertTrue(self.wait(lambda: req() == "2", 5), (line, req()))
+        # seen: no longer blinking, so (not active, not lingering) it leaves the band
+        self.assertTrue(self.wait(lambda: "beta" not in self.option("@plaude_mute"), 5),
+                        self.option("@plaude_mute"))
+        self.assertEqual(threads.lingering(threads.load("s")), [])
+        # the head still mutes
+        flag = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "plaude-muted")
+        self.assertFalse(os.path.exists(flag))
+        self.tmux(self.inner, "set-option", "-p", "-u", "-t", "demo", "@plaude_req")
+        click(row().index("demo") + 1)
+        self.assertTrue(self.wait(lambda: os.path.exists(flag), 5))
+        self.assertEqual(req(), "")  # and asks for no tab
+
+    def test_drag_in_a_shell_pane_still_copies(self):
+        """With the mouse on, a drag over a pane whose program does not take the mouse
+        (a shell) selects in copy-mode, and letting go copies: to tmux's buffer and,
+        as OSC 52, to the terminal's clipboard."""
+        import fcntl
+        import pty
+        import select
+        import struct
+        import termios
+        conf = os.path.join(ROOT, "plaude.tmux.conf")
+        self.assertEqual(self.tmux(self.inner, "-f", conf, "new-session", "-d", "-s", "demo",
+                                   "-x", "80", "-y", "10",
+                                   "sh -c 'echo hello world; sleep 600'").returncode, 0)
+        self.addCleanup(self.tmux, self.inner, "kill-server")
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 10, 80, 0, 0))
+        client = subprocess.Popen(["tmux", "-L", self.inner, "attach", "-t", "demo"],
+                                  stdin=slave, stdout=slave, stderr=slave, env=self.env,
+                                  start_new_session=True)
+        os.close(slave)
+        self.addCleanup(os.close, master)
+        self.addCleanup(client.wait)
+        self.addCleanup(client.kill)
+        seen = []
+
+        def drain(seconds):
+            deadline = time.time() + seconds
+            while time.time() < deadline:
+                if select.select([master], [], [], 0.05)[0]:
+                    try:
+                        seen.append(os.read(master, 65536))
+                    except OSError:
+                        return
+        drain(1.5)
+        del seen[:]
+        for event in (b"\x1b[<0;1;1M", b"\x1b[<32;3;1M", b"\x1b[<32;5;1M", b"\x1b[<0;5;1m"):
+            os.write(master, event)
+            drain(0.1)
+        drain(0.8)
+        self.assertEqual(self.tmux(self.inner, "show-buffer").stdout, "hell")
+        self.assertIn(b"\x1b]52;;aGVsbA==", b"".join(seen))  # base64 of "hell"
+        self.assertEqual(self.tmux(self.inner, "display", "-p", "#{pane_in_mode}"
+                                   ).stdout.strip(), "0")  # copy-mode left on release
 
 
 class Liveness(Base):

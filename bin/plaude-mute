@@ -31,6 +31,15 @@
 #                        its session (the UserPromptSubmit hook clears it and syncs); a
 #                        band longer than its room marches (hooks/threads.py band).
 #                        While the band marches, sync sets @plaude_tick on that server.
+#   plaude-mute click RANGE SOCKET WINDOW
+#                        a click on the band (plaude.tmux.conf MouseDown1Status, RANGE
+#                        its #{mouse_status_range}): plaude_mute (the project head)
+#                        toggles as above; plaude_tN (thread N's entry) asks the
+#                        interface (tui/) in WINDOW of server SOCKET -- the pane that
+#                        publishes @plaude_sel -- for tab N (@plaude_req N, tui/src/
+#                        plaude.js), and counts as seeing thread N: its blink stops, as
+#                        on the user's next prompt (hooks/threads.py band_seen), and
+#                        the band is synced.
 #   plaude-mute tick SOCKET
 #                        sync that one server: the status bar runs it, through
 #                        #{?@plaude_tick,#(... tick ...),}, once per
@@ -133,10 +142,12 @@ push() {
     width=$(option "$1" @plaude_label_width)
     case "$width" in *[!0-9]*) width="" ;; esac
     style=$(option "$1" @plaude_linger_style)
+    sel=$(option "$1" @plaude_sel_style)
     out=""
     if have_threads; then
         out=$(python3 "$threads_py" band --width "$(room "$1")" --project "$project" \
-            ${width:+--label-width "$width"} ${style:+--style "$style"} 2>/dev/null) || out=""
+            ${width:+--label-width "$width"} ${style:+--style "$style"} \
+            ${sel:+--sel-style "$sel"} 2>/dev/null) || out=""
     fi
     if [ -n "$out" ]; then
         value=$(printf '%s\n' "$out" | sed -n 1p)
@@ -239,15 +250,38 @@ tick() {
     return 0
 }
 
+toggle() {
+    if [ -e "$flag" ]; then rm -f "$flag"; state=unmuted
+    else mkdir -p "$(dirname "$flag")" && : > "$flag"; state=muted; fi
+    sync
+    echo "$state"
+}
+
+# click RANGE SOCKET WINDOW: see the header.
+click() {
+    case "$1" in
+        plaude_mute) toggle ;;
+        plaude_t[1-9])
+            n=${1#plaude_t}
+            if tools && [ -S "$2" ] && [ -n "$3" ]; then
+                pane=$($run tmux -S "$2" list-panes -t "$3" -F '#{?@plaude_sel,#{pane_id},}' \
+                    2>/dev/null </dev/null | sed -n '/./{p;q;}')
+                [ -n "$pane" ] && $run tmux -S "$2" set-option -p -t "$pane" @plaude_req "$n" \
+                    >/dev/null 2>&1 </dev/null
+            fi
+            if have_threads && [ "$(python3 "$threads_py" seen "$n" 2>/dev/null)" = 1 ]; then
+                sync
+            fi ;;
+    esac
+    return 0
+}
+
 case "${1:-toggle}" in
     status) [ -e "$flag" ] && echo muted || echo unmuted ;;
     --icon) label "$2" "$3" "$4" ;;
     sync) sync ;;
     tick) tick "${2:-${TMUX%%,*}}" ;;
-    toggle)
-        if [ -e "$flag" ]; then rm -f "$flag"; state=unmuted
-        else mkdir -p "$(dirname "$flag")" && : > "$flag"; state=muted; fi
-        sync
-        echo "$state" ;;
-    *) echo "usage: plaude-mute [status|--icon|sync|tick SOCKET]" >&2; exit 2 ;;
+    click) click "$2" "$3" "$4" ;;
+    toggle) toggle ;;
+    *) echo "usage: plaude-mute [status|--icon|sync|tick SOCKET|click RANGE SOCKET WINDOW]" >&2; exit 2 ;;
 esac
