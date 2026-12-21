@@ -33,6 +33,13 @@ test('promptHash: the shared vector (tests/test_threadview.py HASH_VECTOR)', () 
   assert.equal(H([{ type: 'image', source: {} }, { type: 'text', text: 'fix the build\nplease' }]), '0b200b5248b5', 'images carry no text');
 });
 
+test('promptHash: lone surrogates hash as U+FFFD, escaped pairs join (tests/test_threadview.py SURROGATES)', () => {
+  assert.equal(H('a\ud83db'), 'c3693aea616c');
+  assert.equal(H('a\ude00b'), 'c3693aea616c');
+  assert.equal(H('\ud83d\ude00'), '9c533688a979');
+  assert.equal(H('x \u{1f600} y'), '9ee35b98d3b6');
+});
+
 test('route: a message sorted elsewhere leaves a notice on the tab typed on only', () => {
   const r = new Route();
   r.submitted(2, H('tidy the docs'), 25e3);

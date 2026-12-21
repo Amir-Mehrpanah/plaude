@@ -339,11 +339,17 @@ HASH_VECTOR = [("  fix the build\r\nplease \n", "0b200b5248b5"),
                ("caf\u00e9 \u2014 na\u00efve \u2713", "c92bca4dd06d")]
 
 
+SURROGATES = [("a\ud83db", "c3693aea616c"), ("a\ude00b", "c3693aea616c"),
+              ("\ud83d\ude00", "9c533688a979"), ("x \U0001f600 y", "9ee35b98d3b6")]
+
+
 class PromptHash(Base):
     def test_shared_vector(self):
         for text, want in HASH_VECTOR:
             self.assertEqual(threads.prompt_hash(text), want)
         self.assertEqual(threads.prompt_hash("fix the build\nplease"), "0b200b5248b5")
+        for text, want in SURROGATES:  # same vectors in tui/test/route.test.js
+            self.assertEqual(threads.prompt_hash(text), want)
         image = {"type": "image", "source": {"type": "base64", "media_type": "image/png",
                                              "data": "AAAA"}}
         self.assertEqual(threads.prompt_hash([image, {"type": "text", "text": HASH_VECTOR[0][0]}]),

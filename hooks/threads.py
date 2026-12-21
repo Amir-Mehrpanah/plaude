@@ -215,6 +215,9 @@ def prompt_hash(content):
     (the shared test vector is in tests/test_threadview.py and tui/test/route.test.js)."""
     import hashlib
     text = entry_text(content).replace("\r\n", "\n").strip(" \t\r\n")
+    # Lone surrogates (a prompt from JSON "\ud83d") become U+FFFD, a pair given as two
+    # escapes joins into one code point -- as the JS side's UTF-8 encoding does.
+    text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
 
 

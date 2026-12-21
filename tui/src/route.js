@@ -33,7 +33,8 @@ const prompts = view => (view?.turns || []).filter(t => t.kind === 'prompt' && t
 // hooks/threadview.py). Matching is by content, so a message that never gets a turn
 // or a thread, or other turns in between, shift nothing: an entry only ever takes a
 // turn with its own hash, opened after its submit, not taken by another entry.
-// Unmatched entries expire silently.
+// Unmatched entries expire silently. (Messages Claude Code merges into a running turn,
+// queued_command attachments, never open a prompt turn, so their entries expire with no notice.)
 const TTL = 10 * 60e3;
 export class Route {
   constructor() { this.pending = []; this.taken = new Set(); this.notice = null; }
