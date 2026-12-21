@@ -54,9 +54,9 @@ export function hintLine(st) {
   const agentCount = [...st.agents.values()].length;
   if (st.focus === 'agents') {
     const sel = st.agentOrder()[st.agentSel];
-    if (!sel || sel === 'main') return fg(C.dim, '↑/↓ to select');
+    if (!sel) return fg(C.dim, '↑/↓ to select');
     const a = st.agents.get(sel);
-    if (st.viewing === sel) return fg(C.dim, '↑/↓ to select · ctrl+x ctrl+k to stop all agents');
+    if (st.viewing === sel) return fg(C.dim, 'enter for main · ctrl+x ctrl+k to stop all agents');
     if (a.status === 'running') return fg(C.dim, 'enter to view · x to stop · ctrl+x ctrl+k to stop all agents');
     return fg(C.dim, 'enter to view · x to clear');
   }
@@ -74,18 +74,12 @@ export function hintLine(st) {
 
 export function agentRows(st, cols, now = Date.now()) {
   const order = st.agentOrder();
-  if (order.length <= 1) return [];
+  if (!order.length) return [];
   const rows = [];
   order.forEach((id, idx) => {
     const selected = st.focus === 'agents' && st.agentSel === idx;
     const viewing = (st.viewing || 'main') === id;
     const lead = selected ? fg(C.select, '❯') + ' ' : '  ';
-    if (id === 'main') {
-      const dot = viewing ? '●' : '◯';
-      const body = `${dot} main`;
-      rows.push(lead + (viewing ? bold(body) : fg(C.dim, body)));
-      return;
-    }
     const a = st.agents.get(id);
     const dot = viewing ? '●' : '◯';
     const left = `${dot} ${a.subagent_type || a.task_type || 'agent'}`;

@@ -61,7 +61,7 @@ export class App {
   }
   agentOrder() {
     const ids = [...this.agents.values()].sort((a, b) => b.seq - a.seq).map(a => a.id);
-    return ids.length ? ['main', ...ids] : [];
+    return ids;
   }
   suggestions() {
     if (this.focus !== 'input' || this.prompt) return [];
@@ -656,7 +656,7 @@ export class App {
     if (k.name === 'up') { if (this.agentSel === 0) this.focus = 'input'; else this.agentSel--; }
     else if (k.name === 'down') this.agentSel = Math.min(order.length - 1, this.agentSel + 1);
     else if (k.name === 'escape') this.focus = 'input';
-    else if (k.name === 'return') { this.viewing = order[this.agentSel]; this.focus = 'input'; this.scroll = 0; }
+    else if (k.name === 'return') { this.viewing = this.viewing === order[this.agentSel] ? 'main' : order[this.agentSel]; this.focus = 'input'; this.scroll = 0; }
     else if (k.seq === 'x') {
       const id = order[this.agentSel];
       const a = this.agents.get(id);
