@@ -56,9 +56,9 @@ test('viewing an agent shows filled dot and enter-for-main hint', () => {
   assert.match(strip(hintLine(st)), /^enter for main/);
 });
 
-test('App: agentOrder has no main; enter on the viewed agent returns to main', async () => {
+test('App: agentOrder has no main; enter on the viewed agent returns to main', async (t) => {
   const { App } = await import('../src/app.js').catch(() => ({}));
-  if (!App) return; // SDK not installed in this checkout
+  if (!App) return t.skip('app.js not importable (claude-agent-sdk not installed in this checkout)');
   const app = Object.create(App.prototype);
   app.agents = new Map([['a1', { id: 'a1', seq: 1 }], ['a2', { id: 'a2', seq: 2 }]]);
   app.render = () => {};
