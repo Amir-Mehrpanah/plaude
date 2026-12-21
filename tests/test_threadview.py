@@ -135,6 +135,31 @@ class Tagging(Base):
         self.assertEqual([(t["uuid"], t["kind"], t["thread"]) for t in out["turns"]],
                          [("p1", "prompt", 1), ("n1", "notification", 2)])
 
+    def own(self, task_id, n):
+        with threads.locked(SESSION):
+            data = threads.load(SESSION)
+            data["owners"][task_id] = n
+            threads.save(SESSION, data)
+
+    def test_undeclared_notification_goes_to_the_task_owner(self):
+        note = prompt("n1", T0 + 10, "<task-notification>\n<task-id>ag7</task-id>\n"
+                      "<status>completed</status></task-notification>")
+        other = prompt("n2", T0 + 20, "<task-notification><task-id>zz</task-id></task-notification>")
+        self.write([prompt("p1", T0), note, reply("a", T0 + 12), other])
+        self.declare(1, T0 + 1)
+        self.own("ag7", 4)
+        out = threadview.view(SESSION)
+        self.assertEqual([(t["uuid"], t["thread"]) for t in out["turns"]],
+                         [("p1", 1), ("n1", 4), ("n2", None)])
+        self.assertEqual(out["threads"]["4"]["turns"], ["n1"])
+
+    def test_declaration_beats_the_task_owner(self):
+        note = prompt("n1", T0 + 10, "<task-notification><task-id>ag7</task-id></task-notification>")
+        self.write([prompt("p1", T0), note])
+        self.own("ag7", 4)
+        self.declare(2, T0 + 11)
+        self.assertEqual([t["thread"] for t in threadview.view(SESSION)["turns"]], [None, 2])
+
     def test_harness_and_sidechain_entries_do_not_open_turns(self):
         side = dict(prompt("s1", T0 + 3), isSidechain=True)
         hook = prompt("h1", T0 + 4, "<system-reminder>x</system-reminder>")

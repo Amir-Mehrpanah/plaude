@@ -14,8 +14,10 @@ it, and each turn's Stop consumes its declarations). A turn belongs to the threa
 latest `plaude-thread N` declaration names (the record's `trail`, by time: made at or
 after the turn's opener and before the next one) -- the rule hooks/agent-named.py applies
 to launches (threads.thread_at). A turn that switches thread mid-way goes to the later
-one; a turn with no declaration belongs to no thread (it shows on tab 0 only, which
-shows every turn). A record from before `trail` tags no turn.
+one. A notification turn with no declaration of its own belongs to the thread that owns
+the notified task (`owners`, from the notification's <task-id>): the agent's result lands
+there, so the thread's last message shows on its tab. Any other turn with no declaration
+belongs to no thread (it shows on tab 0 only, which shows every turn). A record from before `trail` tags no turn.
 
 Output:
   {"session": ID, "transcript": path or null,
@@ -36,6 +38,7 @@ transcript changes.
 import glob
 import json
 import os
+import re
 import sys
 
 if os.path.dirname(os.path.realpath(__file__)) not in sys.path:
@@ -43,6 +46,7 @@ if os.path.dirname(os.path.realpath(__file__)) not in sys.path:
 import threads  # noqa: E402
 
 NOTIFICATION = "<task-notification>"
+TASK_ID = re.compile(r"<task-id>\s*([A-Za-z0-9_-]+)\s*</task-id>")
 USAGE = "usage: threadview.py [--session ID] [--thread N]\n"
 
 
@@ -64,9 +68,17 @@ def is_opener(entry):
     return False, None
 
 
+def notified_task(entry):
+    """The task id a task-notification entry names (<task-id>), else None."""
+    text = threads.entry_text((entry.get("message") or {}).get("content"))
+    found = TASK_ID.search(text)
+    return found.group(1) if found else None
+
+
 def turn_openers(lines):
-    """[(uuid, epoch, kind)] of the turns in the transcript lines, oldest first. An
-    opener without a timestamp or uuid is skipped (it cannot be placed)."""
+    """[(uuid, epoch, kind, task id or None)] of the turns in the transcript lines,
+    oldest first (the task id: a notification's). An opener without a timestamp or
+    uuid is skipped (it cannot be placed)."""
     out = []
     for line in lines:
         try:
@@ -78,23 +90,25 @@ def turn_openers(lines):
             continue
         uuid, at = entry.get("uuid"), threads.epoch(entry.get("timestamp"))
         if isinstance(uuid, str) and uuid and at is not None:
-            out.append((uuid, at, kind))
+            out.append((uuid, at, kind,
+                        notified_task(entry) if kind == "notification" else None))
     return out
 
 
-def tag_turns(openers, trail):
+def tag_turns(openers, trail, owners=None):
     """[{"uuid", "at", "kind", "thread"}] for each opener: the thread of the latest
     declaration in `trail` ([n, at] pairs) made in [its time, the next opener's time),
-    else None."""
+    else, for a notification, the thread `owners` gives its task, else None."""
     out = []
-    for i, (uuid, start, kind) in enumerate(openers):
+    owners = owners or {}
+    for i, (uuid, start, kind, task) in enumerate(openers):
         end = openers[i + 1][1] if i + 1 < len(openers) else None
         best = None
         for n, at in trail:
             if at >= start and (end is None or at < end) and (best is None or at >= best[1]):
                 best = (n, at)
-        out.append({"uuid": uuid, "at": start, "kind": kind,
-                    "thread": best[0] if best else None})
+        n = best[0] if best else (threads._thread_no(owners.get(task)) if task else None)
+        out.append({"uuid": uuid, "at": start, "kind": kind, "thread": n})
     return out
 
 
@@ -145,7 +159,7 @@ def view(session_id, transcript=None):
                 lines = handle.read().splitlines()
         except OSError:
             main, lines = None, []
-    turns = tag_turns(turn_openers(lines), data.get("trail") or [])
+    turns = tag_turns(turn_openers(lines), data.get("trail") or [], data.get("owners"))
     by_agent = agents(data, main, session_id)
     numbers = {int(k) for k in data.get("threads") or {}}
     numbers.update(t["thread"] for t in turns if t["thread"])
