@@ -316,7 +316,8 @@ fi
 # the planner hook on PreToolUse, PostToolUse and PostToolUseFailure -- the guard
 # that keeps plan-tree edits with the planner agent and holds a locked tree open
 # for its writes; a UserPromptSubmit hook that hands Claude any /kw keyword found
-# in a prompt; a second PreToolUse hook that keeps file edits out of the main
+# in a prompt; another, tabhint.py, that hands it the plaude tui's thread tab the
+# prompt was typed on (a hint for the sort); a second PreToolUse hook that keeps file edits out of the main
 # (orchestrating) session, so they go to agents; one SessionStart hook, `plans
 # brief --hook`, that loads the orchestrator role and the relay into every session
 # and, in a plaude project's directory, the project's orchestrator briefing;

@@ -87,6 +87,7 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("added          hook plans-fence.py", out)
         self.assertIn("added          the orchestrator briefing on SessionStart", out)
         self.assertIn("added          hook kwmatch.py on UserPromptSubmit", out)
+        self.assertIn("added          hook tabhint.py on UserPromptSubmit", out)
         # notify.py on UserPromptSubmit and SessionStart: the idle-thread reminder
         self.assertIn("added          hook notify.py on UserPromptSubmit", out)
         self.assertIn("added          hook notify.py on SessionStart", out)
@@ -95,7 +96,8 @@ class InstallSettings(unittest.TestCase):
         want_subagent = [guarded("hooks/notify.py")]
         want = [guarded(os.path.join("hooks", s)) for s in HOOKS]
         want_starts = [guarded("plantree.py", " brief --hook"), guarded("hooks/notify.py")]
-        want_prompts = [guarded("hooks/kwmatch.py"), guarded("hooks/notify.py")]
+        want_prompts = [guarded("hooks/kwmatch.py"), guarded("hooks/tabhint.py"),
+                        guarded("hooks/notify.py")]
         self.assertEqual(self.commands(), want)
         self.assertEqual(self.starts(), want_starts)
         self.assertEqual(self.prompts(), want_prompts)
@@ -106,6 +108,7 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("already        hook agent-time-limit.py", out)
         self.assertIn("already        the orchestrator briefing on SessionStart", out)
         self.assertIn("already        hook kwmatch.py on UserPromptSubmit", out)
+        self.assertIn("already        hook tabhint.py on UserPromptSubmit", out)
         self.assertIn("already        hook notify.py on UserPromptSubmit", out)
         self.assertIn("already        hook notify.py on SessionStart", out)
         self.assertEqual(self.commands(), want)
@@ -178,7 +181,7 @@ class InstallSettings(unittest.TestCase):
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
         # notify.py on SubagentStop, UserPromptSubmit and SessionStart, agent-named.py on Post*
-        self.assertEqual(len(commands), 17)
+        self.assertEqual(len(commands), 18)
         logged = os.path.getsize(notifyguard.LOG) if os.path.exists(notifyguard.LOG) else 0
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,

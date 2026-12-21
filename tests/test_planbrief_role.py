@@ -16,7 +16,7 @@ import planbrief  # noqa: E402
 
 LAUNCH_RULES = ('plaude-thread N "<label>"', "One agent per thread", "`model`",
                 "never general-purpose", "--task", "SendMessage",
-                "<plaude-tab")
+                "typed this on thread tab")
 
 
 class Role(unittest.TestCase):

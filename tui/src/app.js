@@ -13,7 +13,7 @@ import { Vim } from './vim.js';
 import { leftState } from './plaude.js';
 import { loadTabKeys, matchTabKey } from './tabkeys.js';
 import { Tabs, ThreadModel, threadLinesAsync } from './tabs.js';
-import { Route, withTabHint } from './route.js';
+import { Route } from './route.js';
 import { tail, chatEntry } from './jsonl.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
@@ -39,7 +39,8 @@ export class App {
     // Thread tabs (src/tabs.js): the model is refreshed by pollThreads() on a timer.
     this.tabs = new Tabs();
     this.threadModel = opts.threadModel || new ThreadModel();
-    // One input (src/route.js): the tab typed on is a hint; a mismatch shows a notice.
+    // One input (src/route.js): the tab typed on is a hint (hooks/tabhint.py hands it to
+    // Claude from @plaude_sel); a mismatch shows a notice.
     this.route = new Route();
     this.threadModel.onView = v => { this.tabs.setView(v); this.route.check(v); this._threadChecked = 0; this.render(); };
     this._threadCache = new Map(); // tab N -> its last built view (threadBody)
@@ -317,7 +318,7 @@ export class App {
     S.appendHistory(this.cwd, raw, this.sessionId);
     const t = raw.trim();
     if (t === '/exit' || t === '/quit') return this.exit();
-    if (t === '/clear') { this.engine.close(); this.lines = []; this.agents.clear(); this.tabs = new Tabs(); this.sessionId = null; this.opts.continueSession = false; this.start(); return this.render(); }
+    if (t === '/clear') { this.engine.close(); this.lines = []; this.agents.clear(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = null; this.opts.continueSession = false; this.start(); return this.render(); }
     if (t === '/resume') return this.resumePicker();
     if (t === '/model') return this.modelPicker();
     if (t === '/config' || t === '/settings') return this.configPanel();
@@ -325,9 +326,8 @@ export class App {
     if (t.startsWith('!')) return this.runBash(t.slice(1).trim());
     this.pushUser(t);
     const ctx = this.pendingBash; this.pendingBash = null; this.engineContext = '';
-    const tab = this.tabs.sel;
-    this.route.submitted(tab);
-    this.send(withTabHint(this.withImages(ctx ? ctx + '\n' + t : t), tab, this.tabs.view?.threads?.[String(tab)]?.label));
+    if (!t.startsWith('/')) this.route.submitted(this.tabs.sel, this.tabs.view);
+    this.send(this.withImages(ctx ? ctx + '\n' + t : t));
   }
   withImages(t) {
     const imgs = this.editor.takeImages();
@@ -410,7 +410,7 @@ export class App {
     if (!sessions.length) return this.pushResult('No conversations found to resume');
     this.openPrompt(['Resume Session'], 'Pick a conversation:', sessions.map(s => ({ label: `${new Date(s.mtime).toLocaleString()}  ${s.first}`, r: () => s.id })), id => {
       if (!id) return;
-      this.engine.close(); this.lines = []; this.agents.clear(); this.tabs = new Tabs(); this.sessionId = id; this.start();
+      this.engine.close(); this.lines = []; this.agents.clear(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = id; this.start();
       this.pushText(`Resumed ${id}`, { dim: true });
     });
   }
