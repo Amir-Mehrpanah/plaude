@@ -12,7 +12,8 @@ import { Editor } from './editor.js';
 import { Vim } from './vim.js';
 import { leftState } from './plaude.js';
 import { loadTabKeys, matchTabKey } from './tabkeys.js';
-import { Tabs, ThreadModel, threadLines } from './tabs.js';
+import { Tabs, ThreadModel, threadLinesAsync } from './tabs.js';
+import { tail, chatEntry } from './jsonl.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
@@ -37,7 +38,8 @@ export class App {
     // Thread tabs (src/tabs.js): the model is refreshed by pollThreads() on a timer.
     this.tabs = new Tabs();
     this.threadModel = opts.threadModel || new ThreadModel();
-    this.threadModel.onView = v => { this.tabs.setView(v); this._threadCache = null; this.render(); };
+    this.threadModel.onView = v => { this.tabs.setView(v); this._threadChecked = 0; this.render(); };
+    this._threadCache = new Map(); // tab N -> its last built view (threadBody)
     this.settings = S.loadSettings(this.cwd);
     this.permissionMode = opts.permissionMode || this.settings.permissions?.defaultMode || 'default';
     this.lines = []; // committed transcript items: {lines(cols)=>string[]}
@@ -426,32 +428,56 @@ export class App {
   }
 
   // Agent token counts from the subagent transcript the CLI writes: the last
-  // assistant usage, same formula as task_progress total_tokens.
+  // assistant usage, same formula as task_progress total_tokens. Only the bytes
+  // appended since the last poll are read (src/jsonl.js).
   pollAgentTokens() {
-    if (!this.sessionId) return;
+    if (!this.sessionId) return Promise.resolve();
+    const runs = [];
     for (const a of this.agents.values()) {
       if (a.status !== 'running') continue;
       const f = S.findAgentTranscript(this.cwd, this.sessionId, a.id);
       if (!f) continue;
-      let t = 0;
-      for (const e of S.readJsonl(f)) if (e.type === 'assistant' && e.message?.usage) t = usageTotal(e.message.usage);
-      a.tokens = Math.max(a.tokens || 0, t);
+      const t = tail(f, chatEntry);
+      runs.push(t.update().then(() => {
+        for (let i = t.entries.length - 1; i >= 0; i--) {
+          const e = t.entries[i];
+          if (e.type === 'assistant' && e.message?.usage) { a.tokens = Math.max(a.tokens || 0, usageTotal(e.message.usage)); break; }
+        }
+      }));
     }
+    return Promise.all(runs);
   }
   // ---- thread tabs
   pollThreads() { this.threadModel.poll(this.sessionId); }
-  // Thread N's chat, rebuilt only when its transcripts changed (checked at most
-  // every 0.5s, so a busy turn does not re-read them on every frame).
+  // Thread N's chat. Rendering never reads a transcript: it draws the view last
+  // built for tab N and, at most every 0.5s (or at once when the model, the tab or
+  // the width changed), asks for a rebuild, which reads only appended bytes
+  // asynchronously and redraws when done (rebuildThread).
   threadBody(cols) {
-    const n = this.tabs.sel, v = this.tabs.view, c = this._threadCache;
+    const n = this.tabs.sel, v = this.tabs.view, c = this._threadCache.get(n);
     const now = Date.now();
-    if (c && c.n === n && c.cols === cols && c.view === v && now - c.checked < 500) return c.lines;
-    const t = v?.threads?.[String(n)] || {};
-    const sig = [v?.transcript, ...(t.agents || []).map(a => a.transcript)].filter(Boolean).map(f => { try { const st = fs.statSync(f); return st.size + ':' + st.mtimeMs; } catch { return '-'; } }).join('|');
-    if (c && c.n === n && c.cols === cols && c.view === v && c.sig === sig) { c.checked = now; return c.lines; }
-    const lines = threadLines(v, n, cols);
-    this._threadCache = { n, cols, view: v, sig, checked: now, lines };
-    return lines;
+    const stale = !c || c.cols !== cols || c.view !== v;
+    if (stale || now - (this._threadChecked || 0) >= 500) { this._threadChecked = now; this.rebuildThread(n, cols, v); }
+    return c ? c.lines : ['', fg(C.dim, `  Loading thread ${n}…`)];
+  }
+  rebuildThread(n, cols, v) {
+    if (this._threadBuild) { this._threadAgain = true; return this._threadBuild; }
+    this._threadBuild = (async () => {
+      const t = v?.threads?.[String(n)] || {};
+      const files = [v?.transcript, ...(t.agents || []).map(a => a.transcript)].filter(Boolean);
+      const tails = files.map(f => tail(f, chatEntry));
+      await Promise.all(tails.map(x => x.update()));
+      const sig = tails.map(x => `${x.file}:${x.version}`).join('|');
+      const c = this._threadCache.get(n);
+      if (c && c.cols === cols && c.view === v && c.sig === sig) return;
+      const lines = await threadLinesAsync(v, n, cols, f => tail(f, chatEntry).entries); // yields to input
+      this._threadCache.set(n, { cols, view: v, sig, lines });
+      if (this.tabs.sel === n) this.render();
+    })().catch(() => {}).finally(() => {
+      this._threadBuild = null;
+      if (this._threadAgain) { this._threadAgain = false; this._threadChecked = 0; if (this.tabs.sel) this.render(); }
+    });
+    return this._threadBuild;
   }
   // ---- rendering
   header(cols) {
@@ -463,11 +489,15 @@ export class App {
     const el = fmtDuration(now - this.turnStart);
     return ['', fg(C.spinner, `${f} ${this.verb}… `) + fg(C.dim, `(${el} · ↓ ${fmtTokens(this.turnTokens)} tokens)`), ''];
   }
+  // The agent's transcript as last read; a read of its appended bytes is started
+  // (at most one at a time, src/jsonl.js) and redraws when it brings anything new.
   agentView(cols, now) {
     const a = this.agents.get(this.viewing);
-    const file = this.sessionId && S.findAgentTranscript(this.cwd, this.sessionId, a.id);
+    if (this.sessionId && !a.transcript) a.transcript = S.findAgentTranscript(this.cwd, this.sessionId, a.id);
+    const t = a.transcript ? tail(a.transcript, chatEntry) : null;
+    if (t && !t.running) t.update().then(changed => { if (changed && this.viewing === a.id) this.render(); });
     const out = [];
-    for (const e of file ? S.readJsonl(file) : []) {
+    for (const e of t ? t.entries : []) {
       const c = e.message?.content;
       if (e.type === 'user' && (typeof c === 'string' || c?.some?.(b => b.type === 'text'))) {
         const t = typeof c === 'string' ? c : c.filter(b => b.type === 'text').map(b => b.text).join('\n');

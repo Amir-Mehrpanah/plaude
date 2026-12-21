@@ -184,6 +184,27 @@ function agentBlocks(e, name) {
 
 export const agentName = a => a.name || a.role || String(a.id || 'agent').slice(0, 8);
 
+// An entry's blocks are built once per entry object (the transcripts' entries are
+// kept by src/jsonl.js, so a rebuild after an append only builds the new ones), and
+// each block's lines once per width.
+const built = new WeakMap(); // entry -> Map(agent name or '' -> blocks)
+function memo(e, name, make) {
+  if (!e || typeof e !== 'object') return make();
+  let m = built.get(e); if (!m) built.set(e, m = new Map());
+  let bs = m.get(name);
+  if (!bs) {
+    bs = make().map(b => { const f = b.lines; let w = null, ls = null; return { ...b, lines: cols => (cols === w ? ls : (w = cols, ls = f(cols))) }; });
+    m.set(name, bs);
+  }
+  return bs;
+}
+// The first index in sorted `a` greater than i, else `none`.
+function after(a, i, none) {
+  let lo = 0, hi = a.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (a[mid] > i) hi = mid; else lo = mid + 1; }
+  return lo < a.length ? a[lo] : none;
+}
+
 // Thread N's blocks, oldest first. `read` is readJsonl (tests pass a fake).
 export function threadBlocks(view, n, read = readJsonl) {
   const t = view?.threads?.[String(n)];
@@ -196,23 +217,38 @@ export function threadBlocks(view, n, read = readJsonl) {
     const main = [];
     for (const u of t.turns) {
       const i = idx.get(u); if (i === undefined) continue;
-      const end = starts.find(s => s > i) ?? entries.length;
-      for (let j = i; j < end; j++) main.push(...mainBlocks(entries[j]));
+      const end = after(starts, i, entries.length);
+      for (let j = i; j < end; j++) main.push(...memo(entries[j], '', () => mainBlocks(entries[j])));
     }
     sources.push(main);
   }
-  for (const a of t.agents || []) if (a.transcript) sources.push(read(a.transcript).flatMap(e => agentBlocks(e, agentName(a))));
+  for (const a of t.agents || []) if (a.transcript) {
+    const name = agentName(a);
+    sources.push(read(a.transcript).flatMap(e => memo(e, name, () => agentBlocks(e, name))));
+  }
   // An entry without a timestamp keeps its place after the one before it.
   const all = [];
-  sources.forEach((src, s) => { let last = 0; src.forEach((b, i) => { if (b.at == null) b.at = last; else last = b.at; all.push({ b, s, i }); }); });
-  all.sort((x, y) => x.b.at - y.b.at || x.s - y.s || x.i - y.i);
+  sources.forEach((src, s) => { let last = 0; src.forEach((b, i) => { const at = b.at ?? last; last = at; all.push({ b, at, s, i }); }); });
+  all.sort((x, y) => x.at - y.at || x.s - y.s || x.i - y.i);
   return all.map(x => x.b);
 }
 
-export function threadLines(view, n, cols, read = readJsonl) {
-  const t = view?.threads?.[String(n)];
-  const out = threadBlocks(view, n, read).flatMap(b => b.lines(cols));
+function tailLines(t, n, out) {
   for (const a of t?.agents || []) if (a.running) out.push('', fg(C.dim, `  ${agentName(a)} is working…`));
   if (!out.length) out.push('', fg(C.dim, `  Nothing in thread ${n} yet`));
   return out;
+}
+export function threadLines(view, n, cols, read = readJsonl) {
+  return tailLines(view?.threads?.[String(n)], n, threadBlocks(view, n, read).flatMap(b => b.lines(cols)));
+}
+// The same, yielding to the event loop every `slice` ms so keystrokes are handled
+// while a big thread is laid out for the first time (the tui's rebuild uses this).
+export async function threadLinesAsync(view, n, cols, read = readJsonl, slice = 8) {
+  const blocks = threadBlocks(view, n, read), out = [];
+  let t0 = performance.now();
+  for (const b of blocks) {
+    for (const l of b.lines(cols)) out.push(l);
+    if (performance.now() - t0 > slice) { await new Promise(r => setImmediate(r)); t0 = performance.now(); }
+  }
+  return tailLines(view?.threads?.[String(n)], n, out);
 }

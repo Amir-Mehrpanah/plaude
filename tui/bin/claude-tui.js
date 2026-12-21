@@ -4,9 +4,10 @@
 import { spawnSync, execFileSync } from 'node:child_process';
 import { parseArgs } from '../src/args.js';
 import { App } from '../src/app.js';
-import { parseKeys } from '../src/keys.js';
+import { parseKeys, flushKeys, ESC_WAIT } from '../src/keys.js';
 import { resolveClaude } from '../src/engine.js';
 import { PaneSignal, PaneRequests, SEL_OPTION } from '../src/plaude.js';
+import { makeRestore, trapSignals } from '../src/term.js';
 
 const argv = process.argv.slice(2);
 const passthrough = ['-p', '--print', '-v', '--version', '-h', '--help', 'mcp', 'config', 'doctor', 'update', 'install', 'plugin', 'plugins', 'setup-token', 'migrate-installer', 'agents', 'auth'];
@@ -21,14 +22,14 @@ const opts = { cwd: process.cwd(), fullscreen: process.env.CLAUDE_CODE_NO_FLICKE
   selSignal: new PaneSignal({ option: SEL_OPTION }) }; // the selected thread tab, for the band
 const prompt = parsed.prompt;
 const out = process.stdout;
-const restore = () => {
-  opts.signal.clear(); opts.selSignal.clear();
-  out.write('\x1b[?1000l\x1b[?1006l');
-  if (opts.fullscreen) out.write('\x1b[?1049l');
-  out.write('\x1b[?25h\x1b[?2004l\x1b[>4m\n');
-  try { process.stdin.setRawMode(false); } catch {}
+const restore = makeRestore({ out, stdin: process.stdin, fullscreen: opts.fullscreen,
+  onRestore: () => { opts.signal.clear(); opts.selSignal.clear(); } });
+out.on('error', () => {}); // a closed terminal (SIGHUP): nothing left to draw on
+opts.onExit = () => {
+  restore();
+  try { if (app.sessionId) out.write(`Resume this session with:\nclaude --resume ${app.sessionId}\n`); } catch {}
+  process.exit(0);
 };
-opts.onExit = () => { restore(); if (app.sessionId) out.write(`Resume this session with:\nclaude --resume ${app.sessionId}\n`); process.exit(0); };
 if (opts.fullscreen) out.write('\x1b[?1049h\x1b[2J');
 out.write('\x1b[?25l\x1b[?2004h\x1b[>4;2m');
 process.stdin.setRawMode(true);
@@ -36,7 +37,14 @@ process.stdin.setEncoding('utf8');
 const app = new App(opts);
 app.start();
 const ks = { paste: null };
-process.stdin.on('data', d => { for (const k of parseKeys(d, ks)) app.onKey(k); });
+// A sequence split across reads is held (src/keys.js); ESC_WAIT ms without more
+// input lets a held lone Escape through.
+let escTimer = null;
+process.stdin.on('data', d => {
+  clearTimeout(escTimer);
+  for (const k of parseKeys(d, ks)) app.onKey(k);
+  if (ks.pend) escTimer = setTimeout(() => { for (const k of flushKeys(ks)) app.onKey(k); }, ESC_WAIT);
+});
 out.on('resize', () => { app._prev = null; if (opts.fullscreen) out.write('\x1b[2J'); app.render(); });
 setInterval(() => { if (app.busy || [...app.agents.values()].some(a => a.status === 'running')) app.render(); }, 250).unref?.();
 setInterval(() => app.pollAgentTokens(), 1000).unref?.();
@@ -46,7 +54,7 @@ setInterval(() => app.pollThreads(), 1500).unref?.();
 const requests = new PaneRequests({ onRequest: r => app.onTabKey(r) });
 setInterval(() => requests.poll(), 400).unref?.();
 setInterval(() => app.refreshStatusLine(), Number(app.settings.statusLine?.refreshInterval || 5) * 1000);
-process.on('SIGTERM', () => app.exit());
+trapSignals(process, () => app.exit()); // SIGTERM, SIGINT, SIGHUP: src/term.js
 process.on('uncaughtException', e => { restore(); console.error(e); process.exit(1); });
 if (opts.resumePicker) app.resumePicker();
 if (prompt.length) { app.editor.set(prompt.join(' ')); app.submit(); }

@@ -15,6 +15,7 @@ const { Tabs, ThreadModel, threadBlocks, threadLines, measure, SEL_BG } = await 
 const { PaneSignal, PaneRequests, parseRequest, SEL_OPTION, REQ_OPTION } = await import('../src/plaude.js');
 const { loadTabKeys } = await import('../src/tabkeys.js');
 const { App } = await import('../src/app.js');
+const { JsonlTail, tail, chatEntry } = await import('../src/jsonl.js');
 
 const jsonl = (dir, name, entries) => { const f = path.join(dir, name); fs.writeFileSync(f, entries.map(e => JSON.stringify(e)).join('\n') + '\n'); return f; };
 const at = s => new Date(Date.UTC(2026, 11, 21, 12, 0, s)).toISOString();
@@ -171,7 +172,7 @@ test('App: tab row above the input, Alt+N / Alt+` / click switch, wheel scrolls,
 
   for (const k of parseKeys('\x1b1')) app.onKey(k);
   assert.equal(app.tabs.sel, 1);
-  app.draw(); s = screen(out);
+  app.draw(); await app._threadBuild; app.draw(); s = screen(out);
   assert.ok(s.some(l => l.includes('scout › scout found it')), s.join('\n'));
   for (const k of parseKeys('\x1b`')) app.onKey(k);
   assert.equal(app.tabs.sel, 0);
@@ -187,4 +188,66 @@ test('App: tab row above the input, Alt+N / Alt+` / click switch, wheel scrolls,
   app.draw();
   assert.deepEqual([...new Set(published)], ['0', '1']);
   await new Promise(r => setImmediate(r));
+});
+
+test('JsonlTail: reads only appended bytes, waits for a whole line, restarts on truncation', async () => {
+  const d = tmp(); const f = path.join(d, 't.jsonl');
+  fs.writeFileSync(f, JSON.stringify(say(0, 'one')) + '\n' + JSON.stringify({ type: 'progress', big: 'x' }) + '\n{"type":"assis');
+  const t = new JsonlTail(f, { keep: chatEntry });
+  assert.equal(await t.update(), true);
+  assert.deepEqual(t.entries.map(e => e.message.content[0].text), ['one'], 'progress entries are not kept; a half line waits');
+  const off = t.offset;
+  fs.appendFileSync(f, 'tant","message":{"content":[{"type":"text","text":"twé"}]}}\n');
+  const reads = []; const orig = fs.promises.open;
+  fs.promises.open = async (...a) => { const h = await orig(...a); const r = h.read.bind(h); h.read = (b, o, len, pos) => { reads.push([pos, len]); return r(b, o, len, pos); }; return h; };
+  try { assert.equal(await t.update(), true); } finally { fs.promises.open = orig; }
+  assert.deepEqual(reads, [[off, fs.statSync(f).size - off]], 'only the appended bytes are read');
+  assert.deepEqual(t.entries.map(e => e.message.content[0].text), ['one', 'twé']);
+  assert.equal(await t.update(), false, 'nothing new');
+  fs.writeFileSync(f, JSON.stringify(say(1, 'fresh')) + '\n');
+  assert.equal(await t.update(), true);
+  assert.deepEqual(t.entries.map(e => e.message.content[0].text), ['fresh'], 'a shorter file starts over');
+  const p1 = t.update(), p2 = t.update(); assert.equal(p1, p2, 'one read at a time'); await p1;
+});
+
+test('App: thread tab renders without reading transcripts; appends show after a rebuild', async () => {
+  const { view, scout } = fixture();
+  const out = fakeOut();
+  const app = new App({ cwd: tmp(), fullscreen: true, stdout: out, tabKeys: loadTabKeys(path.join(tmp(), 'none.json')),
+    threadModel: { poll() {} }, selSignal: { publish() {} } });
+  app.threadModel.onView(view);
+  app.tabs.select(1);
+  const syncReads = []; const orig = fs.readFileSync;
+  fs.readFileSync = (f, ...a) => { if (String(f).endsWith('.jsonl')) syncReads.push(f); return orig(f, ...a); };
+  try {
+    assert.match(app.threadBody(80).map(strip).join('\n'), /Loading thread 1/);
+    await app._threadBuild;
+    assert.ok(app.threadBody(80).map(strip).some(l => l.includes('scout found it')));
+    fs.appendFileSync(scout, JSON.stringify(say(40, 'scout again')) + '\n');
+    app._threadChecked = 0;
+    const before = app.threadBody(80);
+    assert.ok(!before.map(strip).some(l => l.includes('scout again')), 'the render draws the last built view');
+    await app._threadBuild;
+    assert.ok(app.threadBody(80).map(strip).some(l => l.includes('scout again')));
+  } finally { fs.readFileSync = orig; }
+  assert.deepEqual(syncReads, [], 'no synchronous transcript read on the render path');
+  assert.ok(tail(scout, chatEntry).offset === fs.statSync(scout).size);
+});
+
+test('App: agent view and token poll read the agent transcript incrementally', async () => {
+  const cwd = tmp(); const sid = 'sess-agent';
+  const app = new App({ cwd, fullscreen: true, stdout: fakeOut(), tabKeys: loadTabKeys(path.join(tmp(), 'none.json')),
+    threadModel: { poll() {} }, selSignal: { publish() {} } });
+  app.sessionId = sid;
+  const { transcriptPath } = await import('../src/settings.js');
+  const dir = path.join(path.dirname(transcriptPath(cwd, sid)), sid, 'subagents');
+  fs.mkdirSync(dir, { recursive: true });
+  const f = jsonl(dir, 'agent-ag1.jsonl', [ask(0, 'go'), say(1, 'working', { message: { content: [{ type: 'text', text: 'working' }], usage: { input_tokens: 10, output_tokens: 5 } } })]);
+  app.agents.set('ag1', { id: 'ag1', description: 'job', status: 'running', startTime: Date.now(), tokens: 0, seq: 1 });
+  await app.pollAgentTokens();
+  assert.equal(app.agents.get('ag1').tokens, 15);
+  app.viewing = 'ag1';
+  app.agentView(80, Date.now());
+  await tail(f, chatEntry).running;
+  assert.ok(app.agentView(80, Date.now()).map(strip).some(l => l.includes('working')));
 });

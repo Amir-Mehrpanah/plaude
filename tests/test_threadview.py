@@ -55,6 +55,23 @@ def handback(uuid, t, task, marker=None):
     return e
 
 
+def launch(uuid, t, task):
+    """An async Agent call's tool result as Claude Code writes it (generic text)."""
+    return {"type": "user", "uuid": uuid, "timestamp": stamp(t),
+            "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": task,
+                              "description": "a job"},
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tu-" + task, "content": [
+                    {"type": "text", "text": "Async agent launched successfully.\n"
+                     "agentId: {} (internal ID)".format(task)}]}]}}
+
+
+def notification(uuid, t, task):
+    return prompt(uuid, t, "<task-notification>\n<task-id>{}</task-id>\n"
+                  "<status>completed</status>\n<summary>a job finished</summary>\n"
+                  "</task-notification>".format(task))
+
+
 def marked(entry, index):
     """A human prompt with Claude Code's turn markers."""
     entry = dict(entry, turnOrigin="human", origin={"kind": "human"},
@@ -166,6 +183,13 @@ class Tagging(Base):
             data["owners"][task_id] = n
             threads.save(SESSION, data)
 
+    def launched(self, task_id, n, at):
+        """The launch hook's record: the task joins thread n's work (agent-named.py)."""
+        with threads.locked(SESSION):
+            data = threads.load(SESSION)
+            threads.attribute(data, [(task_id, at)], n)
+            threads.save(SESSION, data)
+
     def test_undeclared_notification_goes_to_the_task_owner(self):
         note = prompt("n1", T0 + 10, "<task-notification>\n<task-id>ag7</task-id>\n"
                       "<status>completed</status></task-notification>")
@@ -178,12 +202,41 @@ class Tagging(Base):
                          [("p1", 1), ("n1", 4), ("n2", None)])
         self.assertEqual(out["threads"]["4"]["turns"], ["n1"])
 
-    def test_declaration_beats_the_task_owner(self):
+    def test_task_owner_beats_a_declaration_in_the_notification_turn(self):
+        # answering the notification, the main chat moves on to thread 2's work
         note = prompt("n1", T0 + 10, "<task-notification><task-id>ag7</task-id></task-notification>")
         self.write([prompt("p1", T0), note])
         self.own("ag7", 4)
         self.declare(2, T0 + 11)
+        out = threadview.view(SESSION)
+        self.assertEqual([t["thread"] for t in out["turns"]], [None, 4])
+        self.assertEqual(out["threads"]["4"]["turns"], ["n1"])
+        self.assertEqual(out["threads"]["2"]["turns"], [])
+
+    def test_unowned_notification_follows_its_declaration(self):
+        self.write([prompt("p1", T0), notification("n1", T0 + 10, "elsewhere")])
+        self.declare(2, T0 + 11)
         self.assertEqual([t["thread"] for t in threadview.view(SESSION)["turns"]], [None, 2])
+
+    def test_launch_turn_goes_to_the_thread_it_launched_for(self):
+        # the prompt declared 3 and launched for it; a later declaration of 9 in the
+        # same turn (a side errand) does not take the turn away
+        self.write([prompt("p1", T0), reply("a1", T0 + 2), launch("l1", T0 + 3, "agentL"),
+                    reply("a2", T0 + 5), prompt("p2", T0 + 10)])
+        self.declare(3, T0 + 1, "build")
+        self.launched("agentL", 3, T0 + 3)
+        self.declare(9, T0 + 4, "errand")
+        out = threadview.view(SESSION)
+        self.assertEqual([(t["uuid"], t["thread"]) for t in out["turns"]], [("p1", 3), ("p2", None)])
+        self.assertEqual(out["threads"]["3"]["turns"], ["p1"])
+        self.assertEqual(out["threads"]["9"]["turns"], [])
+
+    def test_sidechain_launch_does_not_tag_the_turn(self):
+        side = dict(launch("l1", T0 + 3, "agentL"), isSidechain=True)
+        self.write([prompt("p1", T0), side])
+        self.own("agentL", 3)
+        self.declare(5, T0 + 4)
+        self.assertEqual([t["thread"] for t in threadview.view(SESSION)["turns"]], [5])
 
     def test_harness_and_sidechain_entries_do_not_open_turns(self):
         side = dict(prompt("s1", T0 + 3), isSidechain=True)
@@ -209,6 +262,25 @@ class Handbacks(Base):
         out = threadview.view(SESSION)
         self.assertEqual([(t["uuid"], t["kind"], t["thread"]) for t in out["turns"]],
                          [("p1", "prompt", 1), ("h1", "handback", 3)])
+
+    def test_handback_from_another_threads_agent_keeps_its_owner(self):
+        # a thread-4 agent hands back while the main chat is busy on thread 9: the
+        # hand-back turn, and the thread-9 declaration made while answering it, stay
+        # with thread 4 (tab 9 must not show it)
+        self.write([prompt("p1", T0), reply("a1", T0 + 1),
+                    handback("h1", T0 + 10, "agentA", marker=2), reply("a2", T0 + 11)])
+        self.declare(9, T0 + 0.5, "errand")
+        self.own("agentA", 4)
+        self.declare(9, T0 + 10.5)
+        out = threadview.view(SESSION)
+        self.assertEqual([(t["uuid"], t["thread"]) for t in out["turns"]], [("p1", 9), ("h1", 4)])
+        self.assertEqual(out["threads"]["9"]["turns"], ["p1"])
+        self.assertEqual(out["threads"]["4"]["turns"], ["h1"])
+
+    def test_handback_from_an_unknown_sender_follows_its_declaration(self):
+        self.write([prompt("p1", T0), handback("h1", T0 + 10, "stranger")])
+        self.declare(6, T0 + 11)
+        self.assertEqual([t["thread"] for t in threadview.view(SESSION)["turns"]], [None, 6])
 
     def test_declaration_in_a_handback_turn_does_not_retag_the_prompt(self):
         self.write([prompt("p1", T0), handback("h1", T0 + 10, "agentA")])
@@ -252,7 +324,14 @@ class Handbacks(Base):
         self.own("agentA", 3)
         out = threadview.view(SESSION)
         self.assertEqual([(t["uuid"], t["at"], t["thread"]) for t in out["turns"]],
-                         [("p1", T0, 1), ("h1", T0 + 12, 4)])
+                         [("p1", T0, 1), ("h1", T0 + 12, 3)])
+
+    def test_unparseable_unowned_handback_takes_its_declaration(self):
+        self.write([prompt("p1", T0), reply("a1", T0 + 1),
+                    handback("h1", None, "stranger"), reply("a2", T0 + 12)])
+        self.declare(1, T0 + 0.5)
+        self.declare(4, T0 + 12.5)
+        self.assertEqual([t["thread"] for t in threadview.view(SESSION)["turns"]], [1, 4])
 
 
 class Agents(Base):
@@ -299,6 +378,26 @@ class Reuse(Base):
         self.assertEqual(one["opened"], T0 + 101)
         self.assertEqual(one["turns"], ["p2"])
         self.assertEqual(one["agents"], [])
+
+    def test_old_topics_launch_and_handback_stay_off_the_new_topic(self):
+        # thread 1's old topic launched old1, which hands back after 1 was freed and
+        # declared again: neither turn belongs to the new topic
+        self.write([prompt("p1", T0), launch("l1", T0 + 2, "old1"), reply("a1", T0 + 3),
+                    prompt("p2", T0 + 100), reply("a2", T0 + 102),
+                    handback("h1", T0 + 110, "old1"), reply("a3", T0 + 111)])
+        self.declare(1, T0 + 1, "old topic")
+        with threads.locked(SESSION):
+            data = threads.load(SESSION)
+            threads.attribute(data, [("old1", T0 + 2)], 1)
+            threads.consume(data)
+            threads.played(data, 1, now=T0 + 50)
+            threads.finish(data, ended=["old1"])
+            threads.save(SESSION, data)
+        threads.declare(SESSION, None, "new topic", now=T0 + 101, since=T0 + 100)
+        got = threadview.view(SESSION)
+        self.assertEqual([(t["uuid"], t["thread"]) for t in got["turns"]],
+                         [("p1", None), ("p2", 1), ("h1", None)])
+        self.assertEqual(got["threads"]["1"]["turns"], ["p2"])
 
 
 class Missing(Base):

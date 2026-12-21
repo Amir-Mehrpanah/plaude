@@ -29,10 +29,12 @@ run real claude
 run tui "node $W/bin/claude-tui.js"
 kill $FP 2>/dev/null
 check() { if eval "$2"; then echo "ok - $1"; else echo "not ok - $1"; fail=1; fi; }
-foot() { awk '/^  STATUS-LINE-OK/{f=1} f' "$1" | grep -v '^$' | sed -E 's/ +[0-9]+s · ↑ [0-9.k]+ tokens/ Ns · ↑ T tokens/' | sort; }
+# The tui leaves out stock's "● main" row under the mode line on purpose (2b976bf):
+# its agent rows follow the mode line directly. foot() drops that row from both.
+foot() { awk '/^  STATUS-LINE-OK/{f=1} f' "$1" | grep -v '^$' | grep -Ev '^  [◯●] main *$' | sed -E 's/ +[0-9]+s · ↑ [0-9.k]+ tokens/ Ns · ↑ T tokens/' | sort; }
 check "real Claude Code footer has the blank row" "awk '/manual mode on/{getline; exit (\$0!=\"\")}' $OUT/real-1-agents.txt"
-check "tui footer has no blank row" "awk '/manual mode on/{getline; exit (\$0!=\"  ● main\")}' $OUT/tui-1-agents.txt"
-check "footers identical apart from the blank row" "diff <(foot $OUT/real-1-agents.txt) <(foot $OUT/tui-1-agents.txt)"
+check "tui footer: no blank row, no main row, agents right under the mode line" "awk '/manual mode on/{getline; exit (\$0 !~ /^  [◯●] general-purpose /)}' $OUT/tui-1-agents.txt"
+check "footers identical apart from the blank and main rows" "diff <(foot $OUT/real-1-agents.txt) <(foot $OUT/tui-1-agents.txt)"
 check "agents listed" "grep -q 'Sleeper 1' $OUT/tui-1-agents.txt && grep -q 'Sleeper 2' $OUT/tui-1-agents.txt"
 check "timers tick" "! diff -q <(grep Sleeper $OUT/tui-1-agents.txt | tail -2) <(grep Sleeper $OUT/tui-2-agents-later.txt | tail -2) >/dev/null"
 check "down selects with hints" "grep -q 'enter to view · x to stop' $OUT/tui-3-select.txt"

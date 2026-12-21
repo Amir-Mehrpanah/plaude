@@ -10,14 +10,20 @@ const port = Number(process.argv[2] || process.env.FAKE_PORT || 8765);
 const log = process.env.FAKE_LOG;
 let n = 0;
 
+// The last user message's text and whether it is only a tool round-trip. A prompt
+// sent after a rejected tool call (Escape on the permission prompt) arrives merged
+// with that call's tool_result in one user message -- the API wants every tool_use
+// answered first -- so a tool_result plus the user's own text is a new prompt, not
+// a tool round-trip. Harness reminders riding along with a tool_result are not.
 function lastUser(messages) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m.role !== 'user') continue;
     if (typeof m.content === 'string') return { text: m.content, toolResult: false };
-    const texts = m.content.filter(b => b.type === 'text').map(b => b.text).join('\n');
-    const tr = m.content.some(b => b.type === 'tool_result');
-    return { text: texts, toolResult: tr };
+    const texts = m.content.filter(b => b.type === 'text').map(b => b.text);
+    const own = texts.filter(t => t.trim() && !t.trim().startsWith('<system-reminder>'));
+    const tr = m.content.some(b => b.type === 'tool_result') && !own.length;
+    return { text: texts.join('\n'), toolResult: tr };
   }
   return { text: '', toolResult: false };
 }

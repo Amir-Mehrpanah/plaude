@@ -3,15 +3,33 @@
 // mouse reports (CSI < b;x;y M/m) as { name: 'mouse', mouse: { b, x, y, up } }.
 const CSI = { A: 'up', B: 'down', C: 'right', D: 'left', H: 'home', F: 'end', Z: 'tab' };
 const TILDE = { 1: 'home', 2: 'insert', 3: 'delete', 4: 'end', 5: 'pageup', 6: 'pagedown', 7: 'home', 8: 'end' };
-export function parseKeys(buf, state = { paste: null }) {
-  const out = []; let s = buf;
+//
+// A sequence can arrive split across two reads (a wheel burst: `\x1b[<0;4;` then
+// `27M`). With a `state` kept across calls, an unfinished escape sequence at the end
+// of `buf` is held in state.pend and finished by the next read; the caller runs
+// flushKeys(state) after ESC_WAIT ms without input, so a lone Escape keypress still
+// arrives. Without a `state` nothing is held.
+export const ESC_WAIT = 40;
+const PASTE_END = '\x1b[201~';
+// An escape sequence cut short: ESC, ESC O, or ESC [ with parameter/intermediate
+// bytes and no final byte yet.
+const UNFINISHED = /^\x1b(?:O|\[[\x30-\x3f]*[\x20-\x2f]*)?$/;
+export function parseKeys(buf, state) {
+  const own = !state; if (own) state = { paste: null };
+  const out = []; let s = (state.pend || '') + buf; state.pend = '';
   while (s.length) {
     if (state.paste !== null) {
-      const e = s.indexOf('\x1b[201~');
-      if (e < 0) { state.paste += s; break; }
+      const e = s.indexOf(PASTE_END);
+      if (e < 0) {
+        // keep a split end marker (`\x1b[20` + `1~`) for the next read
+        let k = Math.min(s.length, PASTE_END.length - 1);
+        while (k && !PASTE_END.startsWith(s.slice(-k))) k--;
+        state.paste += s.slice(0, s.length - k); state.pend = s.slice(s.length - k); break;
+      }
       state.paste += s.slice(0, e); out.push({ paste: state.paste }); state.paste = null; s = s.slice(e + 6); continue;
     }
     if (s.startsWith('\x1b[200~')) { state.paste = ''; s = s.slice(6); continue; }
+    if (!own && UNFINISHED.test(s)) { state.pend = s; break; }
     let m;
     if ((m = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/.exec(s))) {
       out.push({ name: 'mouse', mouse: { b: +m[1], x: +m[2], y: +m[3], up: m[4] === 'm' } });
@@ -41,6 +59,16 @@ export function parseKeys(buf, state = { paste: null }) {
     out.push(one(ch)); s = s.slice(ch.length);
   }
   return out;
+}
+// What a held sequence means once no more input came: ESC is Escape, ESC O and
+// ESC [ are Alt+O and Alt+[, and a longer cut CSI sequence (half a mouse report)
+// is dropped rather than typed. An unfinished paste stays open.
+export function flushKeys(state) {
+  if (!state?.pend || state.paste !== null) return [];
+  const s = state.pend; state.pend = '';
+  if (s === '\x1b') return [{ name: 'escape', seq: s }];
+  if (s.length === 2) { const k = one(s[1]); k.meta = true; return [k]; }
+  return [];
 }
 function one(ch) {
   const c = ch.charCodeAt(0);
