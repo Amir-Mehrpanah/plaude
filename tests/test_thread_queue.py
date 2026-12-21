@@ -871,6 +871,17 @@ class Queue(Base):
         self.assertEqual(self.subagent_stop("a1", "a2"), [])
         self.assertNotEqual(self.subagent_stop("a2"), [])  # settled and drained: rings
 
+    def test_close_matching_nothing_keeps_settled(self):
+        # a stray --close after --done changes nothing: the last agent's end still rings
+        self.two_tasks()
+        threads.declare(S, 2, "alpha", mark=threads.DONE)
+        missing = []
+        threads.declare(S, 2, close="no such task", missing=missing)
+        self.assertEqual(missing, ["no such task"])
+        self.assertTrue(threads.load(S)["threads"]["2"].get("settled"))
+        self.assertEqual(self.subagent_stop("a1", "a2"), [])
+        self.assertNotEqual(self.subagent_stop("a2"), [])  # settled and drained: rings
+
     def test_done_closes_own_tasks_and_waits_for_agents(self):
         self.two_tasks()
         threads.declare(S, 2, task="review")

@@ -159,17 +159,39 @@ def muted():
 # its turn fires, followed by `<agent-message from=...>`.
 PEER = "Another Claude session sent a message:"
 
-# User entries the harness writes, not the user: background-task notifications, peer and
+# User entries the harness writes, not the user, and the turns Claude Code starts on its
+# own (UserPromptSubmit fires for them too): background-task notifications, peer and
 # subagent messages, system reminders, local slash-command output, `!` shell output,
-# interrupt notes, the empty-reply nudge and Stop-hook feedback (our own block reason).
-# Matched at the start of the entry's text, or of a UserPromptSubmit hook's `prompt`: the
-# hook input carries no origin of its own (its `source` names scheduler fires only), so
-# this one list tells the user's prompts from the harness's (notify.from_user()).
+# interrupt notes, the empty-reply and output-limit nudges, Stop-hook feedback (our own
+# block reason), /loop ticks and checks, the usage-limit reset continuation and the
+# restart resumes. Matched at the start of the entry's text, or of a UserPromptSubmit
+# hook's `prompt` (harness_text()). The hook input carries no origin.kind; its `source`
+# marks scheduler fires only (notify.from_user() reads it first), so this one list tells
+# the rest of the harness's turns from the user's. Texts from Claude Code's own strings
+# and the session transcripts.
 HARNESS_PREFIXES = ("<task-notification>", PEER, "<agent-message", "<system-reminder>",
                     "<local-command-stdout>", "<local-command-stderr>",
                     "<local-command-caveat>", "<bash-stdout>", "<bash-stderr>",
-                    "[Request interrupted by user", "[Your previous response had no visible",
-                    "Stop hook feedback")
+                    "[Request interrupted by user", "[Your previous response ",
+                    "Your response was cut off because it exceeded the output token limit",
+                    "Stop hook feedback",
+                    "# Autonomous loop tick", "# Autonomous loop check",
+                    "Your claude.ai usage limit has reset.",
+                    "Your claude.ai usage is available again",
+                    "You can continue now. Continue the task you were working on",
+                    "Claude Code restarted in the middle of your last turn.",
+                    "Continue from where you left off. This session moved to a new runner",
+                    "Continue from where you left off. Note: this session was "
+                    "automatically restarted")
+# Harness openings with a varying part: "[2 prior /loop wakeups found nothing actionable".
+HARNESS_PATTERNS = (re.compile(r"\[\d+ prior /loop wakeups? found nothing actionable"),)
+
+
+def harness_text(text):
+    """True when `text` (a user entry's text or a submitted prompt) opens with harness
+    text, not the user's (HARNESS_PREFIXES, HARNESS_PATTERNS); leading space ignored."""
+    text = (text or "").lstrip()
+    return text.startswith(HARNESS_PREFIXES) or any(p.match(text) for p in HARNESS_PATTERNS)
 
 
 def entry_text(content):
@@ -199,8 +221,8 @@ def is_prompt(entry):
     if isinstance(content, list):
         if any(isinstance(p, dict) and p.get("type") == "tool_result" for p in content):
             return False
-    text = entry_text(content).lstrip()
-    return not (MARKER in text or text.startswith(HARNESS_PREFIXES))
+    text = entry_text(content)
+    return not (MARKER in text or harness_text(text))
 
 
 # Fallbacks for a tool_result whose entry lacks toolUseResult: the texts Claude Code
@@ -1251,7 +1273,10 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             if closing:  # this turn closes the orchestrator's part: its closing message
                 info["settled"] = True
                 drain(data, n)
-            else:  # declared again without --done: the orchestrator works on it again
+            elif not (close is not None and close.strip() and not task and mark is None):
+                # declared again without --done: the orchestrator works on it again. A
+                # bare --close (one that matched nothing, or not the last task) changes
+                # nothing of that: a settled thread stays settled.
                 info.pop("settled", None)
             if mark == WAIT:
                 info["reason"] = reason

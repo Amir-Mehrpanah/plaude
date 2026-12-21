@@ -1718,9 +1718,9 @@ class Liveness(Base):
             self.assertEqual((p.returncode, p.stderr), (0, ""))
             self.assertEqual(threads.lingering(threads.load("p")), want)
 
-    def submit(self, session, prompt):
-        data = {"hook_event_name": "UserPromptSubmit", "cwd": "/x/p",
-                "session_id": session, "prompt": prompt}
+    def submit(self, session, prompt, **extra):
+        data = dict({"hook_event_name": "UserPromptSubmit", "cwd": "/x/p",
+                     "session_id": session, "prompt": prompt}, **extra)
         p = subprocess.run([sys.executable, HOOK], input=json.dumps(data),
                            env=dict(os.environ, PLAUDE_NOTIFY_SOUND="0"),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -1741,7 +1741,17 @@ class Liveness(Base):
         '\n</system-reminder>',
         '[Your previous response had no visible output. Please continue and produce a '
         'user-visible response.]',
-        'Stop hook feedback:\n[plaude thread sound] Before this turn ends, declare a thread.')
+        'Stop hook feedback:\n[plaude thread sound] Before this turn ends, declare a thread.',
+        '# Autonomous loop tick (dynamic pacing)\n\nRun the autonomous check using the loop '
+        'instructions established earlier in this conversation.',
+        "# Autonomous loop check\n\nYou're being invoked on a timer while the user is away.",
+        '[2 prior /loop wakeups found nothing actionable; loop is healthy.]\n# Autonomous '
+        'loop tick (dynamic pacing)',
+        '[1 prior /loop wakeup found nothing actionable; loop is healthy.]',
+        'Your claude.ai usage limit has reset. Continue the task you were working on when '
+        'the limit was reached; do not repeat work that is already complete.',
+        'Claude Code restarted in the middle of your last turn. Continue from where you '
+        'left off.')
     # The user's own forms: typed text, a slash command (as typed and as expanded) and
     # pasted content.
     USER_SAMPLES = (
@@ -1777,6 +1787,17 @@ class Liveness(Base):
             self.ring(2)
             self.submit("p", text)
             self.assertEqual(threads.lingering(threads.load("p")), [], text[:40])
+
+    def test_scheduler_fires_keep_the_blink(self):
+        # a /loop wakeup or scheduled task names itself in the hook input's `source`,
+        # whatever its text: never the user
+        self.ring(2)
+        for source in ("loop_wakeup", "schedule_wakeup", "a-future-kind"):
+            data = {"prompt": "check the widgets", "source": source}
+            self.assertFalse(notify.from_user(data), source)
+            self.submit("p", "check the widgets", source=source)
+            self.assertEqual(threads.lingering(threads.load("p")), [2], source)
+        self.assertTrue(notify.from_user({"prompt": "check the widgets", "source": ""}))
 
     def test_peer_prefix_is_shared(self):
         # one definition: the band's opener and the blink's attend check agree

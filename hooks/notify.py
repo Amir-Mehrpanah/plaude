@@ -85,7 +85,9 @@ After a change to the record the status cue is pushed to the plaude tmux servers
 (`plaude-mute sync`, detached). A thread that rang, or one waiting on the user, blinks on
 the band until the user's own next prompt: UserPromptSubmit clears it (threads.seen(),
 on_seen()), muted, unattended or not, but not one Claude Code submits by itself (a task
-notification, an agent's hand-back: from_user()), which lands seconds after the ring.
+notification, an agent's hand-back, a /loop or scheduled fire, a usage-reset continuation:
+from_user(), by the hook input's `source` or the prompt's opening), which can land seconds
+after the ring.
 
 Plan autosync (hooks/autosync.py): every thread that rings done (ring(), once its queue
 went empty), muted or not (mute silences the sound and pop-up, not the
@@ -533,17 +535,20 @@ def on_prompt(data, event, quiet=False):
 
 
 def from_user(data):
-    """True when a UserPromptSubmit payload's `prompt` is the user's own message. Claude
-    Code fires UserPromptSubmit for the turns it starts on its own too: a background
-    task's end notice and a subagent's hand-back ("Another Claude session sent a
-    message:") start one seconds after the SubagentStop that rang the thread, and they
-    are not the user attending to it. The hook input names no origin, so the prompt's
-    start decides, against the one list of harness texts (threads.HARNESS_PREFIXES).
-    A payload without a prompt string counts as the user's."""
+    """True when a UserPromptSubmit payload is the user's own prompt. Claude Code fires
+    UserPromptSubmit for the turns it starts on its own too, and they are not the user
+    attending to a thread: a scheduler fire (/loop wakeup, scheduled task) carries a
+    non-empty `source` (loop_wakeup, schedule_wakeup: any value counts); the rest (a
+    background task's end notice, a subagent's hand-back, a usage-reset continuation, a
+    /loop tick without `source`, ...) only by their text, against the one list of harness
+    openings (threads.harness_text()). A payload without a prompt string counts as the
+    user's."""
+    if data.get("source"):
+        return False
     prompt = data.get("prompt")
     if not isinstance(prompt, str):
         return True
-    return not prompt.lstrip().startswith(threads.HARNESS_PREFIXES)
+    return not threads.harness_text(prompt)
 
 
 def on_seen(data):
