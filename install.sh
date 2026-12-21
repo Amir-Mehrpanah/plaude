@@ -115,23 +115,23 @@ link "$TOOLS/statusline-command.sh" "$CONFIG/statusline-command.sh" || exit 1
 # none of its own (measured); one shared script serves every project.
 link "$TOOLS/workflows/plaude-step-loop.js" "$CONFIG/workflows/plaude-step-loop.js" || exit 1
 link "$TOOLS/workflows/plaude-round.js"     "$CONFIG/workflows/plaude-round.js"     || exit 1
-# The Claude Code interface replica (tui/, opt-in: PLAUDE_UI=tui or the tmux option
-# `@plaude_ui tui`) needs its one npm dependency, the Agent SDK, installed from its
+# The Claude Code interface replica (tui/, the default interface; PLAUDE_UI=claude or the tmux
+# option `@plaude_ui claude` selects stock claude) needs its one npm dependency, the Agent SDK, installed from its
 # lockfile into $TOOLS/tui/node_modules. `npm ci --ignore-scripts`: exact versions, no
 # install scripts. Skipped when node_modules is already newer than the lockfile, and
-# never fatal -- without npm the replica is off and sessions start `claude` as before.
+# never fatal -- without npm the replica is unusable and sessions fall back to `claude`.
 # PLAUDE_INSTALL_NO_NPM=1 skips it (the test suite, which must not reach the network).
 if [ -f "$TOOLS/tui/package-lock.json" ]; then
     if [ "${PLAUDE_INSTALL_NO_NPM:-}" = 1 ]; then
         say "skipped" "tui npm dependencies (PLAUDE_INSTALL_NO_NPM=1)"
     elif ! command -v npm >/dev/null 2>&1; then
-        say "skipped" "tui npm dependencies: no npm on PATH (the tui replica stays off)"
+        say "skipped" "tui npm dependencies: no npm on PATH (sessions fall back to claude)"
     elif [ "$TOOLS/tui/node_modules/.package-lock.json" -nt "$TOOLS/tui/package-lock.json" ]; then
         say "already" "$TOOLS/tui/node_modules"
     elif (cd "$TOOLS/tui" && npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1); then
         say "installed" "$TOOLS/tui/node_modules (from tui/package-lock.json)"
     else
-        say "failed" "npm ci in $TOOLS/tui -- the tui replica stays off; rerun install.sh to retry"
+        say "failed" "npm ci in $TOOLS/tui -- sessions fall back to claude; rerun install.sh to retry"
     fi
 fi
 # ~/.tmux-plaude.conf is the user's, and plaude's settings are not: the file

@@ -175,13 +175,13 @@ plugins, permissions and the transcript in `~/.claude/projects` are Claude Code'
 own. Its feature checklist, what is still partial, and its tests are in
 `tui/README.md`.
 
-It is off by default. To have plaude start its sessions in it, either set the tmux
-option in `~/.tmux-plaude.conf` (after the `source-file` line) and restart plaude:
+It is the default. To have plaude start its sessions in stock `claude` instead, either
+set the tmux option in `~/.tmux-plaude.conf` (after the `source-file` line) and restart plaude:
 
-    set -g @plaude_ui tui
+    set -g @plaude_ui claude
 
-or start plaude with `PLAUDE_UI=tui plaude` (the environment variable wins over the
-option; `PLAUDE_UI=claude` forces the stock interface). Sessions then run
+or start plaude with `PLAUDE_UI=claude plaude` (the environment variable wins over the
+option). Sessions otherwise run
 `node <tools>/tui/bin/claude-tui.js` with the same arguments `claude` would get
 (`--permission-mode`, `--model`, `--chrome`, `-n <name>`, the seed prompt), under
 the same `PLANS_DIR` fence. `install.sh` installs its one dependency, the Agent SDK,

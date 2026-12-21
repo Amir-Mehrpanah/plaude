@@ -27,12 +27,16 @@ class UiChoice(unittest.TestCase):
                 mock.patch.object(plantui.os.path, "isfile", return_value=True):
             return plantui.claude_base("opus"), tmux
 
-    def test_default_is_claude(self):
+    def test_default_is_tui(self):
         argv, _ = self.choose()
-        self.assertEqual(argv[0], "claude")
+        self.assertEqual(argv[:2], ["/usr/bin/node", plantui.TUI_SCRIPT])
         self.assertEqual(argv[-2:], ["--model", "opus"])
 
-    def test_tmux_option_selects_tui(self):
+    def test_tmux_option_claude_selects_stock(self):
+        argv, _ = self.choose("claude")
+        self.assertEqual(argv[0], "claude")
+
+    def test_tmux_option_tui_selects_tui(self):
         argv, tmux = self.choose("tui")
         self.assertEqual(argv[:2], ["/usr/bin/node", plantui.TUI_SCRIPT])
         self.assertEqual(argv[2:4], ["--permission-mode", plantui.PERMISSION_MODE])
@@ -47,7 +51,6 @@ class UiChoice(unittest.TestCase):
         self.assertEqual(self.choose("tui")[0][0], "claude")
 
     def test_unrunnable_tui_falls_back_to_claude(self):
-        os.environ["PLAUDE_UI"] = "tui"
         self.assertEqual(self.choose(runnable=False)[0][0], "claude")
 
     def test_session_argv_keeps_name_and_seed(self):

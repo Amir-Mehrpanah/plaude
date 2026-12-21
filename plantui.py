@@ -4976,19 +4976,19 @@ TUI_SDK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tui", "node_
 
 
 def ui_choice():
-    """Which interface a session starts: `claude` (default) or `tui`, the Claude Code
-    replica in tui/. PLAUDE_UI in plaude's environment wins; else the tree's tmux
-    server option `@plaude_ui` (set it in ~/.tmux-plaude.conf)."""
+    """Which interface a session starts: `tui` (default), the Claude Code
+    replica in tui/, or `claude`, the stock interface. PLAUDE_UI in plaude's environment wins; else the tree's tmux
+    server option `@plaude_ui` (set it in ~/.tmux-plaude.conf); `claude` in either selects stock."""
     choice = os.environ.get("PLAUDE_UI", "").strip()
     if not choice:
         choice = tmux("show-options", "-gqv", "@plaude_ui")[1].strip()
-    return "tui" if choice == "tui" else "claude"
+    return "claude" if choice == "claude" else "tui"
 
 
 def claude_program():
     """The argv prefix that runs a session's claude. The replica takes the same flags
     and runs the installed `claude` as its engine, so everything after this prefix is
-    the same either way. Chosen but not runnable -- no node, or install.sh has not put
+    the same either way. Chosen (the default) but not runnable -- no node, or install.sh has not put
     the SDK in tui/node_modules -- falls back to `claude`: a session that does not
     start is worse than one in the stock interface."""
     if ui_choice() == "tui":
