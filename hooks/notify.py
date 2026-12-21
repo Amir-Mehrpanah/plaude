@@ -82,7 +82,9 @@ Claude their names and the commands that close them as additionalContext (on_pro
 Neither nudge comes with sound off or in an unattended session, where nothing blocks.
 
 After a change to the record the status cue is pushed to the plaude tmux servers
-(`plaude-mute sync`, detached).
+(`plaude-mute sync`, detached). A thread that rang blinks on the band until the user's
+next prompt: UserPromptSubmit clears it (threads.seen(), on_seen()), muted, unattended or
+not.
 
 Plan autosync (hooks/autosync.py): every thread that rings done (ring(), once its queue
 went empty), muted or not (mute silences the sound and pop-up, not the
@@ -544,6 +546,21 @@ def on_prompt(data, event, quiet=False):
     return notices
 
 
+def on_seen(data):
+    """UserPromptSubmit from the user (not an agent): the threads that rang stop blinking
+    on the band (threads.seen()); the band is redrawn when one did."""
+    session = data.get("session_id")
+    if not session or data.get("agent_id") or not os.path.exists(threads.state_path(session)):
+        return
+    with threads.locked(session):
+        record = threads.load(session)
+        before = snapshot(record)
+        threads.seen(record)
+        changed = save_if_changed(session, record, before)
+    if changed:
+        sync_cue()
+
+
 def main():
     if autosync.is_child():  # the autosync planner run: never a record, sound or sync
         return
@@ -561,6 +578,11 @@ def main():
     elif event == "Notification":
         notices = on_notification(data, project, muted)
     elif event in ("UserPromptSubmit", "SessionStart"):
+        if event == "UserPromptSubmit":
+            try:
+                on_seen(data)
+            except Exception:
+                pass
         notices = on_prompt(data, event, muted)
     if notices is not None:
         log_event(event, data.get("session_id"), muted, notices)

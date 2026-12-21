@@ -13,9 +13,10 @@ one live agent per role and thread (reserve(), used by hooks/agent-named.py).
 
 Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload's
 `session_id` (the CLAUDE_CODE_SESSION_ID of the session's Bash commands). Fields:
-  threads   {"N": {"label", "last", "free", "rang", "state", "opened", "reason", "work",
-            "closed"}}: label,
-            last activity and last ring (epoch, for the band's linger) per number. A
+  threads   {"N": {"label", "last", "free", "rang", "blink", "state", "opened", "reason",
+            "work", "closed"}}: label,
+            last activity and last ring (epoch) per number; `blink`: rang and not yet
+            seen (the band blinks it until the user's next prompt, seen()). A
             thread is live until its done sound has played; then it is marked free and
             its number is a slot: held SLOT_HOLD_SECONDS (10 s) after the ring, when the
             same topic (`plaude-thread <same label>`, a resumed agent of it) keeps it,
@@ -58,6 +59,9 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
   sounded   {"N": epoch}: when N's done sound last played; a Stop whose turn started
             before that and declares N stays silent (the completion already rang).
   blocked   when the Stop hook last sent the turn back (an idle thread the turn touched).
+  proc      [pid, start] of the session's Claude Code process (session_process()), as
+            the last save under it saw it: the band shows only a session whose process
+            still runs (session_live()).
   Per thread, also `ended` (when a task of it last ended, finish(): the turn that saw it
   worked on the thread, touched()) and `nudged` (when the Stop hook rang needs-you for it
   as idle in a later turn: once, until it is declared again).
@@ -82,15 +86,19 @@ the thread is open, waiting (marked WAIT_MARK) or done-but-not-rung (from its de
 until its done sound, including the gaps between its agents), or it was declared in the
 current turn and has not rung. A record from before thread states (no `state`) shows only
 running work. `live` (not free) only decides numbering. One that rang (only an explicit
-drained queue rings) stays for the band's linger time, marked (blinking), then leaves
-(lingering(): `rang` in its entry). The cue fits its width by marching, never by cutting
-(band(), marquee()).
+drained queue rings) stays, marked (blinking), until the user's next prompt in that
+session (lingering(): `blink` in its entry; the UserPromptSubmit hook clears it, seen()).
+The cue fits its width by marching, never by cutting (band(), marquee()). The tmux band
+reads the most recently changed record of a session that still runs (latest_record(),
+session_live()): a session that ended shows nothing, so with no session running the band
+is just [project].
 
     python3 threads.py cue [--session ID] [--width N] [--project NAME] [--label-width N]
                                             the status cue, e.g. [\u266adocs, \u266btests]
-    python3 threads.py band [same] [--linger SECONDS] [--style STYLE]
-                                            the tmux band: the format, then 1 while it
-                                            moves (lingers or marches), else 0
+    python3 threads.py band [same] [--style STYLE]
+                                            the tmux band (with the threads that rang
+                                            and await the user's next prompt): the
+                                            format, then 1 while it marches, else 0
 """
 import contextlib
 import datetime
@@ -377,6 +385,103 @@ def unattended():
 
 
 
+# --- is the session still running ------------------------------------------------------
+
+SESSION_PID_ENV = "PLAUDE_SESSION_PID"  # overrides the walk (tests): a pid, 0 for none
+
+
+def _proc_start(pid):
+    """The process's start time (/proc/<pid>/stat field 22, clock ticks since boot), else
+    None: with the pid it names one process, never a later one that reused the pid."""
+    try:
+        with open("/proc/{}/stat".format(pid)) as handle:
+            return int(handle.read().rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _is_engine(pid):
+    """A Claude Code process: named `claude`, node running its cli.js, or the resolved
+    native binary (.../claude/versions/<n>, which the tui/ replica runs unnamed)."""
+    if _proc_is_claude(pid):
+        return True
+    parts = (_proc_exe(pid) or "").split("/")
+    return len(parts) >= 3 and parts[-3:-1] == ["claude", "versions"]
+
+
+def session_process():
+    """[pid, start] of the Claude Code process this code runs under (a hook, or a
+    `plaude-thread` from its Bash tool): the nearest such ancestor; None when there is
+    none or no /proc. $PLAUDE_SESSION_PID, when set, names it instead (0: none)."""
+    override = os.environ.get(SESSION_PID_ENV, "").strip()
+    if override:
+        pid = int(override) if override.isdigit() else 0
+        return [pid, _proc_start(pid)] if pid > 0 else None
+    if not os.path.isdir("/proc/self"):
+        return None
+    seen, pid = set(), os.getppid()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        if _is_engine(pid):
+            return [pid, _proc_start(pid)]
+        pid = _proc_parent(pid)
+    return None
+
+
+def process_alive(pid, start=None):
+    """Whether process pid still runs and, when `start` is known, is the same process."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.path.isdir("/proc/self"):
+        now = _proc_start(pid)
+        return now is not None and (start is None or now == start)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # exists, not ours to signal
+    return True
+
+
+def registered(session_id):
+    """Whether Claude Code's own session registry (<config dir>/sessions/<pid>.json, one
+    file per running process) names session_id under a process that still runs: the
+    fallback for a record no save has stamped yet (older records; a resumed session
+    whose new process has not saved yet)."""
+    folder = os.path.join(config_dir(), "sessions")
+    try:
+        names = [n for n in os.listdir(folder) if n.endswith(".json")]
+    except OSError:
+        return False
+    for name in names:
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                entry = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(entry, dict) or entry.get("sessionId") != session_id:
+            continue
+        start = entry.get("procStart")
+        start = int(start) if isinstance(start, str) and start.isdigit() else None
+        if process_alive(entry.get("pid"), start):
+            return True
+    return False
+
+
+def session_live(session_id, data):
+    """Whether the session still runs: the process its record names (`proc`) does, or
+    Claude Code's registry names it under a running process (registered())."""
+    proc = data.get("proc")
+    if proc and process_alive(proc[0], proc[1]):
+        return True
+    return bool(session_id) and registered(session_id)
+
+
 # --- the record ------------------------------------------------------------------------
 
 def records_dir():
@@ -488,6 +593,8 @@ def sanitize(data):
                 entry["free"] = True
             if _number(info.get("rang")) is not None:
                 entry["rang"] = _number(info.get("rang"))
+            if info.get("blink") is True:
+                entry["blink"] = True
             if info.get("state") in STATES:
                 entry["state"] = info["state"]
             if isinstance(info.get("reason"), str):
@@ -552,6 +659,11 @@ def sanitize(data):
     data["braille"] = [i for i in forms if isinstance(i, str) and i in data["roles"]][-MAX_DONE:] \
         if isinstance(forms, list) else []
     sounded = data.get("sounded")
+    proc = data.pop("proc", None)
+    if (isinstance(proc, list) and len(proc) == 2
+            and type(proc[0]) is int and proc[0] > 0
+            and (proc[1] is None or type(proc[1]) is int)):
+        data["proc"] = proc
     data["sounded"] = {}
     if isinstance(sounded, dict):
         for key, value in sounded.items():
@@ -561,6 +673,9 @@ def sanitize(data):
 
 
 def save(session_id, data):
+    proc = session_process()
+    if proc:  # the process saving runs the session: the band's liveness test
+        data["proc"] = proc
     path = state_path(session_id)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp{}".format(os.getpid())
@@ -1047,6 +1162,7 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             if info.pop("free", False) or str(n) not in data["threads"]:
                 data["sounded"].pop(str(n), None)  # a new topic on a freed number
                 info.pop("rang", None)
+                info.pop("blink", None)
                 info.pop("work", None)
                 info["opened"] = at
             info.pop("closed", None)  # declared again: the turn closing it is a later one
@@ -1310,7 +1426,8 @@ def played(data, n, now=None):
     now = time.time() if now is None else now
     info = data["threads"].setdefault(str(n), {"last": now})
     info["free"] = True
-    info["rang"] = now  # the band keeps it, marked, for its linger time (lingering())
+    info["rang"] = now
+    info["blink"] = True  # the band keeps it, marked, until the next prompt (lingering())
     for key in ("state", "reason", "work", "closed", "queue", "pending", "settled", "ended",
                 "nudged"):
         info.pop(key, None)
@@ -1362,32 +1479,32 @@ def slug(label, limit=None):
     return text.rstrip("-")
 
 
-def lingering(data, seconds, now=None):
-    """The thread numbers that rang less than `seconds` ago and are not active again,
-    ascending: the band keeps a finished thread, marked, that long after its sound."""
-    try:
-        seconds = float(seconds or 0)
-    except (TypeError, ValueError):
-        seconds = 0.0
-    if seconds <= 0:
-        return []
-    now = time.time() if now is None else now
+def lingering(data):
+    """The thread numbers that rang and the user has not prompted since (`blink`, set by
+    played(), cleared by seen()) and that are not active again, ascending: the band keeps
+    a finished thread, marked, until the user's next message in its session."""
     shown = set(active(data))
-    out = []
-    for key, info in (data.get("threads") or {}).items():
-        rang = _number(info.get("rang"))
-        if info.get("free") and rang is not None and 0 <= now - rang < seconds:
-            if int(key) not in shown:
-                out.append(int(key))
-    return sorted(out)
+    return sorted(int(key) for key, info in (data.get("threads") or {}).items()
+                  if info.get("free") and info.get("blink") and int(key) not in shown)
 
 
-def band(data, is_muted=False, width=None, project=None, label_width=None, linger=0,
+def seen(data):
+    """The user prompted (UserPromptSubmit): every finished thread stops blinking (leaves
+    the band). Returns whether anything changed."""
+    changed = False
+    for info in (data.get("threads") or {}).values():
+        if info.pop("blink", None) is not None:
+            changed = True
+    return changed
+
+
+def band(data, is_muted=False, width=None, project=None, label_width=None, linger=False,
          style=None, now=None):
     """(text, moving): the cue and whether it changes with time alone.
 
-    The entries are the active threads (active()) and those still lingering after
-    their ring (lingering(), `linger` seconds), by number, each id drawn by glyph()
+    The entries are the active threads (active()) and, with `linger` (the tmux band),
+    those still lingering after their ring until the user's next prompt (lingering()),
+    by number, each id drawn by glyph()
     and joined to its topic slugged to `label_width` characters (None: whole):
     [♪docs, ♫cleaning-tests]; [♪] with none. A thread waiting on the user (`--wait`)
     carries WAIT_MARK after its id: [♫?cleaning-tests]. Muted, every id is braille dots,
@@ -1400,14 +1517,15 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     each lingering entry as #[style]...#[default], and the text becomes a tmux format
     ('#' doubled); None gives plain text. The text never exceeds `width` cells (default
     CUE_WIDTH): longer, it marches (marquee()) by one cell per second of `now`. `moving`
-    is True while an entry lingers or the text marches: the band must be redrawn on a
-    timer, not only on the next event."""
+    is True while the text marches: the band must be redrawn on a timer, not only on the
+    next event (a lingering entry blinks by its style and leaves at an event, the next
+    prompt)."""
     data = data or {}
     now = time.time() if now is None else now
     threads = data.get("threads") or {}
     width = max(1, int(CUE_WIDTH if width is None else width))
     shown = set(active(data))
-    after = set(lingering(data, linger, now)) - shown
+    after = (set(lingering(data)) - shown) if linger else set()
     entries = [(glyph(n, is_muted)
                 + (WAIT_MARK if (threads.get(str(n)) or {}).get("state") == WAIT else "")
                 + (slug((threads.get(str(n)) or {}).get("label", ""), label_width)
@@ -1425,7 +1543,7 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
             cells.extend((c, False) for c in ", ")
         cells.extend((c, marked) for c in text)
     cells.append(("]", False))
-    moving = bool(after)
+    moving = False
     if len(cells) > width:
         cells = marquee(cells, width, int(now))
         moving = True
@@ -1461,7 +1579,7 @@ def render_cells(cells, style):
     return "".join(out)
 
 
-def cue(data, is_muted=False, width=None, project=None, label_width=None, linger=0,
+def cue(data, is_muted=False, width=None, project=None, label_width=None, linger=False,
         style=None, now=None):
     """The cue text alone (band())."""
     return band(data, is_muted, width, project, label_width, linger, style, now)[0]
@@ -1475,27 +1593,33 @@ def glyph(n, is_muted=False):
 
 
 def latest_record(max_age=CUE_FRESH_SECONDS):
-    """The most recently changed session record not older than max_age, else {}."""
+    """The most recently changed record, not older than max_age, of a session that still
+    runs (session_live()), else {}: an ended session's record (a thread it left waiting,
+    a ring it left blinking) never reaches the band."""
     try:
         names = [n for n in os.listdir(records_dir()) if n.endswith(".json")]
     except OSError:
         return {}
-    best, mtime = None, 0
+    stamped = []
     for name in names:
         try:
-            m = os.path.getmtime(os.path.join(records_dir(), name))
+            stamped.append((os.path.getmtime(os.path.join(records_dir(), name)), name))
         except OSError:
             continue
-        if m > mtime:
-            best, mtime = name, m
-    if best is None or time.time() - mtime > max_age:
-        return {}
-    return load(best[:-len(".json")])
+    now = time.time()
+    for mtime, name in sorted(stamped, reverse=True):
+        if now - mtime > max_age:
+            break
+        session = name[:-len(".json")]
+        data = load(session)
+        if session_live(session, data):
+            return data
+    return {}
 
 
-def session_band(session_id=None, width=None, project=None, label_width=None, linger=0,
+def session_band(session_id=None, width=None, project=None, label_width=None, linger=False,
                  style=None):
-    """band() for a session (None: the most recently active one)."""
+    """band() for a session (None: the most recently active one still running)."""
     try:
         data = load(session_id) if session_id else latest_record()
     except Exception:
@@ -1504,13 +1628,13 @@ def session_band(session_id=None, width=None, project=None, label_width=None, li
 
 
 def session_cue(session_id=None, width=None, project=None, label_width=None):
-    """The plain cue for a session (None: the most recently active one), at most `width`
+    """The plain cue for a session (None: the most recently active one still running), at most `width`
     cells, led by `project` when given."""
     return session_band(session_id, width, project, label_width)[0]
 
 
 USAGE = ("usage: threads.py cue [--session ID] [--width N] [--project NAME] [--label-width N]\n"
-         "       threads.py band [same] [--linger SECONDS] [--style STYLE]\n")
+         "       threads.py band [same] [--style STYLE]\n")
 
 
 def _int(text):
@@ -1523,7 +1647,7 @@ def _int(text):
 def main(argv):
     if argv and argv[0] in ("cue", "band"):
         opts, rest = {}, argv[1:]
-        names = ("--session", "--width", "--project", "--label-width", "--linger", "--style")
+        names = ("--session", "--width", "--project", "--label-width", "--style")
         while len(rest) >= 2 and rest[0] in names:
             opts[rest[0]] = rest[1]
             rest = rest[2:]
@@ -1533,7 +1657,7 @@ def main(argv):
             if argv[0] == "cue":
                 print(session_cue(*args))
             else:  # the tmux band: the format on line 1, "1" on line 2 while it moves
-                text, moving = session_band(*args, linger=_int(opts.get("--linger")) or 0,
+                text, moving = session_band(*args, linger=True,
                                             style=opts.get("--style", "blink"))
                 print(text)
                 print("1" if moving else "0")

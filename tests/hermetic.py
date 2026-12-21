@@ -20,6 +20,9 @@ On first import it puts into os.environ, which every subprocess inherits or copi
   so tests see only the suite's own sockets, never the user's running servers;
 - TMPDIR: a temp dir, so per-user state hooks keep under ${TMPDIR:-/tmp} (the agent
   time limit's first-seen stamps) is the suite's own, never a stale real entry;
+- PLAUDE_SESSION_PID: the suite's own process, so every thread record a test saves
+  names a running session (hooks/threads.py session_process) whether or not the suite
+  runs under Claude Code: the band shows it; a test of an ended session names another pid;
 - stub aplay first on PATH (notifyguard stubs the other players and notify-send).
 """
 
@@ -63,6 +66,7 @@ if "PLAUDE_TEST_HERMETIC" not in os.environ:
     os.makedirs(_TMP)
     os.environ["TMPDIR"] = _TMP
     os.environ["PLAUDE_TEST_HERMETIC"] = _BASE
+    os.environ["PLAUDE_SESSION_PID"] = str(os.getpid())
     os.environ["HOME"] = _HOME
     os.environ["CLAUDE_CONFIG_DIR"] = _CONFIG
     os.environ["PATH"] = _BIN + os.pathsep + os.environ.get("PATH", os.defpath)

@@ -1085,20 +1085,22 @@ class Cue(Base):
         threads.consume(record)
         self.assertEqual(threads.cue(record), ON)
 
-    def test_linger_starts_at_the_done_ring_not_an_agent_end(self):
+    def test_blink_starts_at_the_done_ring_not_an_agent_end(self):
         threads.declare("s", 2, "alpha", now=100)
         record = threads.load("s")
         record["tasks"]["agent-1"] = 2
         threads.consume(record)
         self.assertEqual(threads.finish(record, ended={"agent-1"}), [2])  # its queue empties
-        self.assertEqual((threads.completed(record), threads.lingering(record, 10, now=200)),
+        self.assertEqual((threads.completed(record), threads.lingering(record)),
                          ([2], []))  # finished, not rung yet: not lingering, plainly shown
         self.assertEqual(threads.band(record, now=200, style="blink")[0], "[\u266balpha]")
-        threads.played(record, 2, now=300)  # ring() frees it: the linger starts here
-        self.assertEqual(threads.lingering(record, 10, now=305), [2])
-        self.assertEqual(threads.band(record, linger=10, now=305, style="blink"),
-                         ("[#[blink]\u266balpha#[default]]", True))
-        self.assertEqual(threads.cue(record, linger=10, now=311), ON)
+        threads.played(record, 2, now=300)  # ring() frees it: the blink starts here
+        self.assertEqual(threads.lingering(record), [2])
+        self.assertEqual(threads.band(record, linger=True, now=305, style="blink"),
+                         ("[#[blink]\u266balpha#[default]]", False))
+        self.assertEqual(threads.cue(record, now=305), ON)  # the plain cue: gone at once
+        self.assertTrue(threads.seen(record))  # the user's next prompt
+        self.assertEqual(threads.cue(record, linger=True, now=306), ON)
 
     def test_declared_thread_stays_until_done_rings(self):
         # from its declaration, across turn ends and the gaps between its agents, until
@@ -1362,7 +1364,7 @@ class Cue(Base):
 
 
 class Band(Base):
-    """The tmux band: a thread that rang lingers, marked, for @plaude_linger seconds; a
+    """The tmux band: a thread that rang lingers, marked, until the user's next prompt; a
     band longer than its room marches; labels are cut to @plaude_label_width."""
 
     def rung(self, now=100.0):
@@ -1372,20 +1374,23 @@ class Band(Base):
         threads.played(record, 2, now=now)
         return record
 
-    def test_rung_thread_lingers_marked_then_leaves(self):
+    def test_rung_thread_blinks_until_the_next_prompt(self):
         record = self.rung()
-        kw = dict(project="demo", width=80, linger=10, style="blink")
-        self.assertEqual(threads.band(record, now=100.0, **kw),
-                         ("[demo: \u266aalpha, #[blink]\u266bbeta#[default]]", True))
-        self.assertEqual(threads.band(record, now=109.5, **kw)[1], True)
-        # time up: gone, and the band is still again (the tick stops)
-        self.assertEqual(threads.band(record, now=110.0, **kw), ("[demo: \u266aalpha]", False))
-        # no linger configured: gone at once, as before
+        kw = dict(project="demo", width=80, linger=True, style="blink")
+        blinking = ("[demo: \u266aalpha, #[blink]\u266bbeta#[default]]", False)
+        # still (no tick needed: the terminal blinks it), however long the user is away
+        self.assertEqual(threads.band(record, now=100.0, **kw), blinking)
+        self.assertEqual(threads.band(record, now=100000.0, **kw), blinking)
+        # plain (no style): the entry is there, unmarked
+        self.assertEqual(threads.cue(record, project="demo", width=80, linger=True, now=101.0),
+                         "[demo: \u266aalpha, \u266bbeta]")
+        # without linger (the plain cue): gone at once, as before
         self.assertEqual(threads.band(record, now=100.0, project="demo", width=80),
                          ("[demo: \u266aalpha]", False))
-        # plain (no style): the entry is there, unmarked
-        self.assertEqual(threads.cue(record, project="demo", width=80, linger=10, now=101.0),
-                         "[demo: \u266aalpha, \u266bbeta]")
+        # the user's next prompt: gone
+        self.assertTrue(threads.seen(record))
+        self.assertFalse(threads.seen(record))
+        self.assertEqual(threads.band(record, now=100.0, **kw), ("[demo: \u266aalpha]", False))
 
     def test_ring_is_recorded_and_survives_reload(self):
         threads.declare("s", 2, "beta", now=50.0)
@@ -1396,17 +1401,18 @@ class Band(Base):
             threads.save("s", record)
         record = threads.load("s")
         self.assertEqual(threads.active(record), [])
-        self.assertEqual(threads.lingering(record, 10), [2])
-        self.assertEqual(threads.lingering(record, 10, now=time.time() + 11), [])
+        self.assertEqual(threads.lingering(record), [2])
+        self.assertIs(record["threads"]["2"].get("blink"), True)
         # a new topic on the number is active, not lingering
         threads.declare("s", 2, "gamma", since=time.time() + 1)
         record = threads.load("s")
         self.assertNotIn("rang", record["threads"]["2"])
-        self.assertEqual(threads.lingering(record, 10), [])
+        self.assertNotIn("blink", record["threads"]["2"])
+        self.assertEqual(threads.lingering(record), [])
 
     def test_fits_and_stays_put(self):
         record = self.rung()
-        record["threads"]["2"].pop("rang")
+        record["threads"]["2"].pop("blink")
         texts = {threads.band(record, project="demo", width=40, now=t) for t in range(10)}
         self.assertEqual(texts, {("[demo: \u266aalpha]", False)})
 
@@ -1414,14 +1420,14 @@ class Band(Base):
         record = self.rung()
         record["threads"]["3"] = {"label": "a long topic gamma", "last": 1.0}
         record["decls"].append([3, 1.0])
-        full = threads.cue(record, project="demo", width=500, linger=1000, now=100.0)
+        full = threads.cue(record, project="demo", width=500, linger=True, now=100.0)
         loop = full + " " * threads.MARQUEE_GAP
         base = len(loop) * (100 // len(loop) + 1)  # a second whose step is 0
         width = 12
-        frames = [threads.band(record, project="demo", width=width, linger=1000,
+        frames = [threads.band(record, project="demo", width=width, linger=True,
                                style="blink", now=base + t) for t in range(len(loop) + 1)]
         self.assertTrue(all(moving for _, moving in frames))
-        plain = [threads.cue(record, project="demo", width=width, linger=1000, now=base + t)
+        plain = [threads.cue(record, project="demo", width=width, linger=True, now=base + t)
                  for t in range(len(loop) + 1)]
         for t, text in enumerate(plain):
             self.assertEqual(len(text), width)
@@ -1451,7 +1457,7 @@ class Band(Base):
         with open(os.path.join(ROOT, "plaude.tmux.conf"), encoding="utf-8") as h:
             conf = h.read()
         self.assertRegex(conf, r"(?m)^set-option -g @plaude_label_width 16$")
-        self.assertRegex(conf, r"(?m)^set-option -g @plaude_linger 10$")
+        self.assertNotRegex(conf, r"(?m)^set-option -g @plaude_linger ")  # no timed linger
         self.assertRegex(conf, r"(?m)^set-option -g @plaude_linger_style blink$")
         self.assertRegex(conf, r"(?m)^set-option -g status-interval 1$")
         self.assertIn('#{?@plaude_tick,#(if [ -f "#{@plaude_mute_bin}" ]; then sh "#{@plaude_mute_bin}" tick', conf)
@@ -1506,9 +1512,13 @@ class Band(Base):
                "--width", "80", "--project", "demo", "--label-width", "16"]
         run = lambda *extra: subprocess.run(cmd + list(extra), stdout=subprocess.PIPE,
                                             universal_newlines=True).stdout.splitlines()
-        self.assertEqual(run("--linger", "10"), ["[demo: #[blink]\u266bbeta#[default]]", "1"])
-        self.assertEqual(run("--linger", "10", "--style", "reverse"),
-                         ["[demo: #[reverse]\u266bbeta#[default]]", "1"])
+        self.assertEqual(run(), ["[demo: #[blink]\u266bbeta#[default]]", "0"])
+        self.assertEqual(run("--style", "reverse"),
+                         ["[demo: #[reverse]\u266bbeta#[default]]", "0"])
+        with threads.locked("s"):
+            record = threads.load("s")
+            threads.seen(record)
+            threads.save("s", record)
         self.assertEqual(run(), ["[demo]", "0"])
 
 
@@ -1568,13 +1578,12 @@ class BandOnTmux(Base):
         self.assertEqual(toggle(), "muted")
         self.assertEqual(self.option("@plaude_mute"), "[demo: \u2807gamma]")
 
-    def test_linger_blinks_then_leaves_and_ticking_stops(self):
+    def test_rung_thread_blinks_until_the_next_prompt(self):
         conf = os.path.join(ROOT, "plaude.tmux.conf")
         self.assertEqual(self.tmux(self.inner, "-f", conf, "new-session", "-d", "-s", "demo",
                                    "-x", "80", "-y", "10").returncode, 0)
         self.addCleanup(self.tmux, self.inner, "kill-server")
         self.tmux(self.inner, "set-option", "-g", "@plaude_project", "demo")
-        self.tmux(self.inner, "set-option", "-g", "@plaude_linger", "3")
         inner_sock = os.path.join(self.sockdir, self.inner)
         self.assertEqual(self.tmux(self.outer, "-f", os.devnull, "new-session", "-d", "-s", "o",
                                    "-x", "100", "-y", "6",
@@ -1589,27 +1598,112 @@ class BandOnTmux(Base):
             threads.played(record, 2)
             threads.consume(record)
             threads.save("s", record)
-        rang = time.time()
         subprocess.run(["sh", os.path.join(ROOT, "bin", "plaude-mute"), "sync"], env=self.env)
         self.assertEqual(self.option("@plaude_mute"), "[demo: #[blink]\u266bbeta#[default]]")
-        # the ticks call back this checkout's script, never a plaude-mute on PATH
         self.assertEqual(self.option("@plaude_mute_bin"),
                          os.path.realpath(os.path.join(ROOT, "bin", "plaude-mute")))
-        self.assertEqual(self.option("@plaude_tick"), "1")
+        # still: the terminal blinks it, no tick runs
+        self.assertEqual(self.option("@plaude_tick"), "")
         # drawn blinking (SGR 5) on the status line of the attached client
         screen = lambda: self.tmux(self.outer, "capture-pane", "-e", "-p", "-t", "o").stdout
         self.assertTrue(self.wait(lambda: "\x1b[5m\u266bbeta" in screen(), 5), screen())
-        # no event: the tick alone ends it on time and then stops itself
+        time.sleep(1.5)  # time alone does not end it
+        self.assertEqual(self.option("@plaude_mute"), "[demo: #[blink]\u266bbeta#[default]]")
+        # the user's next prompt: the UserPromptSubmit hook clears it and redraws the band
+        data = {"hook_event_name": "UserPromptSubmit", "cwd": "/x/demo", "session_id": "s",
+                "prompt": "next"}
+        p = subprocess.run([sys.executable, HOOK], input=json.dumps(data), env=self.env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(self.wait(lambda: self.option("@plaude_mute") == "[demo]", 8),
                         self.option("@plaude_mute"))
-        self.assertGreaterEqual(time.time() - rang, 3 - 0.2)
-        self.assertLess(time.time() - rang, 3 + 3)
-        self.assertTrue(self.wait(lambda: self.option("@plaude_tick") == "", 3))
         self.assertTrue(self.wait(lambda: "beta" not in screen(), 3), screen())
         log = os.environ.get("PLAUDE_TEST_NOTIFY_LOG", "")
         if os.path.exists(log):
             with open(log, encoding="utf-8") as handle:
                 self.assertNotIn("plaude-mute(PATH)", handle.read())
+
+
+class Liveness(Base):
+    """The band shows only a session that still runs: the process its record names
+    (`proc`, stamped by save()) or Claude Code's session registry."""
+
+    def waiting(self, session, mtime, proc="self"):
+        threads.declare(session, 2, "band threads only", mark=threads.WAIT)
+        record = threads.load(session)
+        self.assertEqual(record.get("proc"), [os.getpid(), threads._proc_start(os.getpid())])
+        if proc == "self":
+            pass
+        elif proc is None:
+            record.pop("proc", None)
+        else:
+            record["proc"] = proc
+        with open(threads.state_path(session), "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        os.utime(threads.state_path(session), (mtime, mtime))
+
+    def test_ended_session_shows_nothing(self):
+        now = time.time()
+        me = os.getpid()
+        # the newest record names an ended process (same pid, another start: reused)
+        self.waiting("dead", now, proc=[me, threads._proc_start(me) + 1])
+        self.assertEqual(threads.cue(threads.latest_record(), project="ent"), "[ent]")
+        self.assertEqual(threads.session_band(project="ent")[0], "[ent]")
+        # an older record of a live session is the one shown
+        self.waiting("alive", now - 60)
+        self.assertEqual(threads.latest_record(), threads.load("alive"))
+        self.assertEqual(threads.cue(threads.latest_record(), project="ent"),
+                         "[ent: \u266b?band-threads-only]")
+
+    def test_unstamped_record_relies_on_the_registry(self):
+        self.waiting("reg", time.time(), proc=None)
+        self.assertEqual(threads.latest_record(), {})
+        folder = os.path.join(self.config, "sessions")
+        os.makedirs(folder)
+        me = os.getpid()
+        entry = {"pid": me, "sessionId": "reg", "procStart": str(threads._proc_start(me))}
+        with open(os.path.join(folder, "%d.json" % me), "w") as handle:
+            json.dump(entry, handle)
+        self.assertEqual(threads.latest_record().get("threads", {}).get("2", {}).get("state"),
+                         threads.WAIT)
+        entry["procStart"] = str(threads._proc_start(me) + 1)  # a reused pid: ended
+        with open(os.path.join(folder, "%d.json" % me), "w") as handle:
+            json.dump(entry, handle)
+        self.assertEqual(threads.latest_record(), {})
+
+    def test_session_process_override_and_dead_pid(self):
+        saved = os.environ.get("PLAUDE_SESSION_PID")
+        self.addCleanup(os.environ.__setitem__, "PLAUDE_SESSION_PID", saved or "")
+        os.environ["PLAUDE_SESSION_PID"] = "0"
+        self.assertIsNone(threads.session_process())
+        os.environ["PLAUDE_SESSION_PID"] = str(os.getpid())
+        self.assertEqual(threads.session_process(),
+                         [os.getpid(), threads._proc_start(os.getpid())])
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        self.assertFalse(threads.process_alive(child.pid))  # ended and reaped
+        self.assertTrue(threads.process_alive(os.getpid(), threads._proc_start(os.getpid())))
+        self.assertFalse(threads.process_alive(0))
+
+    def test_prompt_clears_the_blink(self):
+        threads.declare("p", 2, "beta")
+        with threads.locked("p"):
+            record = threads.load("p")
+            threads.played(record, 2)
+            threads.consume(record)
+            threads.save("p", record)
+        self.assertEqual(threads.lingering(threads.load("p")), [2])
+        # an agent's prompt event changes nothing; the user's clears it
+        for payload, want in (({"agent_id": "a1"}, [2]), ({}, [])):
+            data = dict({"hook_event_name": "UserPromptSubmit", "cwd": "/x/p",
+                         "session_id": "p", "prompt": "next"}, **payload)
+            p = subprocess.run([sys.executable, HOOK], input=json.dumps(data),
+                               env=dict(os.environ, PLAUDE_NOTIFY_SOUND="0"),
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               universal_newlines=True)
+            self.assertEqual((p.returncode, p.stderr), (0, ""))
+            self.assertEqual(threads.lingering(threads.load("p")), want)
 
 
 class Injection(Base):

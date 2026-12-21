@@ -450,9 +450,9 @@ declaration until its done sound, including the gaps between its agents, and any
 whose background work still runs; a waiting thread (`--wait`) carries `?` after its id
 (`[♫?beta]`). Numbering is separate: `plaude-thread list` still shows every live number,
 each with its glyph (`3  ♫♪ gamma`; `3  ⠇ gamma` muted) and its queue.
-A thread that rang (only an emptied queue rings) stays on the tmux band for `@plaude_linger` seconds (10 in
-`plaude.tmux.conf`), blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal
-that does not blink; VS Code's terminal blinks only with `"terminal.integrated.textBlinking": true`, off by default), then leaves. Each id is drawn as notes joined to its topic: as many
+A thread that rang (only an emptied queue rings) stays on the tmux band until your next
+message in that session, blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal
+that does not blink; VS Code's terminal blinks only with `"terminal.integrated.textBlinking": true`, off by default). Each id is drawn as notes joined to its topic: as many
 `♫` (2 each) as fit, plus a `♪` for an odd id (`♪` 1, `♫` 2, `♫♪` 3, `♫♫` 4, `♫♫♪` 5), e.g.
 `[♪alpha, ♫beta, ♫♪gamma]`; `[♪]` with no active thread. On the band topics are slugged and
 cut to `@plaude_label_width` characters (16 in `plaude.tmux.conf`; the code keeps no width
@@ -482,15 +482,16 @@ while muted is `⡇-implementer`, its installed type the braille twin of `♫♫
 addresses it (SendMessage). Ids stay numbers
 everywhere else (`plaude-thread N`, the record). The cue is shown
 only on the plaude tmux band, never in Claude's own status line (`statusline-command.sh`):
-the band shows the most recently active session's (records older than 12 hours are
-ignored), alone at its right: the working directory is not repeated there, since Claude's
+the band shows the most recently active session's that still runs (its Claude Code
+process is alive; records older than 12 hours are ignored), so with no session running
+it is just `[demo]`, alone at its right: the working directory is not repeated there, since Claude's
 status line shows it. `plaude-thread cue` and `plaude-mute --icon` print it as plain text.
 
 How the band moves without an event: events (a ring, a declaration, a toggle) set the band
-at once through `plaude-mute sync`. While the band lingers or marches, sync also sets the
+at once through `plaude-mute sync`. While the band marches, sync also sets the
 server option `@plaude_tick`, and only then does `status-right` run `#(plaude-mute tick
 #{socket_path})`, once per `status-interval` (1 second in `plaude.tmux.conf`): each tick
-redraws the band (the march's next step, a linger's end) and unsets `@plaude_tick` once the
+redraws the band (the march's next step) and unsets `@plaude_tick` once the
 band is still, which stops the ticks. Tick jobs are tmux's own short-lived jobs: no
 background process, nothing runs while the band is still.
 

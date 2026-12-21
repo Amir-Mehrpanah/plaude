@@ -5,7 +5,10 @@
 #   plaude-mute status   print the state
 #   plaude-mute --icon [WIDTH [PROJECT [LABEL_WIDTH]]]
 #                        print the label: the active threads of the most recently
-#                        active session, ids as notes (♪ 1, ♫ 2, ♫♪ 3, ♫♫ 4, ...), e.g.
+#                        active session that still runs (its Claude Code process is
+#                        alive: hooks/threads.py session_live; an ended session shows
+#                        nothing, so with none running the label is [♪] / [demo]),
+#                        ids as notes (♪ 1, ♫ 2, ♫♪ 3, ♫♫ 4, ...), e.g.
 #                        [♪docs, ♫cleaning-tests]; [♪] with no active thread; while
 #                        muted every id is braille dots, one per thread number (⠁ 1,
 #                        ⠃ 2, ⠇ 3, ⡇ 4, ... ⣿ 8, ⣿⠁ 9; hooks/threadsound.py glyph):
@@ -23,15 +26,16 @@
 #                        the trailing space, and no more than its narrowest client leaves
 #                        after status-left and the window list, so it never runs off
 #                        screen; the server's @plaude_band_width (a number) caps it lower. Labels are cut to the
-#                        server's @plaude_label_width; a thread that rang stays for
-#                        @plaude_linger seconds in @plaude_linger_style (blink); a band
-#                        longer than its room marches (hooks/threads.py band). While
-#                        the band moves so, sync sets @plaude_tick on that server.
+#                        server's @plaude_label_width; a thread that rang stays, in
+#                        @plaude_linger_style (blink), until the user's next prompt in
+#                        its session (the UserPromptSubmit hook clears it and syncs); a
+#                        band longer than its room marches (hooks/threads.py band).
+#                        While the band marches, sync sets @plaude_tick on that server.
 #   plaude-mute tick SOCKET
 #                        sync that one server: the status bar runs it, through
 #                        #{?@plaude_tick,#(... tick ...),}, once per
 #                        status-interval while @plaude_tick is set. Each run redraws the
-#                        moving band (the march's next step, a linger's end) and unsets
+#                        marching band (the march's next step) and unsets
 #                        @plaude_tick once the band is still, which stops the runs: no
 #                        process is left behind and nothing runs while the band is still.
 #
@@ -123,19 +127,16 @@ option() {
 }
 
 # push SOCKET: set that server's band (@plaude_mute) from its own options, and
-# @plaude_tick while the band moves (a linger, a march), unset once it is still.
+# @plaude_tick while the band marches, unset once it is still.
 push() {
     project=$(option "$1" @plaude_project)
     width=$(option "$1" @plaude_label_width)
     case "$width" in *[!0-9]*) width="" ;; esac
-    linger=$(option "$1" @plaude_linger)
-    case "$linger" in *[!0-9]*) linger="" ;; esac
     style=$(option "$1" @plaude_linger_style)
     out=""
     if have_threads; then
         out=$(python3 "$threads_py" band --width "$(room "$1")" --project "$project" \
-            ${width:+--label-width "$width"} ${linger:+--linger "$linger"} \
-            ${style:+--style "$style"} 2>/dev/null) || out=""
+            ${width:+--label-width "$width"} ${style:+--style "$style"} 2>/dev/null) || out=""
     fi
     if [ -n "$out" ]; then
         value=$(printf '%s\n' "$out" | sed -n 1p)
