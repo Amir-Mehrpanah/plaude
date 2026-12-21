@@ -522,7 +522,16 @@ class Confinement(Base):
     def test_the_run_gets_autosync_rules_and_no_user_rule(self):
         user = self.settings_file()
         argv = self.child_argv()
-        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
+        # what no allow rule names goes to the handler, which approves only tree edits
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "manual")
+        self.assertEqual(argv[argv.index("--permission-prompts") + 1], "host")
+        self.assertEqual(argv[argv.index("--permission-prompt-tool") + 1],
+                         "mcp__plaude_autosync__approve")
+        mcp = json.loads(argv[argv.index("--mcp-config") + 1])
+        self.assertEqual(mcp, {"mcpServers": {"plaude_autosync": {
+            "type": "stdio", "command": sys.executable,
+            "args": [os.path.join(os.path.realpath(ROOT), "hooks", "autosync_approver.py"),
+                     self.tree]}}})
         # no settings file is read: user, project and local are all left out
         self.assertIn("--restricted", argv)
         self.assertEqual(argv[argv.index("--setting-sources") + 1], "")
@@ -534,7 +543,7 @@ class Confinement(Base):
         root = "/" + self.tree
         self.assertEqual(settings["permissions"], {"allow": [
             "Read({}/**)".format(root), "Edit({}/**)".format(root),
-            "Write({}/**)".format(root), "Bash(plans)", "Bash(plans --live)",
+            "Bash(plans)", "Bash(plans --live)",
             "Bash(plans path *)", "Bash(plans check)", "Bash(plans status *)",
             "Bash(plans rollup)", "Bash(plans rollup --dry-run)"]})
         self.assertTrue(root.startswith("//"))  # an absolute path in a permission rule
@@ -601,7 +610,7 @@ class Confinement(Base):
         argv = self.child_argv()
         settings = json.loads(argv[argv.index("--settings") + 1])
         self.assertEqual(settings["hooks"], self.installed_hooks())
-        self.assertEqual(len(settings["permissions"]["allow"]), 10)
+        self.assertEqual(len(settings["permissions"]["allow"]), 9)
 
     def test_plaudes_hooks_never_approve_a_call(self):
         """The run carries plaude's hooks because they only refuse: no script the hooks

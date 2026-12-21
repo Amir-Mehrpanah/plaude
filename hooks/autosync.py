@@ -39,7 +39,8 @@ queued entry, merges them into one prompt, and runs the planner headless:
 
     claude -p --agent planner --agents <planner.md as JSON> --no-session-persistence
            --restricted --setting-sources "" --strict-mcp-config --settings <JSON>
-           --permission-mode dontAsk --permission-prompts none
+           --mcp-config <the handler> --permission-mode manual --permission-prompts host
+           --permission-prompt-tool mcp__plaude_autosync__approve
            --tools Read,Edit,Write,Bash --add-dir <tree>
 
 The run reads no user, project or local settings file (--restricted, and the empty
@@ -50,15 +51,21 @@ checkout's hook table (hooks/hooktable.py, the same table install.sh writes into
 settings.json; nothing is copied from any settings file, so no hook of the user's, which
 could approve a call, reaches the run), and the allow rules of allowed_rules():
 
-           Read(/<tree>/**) Edit(/<tree>/**) Write(/<tree>/**)
+           Read(/<tree>/**) Edit(/<tree>/**)
            Bash(plans) Bash(plans --live) Bash(plans path *) Bash(plans check)
            Bash(plans status *) Bash(plans rollup) Bash(plans rollup --dry-run)
 
-(`/<tree>` is `//home/...`: a leading `//` is an absolute path in a permission rule).
-The planner agent comes from this checkout's agents/planner.md through --agents (the
-user's agents directory is a user setting source). dontAsk refuses, without asking,
-every call no allow rule names; --tools leaves four built-in tools; --restricted also
-confines the file tools to the working directories (the tree). So the planner edits
+(`/<tree>` is `//home/...`: a leading `//` is an absolute path in a permission rule; an
+Edit rule covers Write too). The planner agent comes from this checkout's
+agents/planner.md through --agents (the user's agents directory is a user setting
+source). Every call no allow rule names goes to the permission handler,
+autosync_approver.py, the run's only MCP server: it approves Edit and Write on files
+inside the tree and refuses everything else, so nothing is ever asked. The handler, not
+the Edit rule, is what lets the planner write a tree under the config directory
+(~/.claude/plans/...): Claude Code holds every file there as sensitive, and only a
+person or the permission handler can approve that; no allow rule, hook or dontAsk
+can (under dontAsk with no handler every plan edit was refused). --tools leaves four
+built-in tools; --restricted also confines the file tools to the working directories (the tree). So the planner edits
 files under the tree and runs only those `plans` words (PLANS_COMMANDS: none runs a
 check command, pushes, unlocks or starts a process). Two things still act beyond the
 tree: managed (organization) settings apply as in every session, and plaude's hooks
@@ -515,10 +522,10 @@ PLANS_COMMANDS = ("plans", "plans --live", "plans path <id>", "plans check",
 
 def allowed_rules(tree):
     """The run's allow rules: file tools on `tree` only (`//` marks an absolute path in a
-    permission rule), and the `plans` words of PLANS_COMMANDS."""
+    permission rule; an Edit rule covers every file-editing tool, Write included, and
+    Claude Code ignores a Write(path) rule), and the `plans` words of PLANS_COMMANDS."""
     root = "/" + os.path.realpath(tree).rstrip("/")
     return ["Read({}/**)".format(root), "Edit({}/**)".format(root),
-            "Write({}/**)".format(root),
             "Bash(plans)", "Bash(plans --live)", "Bash(plans path *)", "Bash(plans check)",
             "Bash(plans status *)", "Bash(plans rollup)", "Bash(plans rollup --dry-run)"]
 
@@ -566,20 +573,45 @@ def planner_definition():
                         "tools": list(CHILD_TOOLS)}}
 
 
+def _approver():
+    if sys.path[:1] != [HERE]:
+        sys.path.insert(0, HERE)
+    import autosync_approver
+    return autosync_approver
+
+
+def approver_config(tree):
+    """--mcp-config for the run: its one MCP server, the permission handler
+    (autosync_approver.py) that approves Edit and Write inside `tree` and nothing else."""
+    approver = _approver()
+    return {"mcpServers": {approver.NAME: {
+        "type": "stdio", "command": sys.executable,
+        "args": [os.path.join(HERE, "autosync_approver.py"), tree]}}}
+
+
 def command(tree):
-    """The run's command line. Its permissions are exactly allowed_rules(tree):
-    --restricted and an empty --setting-sources read no user, project or local settings
-    file (so none of their allow rules, hooks, plugins or MCP servers apply), --settings
-    gives plaude's hooks (from this checkout's hook table) and the allow rules, --strict-mcp-config drops other MCP
-    configuration, --tools keeps four built-in tools, and dontAsk refuses, never asks,
-    whatever no allow rule names. Managed (organization) settings still apply."""
+    """The run's command line. Its permissions are allowed_rules(tree) plus Edit and
+    Write inside the tree: --restricted and an empty --setting-sources read no user,
+    project or local settings file (so none of their allow rules, hooks, plugins or MCP
+    servers apply), --settings gives plaude's hooks (from this checkout's hook table) and
+    the allow rules, --strict-mcp-config with --mcp-config gives one MCP server, the
+    permission handler, and --tools keeps four built-in tools. Whatever no allow rule
+    names would prompt; nobody is there, so it goes to the handler
+    (--permission-prompt-tool), which approves only Edit and Write on files inside the
+    tree and refuses the rest. The handler is what lets the planner write a tree under
+    the config directory: Claude Code holds every file there as sensitive, which no
+    allow rule, hook or dontAsk approves, only a person or the permission handler (under
+    dontAsk with no handler, every plan edit was refused). Managed (organization)
+    settings still apply."""
     settings = json.dumps(child_settings(tree), separators=(",", ":"))
     planner = planner_definition()
     agents = ["--agents", json.dumps(planner, separators=(",", ":"))] if planner else []
     return ["claude", "-p", "--agent", "planner"] + agents + [
             "--no-session-persistence", "--restricted", "--setting-sources", "",
             "--strict-mcp-config", "--settings", settings,
-            "--permission-mode", "dontAsk", "--permission-prompts", "none",
+            "--mcp-config", json.dumps(approver_config(tree), separators=(",", ":")),
+            "--permission-mode", "manual", "--permission-prompts", "host",
+            "--permission-prompt-tool", _approver().PROMPT_TOOL,
             "--tools", ",".join(CHILD_TOOLS), "--add-dir", tree]
 
 

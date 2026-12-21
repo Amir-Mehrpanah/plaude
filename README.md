@@ -266,8 +266,9 @@ reports that already rang sync nothing. The hook queues them under
 `<config dir>/plaude-autosync/<tree>/` and starts a detached runner that holds the tree's
 lock, merges what is queued and runs `claude -p --agent planner --agents <planner.md as
 JSON> --no-session-persistence --restricted --setting-sources "" --strict-mcp-config
---settings <JSON> --permission-mode dontAsk --permission-prompts none --tools
-Read,Edit,Write,Bash --add-dir <tree>` in the tree, with `PLANS_DIR` set to it and the
+--settings <JSON> --mcp-config <handler> --permission-mode manual --permission-prompts host
+--permission-prompt-tool mcp__plaude_autosync__approve --tools Read,Edit,Write,Bash
+--add-dir <tree>` in the tree, with `PLANS_DIR` set to it and the
 prompt on stdin.
 
 What confines the planner to that tree is the command line, not the prompt. The run reads
@@ -278,11 +279,16 @@ reaches it, whatever they hold: an allow rule such as `Bash(plaude-land:*)` or a
 `--settings` JSON: plaude's own hook entries, generated from this checkout's hook table
 (`hooks/hooktable.py`, the same table `install.sh` writes into `settings.json`; nothing is
 copied from any settings file, so none of your hooks, which could approve a call, reaches
-it), and the allow rules `Read`, `Edit` and
-`Write` on `//<tree>/**` (a leading `//` is an absolute path in a permission rule) and the
+it), and the allow rules `Read` and `Edit` on `//<tree>/**` (a leading `//` is an absolute
+path in a permission rule; an `Edit` rule covers `Write` too) and the
 `plans` words `plans`, `plans --live`, `plans path *`, `plans check`, `plans status *`,
-`plans rollup` and `plans rollup --dry-run`. `dontAsk` refuses, without asking, every
-call no allow rule names; `--tools` leaves the built-in tools `Read`, `Edit`, `Write` and
+`plans rollup` and `plans rollup --dry-run`. Every call no allow rule names goes to the
+run's only MCP server, the permission handler `hooks/autosync_approver.py`: it approves
+`Edit` and `Write` on files inside the tree and refuses everything else, so nothing is
+ever asked. The handler is what lets the planner write a tree under `~/.claude`: Claude
+Code holds every file in its config directory as sensitive, and only a person or the
+permission handler can approve an edit there, never an allow rule, a hook or `dontAsk`
+(with `dontAsk` and no handler every plan edit was refused). `--tools` leaves the built-in tools `Read`, `Edit`, `Write` and
 `Bash`; `--restricted` also keeps the file tools inside the working directories (the
 tree). The planner itself comes from this checkout's `agents/planner.md` through `--agents`.
 No other `plans` word is allowed: `gate` and `probe` run commands, `sync` pushes, `lock
