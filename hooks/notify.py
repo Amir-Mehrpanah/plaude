@@ -82,9 +82,10 @@ Claude their names and the commands that close them as additionalContext (on_pro
 Neither nudge comes with sound off or in an unattended session, where nothing blocks.
 
 After a change to the record the status cue is pushed to the plaude tmux servers
-(`plaude-mute sync`, detached). A thread that rang blinks on the band until the user's
-next prompt: UserPromptSubmit clears it (threads.seen(), on_seen()), muted, unattended or
-not.
+(`plaude-mute sync`, detached). A thread that rang, or one waiting on the user, blinks on
+the band until the user's own next prompt: UserPromptSubmit clears it (threads.seen(),
+on_seen()), muted, unattended or not, but not one Claude Code submits by itself (a task
+notification, an agent's hand-back: from_user()), which lands seconds after the ring.
 
 Plan autosync (hooks/autosync.py): every thread that rings done (ring(), once its queue
 went empty), muted or not (mute silences the sound and pop-up, not the
@@ -470,7 +471,8 @@ def on_stop(data, project, quiet=False):
 def on_subagent_stop(data, project, quiet=False):
     """A background agent ended: the tracked tasks now over (this agent, and, from the
     payload's background_tasks (the parent session's), shells no longer listed) end. A
-    thread rings here only when this emptied its queue (threads.finish()): no other
+    thread rings here only when this emptied its queue and the orchestrator had already
+    called it done (threads.finish(), drain()): no other
     thread rings at an agent's end (one whose own last task was closed rings at its
     turn's Stop). Agents the record does not track (foreground ones, Claude Code's own,
     ones a subagent launched) change nothing. Returns its Notices (for the event log)."""
@@ -546,11 +548,31 @@ def on_prompt(data, event, quiet=False):
     return notices
 
 
+# Prompts Claude Code submits on its own (UserPromptSubmit fires for them too): a
+# background task's end notice and a subagent's hand-back start a turn seconds after
+# the SubagentStop that rang the thread. They are not the user attending to it.
+HARNESS_PROMPTS = threads.HARNESS_PREFIXES + ("<agent-message",)
+
+
+def from_user(data):
+    """True when a UserPromptSubmit payload's `prompt` is the user's own message: not a
+    task notification, agent hand-back, system reminder or other harness text. A payload
+    without a prompt string counts as the user's."""
+    prompt = data.get("prompt")
+    if not isinstance(prompt, str):
+        return True
+    text = prompt.lstrip()
+    return not text.startswith(HARNESS_PROMPTS)
+
+
 def on_seen(data):
-    """UserPromptSubmit from the user (not an agent): the threads that rang stop blinking
-    on the band (threads.seen()); the band is redrawn when one did."""
+    """UserPromptSubmit from the user (not an agent, not a harness notice: from_user()):
+    the threads that rang stop blinking and leave the band, and those waiting on the user
+    stop blinking (threads.seen()); the band is redrawn when one did. Nothing else ends a
+    blink: no timer, no task notification."""
     session = data.get("session_id")
-    if not session or data.get("agent_id") or not os.path.exists(threads.state_path(session)):
+    if (not session or data.get("agent_id") or not from_user(data)
+            or not os.path.exists(threads.state_path(session))):
         return
     with threads.locked(session):
         record = threads.load(session)

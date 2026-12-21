@@ -92,9 +92,12 @@ The cue shows active threads (active()): work attributed to the thread still run
 the thread is open, waiting (marked WAIT_MARK) or done-but-not-rung (from its declaration
 until its done sound, including the gaps between its agents), or it was declared in the
 current turn and has not rung. A record from before thread states (no `state`) shows only
-running work. `live` (not free) only decides numbering. One that rang (only an explicit
-drained queue rings) stays, marked (blinking), until the user's next prompt in that
-session (lingering(): `blink` in its entry; the UserPromptSubmit hook clears it, seen()).
+running work. `live` (not free) only decides numbering. One that rang (only a queue
+drained after the orchestrator's `--done` rings, drain()) stays, marked (blinking),
+until the user's own next prompt in that session (lingering(): `blink` in its entry; the
+UserPromptSubmit hook clears it, seen(), but not for a harness-submitted prompt such as
+a task notification); then it leaves the band. A thread waiting on the user blinks from
+its `--wait` until that prompt too (calling()), and stays, marked, until answered.
 The cue fits its width by marching, never by cutting (band(), marquee()). The tmux band
 reads the most recently changed record of a session that still runs (latest_record(),
 session_live()): a session that ended shows nothing, so with no session running the band
@@ -803,11 +806,16 @@ def empty(data, n):
 
 
 def drain(data, n):
-    """Thread n's queue just lost an entry: when it is now empty (and n is live and not
-    waiting on the user), n is finished: state "done", for the next ringing hook. THE
+    """Thread n's queue just lost an entry: when it is now empty, n is live and not
+    waiting on the user, and the orchestrator has said its own part is over (`settled`:
+    `--done`, or `--close` of its last own task), n is finished: state "done", for the
+    next ringing hook. An agent's end alone never finishes a thread the orchestrator has
+    not called done: it rings (and blinks) only once the orchestrator is done with it;
+    until then the thread is idle and the Stop hook asks for `--done` or `--wait`. THE
     decision of "thread finished"; True when it fired."""
     info = (data.get("threads") or {}).get(str(n))
-    if not info or info.get("free") or info.get("state") == WAIT or not empty(data, n):
+    if (not info or info.get("free") or info.get("state") == WAIT or not empty(data, n)
+            or not (info.get("settled") or info.get("state") == DONE)):
         return False
     info["state"] = DONE
     info.pop("reason", None)
@@ -1234,14 +1242,17 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             if closing:  # this turn closes the orchestrator's part: its closing message
                 info["settled"] = True
                 drain(data, n)
-            elif task:
+            else:  # declared again without --done: the orchestrator works on it again
                 info.pop("settled", None)
             if mark == WAIT:
                 info["reason"] = reason
-                if fresh and changed is not None:
-                    changed.append(True)
+                if fresh:  # a new question: the band blinks it until the user prompts
+                    info["blink"] = True
+                    if changed is not None:
+                        changed.append(True)
             else:
                 info.pop("reason", None)
+                info.pop("blink", None)  # answered (declared again): no longer calling
             data["threads"][str(n)] = info
         if (task is None and close is None) or label:
             data["current"] = n
@@ -1541,6 +1552,14 @@ def lingering(data):
                   if info.get("free") and info.get("blink") and int(key) not in shown)
 
 
+def calling(data):
+    """The live threads waiting on the user (`--wait`) whose question the user has not
+    prompted since (`blink`, set by declare(), cleared by seen()), ascending: the band
+    blinks them, and keeps them (unblinking, marked WAIT_MARK) until they are answered."""
+    return sorted(int(key) for key, info in (data.get("threads") or {}).items()
+                  if not info.get("free") and info.get("state") == WAIT and info.get("blink"))
+
+
 def seen(data):
     """The user prompted (UserPromptSubmit): every finished thread stops blinking (leaves
     the band). Returns whether anything changed."""
@@ -1560,7 +1579,8 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     by number, each id drawn by glyph()
     and joined to its topic slugged to `label_width` characters (None: whole):
     [♪docs, ♫cleaning-tests]; [♪] with none. A thread waiting on the user (`--wait`)
-    carries WAIT_MARK after its id: [♫?cleaning-tests]. Muted, every id is braille dots,
+    carries WAIT_MARK after its id: [♫?cleaning-tests]; with `linger` it blinks too until
+    the user's next prompt (calling()), then stays unblinking until answered. Muted, every id is braille dots,
     one per thread number (threadsound.glyph()): [⠁docs, ⠃cleaning-tests], [⠁].
     With `project` (the tmux band) the name leads: [demo: ♪docs], [demo: ⠁docs] muted,
     and [demo] with none, muted or not (no glyph to swap). A running task with no thread (unowned()) adds the
@@ -1579,10 +1599,11 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     width = max(1, int(CUE_WIDTH if width is None else width))
     shown = set(active(data))
     after = (set(lingering(data)) - shown) if linger else set()
+    flash = after | (set(calling(data)) if linger else set())
     entries = [(glyph(n, is_muted)
                 + (WAIT_MARK if (threads.get(str(n)) or {}).get("state") == WAIT else "")
                 + (slug((threads.get(str(n)) or {}).get("label", ""), label_width)
-                   or UNTITLED), n in after)
+                   or UNTITLED), n in flash)
                for n in sorted(shown | after)]
     if unowned(data):  # a running task with no thread still shows: never an empty band
         entries.append((UNOWNED_MARK, False))

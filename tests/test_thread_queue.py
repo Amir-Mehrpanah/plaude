@@ -360,12 +360,14 @@ class ThreadTypes(Base):
         threads.declare(S, 6, "alpha")
         self.launch("implementer", "t1")
         self.posted("t1", {"isAsync": True, "status": "async_launched", "agentId": "a6"})
+        threads.declare(S, 6, "alpha", mark=threads.DONE)  # done; its agent still runs
         self.assertEqual(self.subagent_stop("a6"), [6])  # its end rang thread 6
         threads.declare(S, 3, "beta")  # the resume comes in a turn declaring another thread
         self.posted("s1", {"success": True, "resumedAgentId": "a6"}, name="SendMessage")
         record = threads.load(S)
         self.assertEqual((record["tasks"], threads.idle(record)), ({"a6": 6}, [3]))
         self.posted("s1", {"success": True, "resumedAgentId": "a6"}, name="SendMessage")
+        threads.declare(S, 6, "", mark=threads.DONE)
         self.assertEqual(self.subagent_stop("a6"), [6])  # running until its end, rings again
         # the Stop reads the same resume from the transcript, once per call
         with threads.locked(S):
@@ -657,6 +659,7 @@ class Resumes(Base):
 
     def test_a_resumed_agent_blocks_a_new_launch_on_its_thread(self):
         self.start(2, "beta", "t1", "a2", "verifier")
+        threads.declare(S, 2, "beta", mark=threads.DONE)
         self.assertEqual(self.subagent_stop("a2"), [2])
         threads.declare(S, 2, "beta")
         self.assertIsNone(self.message("a2"))  # a free thread: the resume passes
@@ -821,11 +824,24 @@ class Queue(Base):
 
     def test_rings_once_when_the_last_task_ends(self):
         self.two_tasks()
+        threads.declare(S, 2, "alpha", mark=threads.DONE)  # done; its agents still run
         self.assertEqual(self.subagent_stop("a1", "a2"), [])  # one of two: no ring
         self.assertEqual(self.subagent_stop("a2"), [2])  # the last: rings
         self.assertEqual(self.subagent_stop("a2"), [])  # once
         self.assertEqual(self.subagent_stop("a1"), [])
         self.assertTrue(threads.load(S)["threads"]["2"]["free"])
+
+    def test_an_agent_end_never_rings_before_done(self):
+        # the orchestrator has not called the thread done: its last agent's end leaves it
+        # open (idle, so the Stop asks for --done or --wait), never rung or blinking
+        self.two_tasks()
+        self.assertEqual(self.subagent_stop("a1", "a2"), [])
+        self.assertEqual(self.subagent_stop("a2"), [])
+        record = threads.load(S)
+        self.assertEqual((threads.completed(record), threads.idle(record),
+                          threads.lingering(record)), ([], [2], []))
+        threads.declare(S, 2, "alpha", mark=threads.DONE)
+        self.assertEqual(threads.completed(threads.load(S)), [2])  # rings at this turn's end
 
     def test_open_own_task_holds_the_ring(self):
         self.two_tasks()
@@ -900,6 +916,7 @@ class WorkflowOnStop(Base):
         self.assertEqual(threads.load(S)["tasks"], {"wf7": 4})
         # a workflow agent ends while the workflow still runs: no ring
         self.assertEqual(self.subagent_stop_with("wa1", running), [])
+        threads.declare(S, 4, "alpha", mark=threads.DONE)
         self.assertEqual(self.subagent_stop_with("wa2", []), [4])  # its last agent: rings
 
     def subagent_stop_with(self, agent, tasks):
@@ -1177,6 +1194,7 @@ class VerifierGaps(Base):
         self.assertEqual((record["tasks"], record["names"]), ({"x9": 2}, {"x9": "\u266b-implementer"}))
         self.assertEqual(threads.kept(record), [])
         self.assertEqual(threads.cue(record, False), "[\u266bbeta]")
+        threads.declare(S, 2, "beta", mark=threads.DONE)
         self.assertEqual(self.subagent_stop("x9"), [2])  # its end rings the thread
         # an ended foreground call (status completed) only lapses
         threads.declare(S, 3, "gamma")

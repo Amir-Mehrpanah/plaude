@@ -852,8 +852,9 @@ class StopHook(Base):
         threads.declare("sess-9", 5, "gray gears")
         path = self.transcript(time.time() - 60, self.launch("sh1", shell=True))
         self.assertEqual(self.stop(transcript_path=path, background_tasks=self.running("sh1")), [])
-        # no hook fires when the shell ends; the turn its notification wakes sees it gone:
-        # thread 5's queue is empty, so it rings there
+        # no hook fires when the shell ends; the turn its notification wakes sees it gone
+        # and calls the thread done: thread 5's queue is empty, so it rings there
+        threads.declare("sess-9", 5, "gray gears", mark=threads.DONE)
         played = self.stop(transcript_path=path, background_tasks=[])
         self.assertIsNone(self.out)
         self.assertEqual(len(played), 1)
@@ -917,6 +918,7 @@ class StopHook(Base):
         self.assertEqual(self.stop(transcript_path=path, background_tasks=self.running("beta")),
                          [])  # its own work runs: a wait
         self.assertEqual(threads.live(threads.load("sess-9")), [2])
+        threads.declare("sess-9", 2, "red widgets", mark=threads.DONE)  # done; beta runs
         # revived: its own done sound plays when beta, its queue, ends
         self.assertRegex(self.subagent_stop("beta", [])[0], r"thread-2-")
 
@@ -1090,6 +1092,7 @@ class Cue(Base):
         threads.declare("s", 2, "alpha", now=100)
         record = threads.load("s")
         record["tasks"]["agent-1"] = 2
+        record["threads"]["2"]["settled"] = True  # --done while its agent runs
         threads.consume(record)
         self.assertEqual(threads.finish(record, ended={"agent-1"}), [2])  # its queue empties
         self.assertEqual((threads.completed(record), threads.lingering(record)),
@@ -1122,7 +1125,8 @@ class Cue(Base):
         self.assertEqual((threads.cue(record), threads.completed(record)), (ON, []))
 
     def test_thread_with_running_agent_stays(self):
-        record = threads.sanitize({"threads": {"4": {"label": "build", "last": 1.0}},
+        record = threads.sanitize({"threads": {"4": {"label": "build", "last": 1.0,
+                                                     "settled": True}},
                                    "tasks": {"agent-1": 4}})
         threads.consume(record)  # the launching turn has ended
         self.assertEqual(threads.cue(record), "[\u266b\u266bbuild]")
@@ -1721,6 +1725,57 @@ class Liveness(Base):
                                universal_newlines=True)
             self.assertEqual((p.returncode, p.stderr), (0, ""))
             self.assertEqual(threads.lingering(threads.load("p")), want)
+
+    def submit(self, session, prompt):
+        data = {"hook_event_name": "UserPromptSubmit", "cwd": "/x/p",
+                "session_id": session, "prompt": prompt}
+        p = subprocess.run([sys.executable, HOOK], input=json.dumps(data),
+                           env=dict(os.environ, PLAUDE_NOTIFY_SOUND="0"),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+
+    def test_harness_prompts_keep_the_blink(self):
+        # the turn a task notice or agent hand-back starts seconds after the ring is not
+        # the user attending: the blink stays until the user's own prompt
+        threads.declare("p", 2, "beta")
+        with threads.locked("p"):
+            record = threads.load("p")
+            threads.played(record, 2)
+            threads.consume(record)
+            threads.save("p", record)
+        for text in ("<task-notification>\n<task-id>b1</task-id>", "<agent-message from=\"x\">hi",
+                     "  <system-reminder>r</system-reminder>"):
+            self.submit("p", text)
+            self.assertEqual(threads.lingering(threads.load("p")), [2])
+        self.submit("p", "thanks, next")
+        self.assertEqual(threads.lingering(threads.load("p")), [])
+        self.assertEqual(threads.active(threads.load("p")), [])  # gone from the band too
+
+    def test_wait_blinks_until_the_user_prompts_and_stays(self):
+        threads.declare("p", 3, "gamma")
+        threads.declare("p", 3, "", mark=threads.WAIT, reason="approve the push")
+        record = threads.load("p")
+        self.assertEqual(threads.calling(record), [3])
+        self.assertIn("#[blink]", threads.band(record, linger=True, style="blink")[0])
+        self.submit("p", "<task-notification>x")
+        self.assertEqual(threads.calling(threads.load("p")), [3])
+        self.submit("p", "yes, push")
+        record = threads.load("p")
+        self.assertEqual(threads.calling(record), [])
+        self.assertNotIn("#[blink]", threads.band(record, linger=True, style="blink")[0])
+        self.assertEqual(threads.active(record), [3])  # still there, still waiting
+        threads.declare("p", 3, "gamma")  # answered: no blink comes back
+        self.assertEqual(threads.calling(threads.load("p")), [])
+
+    def test_agent_end_rings_only_a_settled_thread(self):
+        # an emptied queue alone does not finish a thread the orchestrator still works on
+        record = {"threads": {"4": {"label": "d"}}}
+        self.assertFalse(threads.drain(record, 4))
+        self.assertNotEqual(record["threads"]["4"].get("state"), threads.DONE)
+        record["threads"]["4"]["settled"] = True
+        self.assertTrue(threads.drain(record, 4))
+        self.assertEqual(record["threads"]["4"].get("state"), threads.DONE)
 
 
 class Injection(Base):
