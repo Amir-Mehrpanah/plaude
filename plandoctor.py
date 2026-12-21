@@ -434,6 +434,17 @@ def check_dirs(plans_dir):
     return found
 
 
+def check_tuidrift():
+    """The tui's last daily drift check against Claude Code (tuidrift.py): the saved
+    report only, no network."""
+    try:
+        import tuidrift
+        drifted, detail = tuidrift.doctor_finding()
+    except Exception as exc:
+        return [(WARN, "tui drift", "could not read the drift report: {}".format(exc))]
+    return [(WARN if drifted else OK, "tui drift", detail)]
+
+
 def report(plans_dir, color):
     ui = load_plantui()
     findings = []
@@ -447,6 +458,7 @@ def report(plans_dir, color):
     findings += check_statusline(ui)
     findings += check_planner()
     findings += check_dirs(plans_dir)
+    findings += check_tuidrift()
 
     out = ["plans doctor -- {}".format(plans_dir), ""]
     for verdict, name, detail in findings:

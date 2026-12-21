@@ -175,6 +175,14 @@ plugins, permissions and the transcript in `~/.claude/projects` are Claude Code'
 own. Its feature checklist, what is still partial, and its tests are in
 `tui/README.md`.
 
+The version it imitates is recorded in `tui/baseline.json`. Once a day the SessionStart
+hook starts `tuidrift.py` in the background: it compares that baseline with the
+installed `claude`, the npm releases of Claude Code and the Agent SDK and the installed
+SDK, and on a difference lists the UI-relevant changelog lines and reruns the capture
+harness. Drift shows as a desktop pop-up and a `plans doctor` line (`python3
+tuidrift.py status` / `check`); the tui is never changed by it. `PLAUDE_TUIDRIFT=0`
+turns it off.
+
 It is the default. To have plaude start its sessions in stock `claude` instead, either
 set the tmux option in `~/.tmux-plaude.conf` (after the `source-file` line) and restart plaude:
 

@@ -1,0 +1,5 @@
+{
+  "about": "The Claude Code version the tui imitates (captures in docs/captures) and the Agent SDK it was built on. Read by tuidrift.py; bump after the tui is updated to a new version.",
+  "claudeCode": "2.1.353",
+  "agentSdk": "0.3.353"
+}
