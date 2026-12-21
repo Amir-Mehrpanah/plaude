@@ -922,6 +922,65 @@ class OneAgent(Base):
         threads.declare(S, 2, "beta", mark=threads.DONE)
         self.assertEqual(self.stop(), (False, [2]))
 
+    def closed_with(self, *others):
+        """Thread 2: agent a1 and `others` run, and an earlier turn called it done."""
+        self.start(2, "beta", "t1", "a1")
+        with threads.locked(S):
+            record = threads.load(S)
+            threads.attribute(record, list(others), 2)
+            threads.save(S, record)
+        threads.declare(S, 2, "beta", mark=threads.DONE)
+        with threads.locked(S):
+            record = threads.load(S)
+            threads.close(record)
+            threads.consume(record)
+            threads.save(S, record)
+        self.assertIn("closed", threads.load(S)["threads"]["2"])
+
+    def stop_shell(self, task):
+        self.stop_task(task, {"message": "Successfully stopped task: %s (x)" % task,
+                              "task_id": task, "task_type": "local_bash"})
+
+    def test_taskstop_reopens_while_something_else_still_runs(self):
+        self.closed_with("b2")
+        self.stop_task("a1")
+        record = threads.load(S)
+        info = record["threads"]["2"]
+        self.assertEqual((record["tasks"], info["state"], "settled" in info, "closed" in info),
+                         ({"b2": 2}, threads.OPEN, False, False))
+        self.assertEqual(self.subagent_stop("b2"), [])  # the rest ends: still no sound
+        self.assertEqual(self.stop(), (True, []))  # asked for --done or --wait instead
+
+    def test_taskstop_then_the_rest_ends_before_the_stop(self):
+        self.closed_with("b2")
+        self.stop_task("a1")
+        self.assertEqual(self.stop()[1], [])  # b2 is not in the running ids any more
+
+    def test_stopping_a_leftover_shell_keeps_the_thread_done(self):
+        self.closed_with("b2")
+        self.stop_shell("b2")
+        self.assertIn("settled", threads.load(S)["threads"]["2"])
+        self.assertEqual(self.subagent_stop("a1"), [2])  # its agent finished: it rings
+
+    def test_a_shell_stopped_after_the_agent_does_not_ring(self):
+        self.closed_with("b2")
+        self.stop_task("a1")
+        self.stop_shell("b2")
+        self.assertEqual(threads.completed(threads.load(S)), [])
+
+    def test_taskstop_after_done_in_the_same_turn_does_not_ring(self):
+        self.start(2, "beta", "t1", "a1")
+        threads.declare(S, 2, "beta", mark=threads.DONE)
+        self.stop_task("a1")
+        self.assertEqual(self.stop(), (True, []))
+
+    def test_an_unrecorded_agent_is_refused_for_its_own_reason(self):
+        threads.declare(S, 2, "beta")
+        self.workflow("w1", "wf1")
+        out = self.message("a0123456789abcdef")
+        self.refused(out, "no record of agent a0123456789abcdef", "\u266b-workflow")
+        self.assertNotIn("Resuming", out["permissionDecisionReason"])
+
 
 class Slots(Base):
     """A thread number is a slot: held 10 s after its ring for the same topic, then free."""

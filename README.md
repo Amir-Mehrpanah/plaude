@@ -356,8 +356,11 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
   refused only while something is live on the thread; after one ran, further work there is a
   Workflow again or its resume. A thread that rang, or whose number goes to another label,
   starts clean; a launch refused, or failed before an agent started, does not count. A
-  successful `TaskStop` releases the stopped task from its thread and the band at once,
-  with no done sound. The hook's PostToolUse puts
+  successful `TaskStop` releases the stopped task from its thread and the band at once.
+  Stopping an agent or a Workflow is not finishing: a thread already called done is open
+  again and does not ring until it is called done anew. Stopping a leftover shell leaves
+  the thread's `--done` standing. The same work under a reworded label is still the same
+  piece of work: do not relabel a thread to launch another agent. The hook's PostToolUse puts
   the launched agent on the queue; a refused or failed launch's reservation lapses, as
   does a foreground call's that has ended. A reply naming no task id the hook can read
   keeps the launch on its thread, shown on the band, until the turn's `Stop` gives it the

@@ -1594,20 +1594,23 @@ def finish(data, running=None, ended=()):
     return sorted(n for n in touched if drain(data, n))
 
 
-def stopped(data, task_id):
+def stopped(data, task_id, shell=False):
     """TaskStop ended task `task_id`: it leaves its thread's queue now, not at the turn's
     Stop (a stopped agent fires no SubagentStop). It stays the thread's worker(): it ran.
-    Being stopped is not finishing: a thread called done in an earlier turn, whose queue
-    this empties, is open again (no done sound; the Stop asks for `--done` or `--wait`).
-    Returns True when the task was tracked."""
-    if task_id not in (data.get("tasks") or {}):
+    Being stopped is not finishing: a thread already called done, in this turn or an
+    earlier one, is open again, whatever else is still on its queue, so neither this stop
+    nor the end of the rest rings it (the Stop asks for `--done` or `--wait`). Only a
+    `shell` is a leftover, not the thread's work: stopping one changes nothing of that, and
+    a done thread it leaves empty is finished. Returns True when the task was tracked."""
+    tasks = data.get("tasks") or {}
+    if task_id not in tasks:
         return False
-    for n in finish(data, ended={task_id}):
-        info = data["threads"][str(n)]
-        if "closed" in info:
-            info["state"] = OPEN
-            info.pop("settled", None)
-            info.pop("closed", None)
+    info = (data.get("threads") or {}).get(str(tasks[task_id]))
+    if info and not shell and (info.get("settled") or info.get("state") == DONE):
+        info["state"] = OPEN  # before finish(): its drain() must not call this finished
+        info.pop("settled", None)
+        info.pop("closed", None)
+    finish(data, ended={task_id})
     return True
 
 

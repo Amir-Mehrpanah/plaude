@@ -132,7 +132,8 @@ the next launch on the thread, and every one lapses at the turn's Stop.
 
 PostToolUse on TaskStop (main session): the stopped agent, workflow or shell leaves its
 thread's queue and the band at once (threads.stopped()), so the thread takes a Workflow, or
-a message to that agent, in the same turn. No sound plays here. A failed stop
+a message to that agent, in the same turn. No sound plays here, and a thread already called
+done is open again, unless the stopped task was a shell. A failed stop
 (PostToolUseFailure, or a reply that is not a success) releases nothing.
 
 PreToolUse waits at most LOCK_WAIT (3 s) for the session record's lock, well inside the
@@ -650,7 +651,8 @@ def busy(record, n, taken):
                 "(resumeFromRunId).".format(taken, n))
     return ("{0} has already run on thread {1}, and outside a Workflow a thread has one agent "
             "for its piece of work, live or ended. Run the work (implement, verify, fix, land) "
-            "as one Workflow, or continue {0} itself (SendMessage).".format(taken, n))
+            "as one Workflow, or continue {0} itself (SendMessage). Rewording the thread's label "
+            "does not make it another piece of work.".format(taken, n))
 
 
 MODEL_REASON = ("Pick the model for this agent deliberately and pass it as `model`: "
@@ -668,7 +670,8 @@ LAUNCH_RULES = (
     "launch, and a bare `plaude-thread N --task`/`--close` (no label) does not change it; (4) one agent "
     "per thread, live or ended: continue it with SendMessage; work that needs another "
     "agent (implement, verify, fix, land) runs as one Workflow, which the user has asked "
-    "for as a standing rule. Queue your own pending work with `plaude-thread N --task "
+    "for as a standing rule; the same work under a reworded label is still that piece of "
+    "work, so never relabel a thread to launch another agent. Queue your own pending work with `plaude-thread N --task "
     "\"<text>\"`, close it with `--close`/`--done`, and use `--wait \"<why>\"` when "
     "you need the user.")
 
@@ -727,11 +730,19 @@ def transcript_state(data):
 
 
 AGENT_ID = re.compile(r"a[0-9a-f]{16}")  # an agent id as Claude Code makes them
+UNKNOWN_AGENT = (
+    "plaude has no record of agent {0}, so it cannot tell a message to a running agent from a "
+    "resume of an ended one, which would put another agent on thread {1}, where {2} is live or "
+    "has run. If {0} is one of a Workflow's own agents, let that Workflow finish, or stop it "
+    "(TaskStop) and resume it (resumeFromRunId); else continue {2} or run the work as one "
+    "Workflow.")
 
 
 def check_resume(data):
     """The refusal of a main-session SendMessage that would resume an ended agent onto a
-    thread where another agent is live or has run, or None."""
+    thread where another agent is live or has run, or None. An agent id plaude never
+    recorded (a Workflow's own agent, say) is refused too while the declared thread is
+    another's, for its own reason (UNKNOWN_AGENT)."""
     if not threaded(data) or not isinstance(data.get("tool_input"), dict):
         return None
     session = data["session_id"]
@@ -748,7 +759,7 @@ def check_resume(data):
             if not (last and last["id"] and isinstance(to, str)
                     and AGENT_ID.fullmatch(to.strip()) and to.strip() != last["id"]):
                 return None
-            taken = last["name"]
+            return UNKNOWN_AGENT.format(to.strip(), n, last["name"]) + " " + LAUNCH_RULES
         else:
             n, taken = threads.reserve_resume(record, agent, threads.declared(record, since),
                                               data.get("tool_use_id"), done_tools=done_tools)
@@ -807,6 +818,18 @@ def stopped_id(data):
     return None
 
 
+def stopped_shell(data):
+    """True when that TaskStop's reply says the task was a shell, not an agent or a
+    workflow; an unknown type counts as an agent, whose stop never rings."""
+    reply = data.get("tool_response")
+    if isinstance(reply, str):
+        try:
+            reply = json.loads(reply)
+        except ValueError:
+            return False
+    return isinstance(reply, dict) and reply.get("task_type") == "local_bash"
+
+
 def post_stop(data):
     """A TaskStop that succeeded releases its task from its thread and the band."""
     task = stopped_id(data)
@@ -814,7 +837,7 @@ def post_stop(data):
         return
     with threads.locked(data["session_id"]):
         record = threads.load(data["session_id"])
-        changed = threads.stopped(record, task)
+        changed = threads.stopped(record, task, stopped_shell(data))
         if changed:
             threads.save(data["session_id"], record)
     if changed:
