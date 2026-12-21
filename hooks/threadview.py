@@ -32,11 +32,13 @@ Output:
   {"session": ID, "transcript": path or null,
    "turns": [{"uuid", "at" (epoch or null), "kind": "prompt"|"handback"|"notification"|"other",
               "thread": N or null}],
-   "threads": {"N": {"label", "state", "free", "turns": [uuid, ...],
+   "threads": {"N": {"label", "state", "free", "opened" (epoch or null), "turns": [uuid, ...],
                      "agents": [{"id", "name", "role", "running", "transcript"}]}}}
 `turns` lists every turn oldest first (tab 0); a thread's `turns` are the uuids of its
-own. A thread's agents are the tasks it ran (`owners`, kept after they end, and its
-`work`), oldest first, running or finished; `transcript` is the agent's transcript when
+own. A thread's agents are the tasks in its `work` (kept after they end) and the
+`owners` entries whose task still runs; a freed number declared again starts over: its
+`opened` is the new topic's, and earlier declarations, tasks and turns are not its
+own, oldest first, running or finished; `transcript` is the agent's transcript when
 it exists, else null (a shell or workflow has none). Every thread with a record entry,
 a tagged turn or an agent is listed.
 
@@ -149,18 +151,22 @@ def turn_openers(lines):
     return [tuple(t) for t in out]
 
 
-def tag_turns(openers, trail, owners=None):
+def tag_turns(openers, trail, owners=None, opened=None):
     """[{"uuid", "at", "kind", "thread"}] for each opener: the thread of the latest
     declaration in `trail` ([n, at] pairs) made in [its start, the next known start),
     else the thread `owners` gives the task it reports, else None. A turn with no start
-    takes no declaration."""
+    takes no declaration. `opened` ({N: epoch}): a declaration of N made before N's
+    current topic opened (the number was freed and declared again) is ignored."""
     out = []
     owners = owners or {}
+    opened = opened or {}
     for i, (uuid, start, kind, task) in enumerate(openers):
         end = next((o[1] for o in openers[i + 1:] if o[1] is not None), None)
         best = None
         if start is not None:
             for n, at in trail:
+                if opened.get(n) is not None and at < opened[n]:
+                    continue
                 if at >= start and (end is None or at < end) and (best is None or at >= best[1]):
                     best = (n, at)
         n = best[0] if best else (threads._thread_no(owners.get(task)) if task else None)
@@ -184,10 +190,17 @@ def agents(data, main, session_id):
     """{N: [agent entry]} from `owners` and each thread's `work`, oldest first."""
     by_thread = {}
     seen = set()
-    order = list((data.get("owners") or {}).items())
+    running = data.get("tasks") or {}
+    # an owners entry outlives its task; only a live one still belongs to its number,
+    # which may since have been freed and declared again for a new topic
+    # (a record from before `opened` keeps all its owners)
+    stamped = {k for k, v in (data.get("threads") or {}).items()
+               if isinstance(v, dict) and isinstance(v.get("opened"), (int, float))}
+    order = []
     for key, info in sorted((data.get("threads") or {}).items(), key=lambda kv: int(kv[0])):
         order.extend((i, int(key)) for i in info.get("work") or [])
-    running = data.get("tasks") or {}
+    order.extend((i, n) for i, n in (data.get("owners") or {}).items()
+                 if i in running or str(n) not in stamped)
     names, roles = data.get("names") or {}, data.get("roles") or {}
     for task_id, n in order:
         n = threads._thread_no(n)
@@ -215,8 +228,14 @@ def view(session_id, transcript=None):
                 lines = handle.read().splitlines()
         except OSError:
             main, lines = None, []
-    turns = tag_turns(turn_openers(lines), data.get("trail") or [], data.get("owners"))
     by_agent = agents(data, main, session_id)
+    opened = {}
+    for k, info in (data.get("threads") or {}).items():
+        if isinstance(info, dict) and isinstance(info.get("opened"), (int, float)):
+            opened[int(k)] = info["opened"]
+    mine = {a["id"]: n for n, found in by_agent.items() for a in found}
+    owners = {i: n for i, n in (data.get("owners") or {}).items() if mine.get(i) == threads._thread_no(n)}
+    turns = tag_turns(turn_openers(lines), data.get("trail") or [], owners, opened)
     numbers = {int(k) for k in data.get("threads") or {}}
     numbers.update(t["thread"] for t in turns if t["thread"])
     numbers.update(by_agent)
@@ -225,6 +244,7 @@ def view(session_id, transcript=None):
         info = (data.get("threads") or {}).get(str(n)) or {}
         out[str(n)] = {"label": info.get("label", ""), "state": info.get("state"),
                        "free": bool(info.get("free")),
+                       "opened": opened.get(n),
                        "turns": [t["uuid"] for t in turns if t["thread"] == n],
                        "agents": by_agent.get(n, [])}
     return {"session": session_id, "transcript": main, "turns": turns, "threads": out}
@@ -248,7 +268,7 @@ def main(argv):
     out = view(session)
     if only is not None:
         out = out["threads"].get(str(only)) or {"label": "", "state": None, "free": False,
-                                                   "turns": [], "agents": []}
+                                                   "opened": None, "turns": [], "agents": []}
     json.dump(out, sys.stdout)
     sys.stdout.write("\n")
     return 0

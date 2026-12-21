@@ -277,6 +277,30 @@ class Agents(Base):
         self.assertIsNone(got[1]["transcript"])
 
 
+class Reuse(Base):
+    def test_freed_number_declared_again_shows_only_the_new_topic(self):
+        self.write([prompt("p1", T0), reply("a1", T0 + 2),
+                    prompt("p2", T0 + 100), reply("a2", T0 + 102)])
+        self.declare(1, T0 + 1, "old topic")
+        with threads.locked(SESSION):
+            data = threads.load(SESSION)
+            threads.attribute(data, [("old1", T0 + 2)], 1)
+            threads.consume(data)
+            threads.played(data, 1, now=T0 + 50)
+            threads.finish(data, ended=["old1"])
+            threads.save(SESSION, data)
+        self.assertTrue(threads.load(SESSION)["threads"]["1"].get("free"))
+        threads.declare(SESSION, None, "new topic", now=T0 + 101, since=T0 + 100)
+        got = threadview.view(SESSION)
+        self.assertEqual([(t["uuid"], t["thread"]) for t in got["turns"]],
+                         [("p1", None), ("p2", 1)])
+        one = got["threads"]["1"]
+        self.assertEqual(one["label"], "new topic")
+        self.assertEqual(one["opened"], T0 + 101)
+        self.assertEqual(one["turns"], ["p2"])
+        self.assertEqual(one["agents"], [])
+
+
 class Missing(Base):
     def test_no_record_no_transcript(self):
         out = threadview.view("nobody")
