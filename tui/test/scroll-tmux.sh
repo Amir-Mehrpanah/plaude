@@ -20,6 +20,7 @@ key() { $I send-keys -t s "$@"; sleep 0.4; }
 # Notches 0.1 s apart, one row each; the rest after them makes the next call a new gesture.
 wheel() { for _ in $(seq "$2"); do $O send-keys -t o -l $'\e[<'"$1"';10;5M'; sleep 0.1; done; sleep 1.6; }
 top() { $I capture-pane -p -t s | grep -oE 'mark-[0-9]+' | head -1 | cut -d- -f2; }
+list() { $I capture-pane -p -t s | sed -E 's/[0-9]+(s|m|h|d|mo|y) ago//; s/ +/ /g'; }
 mode() { $I display -p -t s '#{pane_in_mode}#{mouse_any_flag}'; }
 check() { if eval "$2"; then echo "ok - $1"; else echo "not ok - $1"; fail=1; fi; }
 for n in $(seq 10 40); do $I send-keys -t s -l "!echo mark-$n"; $I send-keys -t s Enter; sleep 0.15; done; sleep 1
@@ -34,7 +35,10 @@ check "output while scrolled up does not move the view" "[ \"\$before\" = \"\$($
 check "and is announced" "$I capture-pane -p -t s | grep -q '1 new message (ctrl+end) ↓'"
 key C-End; check "and is there at the bottom" "$I capture-pane -p -t s | grep -q '^ .*late$'"
 key C-o; t=$(top); wheel 64 4; check "wheel in the transcript" "[ \"\$(top)\" -lt $t ] && [ \"\$(mode)\" = 01 ]"; key C-o
-key C-r; r=$($I capture-pane -p -t s); wheel 64 2; check "ctrl+r: the wheel does nothing" "[ \"\$r\" = \"\$($I capture-pane -p -t s)\" ]"
+# A redraw brings the list's ages up to date, so they (and the padding that follows
+# their width) are left out; the arrow key shows the comparison still sees a move.
+key C-r; r=$(list); wheel 64 2; check "ctrl+r: the wheel does nothing" "[ \"\$r\" = \"\$(list)\" ]"
+key Up; check "ctrl+r: an arrow key does move it" "[ \"\$r\" != \"\$(list)\" ]"
 key Escape; check "the prompt is still empty" "! $I capture-pane -p -t s | tail -6 | grep -qE '\\[<|;10;5M'"
 key -l /exit; key Enter; sleep 1; check "exits" "! $I has-session -t s 2>/dev/null"
 exit $fail
