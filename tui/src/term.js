@@ -15,7 +15,7 @@ export function makeRestore({ out, stdin, fullscreen, onRestore = () => {} }) {
     done = true;
     try { onRestore(); } catch {}
     try {
-      out.write('\x1b[?1000l\x1b[?1006l');
+      out.write('\x1b[?1000l\x1b[?1006l\x1b[?1003l');
       if (fullscreen) out.write('\x1b[?1049l');
       out.write('\x1b[?25h\x1b[?2004l\x1b[>4m\n');
     } catch {}

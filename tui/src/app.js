@@ -18,6 +18,7 @@ import { Tabs, ThreadModel, threadLinesAsync } from './tabs.js';
 import { Route, promptHash } from './route.js';
 import { tail, chatEntry } from './jsonl.js';
 import { Wheel } from './wheel.js';
+import { goesAt, settle, endLine, INTERRUPTED, hover, mouse as rowMouse } from './agentrows.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
@@ -79,7 +80,8 @@ export class App {
       agentOrder: () => self.agentOrder(), vimMode: this.vim?.mode, screenRows: this.out?.rows || 24, fullscreen: this.fullscreen };
   }
   agentOrder() {
-    const ids = [...this.agents.values()].sort((a, b) => b.seq - a.seq).map(a => a.id);
+    const now = Date.now();
+    const ids = [...this.agents.values()].filter(a => goesAt(a, this.viewing) > now).sort((a, b) => b.seq - a.seq).map(a => a.id);
     return ids;
   }
   suggestions() {
@@ -173,6 +175,7 @@ export class App {
         if (st.kind === 'compact') { this.lines = []; this.pushText('Conversation compacted · ctrl+o for history', { dot: '✻', dim: true }); }
         else if (st.kind === 'user') this.pushUser(st.text);
         else if (st.kind === 'command') this.pushCommand(st.text);
+        else if (st.kind === 'agentend') { const { text, ...opts } = endLine(st.end); this.pushText(text, opts); }
         else if (st.kind === 'turn') {
           const at = new Date(st.at || Date.now());
           const hhmm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
@@ -253,15 +256,15 @@ export class App {
       }
       case 'task_updated': {
         const a = this.agents.get(m.task_id); if (!a) return;
-        const s = m.patch?.status; if (s && s !== 'running' && s !== 'pending') { a.status = s === 'killed' ? 'stopped' : s; a.endTime = Date.now(); }
+        const s = m.patch?.status; if (s && s !== 'running' && s !== 'pending') { a.status = s === 'killed' ? 'stopped' : s; a.endTime ||= Date.now(); }
         return this.render();
       }
       case 'task_notification': {
         const a = this.agents.get(m.task_id); if (!a) return;
         a.status = m.status; a.endTime = a.endTime || Date.now();
         if (m.usage) a.tokens = m.usage.total_tokens;
-        const verb = m.status === 'stopped' ? 'was stopped by user' : m.status === 'failed' ? 'failed' : 'completed';
-        this.pushText(`Agent "${a.description}" ${verb}`);
+        const { text, ...opts } = endLine({ status: m.status, name: a.description, summary: m.summary, ms: m.usage?.duration_ms ?? a.endTime - a.startTime });
+        this.pushText(text, opts);
         return;
       }
       case 'hook_response': case 'hook_started': return;
@@ -525,6 +528,7 @@ export class App {
       const c = e.message?.content;
       if (e.type === 'user' && (typeof c === 'string' || c?.some?.(b => b.type === 'text'))) {
         const t = typeof c === 'string' ? c : c.filter(b => b.type === 'text').map(b => b.text).join('\n');
+        if (t === '[Request interrupted by user]') { out.push('', INTERRUPTED); continue; }
         out.push('', fg(C.dim, '›') + ' ' + fg(C.dim, 'From main'), bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, truncate(t, cols - 2))));
       } else if (e.type === 'assistant') for (const b of c || []) {
         if (b.type === 'text' && b.text.trim()) out.push('', ...mdKept(b, b.text.trim(), cols - 2).map((l, i) => (i ? '  ' : '● ') + l));
@@ -533,7 +537,7 @@ export class App {
     }
     if (!out.length) out.push('', fg(C.dim, '›') + ' ' + fg(C.dim, 'From main'), bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, a.description)));
     if (a.status === 'running') out.push('', fg(C.spinner, `${SPIN[Math.floor(now / 120) % SPIN.length]} ${this.verb}… `) + fg(C.dim, `(${fmtDuration(now - a.startTime)} · ↓ ${fmtTokens(a.tokens)} tokens)`), '');
-    else out.push('', fg(C.dim, `Agent ${a.status}`), '');
+    else out.push(...(a.status === 'stopped' && out.at(-1) !== INTERRUPTED ? ['', INTERRUPTED] : []), '');
     return out;
   }
   // The main chat's rows, with a mark { row, n, key, prompt } per item. While the view
@@ -571,7 +575,8 @@ export class App {
       const foot = this.shortcuts ? TRANSCRIPT_SHORTCUTS.map(l => fg(C.dim, '  ' + l)) : [hint];
       return { body, foot: [fg(C.border, '─'.repeat(cols)), ...foot], marks, width: cols };
     }
-    let foot = footer(this.st, cols, now), laid = cols;
+    const at = {};
+    let foot = footer(this.st, cols, now, at), laid = cols;
     const tabRow = this.tabs.row(cols);
     if (tabRow) foot = [tabRow, ...foot];
     if (this.viewing !== 'main' && this.agents.has(this.viewing)) body.push('', ...this.agentView(cols, now));
@@ -583,7 +588,7 @@ export class App {
       body.push(...this.route.lines(this.tabs.sel).map(l => fg(C.yellow, l)), ...this.spinnerLines(now));
     } else { this.chatRows(cols, body, marks); body.push(...this.spinnerLines(now)); }
     if (!this.busy && this.viewing === 'main') body.push('');
-    return { body, foot, marks, width: laid };
+    return { body, foot, marks, width: laid, at };
   }
   render() {
     if (this._rq) return;
@@ -594,12 +599,13 @@ export class App {
     const cols = this.out.columns || 80, rows = this.out.rows || 24;
     if (this.prompt) this.prompt.rows = rows;
     this.editor.width = inputWidth(cols);
+    settle(this);
     this.opts.selSignal?.publish(String(this.tabs.sel));
     if (this.sessionId) this.opts.sessionSignal?.publish(this.sessionId);
     // Another conversation in place of the one drawn (/clear, /resume, a compacted
     // replay: any new this.lines) is not growth of it. It opens at its bottom.
     if (this._drawn && this._drawn.lines !== this.lines) { this._drawn = null; this.scroll = 0; this._revealed = false; }
-    const { body, foot: rowsBelow, marks, width: laid } = this.frame(cols, rows);
+    const { body, foot: rowsBelow, marks, width: laid, at } = this.frame(cols, rows);
     let foot = rowsBelow;
     const clip = l => pinned(truncate(l, cols, ''));
     // Mouse reporting all through fullscreen: the alternate screen has no scrollback,
@@ -607,7 +613,7 @@ export class App {
     // is that a plain drag no longer selects text in the terminal; Shift+drag does.
     // Inline mode leaves the mouse and the scrollback to the terminal.
     const mouse = !!(this.fullscreen && !this.opts.noMouse);
-    if (mouse !== !!this._mouse) { this.out.write(mouse ? '\x1b[?1000h\x1b[?1006h' : '\x1b[?1000l\x1b[?1006l'); this._mouse = mouse; }
+    if (mouse !== !!this._mouse) { this.out.write(mouse ? '\x1b[?1000h\x1b[?1006h\x1b[?1003h' : '\x1b[?1000l\x1b[?1006l\x1b[?1003l'); this._mouse = mouse; }
     this.tabRowY = null;
     if (this.fullscreen) {
       const main = !this.search && !this.transcriptMode;
@@ -627,6 +633,10 @@ export class App {
       const avail = Math.max(1, rows - foot.length);
       if (tabs && avail < rows) this.tabRowY = avail + foot.length - rowsBelow.length + 1;
       if (question && tabs) this.tabRowY = rows;
+      // Where the footer's own lines (rowsBelow, less the tab row) are, for the mouse.
+      const above = foot.length - rowsBelow.length + (main && this.tabs.visible() ? 1 : 0);
+      this.footAt = { at: question ? null : at, top: avail + above + 1, cols };
+      hover(this, foot, above);
       const maxScroll = Math.max(0, body.length - avail);
       const start = this.place({ marks, maxScroll, laid, view: [this.tabs.sel, this.viewing, this.transcriptMode].join() });
       this.avail = avail;
@@ -704,7 +714,7 @@ export class App {
     fs.writeFileSync(file, text);
     const ed = process.env.VISUAL || process.env.EDITOR || 'vi';
     if (this.inp.setRawMode) this.inp.setRawMode(false);
-    if (this._mouse) { this.out.write('\x1b[?1000l\x1b[?1006l'); this._mouse = false; }
+    if (this._mouse) { this.out.write('\x1b[?1000l\x1b[?1006l\x1b[?1003l'); this._mouse = false; }
     this.out.write('\x1b[>4m');
     if (this.fullscreen) this.out.write('\x1b[?1049l');
     try { spawnSync(ed, [file], { stdio: 'inherit', shell: false }); } catch {}
@@ -766,6 +776,7 @@ export class App {
   onKey(k) {
     if (k.mouse) return this.onMouse(k.mouse);
     if (this.search) return this.onSearchKey(k);
+    settle(this);
     const tab = matchTabKey(k, this.tabKeys);
     if (tab) return this.onTabKey(tab);
     if (this.transcriptMode) {
@@ -825,8 +836,11 @@ export class App {
     if (sugs.length && (k.name === 'up' || k.name === 'down')) { this.sugSel = ((this.sugSel || 0) + (k.name === 'up' ? -1 : 1) + sugs.length) % sugs.length; return this.render(); }
     if (this.vim && this.focus === 'input' && !(k.name === 'escape' && this.vim.mode === 'NORMAL') && this.vim.key(k)) { this.sugSel = 0; return this.render(); }
     if (k.name === 'escape') {
-      if (this.busy) this.engine.q.interrupt().catch(() => {});
+      // In an agent's transcript Escape stops the agent; once it has ended, goes back.
+      const a = this.agents.get(this.viewing);
+      if (a?.status === 'running') this.stopAgent(a);
       else if (this.viewing !== 'main') this.view('main');
+      else if (this.busy) this.engine.q.interrupt().catch(() => {});
       return this.render();
     }
     if (k.name === 'down' && this.editor.atLastRow() && !this.editor.browsingHistory() && this.agentOrder().length) {
@@ -845,7 +859,12 @@ export class App {
     this.render();
   }
   // Show the main chat or an agent's transcript, at the bottom.
-  view(id) { this.viewing = id; this.scroll = 0; }
+  view(id) {
+    const left = id !== this.viewing && this.agents.get(this.viewing);
+    if (left) left.leftAt = Date.now();
+    this.viewing = id; this.scroll = 0;
+  }
+  stopAgent(a) { this.engine.q.stopTask(a.id).catch(() => {}); a.status = 'stopped'; a.endTime = Date.now(); }
   // Claude Code's scroll keys: PageUp/PageDown half a page, ctrl+home/ctrl+end the top
   // and the bottom; in the transcript also ctrl+u/d, a whole page on ctrl+b/f and
   // b/space, a line on the arrows, j/k and ctrl+n/p, the ends on g/G and home/end.
@@ -883,8 +902,11 @@ export class App {
     } else if (k.seq === 'x') {
       const id = order[this.agentSel];
       const a = this.agents.get(id);
-      if (a?.status === 'running') { this.engine.q.stopTask(id).catch(() => {}); a.status = 'stopped'; a.endTime = Date.now(); }
-      else if (a) { this.agents.delete(id); if (this.viewing === id) this.view('main'); this.agentSel = Math.min(this.agentSel, this.agentOrder().length - 1); if (this.agentOrder().length === 0) this.focus = 'input'; }
+      if (a?.status === 'running') this.stopAgent(a);
+      else if (a) {
+        a.cleared = true; if (this.viewing === id) this.view('main');
+        this.rowOrder = this.agentOrder(); this.agentSel = Math.min(this.agentSel, this.rowOrder.length - 1); if (!this.rowOrder.length) this.focus = 'input';
+      }
     } else if (k.seq && !k.ctrl && k.seq.length === 1 && k.seq >= ' ') { this.focus = 'input'; this.editor.key(k); }
     this.render();
   }
@@ -898,7 +920,7 @@ export class App {
     this.render();
   }
   // SGR mouse report (keys.js): the wheel scrolls wherever the pointer is
-  // (src/wheel.js: how far); a left click switches tab on the tab row, and on the rows
+  // (src/wheel.js: how far); src/agentrows.js has the agent rows and the input; a left click switches tab on the tab row, and on the rows
   // drawn while scrolled up goes to that prompt or to the bottom. The wheel does
   // nothing, as in Claude Code, on ctrl+r and over the /model, /config and /resume lists.
   onMouse(m) {
@@ -909,6 +931,7 @@ export class App {
       this.scrollBy(this.wheel.rows(up ? 1 : -1) * (up ? 1 : -1));
       return this.render();
     }
+    if (rowMouse(this, m)) return;
     if (m.b !== 0) return;
     const spot = this.clicks?.find(c => m.y === c.y && m.x >= c.x0 && m.x <= c.x1);
     if (!m.up) this.pressed = spot?.y; // these act on release

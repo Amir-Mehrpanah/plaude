@@ -155,7 +155,7 @@ test('vim: arrows go by row, j/k by line and on into the history', () => {
 test('App: draw gives the editor its width, on a resize too, and a narrowed inline frame is erased whole', async () => {
   const { App } = await import('../src/app.js');
   const app = Object.create(App.prototype); let out = '';
-  Object.assign(app, { opts: {}, out: { columns: 60, rows: 20, write: s => { out += s; } }, editor: new Editor(), fullscreen: false, viewing: 'main', tabs: { sel: 0, visible: () => false },
+  Object.assign(app, { opts: {}, out: { columns: 60, rows: 20, write: s => { out += s; } }, editor: new Editor(), fullscreen: false, viewing: 'main', agents: new Map(), tabs: { sel: 0, visible: () => false },
     liveHeight: 0, printed: 0, busy: false, frame: cols => ({ body: [''], foot: ['─'.repeat(cols), 'x', 'hint'] }) });
   app.draw(); assert.equal(app.editor.width, 56);
   app.out.columns = 34; out = ''; app.draw();

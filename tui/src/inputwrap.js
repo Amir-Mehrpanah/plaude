@@ -69,6 +69,10 @@ export function offsetAt(text, r, col) {
   }
   return p;
 }
+// The offset a click at display column `col` of row `r` goes to: past the end, the row's
+// end, and for a row cut inside a word that is where the next row starts.
+export const clickOffset = (text, r, col) =>
+  !r.last && r.end > rowHome(r) && text[r.end - 1] !== ' ' && col >= colAt(text, r, r.end) ? r.end : offsetAt(text, r, col);
 // Where End lands: on the space a row was broken at, else past the row's text.
 export const rowEnd = (text, r) => !r.last && r.end > rowHome(r) && text[r.end - 1] === ' ' ? r.end - 1 : r.end;
 

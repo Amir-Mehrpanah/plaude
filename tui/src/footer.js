@@ -32,13 +32,15 @@ function border(cols, label) {
 }
 
 // `max`: how many rows of text to show at once; more scroll with the cursor.
-export function inputBox(st, cols, max = Infinity) {
+// `at.input`: which rows are shown, and the line the first is on (agentrows.js).
+export function inputBox(st, cols, max = Infinity, at = {}) {
   const viewing = st.viewing && st.viewing !== 'main' ? st.agents.get(st.viewing) : null;
   const colour = viewing ? C.agentBorder : C.border;
   const prefix = st.bashMode ? fg(204, '! ') : '❯ ';
   const { text, pos = 0, base = 0 } = st.input;
   const rows = st.input.rows || wrapRows(text, inputWidth(cols), base);
   const cur = rowAt(rows, pos), { from, to } = viewport(rows.length, cur, max);
+  at.input = { line: 1, from, to };
   let top = border(cols, from ? `↑ ${from} more` : '');
   if (viewing) {
     const title = ` ${viewing.description} ─`;
@@ -60,7 +62,7 @@ export function inputBox(st, cols, max = Infinity) {
 }
 
 export function hintLine(st) {
-  const agentCount = [...st.agents.values()].length;
+  const agentCount = st.agentOrder().length;
   if (st.focus === 'agents') {
     const sel = st.agentOrder()[st.agentSel];
     if (!sel) {
@@ -74,7 +76,8 @@ export function hintLine(st) {
   }
   const [label, col] = MODE_LABEL[st.permissionMode] || MODE_LABEL.default;
   const parts = [];
-  if (st.busy) parts.push('esc to stop');
+  const viewed = st.agents.get(st.viewing); // Escape there is for the agent
+  if (viewed ? viewed.status === 'running' : st.busy) parts.push('esc to stop');
   if (agentCount > 0) parts.push('↓ to manage');
   else parts.push(null);
   let s = (st.vimMode === 'INSERT' ? fg(C.dim, '-- INSERT -- ') : '') + fg(col, label);
@@ -94,10 +97,12 @@ export function agentRows(st, cols, now = Date.now()) {
     const lead = selected ? fg(C.select, '❯') + ' ' : '  ';
     const a = st.agents.get(id);
     const dot = viewing ? '●' : '◯';
-    const left = `${dot} ${a.subagent_type || a.task_type || 'agent'}`;
+    const kind = a.subagent_type || a.task_type || 'agent', left = `${dot} ${kind}`;
+    const mark = a.status === 'failed' ? fg(211, dot) : dot;
     const end = a.endTime || now;
-    let right = `${fmtDuration(end - a.startTime)} · ↑ ${fmtTokens(a.tokens || 0)} tokens`;
-    if (a.status !== 'running') right = `${a.status} · ${right}`;
+    let right = fmtDuration(end - a.startTime);
+    if (a.tokens || a.status !== 'failed') right += ` · ↑ ${fmtTokens(a.tokens || 0)} tokens`;
+    if (a.status !== 'running' && a.status !== 'completed') right = `${a.status} · ${right}`;
     const leftW = 2 + width(left) + 2;
     const desc = truncate(a.description, Math.max(4, cols - 2 - leftW - width(right) - 2));
     const pad = Math.max(1, cols - 2 - leftW - width(desc) - width(right));
@@ -106,21 +111,24 @@ export function agentRows(st, cols, now = Date.now()) {
       const sty = s => viewing ? bold(fg(C.select, s)) : fg(C.select, s);
       line = lead + sty(left) + '  ' + sty(desc) + ' '.repeat(pad) + (viewing ? bold(right) : right);
     } else if (viewing) {
-      line = lead + left + '  ' + desc + ' '.repeat(pad) + right;
+      line = lead + bold(`${mark} ${kind}`) + '  ' + bold(desc) + ' '.repeat(pad) + bold(right);
     } else {
-      line = lead + fg(C.dim, left) + '  ' + fg(C.dim, desc) + ' '.repeat(pad) + fg(C.dim, right);
+      line = lead + (a.status === 'failed' ? mark + ' ' + fg(C.dim, kind) : fg(C.dim, left)) + '  ' + fg(C.dim, desc) + ' '.repeat(pad) + fg(C.dim, right);
     }
     rows.push(line);
   });
   return rows;
 }
 
-export function footer(st, cols, now) {
+// `at` is filled with the lines the input's and the agents' rows are on (agentrows.js).
+export function footer(st, cols, now, at = {}) {
   const lines = [];
   if (!st.prompt?.bare) for (const l of st.statusLine || []) lines.push('  ' + fg(C.dim, truncate(l, cols - 2)));
   if (!st.prompt) lines.push('  ' + hintLine(st));
   // No blank row here (the difference from Claude Code, issues #83402/#60850).
-  lines.push(...agentRows(st, cols, now));
+  const rows = agentRows(st, cols, now);
+  if (rows.length) at.rows = { line: lines.length, order: st.agentOrder() };
+  lines.push(...rows);
   if (st.suggestions?.length) {
     st.suggestions.forEach((s, i) => {
       const t = padEnd(s.name, 26) + (s.description || '');
@@ -131,7 +139,9 @@ export function footer(st, cols, now) {
   // Inline, the input takes what the screen has left (less the borders, the tab row and
   // the row draw() keeps free): rows beyond it could not be redrawn.
   const max = !st.screenRows ? Infinity : st.fullscreen ? viewportRows(st.screenRows) : Math.max(1, st.screenRows - 4 - lines.length);
-  return [...inputBox(st, cols, max), ...lines];
+  const box = inputBox(st, cols, max, at);
+  if (at.rows) at.rows.line += box.length;
+  return [...box, ...lines];
 }
 export { padEnd };
 // Claude Code's agent-row token count (task_progress usage.total_tokens): the

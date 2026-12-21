@@ -6,11 +6,13 @@
 //   { kind: 'message', message }  an assistant message or a user
 //                                 message carrying tool results      -> onMessage
 //   { kind: 'turn', ms, at }      a finished turn (its "✻ ... for <dur> · done" line)
+//   { kind: 'agentend', end }     a background agent's end (parseEnd)   -> pushText
 //   { kind: 'compact' }           a compaction boundary: what came before is dropped
 // Sidechain (subagent) and meta entries are not part of the main conversation, and
 // harness-injected user text (reminders, notifications, command output) is skipped.
 
 import { stripTabHint } from './route.js';
+import { parseEnd } from './agentrows.js';
 
 const HARNESS = ['<system-reminder>', '<task-notification>', '<local-command-', '<command-message>', '<bash-', 'Caveat: ', '[Request interrupted'];
 
@@ -40,6 +42,8 @@ export function replaySteps(entries) {
       steps.push({ kind: 'command', text: (name.startsWith('/') ? name : '/' + name) + (args ? ' ' + args : '') });
       continue;
     }
+    const end = text.startsWith('<task-notification>') && parseEnd(text);
+    if (end) { steps.push({ kind: 'agentend', end }); continue; }
     if (HARNESS.some(h => text.startsWith(h))) continue;
     steps.push({ kind: 'user', text });
   }
