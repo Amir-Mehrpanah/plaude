@@ -19,6 +19,7 @@ import { Route, promptHash } from './route.js';
 import { tail, chatEntry } from './jsonl.js';
 import { Wheel } from './wheel.js';
 import { goesAt, settle, endLine, INTERRUPTED, hover, mouse as rowMouse } from './agentrows.js';
+import { StatusInfo, lastUsage } from './statusjson.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
@@ -60,6 +61,7 @@ export class App {
     this.vim = this.settings.editorMode === 'vim' ? new Vim(this.editor) : null;
     this.transcriptMode = false; this.search = null;
     this.prompt = null; this.statusLine = [];
+    this.status = new StatusInfo(() => this.refreshStatusLine());
     this.sessionId = opts.resume || null;
     this.commands = [...LOCAL_CMDS];
     this.scroll = 0; // rows from the bottom
@@ -145,6 +147,7 @@ export class App {
       const last = S.listSessions(this.cwd, 1)[0];
       if (last) { this.sessionId = last.id; continueSession = false; }
     }
+    this._lastUsage = null;
     if (this.sessionId) this.replay(this.sessionId);
     this.engine = startEngine({
       cwd: this.cwd, resume: this.sessionId || undefined, continueSession,
@@ -154,6 +157,7 @@ export class App {
       onMessage: m => this.onMessage(m),
       onExit: e => { if (e && !this.exiting) this.pushText(`Engine error: ${e.message}`, { dotColour: C.red }); this.busy = false; this.render(); },
     });
+    this.status.start(this.engine.q, this._lastUsage);
     this.engine.q.initializationResult?.().then(r => {
       const m = r.models?.find(x => x.value === this.model || x.value === 'default') || r.models?.[0];
       this.modelName = shortName(m) || this.modelName; this.defaultModelId = r.models?.find(x => x.value === 'default')?.resolvedModel;
@@ -168,9 +172,10 @@ export class App {
   }
   // The resumed conversation, drawn as Claude Code does on --resume / --continue.
   replay(id) {
-    const steps = replaySteps(S.readJsonl(S.transcriptPath(this.cwd, id)));
+    const entries = S.readJsonl(S.transcriptPath(this.cwd, id)), steps = replaySteps(entries);
+    this._lastUsage = lastUsage(entries);
     const render = this.render;
-    this.render = () => {};
+    this.render = () => {}; this._replaying = true;
     try {
       for (const st of steps) {
         if (st.kind === 'compact') { this.lines = []; this.pushText('Conversation compacted · ctrl+o for history', { dot: '✻', dim: true }); }
@@ -185,12 +190,13 @@ export class App {
         }
         else this.onMessage(st.message);
       }
-    } finally { this.render = render; }
+    } finally { this.render = render; this._replaying = false; }
   }
   onMessage(m) {
     if (process.env.CLAUDE_TUI_DEBUG) fs.appendFileSync(process.env.CLAUDE_TUI_DEBUG, `MSG ${m.type}/${m.subtype || ''} ${m.type === 'system' ? JSON.stringify(m).slice(0, 300) : ''}\n`);
     if (m.session_id && !this.sessionId) this.sessionId = m.session_id;
     if (m.session_id) this.sessionId = m.session_id;
+    if (!this._replaying) this.status.message(m);
     switch (m.type) {
       case 'system': return this.onSystem(m);
       case 'stream_event': {
@@ -394,7 +400,7 @@ export class App {
       }
       const m = a.model, name = shortName(m);
       this.model = m.value === 'default' ? '' : m.value; this.modelName = name;
-      this.engine.q.setModel(m.value === 'default' ? undefined : m.value).catch(() => {});
+      this.engine.q.setModel(m.value === 'default' ? undefined : m.value).then(() => this.status.readContext()).catch(() => {});
       if (a.effortSet) { this.effort = a.effort; this.engine.q.applyFlagSettings?.({ effortLevel: a.effort }).catch(() => {}); }
       if (a.type === 'session') return this.pushNote(`Set model to ${fg(C.select, name)} for this session only` + (a.effortSet ? ` with ${fg(C.select, a.effort)} effort` : ''));
       try {
@@ -440,15 +446,15 @@ export class App {
   // ---- status line command from settings
   refreshStatusLine() {
     const sl = this.settings.statusLine;
-    if (!sl?.command || this._slRunning) return;
-    this._slRunning = true;
-    const payload = JSON.stringify({ hook_event_name: 'Status', session_id: this.sessionId, transcript_path: this.sessionId ? S.transcriptPath(this.cwd, this.sessionId) : null,
-      cwd: this.cwd, model: { id: this.model, display_name: this.model }, workspace: { current_dir: this.cwd, project_dir: this.cwd }, version: this.version,
-      output_style: { name: 'default' }, permission_mode: this.permissionMode });
+    if (!sl?.command) return;
+    if (this._slRunning) { this._slAgain = true; return; } // what changed meanwhile is shown next
+    this._slRunning = true; this._slAgain = false;
+    const payload = JSON.stringify(this.status.json({ sessionId: this.sessionId, cwd: this.cwd, model: this.model, version: this.version,
+      modelName: id => (id === this.model && this.modelName) || prettyModel(id), settings: this.settings, pass: this.opts.pass }));
     const ch = spawn('sh', ['-c', sl.command], { cwd: this.cwd, stdio: ['pipe', 'pipe', 'ignore'] });
     let out = '';
     ch.stdout.on('data', d => out += d);
-    ch.on('close', () => { this._slRunning = false; this.statusLine = out.replace(/\n$/, '').split('\n').filter((l, i, a) => l !== '' || a.length > 1); this.render(); });
+    ch.on('close', () => { this._slRunning = false; this.statusLine = out.replace(/\n$/, '').split('\n').filter((l, i, a) => l !== '' || a.length > 1); this.render(); if (this._slAgain) this.refreshStatusLine(); });
     ch.on('error', () => { this._slRunning = false; });
     ch.stdin.on('error', () => {});
     ch.stdin.end(payload);

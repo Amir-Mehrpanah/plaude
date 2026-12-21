@@ -4,6 +4,8 @@
 // "write file" -> a Write tool call (permission prompt), "SLOW" -> a reply
 // streamed slowly (keeps a subagent running), "x:<name>" -> parity/replies.js,
 // otherwise a short text reply. Port 0 takes a free one; FAKE_READY=1 prints it.
+// FAKE_LIMITS="<5h fraction>,<7d fraction>" sends the plan's rate-limit headers, 1% more
+// of the 5h window with each reply; FAKE_USAGE is JSON over a reply's usage.
 import http from 'node:http';
 import fs from 'node:fs';
 
@@ -56,6 +58,14 @@ function plan(body) {
   return { blocks: [{ type: 'text', text: 'Hello from the fake model.' }] };
 }
 
+function limits() {
+  if (!process.env.FAKE_LIMITS) return {};
+  const [h, d] = process.env.FAKE_LIMITS.split(',').map(Number), p = 'anthropic-ratelimit-unified-', day = 86400;
+  const today = Math.floor(Date.now() / 1000 / day) * day;
+  return { [p + 'status']: 'allowed', [p + 'representative-claim']: 'five_hour', [p + 'reset']: String(today + 2 * day),
+    [p + '5h-status']: 'allowed', [p + '5h-utilization']: String(h + n / 100), [p + '5h-reset']: String(today + 2 * day),
+    [p + '7d-status']: 'allowed', [p + '7d-utilization']: String(d), [p + '7d-reset']: String(today + 5 * day) };
+}
 function sse(res, ev, data) { res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -70,12 +80,12 @@ const server = http.createServer(async (req, res) => {
   if (p.err) { res.writeHead(p.err, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Fake bad request from the API' } })); }
   const id = `msg_fake${++n}`;
   const stopReason = p.blocks.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
-  const usage = { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  const usage = { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, ...JSON.parse(process.env.FAKE_USAGE || '{}') };
   if (!body.stream) {
-    res.writeHead(200, { 'content-type': 'application/json' });
+    res.writeHead(200, { 'content-type': 'application/json', ...limits() });
     return res.end(JSON.stringify({ id, type: 'message', role: 'assistant', model: body.model, content: p.blocks, stop_reason: stopReason, stop_sequence: null, usage }));
   }
-  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', ...limits() });
   sse(res, 'message_start', { type: 'message_start', message: { id, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage } });
   for (let i = 0; i < p.blocks.length; i++) {
     const b = p.blocks[i];
