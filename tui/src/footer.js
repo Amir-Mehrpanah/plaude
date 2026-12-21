@@ -2,7 +2,8 @@
 // Pure functions of state -> array of styled lines, so they are unit-testable.
 // The one deliberate difference from Claude Code: no blank row between the
 // mode/hint row and the agent list.
-import { C, fg, bold, faint, width, truncate, padEnd } from './ansi.js';
+import { C, fg, bold, faint, width, truncate, padEnd, graphemes } from './ansi.js';
+import { wrapRows, rowAt, rowHome, inputWidth, viewportRows, viewport, shown } from './inputwrap.js';
 
 export const MODE_LABEL = {
   default: ['⏸ manual mode on', C.dim],
@@ -22,31 +23,39 @@ export function fmtDuration(ms) {
 }
 export const fmtTokens = n => n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 
-export function inputBox(st, cols) {
+// A border with '↑ 3 more' set into it, for input rows scrolled out of view.
+function border(cols, label) {
+  if (!label) return '─'.repeat(cols);
+  const t = ` ${label} `, n = width(t);
+  const lead = n >= cols - 2 ? 0 : Math.min(3, cols - n - 1);
+  return truncate('─'.repeat(lead) + t + '─'.repeat(Math.max(0, cols - lead - n)), cols, '');
+}
+
+// `max`: how many rows of text to show at once; more scroll with the cursor.
+export function inputBox(st, cols, max = Infinity) {
   const viewing = st.viewing && st.viewing !== 'main' ? st.agents.get(st.viewing) : null;
   const colour = viewing ? C.agentBorder : C.border;
-  let top = fg(colour, '─'.repeat(cols));
+  const prefix = st.bashMode ? fg(204, '! ') : '❯ ';
+  const { text, pos = 0, base = 0 } = st.input;
+  const rows = st.input.rows || wrapRows(text, inputWidth(cols), base);
+  const cur = rowAt(rows, pos), { from, to } = viewport(rows.length, cur, max);
+  let top = border(cols, from ? `↑ ${from} more` : '');
   if (viewing) {
     const title = ` ${viewing.description} ─`;
-    top = fg(colour, '─'.repeat(Math.max(0, cols - width(title))) + title);
+    top = truncate(top, Math.max(0, cols - width(title)), '') + title;
   }
-  const lines = [top];
-  const prefix = st.bashMode ? fg(204, '! ') : '❯ ';
-  const text = st.input.text;
+  const lines = [fg(colour, top)];
   if (text === '' && viewing) lines.push('❯ ' + faint(`Message @${viewing.subagent_type || 'agent'}…`));
-  else {
-    const rows = text.split('\n');
-    rows.forEach((r, i) => {
-      let shown = r;
-      if (st.input.cursorRow === i && st.focus === 'input') {
-        const c = st.input.cursorCol;
-        const ch = shown[c] ?? ' ';
-        shown = shown.slice(0, c) + '\x1b[7m' + ch + '\x1b[0m' + shown.slice(c + 1);
-      }
-      lines.push((i === 0 ? prefix : '  ') + shown);
-    });
+  else for (let i = from; i < to; i++) {
+    const r = rows[i], home = rowHome(r);
+    let line = shown(text.slice(home, r.end));
+    if (i === cur && st.focus === 'input') {
+      const c = Math.max(home, pos), ch = c < r.end ? graphemes(text.slice(c, r.end))[0] : '';
+      line = shown(text.slice(home, c)) + '\x1b[7m' + (shown(ch) || ' ') + '\x1b[0m' + shown(text.slice(c + ch.length, r.end));
+    }
+    lines.push((i === 0 ? prefix : '  ') + line);
   }
-  lines.push(fg(C.border, '─'.repeat(cols)));
+  lines.push(fg(C.border, border(cols, to < rows.length ? `↓ ${rows.length - to} more` : '')));
   return lines;
 }
 
@@ -108,8 +117,6 @@ export function agentRows(st, cols, now = Date.now()) {
 
 export function footer(st, cols, now) {
   const lines = [];
-  if (st.prompt) lines.push(...st.prompt.render(cols));
-  else lines.push(...inputBox(st, cols));
   if (!st.prompt?.bare) for (const l of st.statusLine || []) lines.push('  ' + fg(C.dim, truncate(l, cols - 2)));
   if (!st.prompt) lines.push('  ' + hintLine(st));
   // No blank row here (the difference from Claude Code, issues #83402/#60850).
@@ -120,7 +127,11 @@ export function footer(st, cols, now) {
       lines.push('  ' + (i === st.suggestionSel ? fg(C.select, truncate(t, cols - 2)) : fg(C.dim, truncate(t, cols - 2))));
     });
   }
-  return lines;
+  if (st.prompt) return [...st.prompt.render(cols), ...lines];
+  // Inline, the input takes what the screen has left (less the borders, the tab row and
+  // the row draw() keeps free): rows beyond it could not be redrawn.
+  const max = !st.screenRows ? Infinity : st.fullscreen ? viewportRows(st.screenRows) : Math.max(1, st.screenRows - 4 - lines.length);
+  return [...inputBox(st, cols, max), ...lines];
 }
 export { padEnd };
 // Claude Code's agent-row token count (task_progress usage.total_tokens): the

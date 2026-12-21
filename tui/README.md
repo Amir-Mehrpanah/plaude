@@ -33,6 +33,7 @@ straight to the real `claude`.
     src/md.js          assistant text: markdown -> styled lines (main chat, thread tabs, agent view, ctrl+o)
     src/footer.js      input box, status line, mode/hint row, agent list (pure, unit-tested)
     src/editor.js      prompt editor: multiline, history, word ops, image attachments
+    src/inputwrap.js   soft wrap of the prompt input: rows, cursor mapping, viewport
     src/keys.js        raw input parser (CSI, kitty/xterm modified keys, paste)
     src/settings.js    reads the same settings/history/transcript files the CLI uses
     src/plaude.js      under plaude: what <Left> means here, kept in the tmux pane option @plaude_left;

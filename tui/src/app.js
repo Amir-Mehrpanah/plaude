@@ -10,6 +10,7 @@ import { startEngine, resolveClaude, engineVersion } from './engine.js';
 import * as S from './settings.js';
 import { replaySteps } from './replay.js';
 import { Editor } from './editor.js';
+import { inputWidth } from './inputwrap.js';
 import { Vim } from './vim.js';
 import { leftState } from './plaude.js';
 import { loadTabKeys, matchTabKey } from './tabkeys.js';
@@ -71,7 +72,7 @@ export class App {
     return { input: this.editor.view(), focus: this.focus, agentSel: this.agentSel, viewing: this.viewing, agents: this.agents,
       permissionMode: this.permissionMode, busy: this.busy, statusLine: this.statusLine, prompt: this.prompt,
       bashMode: this.editor.text.startsWith('!'), suggestions: this.suggestions(), suggestionSel: this.sugSel || 0,
-      agentOrder: () => self.agentOrder(), vimMode: this.vim?.mode };
+      agentOrder: () => self.agentOrder(), vimMode: this.vim?.mode, screenRows: this.out?.rows || 24, fullscreen: this.fullscreen };
   }
   agentOrder() {
     const ids = [...this.agents.values()].sort((a, b) => b.seq - a.seq).map(a => a.id);
@@ -555,6 +556,7 @@ export class App {
     this.opts.signal?.publish(leftState(this));
     const cols = this.out.columns || 80, rows = this.out.rows || 24;
     if (this.prompt) this.prompt.rows = rows;
+    this.editor.width = inputWidth(cols);
     this.opts.selSignal?.publish(String(this.tabs.sel));
     if (this.sessionId) this.opts.sessionSignal?.publish(this.sessionId);
     const { body, foot } = this.frame(cols, rows);
@@ -580,13 +582,15 @@ export class App {
     } else {
       // Inline mode: committed transcript goes to scrollback once; live region redrawn.
       const committedCount = this.viewing === 'main' && !this.tabs.sel ? body.length - this.spinnerLines(Date.now()).length - (this.busy ? 0 : 1) : 0;
+      // Narrowed since the last draw: the terminal has folded the old rows onto more.
+      if (cols < this._liveCols) this.liveHeight = this._live.slice(0, -1).reduce((n, l) => n + Math.max(1, Math.ceil(width(l) / cols)), 0);
       let s = this.liveHeight ? `\x1b[${this.liveHeight}F\x1b[J` : '\x1b[1G\x1b[J';
       if (this.printed > committedCount) this.printed = committedCount;
       for (const l of body.slice(this.printed, committedCount)) s += clip(l) + '\n';
       this.printed = committedCount;
       const live = [...body.slice(committedCount), ...foot].slice(-(rows - 1));
       s += live.map(clip).join('\n');
-      this.liveHeight = live.length - 1;
+      this.liveHeight = live.length - 1; this._live = live.map(clip); this._liveCols = cols;
       this.out.write(s + '\x1b[1G');
       if (this.liveHeight === 0) this.liveHeight = 0;
     }

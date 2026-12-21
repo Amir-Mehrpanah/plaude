@@ -6,14 +6,25 @@ export class Vim {
   constructor(ed) { this.ed = ed; this.mode = 'INSERT'; this.pending = ''; this.reg = ''; this.undo = []; }
   snap() { this.undo.push([this.ed.text, this.ed.pos]); if (this.undo.length > 100) this.undo.shift(); }
   // returns true when the key was consumed
-  key(k) {
+  key(k) { const used = this.handle(k); this.ed.pos = Math.max(this.ed.base, this.ed.pos); return used; }
+  // Up/Down go by screen row, j/k by whole line, both on into the history.
+  vertical(d, logical) {
+    const ed = this.ed;
+    if (ed.moveRow(d, logical)) { this.clamp(); ed.goal.pos = ed.pos; return true; }
+    if (d < 0) ed.historyUp(); else ed.historyDown();
+    this.clamp(); return true;
+  }
+  handle(k) {
     const ed = this.ed;
     if (this.mode === 'INSERT') {
-      if (k.name === 'escape') { this.mode = 'NORMAL'; const [ls] = ed.lineBounds(); if (ed.pos > ls) ed.pos--; return true; }
+      if (k.name === 'escape') { this.mode = 'NORMAL'; const [ls] = ed.lineBounds(); if (ed.pos > ls) ed.pos = ed.prev(); return true; }
       return false;
     }
     if (k.paste !== undefined || k.ctrl || k.meta) return false;
-    if (['up', 'down', 'return', 'tab'].includes(k.name)) return false;
+    if (k.name === 'up') return this.vertical(-1, false);
+    // Down past the last row may go to the agent list: app.js decides.
+    if (k.name === 'down') return ed.atLastRow() && !ed.browsingHistory() ? false : this.vertical(1, false);
+    if (['return', 'tab'].includes(k.name)) return false;
     if (k.name === 'left') k = { seq: 'h' }; else if (k.name === 'right') k = { seq: 'l' };
     else if (k.name === 'escape') { this.pending = ''; return false; }
     const ch = k.seq || '';
@@ -35,32 +46,33 @@ export class Vim {
     }
     switch (ch) {
       case 'i': this.mode = 'INSERT'; return true;
-      case 'a': if (ed.pos < le) ed.pos++; this.mode = 'INSERT'; return true;
+      case 'a': if (ed.pos < le) ed.pos = ed.next(); this.mode = 'INSERT'; return true;
       case 'I': ed.pos = ls; this.mode = 'INSERT'; return true;
       case 'A': ed.pos = le; this.mode = 'INSERT'; return true;
       case 'o': this.snap(); ed.text = t.slice(0, le) + '\n' + t.slice(le); ed.pos = le + 1; this.mode = 'INSERT'; return true;
       case 'O': this.snap(); ed.text = t.slice(0, ls) + '\n' + t.slice(ls); ed.pos = ls; this.mode = 'INSERT'; return true;
-      case 'x': if (ed.pos < le) { this.snap(); this.reg = t[ed.pos]; ed.text = t.slice(0, ed.pos) + t.slice(ed.pos + 1); this.clamp(); } return true;
+      case 'x': if (ed.pos < le) { this.snap(); const n = ed.next(); this.reg = t.slice(ed.pos, n); ed.text = t.slice(0, ed.pos) + t.slice(n); this.clamp(); } return true;
       case 'D': this.snap(); this.reg = t.slice(ed.pos, le); ed.text = t.slice(0, ed.pos) + t.slice(le); this.clamp(); return true;
       case 'C': this.snap(); ed.text = t.slice(0, ed.pos) + t.slice(le); this.mode = 'INSERT'; return true;
       case 'p': if (this.reg) { this.snap(); const at = Math.min(ed.pos + 1, le); ed.text = t.slice(0, at) + this.reg + t.slice(at); ed.pos = at + this.reg.length - 1; } return true;
       case 'P': if (this.reg) { this.snap(); ed.text = t.slice(0, ed.pos) + this.reg + t.slice(ed.pos); ed.pos += this.reg.length - 1; } return true;
       case 'u': { const u = this.undo.pop(); if (u) [ed.text, ed.pos] = u; return true; }
-      case 'j': return false; case 'k': return false;
+      case 'j': return this.vertical(1, true);
+      case 'k': return this.vertical(-1, true);
     }
     const to = this.motion(ch, false);
     if (to !== null) { ed.pos = to; this.clamp(); }
     return true;
   }
-  clamp() { const ed = this.ed; const [ls, le] = ed.lineBounds(); if (ed.pos >= le && le > ls) ed.pos = le - 1; if (ed.pos > ed.text.length) ed.pos = ed.text.length; }
+  clamp() { const ed = this.ed; const [ls, le] = ed.lineBounds(); if (ed.pos >= le && le > ls) ed.pos = ed.prev(le); if (ed.pos > ed.text.length) ed.pos = ed.text.length; }
   motion(m, forChange) {
     const ed = this.ed, t = ed.text; const [ls, le] = ed.lineBounds(); let p = ed.pos;
     switch (m) {
-      case 'h': return Math.max(ls, p - 1);
-      case 'l': return Math.min(Math.max(ls, le - 1), p + 1);
+      case 'h': return Math.max(ls, ed.prev());
+      case 'l': return Math.min(Math.max(ls, ed.prev(le)), ed.next());
       case '0': return ls;
       case '^': { const m2 = /^\s*/.exec(t.slice(ls, le)); return ls + m2[0].length; }
-      case '$': return Math.max(ls, le - 1);
+      case '$': return Math.max(ls, ed.prev(le));
       case 'w': {
         if (forChange && p < t.length && !/\s/.test(t[p])) { const w = isWord(t[p]); while (p < t.length && !/\s/.test(t[p]) && isWord(t[p]) === w) p++; return p; }
         if (p < t.length && !/\s/.test(t[p])) { const w = isWord(t[p]); while (p < t.length && !/\s/.test(t[p]) && isWord(t[p]) === w) p++; }

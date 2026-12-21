@@ -8,7 +8,7 @@ function state(over = {}) {
     ['a1', { id: 'a1', description: 'Sleeper 1', subagent_type: 'general-purpose', startTime: 0, seq: 1, tokens: 104, status: 'running' }],
     ['a2', { id: 'a2', description: 'Sleeper 2', subagent_type: 'general-purpose', startTime: 0, seq: 2, tokens: 104, status: 'running' }],
   ]);
-  return { input: { text: '', cursorRow: 0, cursorCol: 0 }, focus: 'input', agentSel: 0, viewing: 'main', agents, permissionMode: 'default',
+  return { input: { text: '', pos: 0 }, focus: 'input', agentSel: 0, viewing: 'main', agents, permissionMode: 'default',
     busy: false, statusLine: ['STATUS-LINE-OK'], prompt: null, bashMode: false, suggestions: [], agentOrder: () => ['a2', 'a1'], ...over };
 }
 
