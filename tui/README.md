@@ -98,3 +98,13 @@ TUI only renders SDK messages and answers `canUseTool` with its own prompt.
 ## Tests
 
     npm test        # unit tests + test/e2e.sh (needs tmux and real `claude`; uses a fake API, throwaway CLAUDE_CONFIG_DIR, stubbed sound players)
+
+Side by side with stock Claude Code, for one screen at a time (same fake API, private tmux,
+throwaway HOME; it stops only what it started):
+
+    python3 test/parity/driver.py --dir /tmp/parity [--ref <captures>] [--only stock|tui] start edit-perm
+
+Captures go to `/tmp/parity/cap/NAME.{real,tui}.{txt,ansi}` (`real` is stock); `--ref` compares
+the stock ones with earlier captures and never writes there. `--tui` runs another checkout's tui,
+`--port` fixes the fake API's ports. Scenarios: test/parity/scenarios.py; scripted replies
+(`x:edit`, `x:ask`, ...): test/parity/replies.js.

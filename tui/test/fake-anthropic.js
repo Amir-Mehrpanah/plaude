@@ -2,9 +2,12 @@
 // Fake Anthropic Messages API for offline testing. Scripted by keywords in the
 // last user text: "spawn agents" -> two background Agent tool calls,
 // "write file" -> a Write tool call (permission prompt), "SLOW" -> a reply
-// streamed slowly (keeps a subagent running), otherwise a short text reply.
+// streamed slowly (keeps a subagent running), "x:<name>" -> parity/replies.js,
+// otherwise a short text reply. Port 0 takes a free one; FAKE_READY=1 prints it.
 import http from 'node:http';
 import fs from 'node:fs';
+
+import { scripted } from './parity/replies.js';
 
 const port = Number(process.argv[2] || process.env.FAKE_PORT || 8765);
 const log = process.env.FAKE_LOG;
@@ -29,7 +32,9 @@ function lastUser(messages) {
 }
 
 function plan(body) {
-  const { text, toolResult } = lastUser(body.messages || []);
+  const last = lastUser(body.messages || []), { text, toolResult } = last;
+  const script = scripted(body, last);
+  if (script) return script;
   const toolNames = (body.tools || []).map(t => t.name);
   const agentTool = toolNames.includes('Agent') ? 'Agent' : 'Task';
   const sys = JSON.stringify(body.system || '');
@@ -62,6 +67,7 @@ const server = http.createServer(async (req, res) => {
   const body = raw ? JSON.parse(raw) : {};
   if (req.url.startsWith('/v1/messages/count_tokens')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"input_tokens":100}'); }
   const p = plan(body);
+  if (p.err) { res.writeHead(p.err, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Fake bad request from the API' } })); }
   const id = `msg_fake${++n}`;
   const stopReason = p.blocks.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
   const usage = { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
@@ -81,6 +87,12 @@ const server = http.createServer(async (req, res) => {
         if (res.destroyed) return;
         sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: c } });
       }
+    } else if (b.type === 'thinking') {
+      sse(res, 'content_block_start', { type: 'content_block_start', index: i, content_block: { type: 'thinking', thinking: '', signature: '' } });
+      await sleep(1500);
+      sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'thinking_delta', thinking: b.thinking } });
+      await sleep(1500);
+      sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'signature_delta', signature: b.signature } });
     } else {
       sse(res, 'content_block_start', { type: 'content_block_start', index: i, content_block: { type: 'tool_use', id: b.id, name: b.name, input: {} } });
       sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } });
@@ -91,4 +103,4 @@ const server = http.createServer(async (req, res) => {
   sse(res, 'message_stop', { type: 'message_stop' });
   res.end();
 });
-server.listen(port, '127.0.0.1', () => { if (process.env.FAKE_READY) console.log(`fake-anthropic listening on ${port}`); });
+server.listen(port, '127.0.0.1', () => { if (process.env.FAKE_READY) console.log(`fake-anthropic listening on ${server.address().port}`); });

@@ -46,7 +46,8 @@ class ShippedMods(unittest.TestCase):
 
 class LaunchCarriesMods(unittest.TestCase):
     def test_base_argv_loads_footer_gap(self):
-        argv = plantui.claude_base("opus", ("--chrome",))
+        with mock.patch.dict(os.environ, PLAUDE_UI="claude"):   # else argv[0] depends on tui/node_modules
+            argv = plantui.claude_base("opus", ("--chrome",))
         self.assertEqual([os.path.realpath(d) for d in plugin_dirs(argv)],
                          [os.path.realpath(FOOTER_GAP)])
         self.assertTrue(all(os.path.isabs(d) for d in plugin_dirs(argv)))
