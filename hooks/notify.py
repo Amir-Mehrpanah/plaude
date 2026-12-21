@@ -18,7 +18,7 @@ critical "<project> . needs you" carrying the message, except notification_type
 "idle_prompt" (the 60 s idle reminder) and "auth_success".
 Muted while <config dir>/plaude-muted exists (`plaude-mute` toggles it; CLAUDE_CONFIG_DIR
 honoured, default ~/.claude): no sound or pop-up, and nothing else changes: the Stop
-still blocks a turn that left a thread idle, the idle nudge still comes, and Stop and
+still blocks a turn that left a thread idle, the idle reminder still comes, and Stop and
 SubagentStop update the record as ever (tasks end, finished threads are marked rung and
 freed), so a thread that finished while muted never rings late after unmuting. PLAUDE_NOTIFY_SOUND=0: pop-ups only.
 notify-send, else osascript on macOS, else no pop-up. Always exits 0, silently.
@@ -76,10 +76,10 @@ declaration.
 Not blocked: a turn that only replies or sends a message (no declaration, nothing
 launched): "no thread declared" is a log reason only. Nor idle threads from earlier turns
 (Claude Code labels every Stop block "Stop hook reported a problem"): the Stop logs them
-(the event log's `idle`) and rings the needs-you notice once for each (`nudged`, cleared
-when the thread is declared again), and the next UserPromptSubmit or SessionStart hands
-Claude their names and the commands that close them as additionalContext (on_prompt()).
-Neither nudge comes with sound off or in an unattended session, where nothing blocks.
+(the event log's `idle`), never rung (the user hears a thread only when it is done or
+waits on them), and the next UserPromptSubmit or SessionStart hands Claude their names
+and the commands that close them as additionalContext (on_prompt()). The reminder does
+not come with sound off or in an unattended session, where nothing blocks.
 
 After a change to the record the status cue is pushed to the plaude tmux servers
 (`plaude-mute sync`, detached). A thread that rang, or one waiting on the user, blinks on
@@ -270,22 +270,6 @@ def names_of(record):
     return record.get("threads") or {}
 
 
-def nudge_idle(project, record, older, notices):
-    """Idle threads left from earlier turns (`older`): never a block. Each rings the
-    needs-you notice once (marked `nudged`, cleared when it is declared again), muted or
-    not, so it neither repeats every turn nor rings late after unmuting; the next prompt
-    carries the reminder (on_prompt()). Not called with sound off or unattended."""
-    now = time.time()
-    for n in older:
-        info = names_of(record).get(str(n))
-        if info is None or info.get("nudged"):
-            continue
-        info["nudged"] = now
-        notices.add("{} {} thread {} needs you".format(project, DOT, n),
-                    "idle: plaude-thread {} --done, or --wait".format(n), True, "complete",
-                    n, pattern=1)
-
-
 def needs_you(project, n, reason, quiet=False):
     """The needs-you notice for thread n waiting on the user (`plaude-thread N --wait`):
     the critical pop-up "<project> . thread N needs you" with `reason`, and the one plaude
@@ -390,7 +374,9 @@ def stop_turn(data, project, session, record, start, launched, notices):
         threads.finish(record, set(running) if listed else None)
         threads.drop_pending(record)  # every launch of the turn has returned by now
         ended = [i for i in owners if i not in (record.get("tasks") or {})]
-        # Only the idle threads this turn worked on send it back; older ones are nudged.
+        # Only the idle threads this turn worked on send it back; older ones are logged
+        # and named to Claude at the next prompt (on_prompt()), never rung: the user hears
+        # a thread only when it is done or waits on them.
         stalled = threads.stuck(record, start, [owners[i] for i in ended if owners[i]])
         older = [n for n in threads.idle(record) if n not in stalled]
     except Exception:
@@ -413,8 +399,6 @@ def stop_turn(data, project, session, record, start, launched, notices):
         record["blocked"] = time.time()  # enforced, not asked: back once, with the rule
         notices.reason = "blocked: thread {} idle".format(stalled)
         return threads.block_reason(record, stalled)
-    if threadsound.sound_on() and not unattended():  # as the block: no one to tell
-        nudge_idle(project, record, older, notices)
     closed = time.time()
     threads.close(record, closed)  # this turn's end closes the threads it marked done
     done = threads.completed(record)
@@ -548,21 +532,18 @@ def on_prompt(data, event, quiet=False):
     return notices
 
 
-# Prompts Claude Code submits on its own (UserPromptSubmit fires for them too): a
-# background task's end notice and a subagent's hand-back start a turn seconds after
-# the SubagentStop that rang the thread. They are not the user attending to it.
-HARNESS_PROMPTS = threads.HARNESS_PREFIXES + ("<agent-message",)
-
-
 def from_user(data):
-    """True when a UserPromptSubmit payload's `prompt` is the user's own message: not a
-    task notification, agent hand-back, system reminder or other harness text. A payload
-    without a prompt string counts as the user's."""
+    """True when a UserPromptSubmit payload's `prompt` is the user's own message. Claude
+    Code fires UserPromptSubmit for the turns it starts on its own too: a background
+    task's end notice and a subagent's hand-back ("Another Claude session sent a
+    message:") start one seconds after the SubagentStop that rang the thread, and they
+    are not the user attending to it. The hook input names no origin, so the prompt's
+    start decides, against the one list of harness texts (threads.HARNESS_PREFIXES).
+    A payload without a prompt string counts as the user's."""
     prompt = data.get("prompt")
     if not isinstance(prompt, str):
         return True
-    text = prompt.lstrip()
-    return not text.startswith(HARNESS_PROMPTS)
+    return not prompt.lstrip().startswith(threads.HARNESS_PREFIXES)
 
 
 def on_seen(data):

@@ -856,6 +856,21 @@ class Queue(Base):
         threads.declare(S, 2, close="Write post  into doc")
         self.assertEqual(threads.completed(threads.load(S)), [2])  # drained: rings at Stop
 
+    def test_only_the_last_task_close_settles(self):
+        # closing one of two own tasks leaves the orchestrator's part open: an agent's end
+        # does not ring it; closing the last one does
+        self.two_tasks()
+        threads.declare(S, 2, task="draft the intro")
+        threads.declare(S, 2, task="draft the outro")
+        missing = []
+        threads.declare(S, 2, close="draft the intro", missing=missing)
+        self.assertEqual(missing, [])
+        self.assertFalse(threads.load(S)["threads"]["2"].get("settled"))
+        threads.declare(S, 2, close="draft the outro")
+        self.assertTrue(threads.load(S)["threads"]["2"].get("settled"))
+        self.assertEqual(self.subagent_stop("a1", "a2"), [])
+        self.assertNotEqual(self.subagent_stop("a2"), [])  # settled and drained: rings
+
     def test_done_closes_own_tasks_and_waits_for_agents(self):
         self.two_tasks()
         threads.declare(S, 2, task="review")

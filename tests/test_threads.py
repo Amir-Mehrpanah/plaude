@@ -17,6 +17,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "hooks"))
 import threads  # noqa: E402
 import threadsound  # noqa: E402
+import notify  # noqa: E402
+import threadview  # noqa: E402
 
 HOOK = os.path.join(ROOT, "hooks", "notify.py")
 THREAD = os.path.join(ROOT, "bin", "plaude-thread")
@@ -192,18 +194,12 @@ class StopHook(Base):
         threads.declare("sess-9", 2, "red widgets", now=time.time() - 3600)
         threads.declare("sess-9", 5, "blue gadgets", now=time.time() - 1800)
         played = self.stop(transcript_path=self.transcript(time.time() - 60))
-        self.assertIsNone(self.out)
-        # needs-you once for each, as a critical pop-up and the one plaude sound
-        self.assertEqual(played, ["canberra-gtk-play -f " + self.src] * 2)
-        self.assertEqual(self.popups, [
-            "notify-send -u critical -a Claude Code p \u00b7 thread 2 needs you "
-            "idle: plaude-thread 2 --done, or --wait",
-            "notify-send -u critical -a Claude Code p \u00b7 thread 5 needs you "
-            "idle: plaude-thread 5 --done, or --wait"])
+        # neither done nor waiting: logged, never rung (no sound, no pop-up)
+        self.assertEqual((self.out, played, self.popups), (None, [], []))
         with open(os.path.join(self.config, "plaude-logs", "notify.jsonl")) as handle:
             entry = json.loads(handle.read().splitlines()[-1])
         self.assertEqual((entry["event"], entry["idle"]), ("Stop", [2, 5]))
-        # the next turn: still idle, not blocked, and the ring does not repeat
+        # the next turn: still idle, not blocked, still silent
         played = self.stop(transcript_path=self.transcript(time.time() - 60))
         self.assertEqual((self.out, played, self.popups), (None, [], []))
         # the next prompt carries the reminder, with the commands that close them
@@ -216,7 +212,7 @@ class StopHook(Base):
         # sound off (PLAUDE_NOTIFY_SOUND=0), or another session: nothing is said
         self.assertIsNone(self.prompt(sound="0"))
         self.assertIsNone(self.prompt(session="other"))
-        # declared again and left idle in a later turn: back once, and later nudged anew
+        # declared again and left idle in a later turn: back once, later only logged
         threads.declare("sess-9", 2, "red widgets")
         self.stop(transcript_path=self.transcript(time.time() - 60))
         self.assertEqual(self.out["decision"], "block")
@@ -225,10 +221,7 @@ class StopHook(Base):
         self.stop(stop_hook_active=True, transcript_path=self.transcript(time.time() - 60))
         self.assertIsNone(self.out)
         played = self.stop(transcript_path=self.transcript(time.time() - 1))
-        self.assertIsNone(self.out)
-        self.assertEqual(self.popups, [
-            "notify-send -u critical -a Claude Code p \u00b7 thread 2 needs you "
-            "idle: plaude-thread 2 --done, or --wait"])
+        self.assertEqual((self.out, played, self.popups), (None, [], []))
         # closed: the reminder is gone for it
         threads.declare("sess-9", 2, "red widgets", mark=threads.DONE)
         threads.declare("sess-9", 5, "blue gadgets", mark=threads.WAIT)
@@ -242,7 +235,6 @@ class StopHook(Base):
             played = self.stop(sound=sound, hook_env=hook_env,
                                transcript_path=self.transcript(time.time() - 60))
             self.assertEqual((self.out, played, self.popups), (None, [], []), hook_env)
-            self.assertNotIn("nudged", threads.load("sess-9")["threads"]["2"])
         self.assertIsNone(self.prompt(sound="0"))
         self.assertIsNone(self.prompt(env={"CLAUDE_CODE_SESSION_ATTENDED": "0"}))
         self.assertIsNone(self.prompt(env={"CLAUDE_CODE_ENTRYPOINT": "sdk-py"}))
@@ -383,7 +375,7 @@ class StopHook(Base):
     def test_previous_turn_declaration_does_not_count(self):
         threads.declare("sess-9", 3, "x", now=time.time() - 120)
         self.stop(transcript_path=self.transcript(time.time() - 60))
-        self.assertIsNone(self.out)  # left idle by an earlier turn: nudged, not blocked
+        self.assertIsNone(self.out)  # left idle by an earlier turn: logged, not blocked
 
     def test_declaration_consumed(self):
         threads.declare("sess-9", 6, "x", mark=threads.DONE)
@@ -1735,22 +1727,62 @@ class Liveness(Base):
                            universal_newlines=True)
         self.assertEqual((p.returncode, p.stderr), (0, ""))
 
-    def test_harness_prompts_keep_the_blink(self):
-        # the turn a task notice or agent hand-back starts seconds after the ring is not
-        # the user attending: the blink stays until the user's own prompt
-        threads.declare("p", 2, "beta")
+    # The shapes Claude Code gives the turns it starts itself (from real transcripts,
+    # content made neutral): a subagent's hand-back arrives as a peer message, a
+    # background task's end as a task notification.
+    HARNESS_SAMPLES = (
+        'Another Claude session sent a message:\n<agent-message from="a3b3ae686e5370383">\n'
+        '[Subagent hand-back] The text below is the final report of a subagent this '
+        'session launched.\nDone: the widget renders.\n</agent-message>',
+        '<task-notification>\n<task-id>a3b3ae686e5370383</task-id>\n<tool-use-id>'
+        'toolu_01abc</tool-use-id>\n<output-file>/tmp/x.output</output-file>\n'
+        '<status>completed</status>\n</task-notification>',
+        '<system-reminder>\n<tools-used-before-summary>Read, Write</tools-used-before-summary>'
+        '\n</system-reminder>',
+        '[Your previous response had no visible output. Please continue and produce a '
+        'user-visible response.]',
+        'Stop hook feedback:\n[plaude thread sound] Before this turn ends, declare a thread.')
+    # The user's own forms: typed text, a slash command (as typed and as expanded) and
+    # pasted content.
+    USER_SAMPLES = (
+        "thanks, next",
+        "/kw",
+        "<command-message>kw</command-message>\n<command-name>/kw</command-name>",
+        '\n\n<pasted_content id="7ac1">\nWhich statements about widgets hold?\n'
+        '</pasted_content>')
+
+    def ring(self, n):
+        threads.declare("p", n, "beta")
         with threads.locked("p"):
             record = threads.load("p")
-            threads.played(record, 2)
+            threads.played(record, n)
             threads.consume(record)
             threads.save("p", record)
-        for text in ("<task-notification>\n<task-id>b1</task-id>", "<agent-message from=\"x\">hi",
-                     "  <system-reminder>r</system-reminder>"):
+
+    def test_harness_prompts_keep_the_blink(self):
+        # the turn a hand-back or task notice starts seconds after the ring is not the
+        # user attending: the blink stays until the user's own prompt
+        self.ring(2)
+        for text in self.HARNESS_SAMPLES:
+            self.assertFalse(notify.from_user({"prompt": text}), text[:40])
             self.submit("p", text)
-            self.assertEqual(threads.lingering(threads.load("p")), [2])
+            self.assertEqual(threads.lingering(threads.load("p")), [2], text[:40])
         self.submit("p", "thanks, next")
         self.assertEqual(threads.lingering(threads.load("p")), [])
         self.assertEqual(threads.active(threads.load("p")), [])  # gone from the band too
+
+    def test_every_user_form_clears_the_blink(self):
+        for text in self.USER_SAMPLES:
+            self.assertTrue(notify.from_user({"prompt": text}), text[:40])
+            self.ring(2)
+            self.submit("p", text)
+            self.assertEqual(threads.lingering(threads.load("p")), [], text[:40])
+
+    def test_peer_prefix_is_shared(self):
+        # one definition: the band's opener and the blink's attend check agree
+        self.assertIs(threadview.PEER, threads.PEER)
+        self.assertEqual(threadview.opener_kind(
+            {"type": "user", "message": {"content": self.HARNESS_SAMPLES[0]}}), "handback")
 
     def test_wait_blinks_until_the_user_prompts_and_stays(self):
         threads.declare("p", 3, "gamma")

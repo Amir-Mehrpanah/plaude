@@ -435,7 +435,7 @@ rings nothing; the `Stop` that follows (`stop_hook_active`) never blocks and rin
 threads whose queue went empty. Claude Code shows every `Stop` block as "Stop hook reported
 a problem", so nothing else blocks: a turn with no declaration is only logged ("no thread
 declared"), and an idle thread left from an earlier turn is logged (the event log's `idle`),
-rings the needs-you notice once (not every turn; again only after it is declared anew) and is
+never rung (a thread rings only when it is done or waits on the user), and is
 named, with `plaude-thread <N> --done` / `--wait "<what>"`, in context Claude gets at the next
 prompt and session start (`notify.py` on `UserPromptSubmit` and `SessionStart`,
 `additionalContext`). Subagents,

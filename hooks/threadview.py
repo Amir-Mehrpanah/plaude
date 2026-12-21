@@ -58,7 +58,7 @@ if os.path.dirname(os.path.realpath(__file__)) not in sys.path:
 import threads  # noqa: E402
 
 NOTIFICATION = "<task-notification>"
-PEER = "Another Claude session sent a message:"
+PEER = threads.PEER
 FROM = re.compile(r'<agent-message from="?([A-Za-z0-9_-]+)')
 TASK_ID = re.compile(r"<task-id>\s*([A-Za-z0-9_-]+)\s*</task-id>")
 USAGE = "usage: threadview.py [--session ID] [--thread N]\n"

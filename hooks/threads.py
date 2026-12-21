@@ -70,8 +70,7 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             the last save under it saw it: the band shows only a session whose process
             still runs (session_live()).
   Per thread, also `ended` (when a task of it last ended, finish(): the turn that saw it
-  worked on the thread, touched()) and `nudged` (when the Stop hook rang needs-you for it
-  as idle in a later turn: once, until it is declared again).
+  worked on the thread, touched()).
 
 Finished: a thread is complete when its queue drains: the last of its tasks (a tracked
 background task ending, finish(); or the orchestrator closing its last own task, close_tasks
@@ -155,12 +154,22 @@ def muted():
 
 # --- the transcript: turn start and background launches --------------------------------
 
-# User entries the harness writes, not the user: background-task notifications, system
-# reminders, local slash-command output, `!` shell output, interrupt notes and Stop-hook
-# feedback (our own block reason). Matched at the start of the entry's text.
-HARNESS_PREFIXES = ("<task-notification>", "<system-reminder>", "<local-command-stdout>",
-                    "<local-command-stderr>", "<local-command-caveat>", "<bash-stdout>",
-                    "<bash-stderr>", "[Request interrupted by user", "Stop hook feedback")
+# A message another Claude session (a subagent's hand-back included) sends this one: the
+# text of its user entry (origin.kind "peer", isMeta) and of the UserPromptSubmit `prompt`
+# its turn fires, followed by `<agent-message from=...>`.
+PEER = "Another Claude session sent a message:"
+
+# User entries the harness writes, not the user: background-task notifications, peer and
+# subagent messages, system reminders, local slash-command output, `!` shell output,
+# interrupt notes, the empty-reply nudge and Stop-hook feedback (our own block reason).
+# Matched at the start of the entry's text, or of a UserPromptSubmit hook's `prompt`: the
+# hook input carries no origin of its own (its `source` names scheduler fires only), so
+# this one list tells the user's prompts from the harness's (notify.from_user()).
+HARNESS_PREFIXES = ("<task-notification>", PEER, "<agent-message", "<system-reminder>",
+                    "<local-command-stdout>", "<local-command-stderr>",
+                    "<local-command-caveat>", "<bash-stdout>", "<bash-stderr>",
+                    "[Request interrupted by user", "[Your previous response had no visible",
+                    "Stop hook feedback")
 
 
 def entry_text(content):
@@ -636,9 +645,8 @@ def sanitize(data):
                 entry["settled"] = True
             if _number(info.get("closed")) is not None:
                 entry["closed"] = _number(info.get("closed"))
-            for key in ("ended", "nudged"):
-                if _number(info.get(key)) is not None:
-                    entry[key] = _number(info.get(key))
+            if _number(info.get("ended")) is not None:
+                entry["ended"] = _number(info.get("ended"))
             if isinstance(info.get("work"), list):
                 entry["work"] = [i for i in info["work"] if isinstance(i, str) and i][-MAX_WORK:]
             if isinstance(info.get("queue"), list):
@@ -1217,7 +1225,6 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
                 info.pop("work", None)
                 info["opened"] = at
             info.pop("closed", None)  # declared again: the turn closing it is a later one
-            info.pop("nudged", None)  # worked on again: left idle later, it is nudged anew
             if label:
                 info["label"] = label
             info["last"] = at
@@ -1234,9 +1241,11 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
                 del queue[:-MAX_QUEUE]
             closing = mark == DONE
             if close is not None and close.strip():
-                closing = bool(close_tasks(info, [close])) or closing
-                if not closing and missing is not None:
+                found = close_tasks(info, [close])
+                if not found and missing is not None:
                     missing.append(close)
+                # only the close of the last own task ends the orchestrator's part
+                closing = bool(found and not info.get("queue")) or closing
             if mark == DONE:
                 close_tasks(info)
             if closing:  # this turn closes the orchestrator's part: its closing message
@@ -1491,8 +1500,7 @@ def played(data, n, now=None, blink=True):
         info["blink"] = True
     else:
         info.pop("blink", None)
-    for key in ("state", "reason", "work", "closed", "queue", "pending", "settled", "ended",
-                "nudged"):
+    for key in ("state", "reason", "work", "closed", "queue", "pending", "settled", "ended"):
         info.pop(key, None)
     data["sounded"][str(n)] = now
 
