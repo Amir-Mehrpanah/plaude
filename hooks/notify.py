@@ -420,7 +420,7 @@ def stop_turn(data, project, session, record, start, launched, notices):
     names = record.get("threads") or {}
     quiet = [n for n in done if short and (names.get(str(n)) or {}).get("opened", 0) >= start]
     for n in quiet:
-        threads.played(record, n)  # opened and done within a short turn: watched
+        threads.played(record, n, blink=False)  # opened and done within a short turn: watched, never rang
     ring(project, record, [n for n in done if n not in quiet], notices, data,
          closing=(closed, report), ended={i: owners.get(i) for i in ended})
     if not names and not short and not threads.own_running(running, new):

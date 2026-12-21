@@ -478,7 +478,14 @@ def session_live(session_id, data):
     Claude Code's registry names it under a running process (registered())."""
     proc = data.get("proc")
     if proc and process_alive(proc[0], proc[1]):
-        return True
+        try:  # after /clear the same process runs a new session: this record is old
+            with open(os.path.join(config_dir(), "sessions", "{}.json".format(proc[0])),
+                      encoding="utf-8") as handle:
+                named = json.load(handle).get("sessionId")
+        except (OSError, ValueError, AttributeError):
+            named = None
+        if not (session_id and named and named != session_id):
+            return True
     return bool(session_id) and registered(session_id)
 
 
@@ -1418,7 +1425,7 @@ def own_running(running, new=()):
     return any(i in new for i in running)
 
 
-def played(data, n, now=None):
+def played(data, n, now=None, blink=True):
     """Thread n's done sound has played: free its number, remember when."""
     n = _thread_no(n)
     if n is None:
@@ -1427,7 +1434,10 @@ def played(data, n, now=None):
     info = data["threads"].setdefault(str(n), {"last": now})
     info["free"] = True
     info["rang"] = now
-    info["blink"] = True  # the band keeps it, marked, until the next prompt (lingering())
+    if blink:  # the band keeps it, marked, until the next prompt (lingering())
+        info["blink"] = True
+    else:
+        info.pop("blink", None)
     for key in ("state", "reason", "work", "closed", "queue", "pending", "settled", "ended",
                 "nudged"):
         info.pop(key, None)

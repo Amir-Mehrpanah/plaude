@@ -511,6 +511,7 @@ class StopHook(Base):
         played = self.stop(transcript_path=self.transcript(time.time() - 2))
         self.assertEqual((self.out, played, self.popups), (None, [], []))
         self.assertEqual(threads.live(threads.load("sess-9")), [])
+        self.assertEqual(threads.lingering(threads.load("sess-9")), [])  # never rang: no blink
         # opened in an earlier turn, done in a short one: rings
         threads.declare("sess-9", 3, "long work", now=time.time() - 600)
         record = threads.load("sess-9")
@@ -1671,6 +1672,22 @@ class Liveness(Base):
         with open(os.path.join(folder, "%d.json" % me), "w") as handle:
             json.dump(entry, handle)
         self.assertEqual(threads.latest_record(), {})
+
+    def test_cleared_session_in_same_process_is_not_live(self):
+        self.waiting("old", time.time())
+        self.assertEqual(threads.latest_record().get("threads", {}).get("2", {}).get("state"),
+                         threads.WAIT)
+        folder = os.path.join(self.config, "sessions")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "%d.json" % os.getpid()), "w") as handle:
+            json.dump({"pid": os.getpid(), "sessionId": "new"}, handle)
+        self.assertEqual(threads.latest_record(), {})
+
+    def test_quiet_play_does_not_blink(self):
+        record = {"threads": {"2": {"last": 1}}, "sounded": {}}
+        threads.played(record, 2, blink=False)
+        self.assertFalse(record["threads"]["2"].get("blink"))
+        self.assertEqual(threads.lingering(record), [])
 
     def test_session_process_override_and_dead_pid(self):
         saved = os.environ.get("PLAUDE_SESSION_PID")
