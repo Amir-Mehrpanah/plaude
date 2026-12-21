@@ -129,11 +129,12 @@ def reported_task(entry, kind):
 
 
 def turn_openers(lines):
-    """[(uuid, start epoch or None, kind, task id or None, [launched task ids])] of the
-    turns in the transcript lines, oldest first. The start is the opener's timestamp,
+    """[(uuid, start epoch or None, kind, task id or None, [launched task ids], prompt
+    hash or None)] of the turns in the transcript lines, oldest first. The start is the opener's timestamp,
     else the turn's first timestamped entry. An opener without a uuid gets
     "turn-<index>". The launches are the background tasks the turn's own (non-sidechain)
-    tool results report starting (threads.launched_ids), oldest first."""
+    tool results report starting (threads.launched_ids), oldest first. The hash, of a
+    prompt turn only, is threads.prompt_hash of its text."""
     entries = []
     for line in lines:
         try:
@@ -153,7 +154,9 @@ def turn_openers(lines):
             uuid = entry.get("uuid")
             if not (isinstance(uuid, str) and uuid):
                 uuid = "turn-{}".format(len(out))
-            out.append([uuid, when, kind, reported_task(entry, kind), []])
+            text_hash = (threads.prompt_hash((entry.get("message") or {}).get("content"))
+                         if kind == "prompt" else None)
+            out.append([uuid, when, kind, reported_task(entry, kind), [], text_hash])
             continue
         if out and not entry.get("isSidechain"):
             if out[-1][1] is None and when is not None:
@@ -163,8 +166,9 @@ def turn_openers(lines):
 
 
 def tag_turns(openers, trail, owners=None, opened=None):
-    """[{"uuid", "at", "kind", "thread"}] for each opener (turn_openers(); the launch
-    list may be left off). Its thread is, first found:
+    """[{"uuid", "at", "kind", "thread", "h"}] for each opener (turn_openers(); the launch
+    list and the hash may be left off; "h" is the prompt hash, the plaude tui matches
+    its sends by it). Its thread is, first found:
       * a hand-back's or notification's: the thread `owners` ({task id: N}, the
         agents' threads) gives the task it reports;
       * the thread `owners` gives the turn's last launch it knows;
@@ -192,7 +196,8 @@ def tag_turns(openers, trail, owners=None, opened=None):
                 if at >= start and (end is None or at < end) and (best is None or at >= best[1]):
                     best = (d, at)
             n = best[0] if best else None
-        out.append({"uuid": uuid, "at": start, "kind": kind, "thread": n})
+        out.append({"uuid": uuid, "at": start, "kind": kind, "thread": n,
+                    "h": opener[5] if len(opener) > 5 else None})
     return out
 
 

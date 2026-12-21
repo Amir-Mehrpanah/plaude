@@ -61,8 +61,9 @@ HOOKS = (
     # meaning and ref (hooks/kwmatch.py), so the user need not say "this is a keyword".
     Hook("UserPromptSubmit", "hooks/kwmatch.py", "", 10, None, None,
          "hook kwmatch.py on UserPromptSubmit"),
-    # The plaude tui's thread tab the prompt was typed on (its pane's @plaude_sel) is
-    # handed to Claude as a hint for the sort (hooks/tabhint.py), never in the text.
+    # The plaude tui's thread tab the prompt was typed on (its pane's per-message
+    # @plaude_tab_<hash>) is handed to Claude as a hint for the sort (hooks/tabhint.py),
+    # never in the text.
     Hook("UserPromptSubmit", "hooks/tabhint.py", "", 10, None, None,
          "hook tabhint.py on UserPromptSubmit"),
     # One SessionStart hook: the orchestrator role and the relay in every session, and

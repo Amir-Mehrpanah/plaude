@@ -1,5 +1,5 @@
-"""Tests for hooks/tabhint.py: the tui's thread tab as UserPromptSubmit context (a fake
-tmux on PATH, temp config dir)."""
+"""Tests for hooks/tabhint.py: the thread tab the tui recorded for a message, as
+UserPromptSubmit context (a fake tmux on PATH, temp config dir)."""
 
 import json
 import os
@@ -12,12 +12,19 @@ import notifyguard  # noqa: F401  (stub notifier and sound player for every test
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOK = os.path.join(TOOLS, "hooks", "tabhint.py")
+sys.path.insert(0, os.path.join(TOOLS, "hooks"))
+import threads  # noqa: E402
 
-# Answers `display-message -p -t %7 '#{@plaude_sel}'` from $FAKE_SEL; logs its calls.
+# A pane %7 whose options are files in $FAKE_OPTS; answers
+# `display-message -p -t %7 '#{@opt}' ; set-option -p -u -t %7 @opt` and logs its calls.
 FAKE_TMUX = """#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 [ "$4" = "%7" ] || exit 1
-printf '%s\\n' "$FAKE_SEL"
+name=$(printf '%s' "$5" | sed 's/^#{@//; s/}$//')
+[ -f "$FAKE_OPTS/$name" ] && cat "$FAKE_OPTS/$name"
+echo
+[ "$6" = ";" ] && [ "${12}" = "@$name" ] && rm -f "$FAKE_OPTS/$name"
+exit 0
 """
 
 
@@ -38,13 +45,24 @@ class TabHint(unittest.TestCase):
         with open(os.path.join(records, "s1.json"), "w") as handle:
             json.dump({"threads": {"3": {"label": "build  tools", "last": 1.0}}}, handle)
         self.log = os.path.join(self.dir, "tmux.log")
+        self.opts = os.path.join(self.dir, "opts")
         self.env = {k: v for k, v in os.environ.items()
                     if k not in ("TMUX", "TMUX_PANE", "PLAUDE_AUTOSYNC_CHILD")}
         self.env.update(PATH=bindir + os.pathsep + os.environ.get("PATH", ""),
-                        CLAUDE_CONFIG_DIR=self.config, FAKE_LOG=self.log, TMUX_PANE="%7")
+                        CLAUDE_CONFIG_DIR=self.config, FAKE_LOG=self.log, FAKE_OPTS=self.opts,
+                        TMUX_PANE="%7")
 
-    def run_hook(self, prompt="fix the build", sel="3", **extra):
-        env = dict(self.env, FAKE_SEL=sel)
+    def mark(self, text, tab):
+        """What the tui does at submit: @plaude_tab_<hash of the text> = tab."""
+        os.makedirs(self.opts, exist_ok=True)
+        with open(os.path.join(self.opts, "plaude_tab_" + threads.prompt_hash(text)), "w") as handle:
+            handle.write(str(tab))
+
+    def left(self):
+        return sorted(os.listdir(self.opts)) if os.path.isdir(self.opts) else []
+
+    def run_hook(self, prompt="fix the build", **extra):
+        env = dict(self.env)
         for k, v in extra.items():
             if v is None:
                 env.pop(k, None)
@@ -56,30 +74,44 @@ class TabHint(unittest.TestCase):
         self.assertEqual((out.returncode, out.stderr), (0, ""))
         return out.stdout
 
-    def test_thread_tab_names_tab_and_label(self):
-        out = json.loads(self.run_hook(sel="3"))["hookSpecificOutput"]
+    def test_recorded_tab_names_tab_and_label_and_is_unset(self):
+        self.mark("fix the build", 3)
+        self.mark("another message", 5)
+        out = json.loads(self.run_hook("fix the build\n"))["hookSpecificOutput"]
         self.assertEqual(out["hookEventName"], "UserPromptSubmit")
         self.assertEqual(out["additionalContext"],
                          '[plaude] The user typed this on thread tab 3 ("build tools"); '
                          "treat it as a hint for the sort step, the sort decides.")
+        option = "@plaude_tab_" + threads.prompt_hash("fix the build")
         with open(self.log) as handle:
-            self.assertIn("display-message -p -t %7 #{@plaude_sel}", handle.read())
+            self.assertIn("display-message -p -t %7 #{{{0}}} ; set-option -p -u -t %7 {0}"
+                          .format(option), handle.read())
+        self.assertEqual(self.left(), ["plaude_tab_" + threads.prompt_hash("another message")],
+                         "this message's record is gone, the other's stays")
+        self.assertEqual(self.run_hook("fix the build"), "", "a record is used once")
 
     def test_thread_without_record_has_no_label(self):
-        out = json.loads(self.run_hook(sel="5"))["hookSpecificOutput"]["additionalContext"]
+        self.mark("fix the build", 5)
+        out = json.loads(self.run_hook())["hookSpecificOutput"]["additionalContext"]
         self.assertTrue(out.startswith("[plaude] The user typed this on thread tab 5; "), out)
 
-    def test_nothing_on_main_unset_or_outside_tmux(self):
-        self.assertEqual(self.run_hook(sel="0"), "")
-        self.assertEqual(self.run_hook(sel=""), "")
-        self.assertEqual(self.run_hook(sel="3", TMUX_PANE=None), "")
-        self.assertEqual(self.run_hook(sel="3", TMUX_PANE="%9"), "")  # tmux fails
-        self.assertEqual(self.run_hook(sel="3", PATH="/nonexistent"), "")  # no tmux
+    def test_nothing_without_a_record_for_this_message(self):
+        self.assertEqual(self.run_hook(), "", "no record: no hint, no fallback to the shown tab")
+        self.mark("some other text", 3)
+        self.assertEqual(self.run_hook(), "")
+        self.mark("fix the build", 0)
+        self.assertEqual(self.run_hook(), "", "main is no hint")
+        self.mark("fix the build", 3)
+        self.assertEqual(self.run_hook(TMUX_PANE=None), "")
+        self.assertEqual(self.run_hook(TMUX_PANE="%9"), "")  # tmux fails
+        self.assertEqual(self.run_hook(PATH="/nonexistent"), "")  # no tmux
 
     def test_nothing_for_slash_commands_harness_turns_and_planner_run(self):
+        self.mark("/compact keep the plan", 3)
         self.assertEqual(self.run_hook(prompt="/compact keep the plan"), "")
         self.assertEqual(self.run_hook(prompt="  /rename x"), "")
         self.assertEqual(self.run_hook(prompt="<task-notification>done</task-notification>"), "")
+        self.mark("fix the build", 3)
         self.assertEqual(self.run_hook(PLAUDE_AUTOSYNC_CHILD="1"), "")
         self.assertFalse(os.path.exists(self.log), "no tmux call when it cannot matter")
 

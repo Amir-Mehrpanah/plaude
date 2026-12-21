@@ -334,6 +334,31 @@ class Handbacks(Base):
         self.assertEqual([t["thread"] for t in threadview.view(SESSION)["turns"]], [1, 4])
 
 
+# The shared test vector: tui/test/route.test.js checks promptHash gives the same.
+HASH_VECTOR = [("  fix the build\r\nplease \n", "0b200b5248b5"),
+               ("caf\u00e9 \u2014 na\u00efve \u2713", "c92bca4dd06d")]
+
+
+class PromptHash(Base):
+    def test_shared_vector(self):
+        for text, want in HASH_VECTOR:
+            self.assertEqual(threads.prompt_hash(text), want)
+        self.assertEqual(threads.prompt_hash("fix the build\nplease"), "0b200b5248b5")
+        image = {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                             "data": "AAAA"}}
+        self.assertEqual(threads.prompt_hash([image, {"type": "text", "text": HASH_VECTOR[0][0]}]),
+                         "0b200b5248b5", "pasted images carry no text")
+
+    def test_prompt_turns_carry_their_text_hash(self):
+        self.write([prompt("p1", T0, "fix the build\nplease"), reply("a1", T0 + 2),
+                    marked(prompt("p2", T0 + 10, "tidy the docs"), 2),
+                    handback("h1", T0 + 20, "task-9", marker=3)])
+        turns = threadview.view(SESSION)["turns"]
+        self.assertEqual([(t["uuid"], t["h"]) for t in turns],
+                         [("p1", "0b200b5248b5"), ("p2", threads.prompt_hash("tidy the docs")),
+                          ("h1", None)])
+
+
 class Agents(Base):
     def test_running_and_finished_agents_listed_with_transcripts(self):
         sub = os.path.join(self.proj, SESSION, "subagents")

@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""UserPromptSubmit hook: the thread tab the user typed on, as a hint for the sort.
+"""UserPromptSubmit hook: the thread tab the user typed a message on, as a hint for the sort.
 
-The plaude tui publishes its selected tab on its own tmux pane as `@plaude_sel` ("0"
-main, "1".."9" thread N; tui/src/plaude.js), and the claude it runs inherits its
-TMUX_PANE. When that pane's tab is a thread, this hook hands Claude one line of context:
+When the user submits a message on thread tab N, the plaude tui records that tab for that
+exact message on its own tmux pane: the pane option `@plaude_tab_<h>` = N, where <h> is
+threads.prompt_hash of the text it sends (tui/src/route.js promptHash is the same
+function). The claude it runs inherits its TMUX_PANE. This hook hashes the incoming
+prompt the same way, reads that option and unsets it, in one tmux call, and when it holds
+a thread tab hands Claude one line of context:
 
     [plaude] The user typed this on thread tab N ("<label>"); treat it as a hint for the
     sort step, the sort decides.
 
-The message text itself stays as typed (slash commands, /kw matching, the resume list
-and the transcript never see the hint). Nothing outside tmux, on tab 0 or an unset
-option, for a slash command, a subagent, a harness-started turn or the autosync planner
-run. One tmux call; any error fails open (exit 0, no output).
+The tab is the one the message was typed on, not the one shown when Claude Code starts
+the turn (the tui queues sends while busy; the user may switch tabs meanwhile). No
+per-message option, no hint: there is no fallback to the tab now shown, so a plain claude
+later run in a pane a crashed tui left behind gets none. The message text itself stays as
+typed. Nothing outside tmux, for a slash command, a subagent, a harness-started turn or
+the autosync planner run. Any error fails open (exit 0, no output).
 """
 import json
 import os
@@ -21,17 +26,20 @@ import sys
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
-SEL_OPTION = "@plaude_sel"
+TAB_OPTION = "@plaude_tab_"  # + the prompt hash; tui/src/plaude.js TAB_OPTION
 
 
-def selected_tab(pane):
-    """The tab the tui on `pane` shows, 1..9, else None (main, unset, no tmux)."""
-    if not pane:
+def typed_tab(pane, text_hash):
+    """The tab, 1..9, the tui on `pane` recorded for the message hashing to `text_hash`,
+    else None (none recorded, main, no tmux). The record is unset in the same call."""
+    if not pane or not text_hash:
         return None
+    option = TAB_OPTION + text_hash
     try:
-        out = subprocess.run(["tmux", "display-message", "-p", "-t", pane,
-                              "#{%s}" % SEL_OPTION], capture_output=True, text=True,
-                             timeout=2, stdin=subprocess.DEVNULL)
+        out = subprocess.run(["tmux", "display-message", "-p", "-t", pane, "#{%s}" % option,
+                              ";", "set-option", "-p", "-u", "-t", pane, option],
+                             capture_output=True, text=True, timeout=2,
+                             stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
     value = out.stdout.strip() if out.returncode == 0 else ""
@@ -59,9 +67,10 @@ def context(data, env=os.environ):
         import threads
         if threads.harness_text(prompt):
             return None
+        text_hash = threads.prompt_hash(prompt)
     except Exception:
-        pass
-    n = selected_tab(env.get("TMUX_PANE"))
+        return None
+    n = typed_tab(env.get("TMUX_PANE"), text_hash)
     if n is None:
         return None
     label = label_of(data.get("session_id"), n) if data.get("session_id") else ""

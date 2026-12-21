@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { leftState, PaneSignal, LEFT_OPTION } from '../src/plaude.js';
+import { leftState, PaneSignal, LEFT_OPTION, SEL_OPTION, TAB_OPTION } from '../src/plaude.js';
 import { Editor } from '../src/editor.js';
 
 const app = (over = {}) => ({ prompt: null, search: null, transcriptMode: false, focus: 'input', editor: new Editor(), ...over });
@@ -70,6 +70,30 @@ test('PaneSignal: clear unsets; outside tmux nothing runs', () => {
   assert.deepEqual(none.calls, []);
 });
 
+test('PaneSignal.mark: the tab per message, stale marks dropped, all unset on clear', () => {
+  const r = recorder();
+  const s = new PaneSignal({ pane: '%7', run: r.run, runSync: r.runSync, option: SEL_OPTION });
+  s.mark('aaaaaaaaaaaa', 3, 1000);
+  assert.deepEqual(r.calls, [['tmux', 'set-option', '-p', '-t', '%7', TAB_OPTION + 'aaaaaaaaaaaa', '3']]);
+  s.mark('bad hash', 3); s.mark('cccccccccccc', 0);
+  assert.equal(r.calls.length, 1, 'no mark for a bad hash or tab 0');
+  s.mark('bbbbbbbbbbbb', 2, 1000 + 11 * 60e3);
+  assert.deepEqual(r.calls[1], ['tmux', 'set-option', '-p', '-u', '-t', '%7', TAB_OPTION + 'aaaaaaaaaaaa', ';',
+    'set-option', '-p', '-t', '%7', TAB_OPTION + 'bbbbbbbbbbbb', '2'], 'a mark older than 10 minutes goes');
+  for (let i = 0; i < 25; i++) s.mark(i.toString(16).padStart(12, '0'), 1, 1000 + 11 * 60e3 + i);
+  assert.equal(s.marks.length, 20, 'capped');
+  r.calls.length = 0;
+  s.clear();
+  assert.equal(r.calls.length, 1);
+  const unset = r.calls[0].filter(a => a.startsWith(TAB_OPTION));
+  assert.equal(unset.length, 20);
+  assert.ok(r.calls[0].join(' ').startsWith(`tmux set-option -p -u -t %7 ${SEL_OPTION} ; set-option -p -u -t %7 ${TAB_OPTION}`));
+  assert.deepEqual(s.marks, []);
+  const none = recorder();
+  new PaneSignal({ pane: '', run: none.run, runSync: none.runSync }).mark('aaaaaaaaaaaa', 3);
+  assert.deepEqual(none.calls, [], 'outside tmux nothing runs');
+});
+
 const haveTmux = spawnSync('tmux', ['-V']).status === 0;
 test('PaneSignal: a real tmux pane carries the state and loses it on clear', { skip: !haveTmux && 'no tmux' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tui-left-'));
@@ -86,8 +110,11 @@ test('PaneSignal: a real tmux pane carries the state and loses it on clear', { s
     s.publish('text');
     for (let i = 0; i < 50 && read() !== 'text'; i++) await new Promise(r => setTimeout(r, 20));
     assert.equal(read(), 'text');
+    s.mark('aaaaaaaaaaaa', 4);
+    assert.equal(t('display-message', '-p', '-t', pane, `#{${TAB_OPTION}aaaaaaaaaaaa}`).trim(), '4');
     s.clear();
     assert.equal(read(), '');
+    assert.equal(t('display-message', '-p', '-t', pane, `#{${TAB_OPTION}aaaaaaaaaaaa}`).trim(), '');
   } finally {
     try { t('kill-server'); } catch {}
     fs.rmSync(dir, { recursive: true, force: true });

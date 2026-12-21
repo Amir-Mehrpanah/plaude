@@ -312,22 +312,24 @@ if [ -n "$GIT_DIR_HERE" ] && [ "$GIT_DIR_HERE" = "$GIT_COMMON" ] \
     fi
 fi
 
-# These entries, each only if it is not already what it should be: `statusLine`;
-# the planner hook on PreToolUse, PostToolUse and PostToolUseFailure -- the guard
-# that keeps plan-tree edits with the planner agent and holds a locked tree open
-# for its writes; a UserPromptSubmit hook that hands Claude any /kw keyword found
-# in a prompt; another, tabhint.py, that hands it the plaude tui's thread tab the
-# prompt was typed on (a hint for the sort); a second PreToolUse hook that keeps file edits out of the main
-# (orchestrating) session, so they go to agents; one SessionStart hook, `plans
+# These entries, each only if it is not already what it should be: `statusLine`; the
+# planner hook on PreToolUse, PostToolUse and PostToolUseFailure -- the guard that
+# keeps plan-tree edits with the planner agent and holds a locked tree open for its
+# writes; a UserPromptSubmit hook that hands Claude any /kw keyword found in a prompt;
+# another, tabhint.py, that hands it the plaude tui's thread tab the prompt was typed
+# on (a hint for the sort); a second PreToolUse hook that keeps file edits out of the
+# main (orchestrating) session, so they go to agents; one SessionStart hook, `plans
 # brief --hook`, that loads the orchestrator role and the relay into every session
-# and, in a plaude project's directory, the project's orchestrator briefing;
-# notify.py on UserPromptSubmit and SessionStart, which names idle threads to Claude as
-# context (never a Stop block); and the
-# `permissions.allow` rules `Bash(plaude-land:*)` and
-# `Bash(plaude-ff:*)`, `Bash(plaude-thread:*)` (the per-turn thread declaration) (plus `Workflow(plaude-step-loop)`, the one saved workflow plaude seeds, documented at code.claude.com/docs/en/workflows.md), appended after whatever the user already allows. Everything else in this file is the user's -- model, permissions,
-# autoMode, their own hooks -- and a rewrite that "helpfully" normalised any of it
-# would be a bug that ate settings. Each hook is recognised by its script's name,
-# so an entry the user has since edited (another interpreter, a timeout) is left
+# and, in a plaude project's directory, the project's orchestrator briefing; notify.py
+# on UserPromptSubmit and SessionStart, which names idle threads to Claude as context
+# (never a Stop block); and the `permissions.allow` rules `Bash(plaude-land:*)` and
+# `Bash(plaude-ff:*)`, `Bash(plaude-thread:*)` (the per-turn thread declaration) (plus
+# `Workflow(plaude-step-loop)`, the one saved workflow plaude seeds, documented at
+# code.claude.com/docs/en/workflows.md), appended after whatever the user already
+# allows. Everything else in this file is the user's -- model, permissions, autoMode,
+# their own hooks -- and a rewrite that "helpfully" normalised any of it would be a
+# bug that ate settings. Each hook is recognised by its script's name, so an entry the
+# user has since edited (another interpreter, a timeout) is left
 # as they wrote it rather than duplicated. One exception: plaude's earlier
 # SessionStart hook (orchestrator-session-start.sh, or an inline copy that runs
 # `relay.py resolve orchestrator`) is replaced by the briefing, which now does its

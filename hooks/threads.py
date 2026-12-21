@@ -206,6 +206,18 @@ def entry_text(content):
     return ""
 
 
+def prompt_hash(content):
+    """The identity of a typed message: the first 12 hex digits of the sha1 of its text
+    (entry_text: a string, or its text parts joined by newlines -- pasted images carry
+    none), CRLF read as LF, leading and trailing spaces, tabs and newlines dropped.
+    The same text from the transcript, from a UserPromptSubmit `prompt` and from what
+    the plaude tui sent hashes alike; tui/src/route.js promptHash is the same function
+    (the shared test vector is in tests/test_threadview.py and tui/test/route.test.js)."""
+    import hashlib
+    text = entry_text(content).replace("\r\n", "\n").strip(" \t\r\n")
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+
+
 def tail_lines(path, limit=4000000):
     """The transcript's last `limit` bytes as lines."""
     with open(path, "rb") as handle:

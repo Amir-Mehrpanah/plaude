@@ -13,7 +13,7 @@ import { Vim } from './vim.js';
 import { leftState } from './plaude.js';
 import { loadTabKeys, matchTabKey } from './tabkeys.js';
 import { Tabs, ThreadModel, threadLinesAsync } from './tabs.js';
-import { Route } from './route.js';
+import { Route, promptHash } from './route.js';
 import { tail, chatEntry } from './jsonl.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
@@ -40,7 +40,7 @@ export class App {
     this.tabs = new Tabs();
     this.threadModel = opts.threadModel || new ThreadModel();
     // One input (src/route.js): the tab typed on is a hint (hooks/tabhint.py hands it to
-    // Claude from @plaude_sel); a mismatch shows a notice.
+    // Claude from the per-message @plaude_tab_<hash>); a mismatch shows a notice.
     this.route = new Route();
     this.threadModel.onView = v => { this.tabs.setView(v); this.route.check(v); this._threadChecked = 0; this.render(); };
     this._threadCache = new Map(); // tab N -> its last built view (threadBody)
@@ -326,8 +326,15 @@ export class App {
     if (t.startsWith('!')) return this.runBash(t.slice(1).trim());
     this.pushUser(t);
     const ctx = this.pendingBash; this.pendingBash = null; this.engineContext = '';
-    if (!t.startsWith('/')) this.route.submitted(this.tabs.sel, this.tabs.view);
-    this.send(this.withImages(ctx ? ctx + '\n' + t : t));
+    const content = this.withImages(ctx ? ctx + '\n' + t : t);
+    // The tab typed on, recorded for this exact message now: the send may wait in the
+    // queue while the user switches tabs (hooks/tabhint.py reads it at the turn's start).
+    if (!t.startsWith('/') && this.tabs.sel) {
+      const h = promptHash(content);
+      this.route.submitted(this.tabs.sel, h);
+      this.opts.selSignal?.mark?.(h, this.tabs.sel);
+    }
+    this.send(content);
   }
   withImages(t) {
     const imgs = this.editor.takeImages();

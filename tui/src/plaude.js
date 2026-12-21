@@ -37,6 +37,14 @@ export const REQ_OPTION = '@plaude_req';
 export const SESSION_OPTION = '@plaude_session';
 export const BAND_PANE_OPTION = '@plaude_band_pane';
 export const BAND_SEL_OPTION = '@plaude_band_sel';
+//   @plaude_tab_<h>  set by this interface on its pane when a message is submitted on
+//                thread tab N: N, for the message whose text hashes to <h>
+//                (src/route.js promptHash). hooks/tabhint.py reads and unsets it when
+//                Claude Code starts that message's turn, so the hint is the tab typed
+//                on even when the send waited in the queue. Unset on exit; ones never
+//                read go after MARK_TTL or past MARK_CAP.
+export const TAB_OPTION = '@plaude_tab_';
+const MARK_TTL = 10 * 60e3, MARK_CAP = 20;
 
 export function leftState(app) {
   if (app.prompt || app.search || app.transcriptMode) return 'dialog';
@@ -51,6 +59,19 @@ export class PaneSignal {
   constructor({ pane = process.env.TMUX_PANE, run = execFile, runSync = execFileSync, option = LEFT_OPTION, mirror = null } = {}) {
     this.pane = pane || null; this.run = run; this.runSync = runSync; this.option = option;
     this.mirror = mirror; this.want = null; this.sent = null; this.busy = false;
+    this.marks = []; // [{ h, at }] the @plaude_tab_<h> options set, oldest first
+  }
+  // Record tab `tab` for the message hashing to `h` (TAB_OPTION), synchronously, so it
+  // is on the pane before the message reaches Claude Code. Stale marks go in the same call.
+  mark(h, tab, now = Date.now()) {
+    if (!this.pane || !/^[0-9a-f]{12}$/.test(h) || !tab) return;
+    const keep = this.marks.filter(m => m.h !== h && now - m.at <= MARK_TTL).slice(-(MARK_CAP - 1));
+    const drop = this.marks.filter(m => !keep.includes(m) && m.h !== h);
+    this.marks = [...keep, { h, at: now }];
+    const args = [];
+    for (const m of drop) args.push('set-option', '-p', '-u', '-t', this.pane, TAB_OPTION + m.h, ';');
+    args.push('set-option', '-p', '-t', this.pane, TAB_OPTION + h, String(tab));
+    try { this.runSync('tmux', args, { stdio: 'ignore', timeout: 2000 }); } catch {}
   }
   // tmux args after the pane's own command: `; if-shell -F <this pane is the band's> <cmd>`
   mirrored(cmd) {
@@ -80,6 +101,8 @@ export class PaneSignal {
     // tmux aborts the rest of the chain, leaving the band on a dead tui.
     const mirror = this.mirrored(`set-option -gu ${this.mirror}`).slice(1);
     const own = ['set-option', '-p', '-u', '-t', this.pane, this.option];
+    for (const m of this.marks) own.push(';', 'set-option', '-p', '-u', '-t', this.pane, TAB_OPTION + m.h);
+    this.marks = [];
     try { this.runSync('tmux', mirror.length ? [...mirror, ';', ...own] : own, { stdio: 'ignore', timeout: 2000 }); } catch {}
   }
 }

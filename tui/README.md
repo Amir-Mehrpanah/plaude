@@ -35,7 +35,8 @@ straight to the real `claude`.
     src/keys.js        raw input parser (CSI, kitty/xterm modified keys, paste)
     src/settings.js    reads the same settings/history/transcript files the CLI uses
     src/plaude.js      under plaude: what <Left> means here, kept in the tmux pane option @plaude_left;
-                       the selected thread tab (@plaude_sel), tab-switch requests (@plaude_req), the Claude session
+                       the selected thread tab (@plaude_sel), the tab each message was typed on (@plaude_tab_<hash>,
+                       read by hooks/tabhint.py), tab-switch requests (@plaude_req), the Claude session
                        id (@plaude_session, by which `plaude-mute sync` finds this pane) and, while this pane
                        is the band's, the server options @plaude_band_pane / @plaude_band_sel it mirrors the tab into
     src/tabs.js        thread tabs: tab row, per-thread chat (from hooks/threadview.py), unseen markers
