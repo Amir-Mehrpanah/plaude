@@ -152,9 +152,8 @@ test('vim: arrows go by row, j/k by line and on into the history', () => {
   assert.ok(!/[jk0$]{2}/.test(e.text));
 });
 
-test('App: draw gives the editor its width, on a resize too, and a narrowed inline frame is erased whole', async t => {
-  const { App } = await import('../src/app.js').catch(() => ({}));
-  if (!App) return t.skip('app.js not importable (claude-agent-sdk not installed in this checkout)');
+test('App: draw gives the editor its width, on a resize too, and a narrowed inline frame is erased whole', async () => {
+  const { App } = await import('../src/app.js');
   const app = Object.create(App.prototype); let out = '';
   Object.assign(app, { opts: {}, out: { columns: 60, rows: 20, write: s => { out += s; } }, editor: new Editor(), fullscreen: false, viewing: 'main', tabs: { sel: 0, visible: () => false },
     liveHeight: 0, printed: 0, busy: false, frame: cols => ({ body: [''], foot: ['─'.repeat(cols), 'x', 'hint'] }) });

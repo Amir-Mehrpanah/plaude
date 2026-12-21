@@ -102,6 +102,18 @@ class Gate(LandCase):
         self.refused("needs 1.2.3")
         self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(self.installed), SDK, "sdk.js")))
 
+    def test_a_real_node_modules_of_another_version_is_kept(self):
+        # npm ci empties node_modules before it fails, as this stub does
+        put(self.bin + "/npm", '#!/bin/sh\necho "$*" >> "{}"\nrm -rf node_modules/* node_modules/.[!.]*\nexit 1\n'.format(self.npm_log))
+        self.install("1.0.0")
+        shutil.copytree(self.installed, self.tui + "/node_modules")
+        self.install()
+        r = self.suite()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("tui/node_modules is in the way: a real directory with 1.0.0", r.err)
+        self.assertTrue(os.path.isfile(os.path.join(self.tui, SDK, "sdk.js")))
+        self.assertFalse(os.path.exists(self.npm_log))
+
     def test_lands_when_linked(self):
         self.install()
         r = run([LAND], self.wt1, self.env)
@@ -119,7 +131,7 @@ class NoSkips(unittest.TestCase):
     def test_no_tui_test_skips_itself_for_a_missing_sdk(self):
         r = subprocess.run(["grep", "-rlE", "not importable|not installed in this checkout", os.path.join(TOOLS, "tui", "test"),
                             "--include=*.test.js"], stdout=subprocess.PIPE)
-        self.assertEqual(r.stdout, b"")
+        self.assertEqual(r.stdout.decode(), "", "import app.js plainly: tests/run.sh provides the SDK")
 
 
 if __name__ == "__main__":

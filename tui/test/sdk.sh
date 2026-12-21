@@ -2,8 +2,8 @@
 # Make the Agent SDK importable from a tui directory, without the network.
 # Usage: sh sdk.sh [tui dir]   (default: the one this file is in)
 # In order: what is already there; the copy install.sh put in $PLAUDE_TOOLS or
-# ~/.claude/tools; `npm ci --offline`, from npm's cache. Only the version
-# package-lock.json names will do. Exits 1, with the reason, if none works.
+# ~/.claude/tools; `npm ci --offline`, from npm's cache, if node_modules is missing or
+# empty. Only the version package-lock.json names will do. Exits 1, with the reason, if none works.
 # node_modules is a real directory holding one link, @anthropic-ai (its own dependencies
 # resolve beside the installed copy). Were node_modules itself the link, an `npm ci` here
 # would empty the installed copy.
@@ -39,7 +39,12 @@ for tools in "${PLAUDE_TOOLS:-}" "${HOME:-}/.claude/tools"; do
     fi
 done
 
-if ! command -v npm >/dev/null 2>&1; then
+# npm ci empties node_modules before it knows whether it can fill it, so one with
+# anything in it (perhaps a working SDK of another version) is left as it is.
+if [ -n "$(ls -A "$nm" 2>/dev/null)" ]; then
+    got=$(version "$nm")
+    tried="$tried; $nm is in the way: a real directory with ${got:-no SDK}, left as it is"
+elif ! command -v npm >/dev/null 2>&1; then
     tried="$tried; no npm on PATH"
 elif out=$(cd "$tui" && npm ci --offline --ignore-scripts --no-audit --no-fund 2>&1) &&
      [ "$(version "$nm")" = "$want" ]; then
