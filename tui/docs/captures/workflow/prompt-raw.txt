@@ -1,0 +1,26 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Run a dynamic workflow?
+
+  Survey the repo and report
+
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+    1 export const meta = {name:'big',description:'Survey the repo and report',phases:[{title:'Scan',detail:'look a
+      t each part'},{title:'Report'}]}
+    2 phase('Scan')
+    3 const r = await parallel([()=>agent('x:mid',{label:'scan:a'}),()=>agent('x:slow20',{label:'scan:b'}),()=>agen
+      t('x:useread',{label:'scan:c'}),()=>agent('say hi',{label:'scan:d'})])
+    4 log('scanned '+r.length)
+    5 phase('Report')
+    6 const q = await agent('x:mid',{label:'write report'})
+    7 return {ok:true,parts:4}
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+  Dynamic workflows can use a lot of tokens quickly by running many subagents in parallel — which counts against your
+  usage limit. Stop a running workflow at any time with /workflows, or disable dynamic workflows in /config.
+
+    1. Yes, run it
+  ❯ 2. View workflow summary
+    3. No
+
+  esc to cancel
+  ctrl+g to edit script in $EDITOR

@@ -48,7 +48,7 @@ process.stdin.on('data', d => {
   if (ks.pend) escTimer = setTimeout(() => { for (const k of flushKeys(ks)) app.onKey(k); }, ESC_WAIT);
 });
 out.on('resize', () => { app._prev = null; if (opts.fullscreen) out.write('\x1b[2J'); app.render(); });
-setInterval(() => { if (app.busy || [...app.agents.values()].some(a => a.status === 'running')) app.render(); }, 250).unref?.();
+setInterval(() => { if (app.busy || app.workflows.live().length || [...app.agents.values()].some(a => a.status === 'running')) app.render(); }, 250).unref?.();
 setInterval(() => app.pollAgentTokens(), 1000).unref?.();
 // Thread tabs: the thread model (hooks/threadview.py, only when its files changed)
 // and the band's switch requests (@plaude_req on this pane).

@@ -13,6 +13,7 @@
 
 import { stripTabHint } from './route.js';
 import { parseEnd } from './agentrows.js';
+import { isResumePrompt } from './workflows.js';
 
 const HARNESS = ['<system-reminder>', '<task-notification>', '<local-command-', '<command-message>', '<bash-', 'Caveat: ', '[Request interrupted'];
 
@@ -45,7 +46,7 @@ export function replaySteps(entries) {
     const end = text.startsWith('<task-notification>') && parseEnd(text);
     if (end) { steps.push({ kind: 'agentend', end }); continue; }
     if (text === '[Request interrupted by user]') { steps.push({ kind: 'message', message: { type: 'user', uuid: e.uuid, message: { content: [{ type: 'text', text }] } } }); continue; }
-    if (HARNESS.some(h => text.startsWith(h))) continue;
+    if (HARNESS.some(h => text.startsWith(h)) || isResumePrompt(text)) continue;
     steps.push({ kind: 'user', text });
   }
   return steps;

@@ -1,6 +1,8 @@
 """What driver.py can capture. Each is (rows, function of a driver.Screen); capture
 names are the audit's (/home/amir/temp/tuiparity-2.1.354/cap), so --ref can compare them."""
 
+import time
+
 
 def allow(s):
     if s.find("Do you want"):
@@ -29,4 +31,23 @@ def edit_perm(s):
     s.cap("53-edit-perm")
 
 
-SCENARIOS = {"start": (35, start), "edit-perm": (45, edit_perm)}
+def workflow(s):
+    """The prompt, the row while it runs, one 25 s and one 40 s after the end, /workflows."""
+    s.k("Escape", w=1)
+    s.say("x:wf", 4)
+    s.cap("a5-wf")
+    s.k("Enter", w=3)
+    s.cap("a5-wf-row")
+    s.k("Down", "Enter", w=1)
+    s.cap("a5-wf-panel")
+    s.k("Enter", "Enter", w=1)
+    s.cap("a5-wf-agent")
+    s.k("Escape", "Escape", "Escape", w=30)
+    s.cap("a5-wf-ended")
+    time.sleep(12)
+    s.cap("a5-wf-end")
+    s.say("/workflows", 2)
+    s.cap("a5-wf-command")
+
+
+SCENARIOS = {"start": (35, start), "edit-perm": (45, edit_perm), "workflow": (35, workflow)}

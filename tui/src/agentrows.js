@@ -22,13 +22,13 @@ export function goesAt(a, viewing) {
 export function settle(app, order = app.agentOrder()) {
   if (app.focus === 'agents' && app.rowOrder && app.agentSel >= 0) {
     const id = app.rowOrder[app.agentSel];
-    if (id !== undefined) app.agentSel = order.indexOf(id);
+    if (id !== undefined) app.agentSel = Math.max(order.indexOf(id), app.topRow?.(order) ?? -1);
   }
   if (app.focus === 'agents' && !order.length) app.focus = 'input';
   app.rowOrder = order;
   // A redraw when the next row is due to go: nothing else may happen until then.
   clearTimeout(app.rowTimer);
-  const next = Math.min(...order.map(id => goesAt(app.agents.get(id), app.viewing)));
+  const next = Math.min(...order.map(id => (app.agents.has(id) ? goesAt(app.agents.get(id), app.viewing) : app.workflows.goesAt(app.workflows.runs.get(id)))));
   if (next < Infinity) { app.rowTimer = setTimeout(() => app.render(), Math.max(0, next - Date.now()) + 5); app.rowTimer.unref?.(); }
 }
 
@@ -80,7 +80,8 @@ export function mouse(app, m) {
   if (!m.up) { app.press = t && { x: m.x, y: m.y, ...t }; return !!t; }
   const p = app.press; app.press = null;
   if (!p || !t) return !!t;
-  if (t.agent && t.agent === p.agent) { if (app.viewing !== t.agent) app.view(t.agent); selectRow(app, t.agent); app.render(); }
+  if (t.agent && t.agent === p.agent && app.workflows?.has(t.agent)) app.workflows.open(app.workflows.runs.get(t.agent));
+  else if (t.agent && t.agent === p.agent) { if (app.viewing !== t.agent) app.view(t.agent); selectRow(app, t.agent); app.render(); }
   else if (t.input !== undefined && p.x === m.x && p.y === m.y && m.x > 2) {
     const e = app.editor;
     e.pos = clickOffset(e.text, e.rows()[t.input], m.x - 3); e.goal = null;

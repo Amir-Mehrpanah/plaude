@@ -4,6 +4,7 @@
 const MD = ['# Heading one','','Some **bold text**, *italic*, `inline code`, ~~strike~~ and a [link](https://example.com/a).','','## Heading two','','- item one that is long enough to wrap around the edge of a normal terminal window because it has many many words in it indeed','- item two','  - nested item','','1. first','2. second','','> a quoted line','','| Name | Count |','|---|---:|','| alpha | 1 |','| beta **b** | 22 |','','```python','def f(x):','    # comment','    return "s" + str(x)','```','','---','','```diff','- old','+ new','```','','Wide: \u4f60\u597d\u4e16\u754c \ud83d\ude80 caf\u00e9. End.'].join('\n');
 const P = process.env.FAKE_PROJ;
 const T = (name,input)=>({type:'tool_use',id:'toolu_'+name+Date.now()+Math.random().toString(36).slice(2,6),name,input});
+const lastText = (b,after) => { const t = textOf(b.messages.findLast(m=>m.role==='user'&&textOf(m.content).includes(after)).content); return t.slice(t.lastIndexOf(after)+after.length).split('\n')[0].trim(); };
 const REPLIES = {
  md:()=>({blocks:[{type:'text',text:MD}]}),
  long:()=>({blocks:[{type:'text',text:Array.from({length:120},(_,i)=>'Line '+(i+1)+' of the long reply.').join('\n\n')}]}),
@@ -27,6 +28,20 @@ const REPLIES = {
  agent:()=>({blocks:[T('Agent',{description:'Quick look',prompt:'say hi',subagent_type:'general-purpose'})]}),
  err:()=>({err:400}),
  wf:()=>({blocks:[T('Workflow',{script:"export const meta = {name:'demo',description:'Demo flow',phases:[{title:'One'}]}\nphase('One')\nconst r = await agent('say hi',{label:'first'})\nconst q = await agent('x:mid',{label:'second'})\nreturn 'ok'"})]}),
+ // Two phases, agents side by side, one label too many for the row: long enough to look at.
+ wfbig:()=>({blocks:[T('Workflow',{script:"export const meta = {name:'big',description:'Survey the repo and report',phases:[{title:'Scan',detail:'look at each part'},{title:'Report'}]}\nphase('Scan')\nconst r = await parallel([()=>agent('x:mid',{label:'scan:a'}),()=>agent('x:slow20',{label:'scan:b'}),()=>agent('x:useread',{label:'scan:c'}),()=>agent('say hi',{label:'scan:d'})])\nlog('scanned '+r.length)\nphase('Report')\nconst q = await agent('x:mid',{label:'write report'})\nreturn {ok:true,parts:4}"})]}),
+ wferr:()=>({blocks:[T('Workflow',{script:"export const meta = {name:'broken',description:'Flow that throws',phases:[{title:'One'},{title:'Two'}]}\nphase('One')\nconst r = await agent('say hi',{label:'first'})\nphase('Two')\nconst q = await agent('x:err',{label:'bad agent'})\nthrow new Error('the script gave up')"})]}),
+ wfplain:()=>({blocks:[T('Workflow',{script:"export const meta = {name:'plain',description:'No phases here'}\nconst r = await agent('x:slow20')\nreturn r"})]}),
+ // More agents than the panel shows, run through the queue; a prompt and a reply of many lines.
+ wfmany:()=>({blocks:[T('Workflow',{script:"export const meta = {name:'many-agents',description:'Many agents at once, with a description that is long enough to need more than one line of a normal terminal window, or to be cut',phases:[{title:'Fan out to every module of the project'}]}\nphase('Fan out to every module of the project')\nconst r = await parallel(Array.from({length:24},(_,i)=>()=>agent(i%3?'x:mid':'x:usetools\\n\\nline two of the prompt\\nline three\\nline four\\nline five\\nline six\\nline seven\\nline eight',{label:'module number '+i+' of many',model:i%2?'sonnet':undefined})))\nreturn r.length"})]}),
+ // "x:wfraw <script>": that script, with ¶ for a line break. "x:wfname <name>": a saved one.
+ wfraw:(b)=>({blocks:[T('Workflow',{script:lastText(b,'x:wfraw ').replaceAll('¶','\n')})]}),
+ wfname:(b)=>({blocks:[T('Workflow',{name:lastText(b,'x:wfname ')})]}),
+ wfpath:(b)=>({blocks:[T('Workflow',{scriptPath:lastText(b,'x:wfpath ')})]}),
+ wfargs:()=>({blocks:[T('Workflow',{script:"export const meta = {name:'args',description:'With input',phases:[{title:'One'}]}\nphase('One')\nconst r = await agent('x:slow20',{label:'first'})\nreturn args",args:{topic:"it's \"quoted\"",n:[1,2]}})]}),
+ usetools:()=>({blocks:[T('Read',{file_path:P+'/a.py'}),T('Bash',{command:'echo one; echo two',description:'Echo'}),T('Glob',{pattern:'*.py'}),T('Grep',{pattern:'def'}),T('Read',{file_path:P+'/b.txt'})],then:[{type:'text',text:MD}]}),
+ slow20:()=>({slow:20000,blocks:[{type:'text',text:'slow working '.repeat(20)}]}),
+ useread:()=>({blocks:[T('Read',{file_path:P+'/a.py'})]}),
  plan2:(b)=>({blocks:[T('Write',{file_path:((JSON.stringify(b)||'').match(/\/[\w\/.-]*\/plans\/[\w-]+\.md/)||['/tmp/none.md'])[0],content:'# The plan\n\n1. Do **this**\n2. Do that\n'})],then:[T('ExitPlanMode',{})]}),
  trio:()=>({blocks:[T('Agent',{description:'Fast one',prompt:'say hi',subagent_type:'general-purpose',run_in_background:true}),T('Agent',{description:'Failing one',prompt:'x:err',subagent_type:'general-purpose',run_in_background:true}),T('Agent',{description:'Slow one',prompt:'SLOW job',subagent_type:'general-purpose',run_in_background:true})]}),
  fast2:()=>({blocks:[T('Agent',{description:'Mid one',prompt:'x:mid',subagent_type:'general-purpose',run_in_background:true})]}),
@@ -39,6 +54,9 @@ const keyIn = text => /x:(\w+)(?![\s\S]*x:\w)/.exec(text)?.[1]; // the last one 
 // The scripted reply to this request, or null when no x:<name> prompt is being answered.
 export function scripted(body, { text, toolResult }) {
   if (!body.tools?.length) return null;
+  // The prompt that resumes a workflow (/workflows, p) names the call to make.
+  const resume = !toolResult && body.tools.some(t => t.name === 'Workflow') && /Resume the \w+ workflow by calling: Workflow\(\{scriptPath: (['"])(.+?)\1, resumeFromRunId: (['"])(wf_[\w-]+)\3/.exec(text);
+  if (resume) return { blocks: [T('Workflow', { scriptPath: resume[2], resumeFromRunId: resume[4] })] };
   const reply = key => Object.hasOwn(REPLIES, key) ? REPLIES[key](body) : null;
   if (!toolResult) return reply(keyIn(text));
   const users = body.messages.filter(m => m.role === 'user').reverse();

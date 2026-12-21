@@ -62,13 +62,14 @@ export function inputBox(st, cols, max = Infinity, at = {}) {
 }
 
 export function hintLine(st) {
-  const agentCount = st.agentOrder().length;
+  const rows = st.agentOrder(), agentCount = rows.filter(id => st.agents.has(id)).length; // workflows are not agents here
   if (st.focus === 'agents') {
     const sel = st.agentOrder()[st.agentSel];
     if (!sel) {
       const inAgent = st.viewing && st.viewing !== 'main';
       return fg(C.dim, inAgent ? 'main · enter to return · ↓ agents · ↑ prompt' : 'main · ↓ agents · ↑ prompt · esc to prompt');
     }
+    if (st.workflows?.has(sel)) return st.workflows.hint(sel);
     const a = st.agents.get(sel);
     if (st.viewing === sel) return fg(C.dim, 'enter for main · ctrl+x ctrl+k to stop all agents');
     if (a.status === 'running') return fg(C.dim, 'enter to view · x to stop · ctrl+x ctrl+k to stop all agents');
@@ -81,7 +82,7 @@ export function hintLine(st) {
   if (agentCount > 0) parts.push('↓ to manage');
   else parts.push(null);
   let s = (st.vimMode === 'INSERT' ? fg(C.dim, '-- INSERT -- ') : '') + fg(col, label);
-  if (agentCount === 0) s += fg(C.dim, ' (shift+tab to cycle)');
+  if (!rows.length) s += fg(C.dim, ' (shift+tab to cycle)');
   const extra = parts.filter(Boolean);
   if (extra.length) s += fg(C.dim, ' · ' + extra.join(' · '));
   return s;
@@ -100,9 +101,11 @@ export function agentRows(st, cols, now = Date.now()) {
   const order = st.agentOrder();
   if (!order.length) return [];
   const rows = [];
+  const nameW = st.workflows?.nameWidth(order.map(id => st.agents.get(id)).filter(Boolean).map(a => a.subagent_type || a.task_type || 'agent'));
   order.forEach((id, idx) => {
     const selected = st.focus === 'agents' && st.agentSel === idx;
     const viewing = (st.viewing || 'main') === id;
+    if (st.workflows?.has(id)) return void rows.push(truncate(st.workflows.row(id, selected, nameW, now), cols));
     const lead = selected ? fg(C.select, '❯') + ' ' : '  ';
     const a = st.agents.get(id);
     const dot = viewing ? '●' : '◯';
@@ -131,6 +134,7 @@ export function agentRows(st, cols, now = Date.now()) {
 
 // `at` is filled with the lines the input's and the agents' rows are on (agentrows.js).
 export function footer(st, cols, now, at = {}) {
+  if (st.prompt?.whole) return st.prompt.render(cols, now); // nothing under it
   const lines = [];
   if (!st.prompt?.bare) for (const l of st.statusLine || []) lines.push('  ' + fg(C.dim, truncate(l, cols - 2)));
   if (!st.prompt) lines.push('  ' + threadHint(st, cols) + hintLine(st));

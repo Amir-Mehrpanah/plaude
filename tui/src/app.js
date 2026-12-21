@@ -22,6 +22,7 @@ import { goesAt, settle, endLine, INTERRUPTED, hover, mouse as rowMouse } from '
 import { readResult, resultRows, stoppedRows, interruptedRow, oneLine, shellOutput } from './results.js';
 import { headRows, blockRows, textRows, optionRows } from './promptrows.js';
 import { StatusInfo, lastUsage } from './statusjson.js';
+import { Workflows, askWorkflow, waitingFor } from './workflows.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
@@ -33,6 +34,7 @@ const LOCAL_CMDS = [
   { name: '/exit', description: 'Exit the REPL' },
   { name: '/resume', description: 'Resume a conversation' },
   { name: '/help', description: 'Show help and available commands' },
+  { name: '/workflows', description: 'Browse running and completed workflows' },
 ];
 
 export class App {
@@ -55,6 +57,7 @@ export class App {
     this.permissionMode = opts.permissionMode || this.settings.permissions?.defaultMode || 'default';
     this.lines = []; // committed transcript items: {lines(cols)=>string[]}
     this.agents = new Map();
+    this.workflows = new Workflows(this); // src/workflows.js
     this.focus = 'input';
     this.agentSel = 0;
     this.viewing = 'main';
@@ -62,7 +65,7 @@ export class App {
     this.editor = new Editor(S.loadHistory(this.cwd));
     this.vim = this.settings.editorMode === 'vim' ? new Vim(this.editor) : null;
     this.transcriptMode = false; this.search = null;
-    this.prompt = null; this.statusLine = [];
+    this.prompt = null; this.asks = []; this.statusLine = []; // asks: prompts waiting for this one
     this.status = new StatusInfo(() => this.refreshStatusLine());
     this.sessionId = opts.resume || null;
     this.commands = [...LOCAL_CMDS];
@@ -78,7 +81,7 @@ export class App {
   // ---- state facade used by footer.js
   get st() {
     const self = this;
-    return { input: this.editor.view(), focus: this.focus, agentSel: this.agentSel, viewing: this.viewing, agents: this.agents,
+    return { input: this.editor.view(), focus: this.focus, agentSel: this.agentSel, viewing: this.viewing, agents: this.agents, workflows: this.workflows,
       permissionMode: this.permissionMode, busy: this.busy, statusLine: this.statusLine, prompt: this.prompt,
       bashMode: this.editor.text.startsWith('!'), suggestions: this.suggestions(), suggestionSel: this.sugSel || 0,
       agentOrder: () => self.agentOrder(), vimMode: this.vim?.mode, screenRows: this.out?.rows || 24, fullscreen: this.fullscreen,
@@ -87,7 +90,7 @@ export class App {
   agentOrder() {
     const now = Date.now();
     const ids = [...this.agents.values()].filter(a => goesAt(a, this.viewing) > now).sort((a, b) => b.seq - a.seq).map(a => a.id);
-    return ids;
+    return [...ids, ...(this.workflows?.rowIds(now) || [])];
   }
   suggestions() {
     if (this.focus !== 'input' || this.prompt) return [];
@@ -145,6 +148,12 @@ export class App {
       return kept;
     } });
   }
+  // What a tool_result says, under its title.
+  pushOutcome(b) {
+    const res = readResult(b), item = this.toolItems.get(b.tool_use_id);
+    if (item) { item.stopped = res.stopped; item.untitled = res.untitled; }
+    this.pushResult(res.text, res.error ? C.red : C.dim, res.full);
+  }
   pushTool(b) {
     const item = { tool: true, render: (cols, verbose) => {
       if (item.untitled) return [];
@@ -157,6 +166,7 @@ export class App {
 
   // ---- engine
   start() {
+    this.asks = [];
     // -c: the most recent conversation here, by id, so the engine resumes the one
     // whose transcript is drawn below.
     let continueSession = this.opts.continueSession;
@@ -231,9 +241,11 @@ export class App {
         // token count the way Claude Code computes it (task_progress total_tokens).
         if (m.agent_id && this.agents.has(m.agent_id) && m.message?.usage) { this.agents.get(m.agent_id).tokens = usageTotal(m.message.usage); this.render(); }
         if (m.parent_tool_use_id) return;
+        this.workflows.turn();
         for (const b of m.message.content || []) {
           if (b.type === 'text' && b.text.trim()) this.pushText(b.text.trim(), { md: true, reply: true });
           else if (b.type === 'tool_use' && (b.name === 'Agent' || b.name === 'Task') && b.input?.run_in_background) this.addLaunch(b);
+          else if (b.type === 'tool_use' && b.name === 'Workflow') { this.toolBlocks.set(b.id, b); this.workflows.title(b); }
           else if (b.type === 'tool_use') { this.toolBlocks.set(b.id, b); this.pushTool(b); }
         }
         return;
@@ -242,31 +254,31 @@ export class App {
         if (m.parent_tool_use_id) return;
         const c = m.message?.content;
         if (Array.isArray(c)) for (const b of c) if (b.type === 'tool_result' && !this.launchIds?.has(b.tool_use_id)) {
-          const res = readResult(b), item = this.toolItems.get(b.tool_use_id);
-          if (item) { item.stopped = res.stopped; item.untitled = res.untitled; }
-          this.pushResult(res.text, res.error ? C.red : C.dim, res.full);
+          if (this.toolBlocks.get(b.tool_use_id)?.name !== 'Workflow' || !this.workflows.result(b)) this.pushOutcome(b);
         } else if (b.type === 'text' && b.text === '[Request interrupted by user]') this.push({ render: () => ['', interruptedRow()] });
         return;
       }
       case 'result': {
         const secs = Math.round((this.busy ? Date.now() - this.turnStart : m.duration_ms || 0) / 1000);
         this.busy = false;
+        const cancelled = this.workflows.wasCancelled(); // its line says so already
         const errors = (m.subtype !== 'success' && m.errors || []).filter(e => !e.startsWith('[ede_diagnostic]')); // the engine's own notes
-        if (errors.length) this.pushText(errors.join('\n'), { dotColour: C.red });
+        if (errors.length && !cancelled) this.pushText(errors.join('\n'), { dotColour: C.red });
         if (/^aborted/.test(m.terminal_reason || '')) { this.flushQueued(); return this.render(); } // "Interrupted" stands there already
         const waiting = [...this.agents.values()].filter(a => a.status === 'running').length;
-        this.waitStart = waiting ? this.turnStart : undefined;
         const done = new Date(); const hhmm = `${String(done.getHours()).padStart(2, '0')}:${String(done.getMinutes()).padStart(2, '0')}`;
         const summary = `✻ Crunched for ${fmtDuration(secs * 1000)} · done ${hhmm}`;
-        if (waiting) this.push({ render: () => { const n = [...this.agents.values()].filter(a => a.status === 'running').length;
-          return ['', fg(C.dim, n ? `✻ Waiting for ${n} background agent${n > 1 ? 's' : ''} to finish` : summary)]; } });
-        else this.push({ render: () => ['', fg(C.dim, summary)] });
+        const wait = waitingFor(waiting, this.workflows.live().length);
+        this.waitStart = wait ? this.turnStart : undefined;
+        if (wait) this.push({ render: () => ['', wait] });
+        else if (!cancelled && this.turnStart) this.push({ render: () => ['', fg(C.dim, summary)] });
         this.flushQueued();
         return;
       }
     }
   }
   onSystem(m) {
+    if (this.workflows.onSystem(m)) return;
     switch (m.subtype) {
       case 'init':
         this.model = m.model; if (m.permissionMode) this.permissionMode = m.permissionMode;
@@ -305,6 +317,7 @@ export class App {
   // ---- permission prompts (canUseTool)
   askPermission(name, input, o) {
     return new Promise(resolve => {
+      if (name === 'Workflow') return askWorkflow(this, input, o, resolve);
       if (name === 'AskUserQuestion' && Array.isArray(input.questions)) return this.askQuestion(input, resolve);
       const opts = [{ label: 'Yes', r: () => ({ behavior: 'allow', updatedInput: input }) }];
       if (o.suggestions?.length && !o.suppressAlwaysAllowRule) {
@@ -345,9 +358,20 @@ export class App {
         l.push('', ' ' + fg(C.dim, 'esc to cancel'));
         return l;
       } };
-    signal?.addEventListener?.('abort', () => { if (this.prompt === p) { this.prompt = null; this.render(); } });
-    this.prompt = p; this.render();
+    this.ask(p, signal);
   }
+  // One prompt at a time: one that comes while another, or a screen such as /workflows,
+  // is open waits until that is closed, as in Claude Code.
+  ask(p, signal) {
+    signal?.addEventListener?.('abort', () => {
+      this.asks = this.asks.filter(x => x !== p);
+      if (this.prompt === p) this.prompt = null;
+      this.render();
+    });
+    if (this.prompt) this.asks.push(p); else this.prompt = p;
+    this.render();
+  }
+  nextAsk() { if (!this.prompt && this.asks?.length) this.prompt = this.asks.shift(); }
 
   // ---- input submission
   submit() {
@@ -358,9 +382,10 @@ export class App {
     S.appendHistory(this.cwd, raw, this.sessionId);
     const t = raw.trim();
     if (t === '/exit' || t === '/quit') return this.exit();
-    if (t === '/clear') { this.engine.close(); this.lines = []; this.agents.clear(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = null; this.opts.continueSession = false; this.start(); return this.render(); }
+    if (t === '/clear') { this.engine.close(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = null; this.opts.continueSession = false; this.start(); return this.render(); }
     if (t === '/resume') return this.resumePicker();
     if (t === '/model') return this.modelPicker();
+    if (t === '/workflows') return this.workflows.open();
     if (t === '/config' || t === '/settings') return this.configPanel();
     if (t === '/help') { this.pushUser(t); this.pushResult(this.commands.map(c => `${c.name}  ${c.description || ''}`).join('\n')); return; }
     if (t.startsWith('!')) return this.runBash(t.slice(1).trim());
@@ -381,15 +406,16 @@ export class App {
     if (!imgs.length) return t;
     return [...imgs.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mime, data: i.data } })), { type: 'text', text: t }];
   }
-  send(content) {
-    if (this.busy) { (this.queued ||= []).push(content); this.render(); return; }
+  send(content, extra) {
+    if (this.busy) { (this.queued ||= []).push([content, extra]); this.render(); return; }
+    this.workflows.turn();
     this.beginTurn();
-    this.engine.send(content);
+    this.engine.send(content, extra);
     this.render();
   }
   // `since`: the turn that ended waiting for its agents goes on, and its time with it.
   beginTurn(since) { this.busy = true; this.waitStart = undefined; this.turnStart = since || Date.now(); this.turnTokens = 0; this.verb = VERBS[Math.floor(Math.random() * VERBS.length)]; }
-  flushQueued() { const q = this.queued?.shift(); if (q) this.send(q); }
+  flushQueued() { const q = this.queued?.shift(); if (q) this.send(...q); }
   runBash(cmd) {
     this.push({ render: cols => ['', bg(C.userBg, fg(204, '!') + ' ' + truncate(cmd, cols - 3))] });
     const ch = spawn(process.env.SHELL || 'bash', ['-c', cmd], { cwd: this.cwd });
@@ -459,7 +485,7 @@ export class App {
     if (!sessions.length) return this.pushResult('No conversations found to resume');
     this.openPrompt(['Resume Session'], 'Pick a conversation:', sessions.map(s => ({ label: `${new Date(s.mtime).toLocaleString()}  ${s.first}`, r: () => s.id })), id => {
       if (!id) return;
-      this.engine.close(); this.lines = []; this.agents.clear(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = id; this.start();
+      this.engine.close(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = id; this.start();
       this.pushText(`Resumed ${id}`, { dim: true });
     }, undefined, true);
   }
@@ -539,7 +565,7 @@ export class App {
     return [` ▐▛███▛█   ${bold('Claude Code')} ${fg(C.dim, 'v' + this.version)}`, `▝▜██████▀  ${fg(C.dim, [(this.modelName || prettyModel(this.model)) + (this.effort ? ` with ${this.effort} effort` : ''), this.billing].filter(Boolean).join(' · '))}`, ` ▝▝   ▝▝   ${fg(C.dim, this.cwd)}`];
   }
   spinnerLines(now) {
-    if (!this.busy) return [];
+    if (!this.busy || this.prompt?.key) return []; // none over a workflow's prompt
     const f = SPIN[Math.floor(now / 120) % SPIN.length];
     const el = fmtDuration(now - this.turnStart);
     return ['', fg(C.spinner, `${f} ${this.verb}… `) + fg(C.dim, `(${el} · ↓ ${fmtTokens(this.turnTokens)} tokens)`), ''];
@@ -623,6 +649,7 @@ export class App {
   draw() {
     this.opts.signal?.publish(leftState(this));
     const cols = this.out.columns || 80, rows = this.out.rows || 24;
+    this.nextAsk();
     if (this.prompt) this.prompt.rows = rows;
     this.editor.width = inputWidth(cols);
     settle(this);
@@ -652,7 +679,7 @@ export class App {
       } else if (!this.prompt || !main) {
         // One blank row always stands between the scrolled rows and the footer.
         if (body.at(-1) === '') body.pop();
-        foot = ['', ...foot];
+        foot = [this.workflows?.noticeLine(cols) || '', ...foot];
       }
       const avail = Math.max(1, rows - foot.length);
       // Where the footer's own lines (rowsBelow) are, for the mouse.
@@ -734,6 +761,14 @@ export class App {
     const text = this.lines.flatMap(it => it.render(cols, true)).map(strip).join('\n') + '\n';
     const file = path.join(os.tmpdir(), `claude-transcript-${process.pid}.txt`);
     fs.writeFileSync(file, text);
+    this.runEditor(file);
+  }
+  // `text` as the user leaves it in $VISUAL/$EDITOR; null when that fails.
+  editText(text, name) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-edit-')), file = path.join(dir, name);
+    try { fs.writeFileSync(file, text, { mode: 0o600 }); this.runEditor(file); return fs.readFileSync(file, 'utf8'); } catch { return null; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+  runEditor(file) {
     const ed = process.env.VISUAL || process.env.EDITOR || 'vi';
     if (this.inp.setRawMode) this.inp.setRawMode(false);
     if (this._mouse) { this.out.write('\x1b[?1000l\x1b[?1006l\x1b[?1003l'); this._mouse = false; }
@@ -799,6 +834,7 @@ export class App {
   onKey(k) {
     if (k.mouse) return this.onMouse(k.mouse);
     if (this.search) return this.onSearchKey(k);
+    this.nextAsk();
     settle(this);
     const tab = matchTabKey(k, this.tabKeys);
     if (tab) return this.onTabKey(tab);
@@ -818,6 +854,7 @@ export class App {
         // An answer typed while the question is scrolled out of place only shows it.
         if (this.scroll > 0 && (k.name === 'return' || /^[1-9]$/.test(k.seq || ''))) { this.scroll = 0; this._revealed = true; return this.render(); }
       }
+      if (p.key) { p.key(k); return this.render(); }
       if (k.name === 'up') p.sel = (p.sel + p.options.length - 1) % p.options.length;
       else if (k.name === 'down' || k.name === 'tab') p.sel = (p.sel + 1) % p.options.length;
       else if (k.name === 'return') p.done(p.options[p.sel].r());
@@ -869,7 +906,7 @@ export class App {
     if (k.name === 'down' && this.editor.atLastRow() && !this.editor.browsingHistory() && this.agentOrder().length) {
       // Lands on the row being viewed; viewing main, that is the main position
       // (agentSel -1, see onAgentKey).
-      this.focus = 'agents'; this.agentSel = this.agentOrder().indexOf(this.viewing); return this.render();
+      this.focus = 'agents'; this.agentSel = Math.max(this.topRow(), this.agentOrder().indexOf(this.viewing)); return this.render();
     }
     if (k.name === 'return' && !k.shift && !k.meta) {
       if (this.editor.text.endsWith('\\')) { this.editor.backspace(); this.editor.insert('\n'); return this.render(); }
@@ -914,9 +951,15 @@ export class App {
   // there to the prompt, so the same presses that leave stock's list leave this one
   // and an extra press cannot reach the prompt history. Keys here never touch the
   // history; only typed text moves to the prompt.
+  // With workflow rows alone there is no main position, as in Claude Code.
+  topRow(order = this.agentOrder()) { return order.some(id => this.agents.has(id)) || this.viewing !== 'main' ? -1 : 0; }
   onAgentKey(k) {
     const order = this.agentOrder();
-    if (k.name === 'up') { if (this.agentSel < 0) this.focus = 'input'; else this.agentSel--; }
+    if (this.workflows?.rowKey(order[this.agentSel], k)) {
+      this.rowOrder = this.agentOrder(); this.agentSel = Math.min(this.agentSel, this.rowOrder.length - 1); if (!this.rowOrder.length) this.focus = 'input';
+      return this.render();
+    }
+    if (k.name === 'up') { if (this.agentSel <= this.topRow()) this.focus = 'input'; else this.agentSel--; }
     else if (k.name === 'down') this.agentSel = Math.min(order.length - 1, this.agentSel + 1);
     else if (k.name === 'escape') this.focus = 'input';
     else if (k.name === 'return') {

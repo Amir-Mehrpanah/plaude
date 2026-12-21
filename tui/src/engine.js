@@ -58,6 +58,7 @@ export function startEngine({ cwd, resume, continueSession, permissionMode, mode
       includePartialMessages: true,
       forwardSubagentText: true, // subagent assistant messages carry agent_id + usage (agent row tokens)
       canUseTool,
+      perTaskStopAffordance: true, // x stops one task; Esc only ends the turn, as in Claude Code
       resume, continue: continueSession,
       permissionMode, model,
       env,
