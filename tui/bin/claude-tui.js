@@ -6,6 +6,7 @@ import { parseArgs } from '../src/args.js';
 import { App } from '../src/app.js';
 import { parseKeys } from '../src/keys.js';
 import { resolveClaude } from '../src/engine.js';
+import { PaneSignal } from '../src/plaude.js';
 
 const argv = process.argv.slice(2);
 const passthrough = ['-p', '--print', '-v', '--version', '-h', '--help', 'mcp', 'config', 'doctor', 'update', 'install', 'plugin', 'plugins', 'setup-token', 'migrate-installer', 'agents', 'auth'];
@@ -15,10 +16,12 @@ if (!process.stdin.isTTY || argv.some((a, i) => passthrough.includes(a) && (a.st
 }
 // Everything not consumed here is passed through to the engine (src/args.js).
 const parsed = parseArgs(argv, () => { try { return execFileSync(resolveClaude() || 'claude', ['--help'], { encoding: 'utf8', timeout: 10000 }); } catch { return ''; } });
-const opts = { cwd: process.cwd(), fullscreen: process.env.CLAUDE_CODE_NO_FLICKER !== '0', ...parsed.opts, pass: parsed.pass };
+const opts = { cwd: process.cwd(), fullscreen: process.env.CLAUDE_CODE_NO_FLICKER !== '0', ...parsed.opts, pass: parsed.pass,
+  signal: new PaneSignal() }; // plaude's <Left>: src/plaude.js
 const prompt = parsed.prompt;
 const out = process.stdout;
 const restore = () => {
+  opts.signal.clear();
   if (opts.fullscreen) out.write('\x1b[?1049l');
   out.write('\x1b[?25h\x1b[?2004l\x1b[>4m\n');
   try { process.stdin.setRawMode(false); } catch {}

@@ -34,6 +34,7 @@ straight to the real `claude`.
     src/editor.js      prompt editor: multiline, history, word ops, image attachments
     src/keys.js        raw input parser (CSI, kitty/xterm modified keys, paste)
     src/settings.js    reads the same settings/history/transcript files the CLI uses
+    src/plaude.js      under plaude: what <Left> means here, kept in the tmux pane option @plaude_left
 
 The engine is Claude Code itself (`settingSources: user, project, local`, the
 `claude_code` system-prompt and tool presets). Hooks, plugins, skills, agents,

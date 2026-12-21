@@ -10,6 +10,7 @@ import * as S from './settings.js';
 import { replaySteps } from './replay.js';
 import { Editor } from './editor.js';
 import { Vim } from './vim.js';
+import { leftState } from './plaude.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
@@ -480,6 +481,7 @@ export class App {
     this._rq = setImmediate(() => { this._rq = null; this.draw(); });
   }
   draw() {
+    this.opts.signal?.publish(leftState(this));
     const cols = this.out.columns || 80, rows = this.out.rows || 24;
     if (this.prompt) this.prompt.rows = rows;
     const { body, foot } = this.frame(cols, rows);

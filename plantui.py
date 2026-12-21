@@ -3534,25 +3534,52 @@ def pane_status(pane):
     return claude_status(name.strip(), by_tmux, by_job)
 
 
+# The tui/ interface keeps what `<Left>` means on its own pane, in this pane option
+# (tui/src/plaude.js): `home` steps out, `text` and `dialog` are the session's.
+# Set only while that interface runs, so a pane without it is the stock one.
+TUI_LEFT_OPTION = "@plaude_left"
+TUI_LEFT_STATES = ("home", "text", "dialog")
+
+
+def tui_left_state(pane):
+    """The tui's own word for what `<Left>` means in `pane`, or None when the pane
+    is not running it (or the option holds something this does not know)."""
+    status, value = tmux("display-message", "-p", "-t", pane,
+                         "#{{{}}}".format(TUI_LEFT_OPTION))
+    value = value.strip() if status == 0 else ""
+    return value if value in TUI_LEFT_STATES else None
+
+
+def left_state(pane):
+    """`<Left>`'s state in `pane` and whether the session claims it. Exact where
+    the pane runs tui/ (`tui_left_state`, logged as `tui-<state>`); the stock
+    interface's guess only where it does not."""
+    exact = tui_left_state(pane)
+    if exact:
+        return "tui-" + exact, exact != "home"
+    # The stock interface: `<Left>` asks tmux one question and never reads what
+    # Claude has said: its whole state classification is a guess from pane text,
+    # and "Do you want" in a reply of Claude's own read as a dialog, claimed the key and
+    # handed it to Claude -- whose empty-prompt `<Left>` is the agents view,
+    # hardcoded, with no keybinding to unset. Text before the cursor is the
+    # one case Claude's `<Left>` is a cursor move, so that is the one case
+    # it is sent; anything else steps out, the only thing a wrong answer
+    # here costs being a trip to the tree with the session left as it was.
+    # The other case is a dialog, where `<Left>` walks back to the previous
+    # question -- and that one is Claude's record saying `waiting`, not text.
+    if pane_status(pane) == "needs":
+        state = "needs"
+    else:
+        state = "text" if text_left_of_cursor(pane) else "home"
+    claimed = state in ("needs", "text")
+    return state, claimed
+
+
 def dispatch_key(key, pane, client):
     """One of DETACH_KEYS, pressed in a plan session: step out, or pass it on."""
     started = time.time()
     if key == "Left":
-        # `<Left>` asks tmux one question and never reads what Claude has said:
-        # its whole state classification is a guess from pane text, and "Do you
-        # want" in a reply of Claude's own read as a dialog, claimed the key and
-        # handed it to Claude -- whose empty-prompt `<Left>` is the agents view,
-        # hardcoded, with no keybinding to unset. Text before the cursor is the
-        # one case Claude's `<Left>` is a cursor move, so that is the one case
-        # it is sent; anything else steps out, the only thing a wrong answer
-        # here costs being a trip to the tree with the session left as it was.
-        # The other case is a dialog, where `<Left>` walks back to the previous
-        # question -- and that one is Claude's record saying `waiting`, not text.
-        if pane_status(pane) == "needs":
-            state = "needs"
-        else:
-            state = "text" if text_left_of_cursor(pane) else "home"
-        claimed = state in ("needs", "text")
+        state, claimed = left_state(pane)
     else:
         text = capture_pane(pane)
         state = session_state(plain(text), pane_status(pane))

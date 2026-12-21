@@ -201,6 +201,14 @@ so it stays headless. Headless runs (`plans` probes, autosync's planner) still u
 transcript, and every flag the replica does not use itself is passed on to the
 engine, so flags plaude adds later work in both.
 
+`<Left>` is exact in the replica. With `claude`, plaude guesses whether `<Left>` on a
+plan session steps out to the tree: the binding only asks when the cursor is in the
+first ten columns, and plantui then reads the pane for text before the cursor. The
+replica keeps the answer in its pane's tmux option `@plaude_left` (`home`: steps
+out; `text`: a cursor move; `dialog`: a prompt or screen owns the keys), set as its
+state changes and unset when it exits; where that option is set, the binding and
+plantui use it and never read the cursor or the screen.
+
 ## Desktop notifications
 
 `hooks/notify.py`, registered by `install.sh` on `Stop`, `SubagentStop` and `Notification`,
