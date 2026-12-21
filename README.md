@@ -34,7 +34,11 @@ on `Read|Grep|Glob|Edit|Write|NotebookEdit|MultiEdit|Bash`; see
 which refuses file edits
 and file-writing Bash in the main session: calls with `agent_id` pass, as does a
 session started with `CLAUDE_ALLOW_DIRECT_EDITS=1` (and the plan autosync run's file tools
-inside its own `PLANS_DIR`), a third `PreToolUse` hook,
+inside its own `PLANS_DIR`), the memory gate (`hooks/memory-gate.py`, `PreToolUse`),
+which answers "ask" to file tools aimed inside `projects/*/memory/` (auto-memory:
+`MEMORY.md` and its notes) and to Bash commands that name such a path with a
+redirect, `tee`, `cp`, `mv`, `rm` or `sed -i`, so Claude Code asks you before any
+memory is written, a third `PreToolUse` hook,
 `hooks/agent-named.py` on `Agent|Workflow`, which refuses an agent with a generic
 name (no `subagent_type`, `general-purpose` or `claude`, or a workflow script that
 sets such an `agentType`) and, in the main session, names each launch after its thread
