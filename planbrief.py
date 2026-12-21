@@ -8,23 +8,23 @@ The text is `templates/orchestrator-brief.md`, filled with what is true of this
 project now (its tree, roles, landing config, lock and sharing), then the live tree
 unless the project's own SessionStart hook already prints it.
 
-Every session, in a project or not, also gets the orchestrator role and the relay:
-the bodies of the installed orchestrator and relay skills (`~/.claude/skills`, or
-`$CLAUDE_CONFIG_DIR/skills`; a user's own copy there wins over this checkout's) and
-the relay's `orchestrator agents=subagents step=fix` rules. This is the one
-SessionStart mechanism: it pairs with hooks/orchestrator-no-edits.py, which keeps
-file edits out of the main session everywhere, so the role is loaded everywhere.
-Missing skills print nothing for that part.
+Every session, in a project or not, also gets the orchestrator role: the relay's
+`orchestrator agents=subagents` rules, resolved from the installed relay skill
+(`~/.claude/skills`, or `$CLAUDE_CONFIG_DIR/skills`; a user's own copy there wins over
+this checkout's). The orchestrator and relay skill bodies, the `step=fix` rules,
+templates/thread-sounds.md and the workflow scripts are not inlined: references()
+names each by path with when to read it. This is the one SessionStart mechanism: it
+pairs with hooks/orchestrator-no-edits.py, which keeps file edits out of the main
+session everywhere, so the role is loaded everywhere. Missing skills print nothing for
+that part.
 
 Muted or not (mute changes only the band's glyphs and silences sounds and pop-ups),
-every session also gets templates/thread-sounds.md, the micro skill that has the session declare its
-threads with `plaude-thread` and queue its own pending tasks on them (`--task`,
-`--close`; `--done` closes them all): a thread's done sound plays when its queue of
-agents and own tasks goes empty, and that ring also hands the thread's work to the plan
-autosync, hooks/autosync.py; `--wait` when it needs the user (needs-you at once;
-never a sync). Inside the autosync planner run itself (PLAUDE_AUTOSYNC_CHILD=1) the
-hook prints nothing: that session is the planner, not an orchestrator, so it gets no
-role, no relay and no thread-sound rule (plaude-thread is a no-op there).
+every session gets templates/launch-rules.md first: declare the thread with
+`plaude-thread` before a launch, one agent per thread, a named role and a deliberate
+`model`, and `--task` / `--close` / `--done` / `--wait` for its own queue.
+Inside the autosync planner run itself (PLAUDE_AUTOSYNC_CHILD=1) the hook prints
+nothing: that session is the planner, not an orchestrator, so it gets no role, no relay
+and no launch rules (plaude-thread is a no-op there).
 
 Size: Claude Code inlines a hook's additionalContext only up to INLINE_LIMIT (10,000)
 characters; past it the model sees a ~2 KB preview and a file path, and in practice never
@@ -359,8 +359,8 @@ def main(argv):
         if loaded:
             said.append("orchestrator role and relay ("
                         + loaded.strip().splitlines()[-1].strip("= ") + ")")
-        if len(text) > BUDGET:
-            said.append("(over budget: {} characters)".format(len(text)))
+        if text.startswith("WARNING"):  # fit() cut it: the warning names the full text
+            said.append("(over budget: parts left out)")
         if sounds:
             said.append("thread sounds")
         json.dump({"systemMessage": "Loaded the " + " and the ".join(said),

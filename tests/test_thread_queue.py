@@ -265,6 +265,7 @@ class LaunchRules(Base):
             self.assertEqual(p.returncode, 0, p.stderr)
         record = threads.load(S)
         self.assertEqual(record["current"], 3)
+        self.assertEqual([n for n, _ in record["trail"]], [3])  # queue edits are no declaration
         self.assertEqual(threads.touched(record), [1, 3, 4])  # queue edits are still work
         self.assertEqual(record["threads"]["4"]["queue"], ["later x"])
         out = self.launch("implementer", "t1")
