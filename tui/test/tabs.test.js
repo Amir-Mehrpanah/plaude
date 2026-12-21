@@ -268,6 +268,29 @@ test('App: PageUp/PageDown move half the view; the transcript has Claude Code\'s
   }
 });
 
+// Each key against Claude Code 2.1.354, from a scrolled view (two PageUps from the bottom).
+test('App: a scroll key with a modifier it does not have scrolls nothing, in the chat, a prompt and the transcript', () => {
+  const { app, keys, rows } = chat();
+  const mods = [2, 3, 4, 5, 6, 7, 8], other = mods.filter(m => m !== 5);
+  const still = [...mods.flatMap(m => [`\x1b[5;${m}~`, `\x1b[6;${m}~`]), ...other.flatMap(m => ['H', 'F'].map(c => `\x1b[1;${m}${c}`)), ...other.flatMap(m => [`\x1b[1;${m}~`, `\x1b[4;${m}~`])];
+  const hold = (list, where) => {
+    for (const k of list) {
+      keys('\x1b[1;5F\x1b[5~\x1b[5~'); const at = app.scroll, top = rows()[1]; assert.ok(at > 0);
+      keys(k); assert.equal(app.scroll, at, `${where} ${JSON.stringify(k)}`); assert.equal(rows()[1], top);
+    }
+    for (const [k, top] of [['\x1b[1;5H', true], ['\x1b[1;5~', true], ['\x1b[1;5F', false], ['\x1b[4;5~', false]]) {
+      keys('\x1b[1;5F\x1b[5~\x1b[5~' + k); assert.equal(app._drawn.start === 0, top, `${where} ${JSON.stringify(k)}`); assert.equal(app.scroll === 0, !top);
+    }
+  };
+  hold(still, 'chat');
+  keys('\x1b[1;5F'); for (const k of still) { keys(k); assert.equal(app.scroll, 0, `at the bottom ${JSON.stringify(k)}`); }
+  keys('\x0f');
+  hold([...still, ...mods.flatMap(m => [`\x1b[1;${m}A`, `\x1b[1;${m}B`]), ...'kjgGbu f'.split('').map(c => '\x1b' + c)], 'transcript');
+  keys('\x0f');
+  app.prompt = { sel: 0, options: [{ label: 'Yes', r: () => 1 }, { label: 'No', r: () => 2 }], render: () => ['Proceed?'], done() {} }; app.draw();
+  hold(still, 'prompt');
+});
+
 test('App: a conversation that replaces the one shown opens at its bottom', () => {
   for (const how of ['/clear', '/resume', 'compact']) {
     const { app, keys, add, pill } = chat();
@@ -360,7 +383,20 @@ test('App: markdown replies laid out anew at another width keep their place; rep
   const height = app._drawn.marks.find(m => m.prompt === q).row;
   for (const cols of [44, 130, 80]) { out.columns = cols; out.data = ''; app._prev = null; app.draw(); assert.equal(top(), q, `at ${cols}`); }
   assert.equal(app._drawn.marks.find(m => m.prompt === q).row, height);
-  say1('**done**'); assert.match(pill(), / 1 new message$/); assert.equal(top(), q);
+  say1('**done**'); assert.match(pill(), /(^| )1 new message$/); assert.equal(top(), q);
+});
+
+test('App: at a new width the row under the prompt header is the one held, as measured in Claude Code', () => {
+  const { app, out, keys } = chat();
+  // a reply 35 rows high (its blank row included) at 120 columns and 38 at 45
+  app.pushUser('q'); app.push({ render: cols => ['', ...Array.from({ length: cols === 45 ? 37 : 34 }, (_, i) => `r${i}`)] });
+  for (let i = 0; i < 40; i++) app.push({ render: () => ['tail'] });
+  const width = c => { out.columns = c; out.data = ''; app._prev = null; app.draw(); };
+  const at = () => app._drawn.start - app._drawn.marks.find(m => m.n >= 35 && m.n <= 38).row;
+  for (const [wide, narrow] of [[29, 32], [28, 30], [18, 20], [16, 17], [6, 7], [5, 6], [4, 4], [0, 0]]) {
+    width(120); keys('\x1b[1;5F' + UP); app.scroll += at() - wide; app.draw(); assert.equal(at(), wide);
+    width(45); assert.equal(at(), narrow, `row ${wide} of 35`);
+  }
 });
 
 test('overlay: wide characters, emoji sequences and hyperlinks under the text drawn over them', () => {

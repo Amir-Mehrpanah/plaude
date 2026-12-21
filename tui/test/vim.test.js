@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Editor } from '../src/editor.js';
 import { Vim } from '../src/vim.js';
+import { parseKeys } from '../src/keys.js';
 
 const mk = (text, pos) => { const e = new Editor(); e.set(text); if (pos !== undefined) e.pos = pos; const v = new Vim(e); return { e, v }; };
 const type = (v, e, s) => { for (const c of s) { const k = c === '\x1b' ? { name: 'escape', seq: c } : { seq: c, name: c }; if (!v.key(k)) e.key(k); } };
@@ -9,6 +10,12 @@ const type = (v, e, s) => { for (const c of s) { const k = c === '\x1b' ? { name
 test('vim: escape enters NORMAL and steps the cursor back', () => {
   const { e, v } = mk('abc');
   type(v, e, '\x1b'); assert.equal(v.mode, 'NORMAL'); assert.equal(e.pos, 2);
+});
+
+test('vim: Delete and the other ~ keys do nothing in NORMAL, modified or not', () => {
+  const { e, v } = mk('foo bar', 2); v.mode = 'NORMAL';
+  for (const s of ['3~', '3;2~', '3;3~', '3;5~', '1;3~', '4;5~', '5;5~']) for (const k of parseKeys('\x1b[' + s)) if (!v.key(k)) e.key(k);
+  assert.equal(e.text, 'foo bar'); assert.equal(e.pos, 2);
 });
 
 test('vim: motions h l 0 $ w b e', () => {

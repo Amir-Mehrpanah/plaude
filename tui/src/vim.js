@@ -20,6 +20,7 @@ export class Vim {
       if (k.name === 'escape') { this.mode = 'NORMAL'; const [ls] = ed.lineBounds(); if (ed.pos > ls) ed.pos = ed.prev(); return true; }
       return false;
     }
+    if (/^\x1b\[.*~$/.test(k.seq || '')) return true; // Delete, Insert, ... do nothing here, modified or not
     if (k.paste !== undefined || k.ctrl || k.meta) return false;
     if (k.name === 'up') return this.vertical(-1, false);
     // Down past the last row may go to the agent list: app.js decides.

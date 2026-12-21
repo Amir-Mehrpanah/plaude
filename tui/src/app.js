@@ -661,14 +661,15 @@ export class App {
   // the output; above it, the text at the top stays where it is whatever changes below
   // or around it (more output, a taller footer, a new width), as in Claude Code: the
   // item at the top is found again, and the row within it in proportion if its height
-  // changed.
+  // changed. The top is the row under the prompt scrollMarks draws over the first one.
   place({ marks, maxScroll, laid, view }) {
     const was = this._drawn;
     if (this.scroll > 0 && was?.view === view) {
-      const m = was.marks.findLast(x => x.row <= was.start);
-      const now = m && was.start < m.row + m.n ? marks.find(x => x.key === m.key) : null;
+      const lead = was.lead || 0, held = was.start + lead;
+      const m = was.marks.findLast(x => x.row <= held);
+      const now = m && held < m.row + m.n ? marks.find(x => x.key === m.key) : null;
       let top = was.laid === laid ? was.start : null;
-      if (now) top = now.row + (now.n === m.n ? was.start - m.row : Math.round((was.start - m.row) * now.n / m.n));
+      if (now) top = now.row - lead + (now.n === m.n ? held - m.row : Math.round((held - m.row) * now.n / m.n));
       if (top !== null) this.scroll = maxScroll - top + this.scroll - was.scroll;
     }
     this.scroll = Math.max(0, Math.min(this.scroll, maxScroll));
@@ -684,6 +685,7 @@ export class App {
     if (!this.scroll || this.transcriptMode || this.viewing !== 'main') return;
     const p = marks.findLast(m => m.prompt && m.row + 1 <= start); // the row after its blank one
     if (p) {
+      this._drawn.lead = 1;
       const row = p.row + 1;
       if (row < start) shown[0] = bg(C.userBg, fg(C.userFg, padEnd('❯ ' + truncate(p.prompt.replace(/\s+/g, ' ').trim(), cols - 2).replace('\x1b[0m', ''), cols)));
       this.clicks.push({ y: 1, x0: 1, x1: cols, go: () => { this.scroll += start - row; } });
@@ -847,10 +849,12 @@ export class App {
   // Claude Code's scroll keys: PageUp/PageDown half a page, ctrl+home/ctrl+end the top
   // and the bottom; in the transcript also ctrl+u/d, a whole page on ctrl+b/f and
   // b/space, a line on the arrows, j/k and ctrl+n/p, the ends on g/G and home/end.
+  // Any other modifier (ctrl+PageUp, ctrl+alt+Home, shift+Up, alt+k) scrolls nothing.
   scrollKey(k, transcript) {
     if (!this.fullscreen) return false;
     const page = Math.max(1, (this.avail || 1) - 1), half = Math.max(1, Math.floor(page / 2));
-    const is = (...names) => names.includes((k.ctrl ? 'ctrl+' : '') + (k.name === ' ' ? 'space' : k.shift && k.seq?.length === 1 ? k.seq : k.name));
+    const name = k.name === ' ' ? 'space' : !k.shift ? k.name : k.seq?.length === 1 ? k.seq : 'shift+' + k.name;
+    const is = (...names) => names.includes((k.ctrl ? 'ctrl+' : '') + (k.meta ? 'alt+' : '') + name);
     const by = is('pageup') ? half : is('pagedown') ? -half : is('ctrl+home') ? Infinity : is('ctrl+end') ? -Infinity
       : !transcript ? 0
       : is('up', 'k', 'ctrl+p') ? 1 : is('down', 'j', 'ctrl+n') ? -1 : is('ctrl+u') ? half : is('ctrl+d') ? -half

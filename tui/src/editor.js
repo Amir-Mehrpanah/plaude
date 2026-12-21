@@ -102,7 +102,9 @@ export class Editor {
     if (k.name === 'left' || (k.ctrl && k.name === 'b')) { this.pos = this.prev(); return; }
     if (k.name === 'right' || (k.ctrl && k.name === 'f')) { this.pos = this.next(); return; }
     // Home/End go by screen row, ctrl+a/e by whole line; ctrl+u/k delete within the row,
-    // or the newline when already at that end of the line.
+    // or the newline when already at that end of the line. ctrl+Home/End are scroll keys;
+    // with alt or shift as well they do nothing.
+    if (k.ctrl && (k.name === 'home' || k.name === 'end')) return;
     if (k.name === 'home') { this.pos = this.homePos(); this.goal = null; return; }
     if (k.name === 'end') { this.pos = this.endPos(); this.goal = null; return; }
     if (k.ctrl && k.name === 'a') { this.pos = ls; return; }

@@ -12,6 +12,20 @@ test('key parser: arrows, shift+tab, modified enter, paste', () => {
   assert.ok(k[1].shift && k[2].shift && k[3].meta);
 });
 
+test('key parser: modifiers on the ~ keys (ctrl+PageUp is not PageUp)', () => {
+  const name = k => ['ctrl', 'meta', 'shift'].filter(m => k[m]).concat(k.name).join('+');
+  const seen = s => parseKeys(s).map(name).join(' ');
+  assert.equal(seen('\x1b[5~\x1b[5;1~\x1b[5;2~\x1b[5;3~\x1b[5;5~\x1b[5;6~\x1b[6;7~'), 'pageup pageup shift+pageup meta+pageup ctrl+pageup ctrl+shift+pageup ctrl+meta+pagedown');
+  assert.equal(seen('\x1b[1;5~\x1b[4;5~\x1b[7;3~\x1b[8;2~\x1b[3;5~\x1b[2;2~\x1b[15;5~'), 'ctrl+home ctrl+end meta+home shift+end ctrl+delete shift+insert ctrl+unknown');
+});
+
+test('editor: Delete, Home and End with modifiers; ctrl+Home/End leave the cursor alone', () => {
+  const after = s => { const e = new Editor(); e.set('one two three'); e.pos = 5; for (const k of parseKeys(s)) e.key(k); return e.text.slice(0, e.pos) + '|' + e.text.slice(e.pos); };
+  for (const m of ['', ';2', ';5', ';6']) assert.equal(after(`\x1b[3${m}~`), 'one t|o three', `delete ${m}`);
+  for (const m of ['', ';2', ';3', ';4']) { assert.equal(after(`\x1b[1${m}~`), '|one two three', `home ${m}`); assert.equal(after(`\x1b[4${m}~`), 'one two three|', `end ${m}`); }
+  for (const s of ['1;5~', '4;6~', '1;7~', '1;6H', '1;7H', '1;8F', '2~', '2;5~', '5;5~', '6;3~']) assert.equal(after('\x1b[' + s), 'one t|wo three', s);
+});
+
 test('key parser: a mouse report split across reads is one event', () => {
   const st = { paste: null };
   assert.deepEqual(parseKeys('a\x1b[<0;4;', st).map(k => k.name), ['a']);

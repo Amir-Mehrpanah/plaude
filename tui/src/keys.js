@@ -48,7 +48,11 @@ export function parseKeys(buf, state) {
       out.push({ name: CSI[m[2]], shift: m[2] === 'Z' || !!(mod & 1), meta: !!(mod & 2), ctrl: !!(mod & 4), seq: m[0] });
       s = s.slice(m[0].length); continue;
     }
-    if ((m = /^\x1b\[(\d+)(?:;(\d+))?~/.exec(s))) { out.push({ name: TILDE[m[1]] || 'unknown', seq: m[0] }); s = s.slice(m[0].length); continue; }
+    if ((m = /^\x1b\[(\d+)(?:;(\d+))?~/.exec(s))) {
+      const mod = m[2] ? +m[2] - 1 : 0;
+      out.push({ name: TILDE[m[1]] || 'unknown', shift: !!(mod & 1), meta: !!(mod & 2), ctrl: !!(mod & 4), seq: m[0] });
+      s = s.slice(m[0].length); continue;
+    }
     if ((m = /^\x1bO([A-DHF])/.exec(s))) { out.push({ name: CSI[m[1]], seq: m[0] }); s = s.slice(3); continue; }
     if ((m = /^\x1b\[[IO]/.exec(s))) { s = s.slice(3); continue; } // focus events
     if (s[0] === '\x1b' && s.length > 1 && s[1] !== '\x1b' && s[1] !== '[') {
