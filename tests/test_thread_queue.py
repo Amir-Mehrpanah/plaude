@@ -246,6 +246,60 @@ class MutedNames(Base):
         self.assertEqual(out["updatedInput"]["subagent_type"], "\u266a-auditor")
 
 
+class LaunchRules(Base):
+    """One refusal names every launch requirement, and a queue edit on another thread
+    never changes which thread the next launch counts for."""
+    RULES = ("subagent_type", "`model`", 'plaude-thread N "<label>"', "one live agent per thread",
+             "--task")
+
+    def assert_full_rule(self, reason):
+        for part in self.RULES:
+            self.assertIn(part, reason)
+
+    def test_task_on_another_thread_keeps_the_declared_thread(self):
+        for argv in (["3", "fix parser"], ["4", "--task", "later x"],
+                     ["1", "--task", "later y"], ["1", "--close", "later y"]):
+            p = subprocess.run([sys.executable, THREAD, "--session", S] + argv,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, env=self.env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+        record = threads.load(S)
+        self.assertEqual(record["current"], 3)
+        self.assertEqual(threads.touched(record), [1, 3, 4])  # queue edits are still work
+        self.assertEqual(record["threads"]["4"]["queue"], ["later x"])
+        out = self.launch("implementer", "t1")
+        self.assertEqual(out["updatedInput"]["description"],
+                         "\u266b\u266a-implementer: fix the parser")  # thread 3's glyph
+
+    def test_done_still_declares(self):
+        threads.declare(S, 2, "beta", mark=threads.DONE)
+        self.assertEqual(threads.load(S)["current"], 2)
+
+    def test_task_alone_declares_nothing(self):
+        threads.declare(S, 1, "alpha", task="later")
+        self.assertNotIn("current", threads.load(S))
+        out = self.launch()
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assert_full_rule(out["permissionDecisionReason"])
+
+    def test_one_refusal_names_every_missing_requirement(self):
+        out = self.hook(NAMED, {"hook_event_name": "PreToolUse", "session_id": S,
+                                "tool_name": "Agent", "tool_use_id": "t1", "tool_input": {
+                                    "subagent_type": "implementer", "prompt": "x"}})
+        reason = out["permissionDecisionReason"]
+        self.assertIn("fable for writing", reason)  # the missing model ...
+        self.assertIn("none is declared in this turn", reason)  # ... and thread, at once
+        self.assert_full_rule(reason)
+
+    def test_busy_thread_refusal_names_the_current_declaration(self):
+        threads.declare(S, 1, "alpha")
+        self.assertIn("updatedInput", self.launch("implementer", "t1"))
+        threads.declare(S, 3, "beta", task="x")  # a queue edit: thread 1 stays current
+        reason = self.launch("verifier", "t2")["permissionDecisionReason"]
+        self.assertIn('`plaude-thread 1 "alpha"`', reason)
+        self.assert_full_rule(reason)
+
+
 class ThreadTypes(Base):
     def test_model_is_required(self):
         threads.declare(S, 1, "alpha")

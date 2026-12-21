@@ -44,6 +44,9 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             MAX_TRAIL): where in the main transcript each one was made, so its turns can
             be tagged to threads after the fact (hooks/threadview.py). Older records
             have none: their turns belong to no thread.
+  touches   the turn's queue edits (`--task`, `--close`) as [n, at] pairs:
+            they count as work on n this turn (touched(), active()) but, unlike a
+            declaration, never set `current` or own a later launch (consumed with it).
   tasks     {task id: N or 0}: each background task (the `id` of a hook payload's
             background_tasks entry; for an agent also SubagentStop's `agent_id`) under
             the thread it was launched for: the latest declaration made before the
@@ -664,6 +667,14 @@ def sanitize(data):
                 if n is not None and at is not None:
                     data["decls"].append([n, at])
     data["trail"] = trail(data.get("trail"))
+    touches = data.get("touches")
+    data["touches"] = []
+    if isinstance(touches, list):
+        for item in touches:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                n, at = _thread_no(item[0]), _number(item[1])
+                if n is not None and at is not None:
+                    data["touches"].append([n, at])
     tasks = data.get("tasks")
     data["tasks"] = {}
     if isinstance(tasks, dict):
@@ -728,7 +739,8 @@ def active(data):
     threads = data.get("threads") or {}
     running = {_thread_no(n) for n in (data.get("tasks") or {}).values()} - {None}
     running.update(n for n, _ in kept(data))
-    declared = {_thread_no(item[0]) for item in data.get("decls") or []
+    declared = {_thread_no(item[0])
+                for item in (data.get("decls") or []) + (data.get("touches") or [])
                 if isinstance(item, (list, tuple)) and item}
     declared.add(_thread_no(data.get("current")))
     declared.discard(None)
@@ -765,8 +777,8 @@ def touched(data, since=None, extra=()):
     task ended since then (`ended`, set by finish()), plus `extra` (the threads of tasks
     that ended at this very hook)."""
     out = {_thread_no(n) for n in extra}
-    out.update(_thread_no(n) for n, at in data.get("decls") or []
-               if since is None or at >= since)
+    out.update(_thread_no(n) for n, at in (data.get("decls") or [])
+               + (data.get("touches") or []) if since is None or at >= since)
     if since is not None:
         out.update(int(k) for k, info in (data.get("threads") or {}).items()
                    if (_number(info.get("ended")) or 0) >= since)
@@ -1172,7 +1184,12 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
     report (is_report: n rang since the prompt, nothing runs for it): only the
     declaration is recorded, so the Stop is not sent back and stays silent; n stays
     free and keeps its label and ring time. A launch the turn attributes to n revives
-    n either way (attribute())."""
+    n either way (attribute()).
+
+    Only a declaration (no `task` or `close`; DONE and WAIT still declare: `N --done`
+    then a launch hands N's rest to that agent) makes n the current thread, the one the
+    next agent launch counts for (`current`, `decls`); a queue edit is recorded in
+    `touches` instead, so `plaude-thread 3 x; plaude-thread 1 --task y` launches for 3."""
     label = " ".join(label.split())[:LABEL_MAX]
     with locked(session_id):
         data = load(session_id)
@@ -1226,13 +1243,17 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             else:
                 info.pop("reason", None)
             data["threads"][str(n)] = info
-        data["current"] = n
-        data["at"] = at
-        decls = data.setdefault("decls", [])
+        if task is None and close is None:
+            data["current"] = n
+            data["at"] = at
+            decls = data.setdefault("decls", [])
+            # only a declaration enters the trail (hooks/threadview.py tags turns by it)
+            data["trail"] = trail(data.get("trail")) + [[n, at]]
+            del data["trail"][:-MAX_TRAIL]
+        else:  # a queue edit: work on n, but the next launch still counts for `current`
+            decls = data.setdefault("touches", [])
         decls.append([n, at])
         del decls[:-MAX_DECLS]
-        data["trail"] = trail(data.get("trail")) + [[n, at]]
-        del data["trail"][:-MAX_TRAIL]
         save(session_id, data)
     return n
 
@@ -1495,6 +1516,7 @@ def consume(data, since=None):
     for key in ("current", "at", "blocked"):
         data.pop(key, None)
     data["decls"] = []
+    data["touches"] = []
     if since is not None:
         data["sounded"] = {k: v for k, v in data["sounded"].items() if v >= since}
 

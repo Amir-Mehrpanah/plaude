@@ -576,10 +576,7 @@ def name_launch(data):
         record = threads.load(session)
         n = threads.declared(record, since)
         if n is None:
-            return ("Every agent launch belongs to a thread, and none is declared in this "
-                    "turn. Run `plaude-thread N \"<label>\"` first (Bash; N 1..9, the thread "
-                    "this work is for; `plaude-thread list` shows the live ones), then "
-                    "launch again."), None
+            return NO_THREAD + " " + LAUNCH_RULES, None
         updated = None
         if data["tool_name"] == "Workflow":
             why, updated = workflow_input(data, n)
@@ -591,7 +588,8 @@ def name_launch(data):
             return ("{0} is live on thread {1}, and a thread runs one agent at a time. "
                     "Parallel agents in a thread must run as a Workflow (its agents may run "
                     "side by side). Otherwise wait for {0} to end, or give this work to it "
-                    "(SendMessage).".format(taken, n)), None
+                    "(SendMessage). {2} {3}".format(taken, n, current_note(record, n),
+                                                   LAUNCH_RULES)), None
         threads.save(session, record)
     if data["tool_name"] == "Agent":
         return None, label(name, data["tool_input"], thread_type(n, role))
@@ -601,6 +599,52 @@ def name_launch(data):
 MODEL_REASON = ("Pick the model for this agent deliberately and pass it as `model`: "
                 "fable for writing, haiku or sonnet for simple tasks, opus for complex "
                 "work. A launch without one is refused.")
+NO_THREAD = ("Every agent launch belongs to a thread, and none is declared in this turn. "
+             "Run `plaude-thread N \"<label>\"` first (Bash; N 1..9, the thread this work "
+             "is for; `plaude-thread list` shows the live ones), then launch again.")
+# Every launch refusal ends with the whole rule, so one refusal teaches all of it.
+LAUNCH_RULES = (
+    "All launch requirements: (1) a named role as subagent_type, never general-purpose; "
+    "(2) `model` set deliberately (fable writing, haiku/sonnet simple, opus complex); "
+    "(3) the thread declared in this turn with `plaude-thread N \"<label>\"` (or "
+    "`plaude-thread <label>`) before the launch -- the latest declaration owns the "
+    "launch, and `--task`/`--close` on another thread do not change it; (4) one live "
+    "agent per thread: parallel work in a thread is a Workflow, else wait for its agent "
+    "or SendMessage it. Queue your own pending work with `plaude-thread N --task "
+    "\"<text>\"`, close it with `--close`/`--done`, and use `--wait \"<why>\"` when "
+    "you need the user.")
+
+
+def current_note(record, n):
+    """Which declaration made thread n the one this launch counts for."""
+    label = ((record.get("threads") or {}).get(str(n)) or {}).get("label") or ""
+    call = "plaude-thread {}".format(n) + (" \"{}\"".format(label) if label else "")
+    return ("This launch counted for thread {0} because thread {0} is current: your "
+            "latest declaration this turn, `{1}`. Declare the thread you mean "
+            "first.".format(n, call))
+
+
+def launch_problems(data):
+    """Every launch requirement this main-session Agent/Workflow call misses, as one
+    refusal (generic type, no model, no thread declared), or None."""
+    problems = []
+    why = check(data)
+    if why:
+        problems.append(why)
+    if not threaded(data) or not isinstance(data.get("tool_input"), dict):
+        return " ".join(problems) + " " + LAUNCH_RULES if problems else None
+    why = no_model(data)
+    if why:
+        problems.append(why)
+    if problems:
+        try:
+            record = threads.load(data["session_id"])
+            if threads.declared(record, transcript_state(data)[0]) is None:
+                problems.append(NO_THREAD)
+        except Exception:
+            pass
+        return " ".join(problems) + " " + LAUNCH_RULES
+    return None
 
 
 def no_model(data):
@@ -647,7 +691,8 @@ def check_resume(data):
     return ("{0} is live on thread {1}, and a thread runs one agent at a time: resuming "
             "{2} there would run two. Parallel agents in a thread must run as a Workflow "
             "(its agents may run side by side). Otherwise wait for {0} to end, or give "
-            "this work to it (SendMessage).".format(taken, n, data["tool_input"].get("to")))
+            "this work to it (SendMessage). {3}".format(taken, n, data["tool_input"].get("to"),
+                                                        LAUNCH_RULES))
 
 
 # PreToolUse waits this long at most for the session record's lock, well inside the hook's
@@ -671,11 +716,8 @@ def pre(data):
 def pre_checked(data):
     if data.get("tool_name") == "SendMessage":
         return check_resume(data), None
-    why = check(data)
+    why = launch_problems(data)
     if why or not threaded(data) or not isinstance(data.get("tool_input"), dict):
-        return why, None
-    why = no_model(data)
-    if why:
         return why, None
     return name_launch(data)
 
