@@ -271,12 +271,14 @@ class LaunchRules(Base):
         self.assertEqual(out["updatedInput"]["description"],
                          "\u266b\u266a-implementer: fix the parser")  # thread 3's glyph
 
-    def test_done_still_declares(self):
+    def test_done_and_labelled_task_still_declare(self):
         threads.declare(S, 2, "beta", mark=threads.DONE)
         self.assertEqual(threads.load(S)["current"], 2)
+        threads.declare(S, 5, "gamma", task="review")  # `plaude-thread 5 gamma --task ..`
+        self.assertEqual(threads.load(S)["current"], 5)
 
     def test_task_alone_declares_nothing(self):
-        threads.declare(S, 1, "alpha", task="later")
+        threads.declare(S, 1, task="later")  # no label: a bare queue edit
         self.assertNotIn("current", threads.load(S))
         out = self.launch()
         self.assertEqual(out["permissionDecision"], "deny")
@@ -294,7 +296,7 @@ class LaunchRules(Base):
     def test_busy_thread_refusal_names_the_current_declaration(self):
         threads.declare(S, 1, "alpha")
         self.assertIn("updatedInput", self.launch("implementer", "t1"))
-        threads.declare(S, 3, "beta", task="x")  # a queue edit: thread 1 stays current
+        threads.declare(S, 3, task="x")  # a bare queue edit: thread 1 stays current
         reason = self.launch("verifier", "t2")["permissionDecisionReason"]
         self.assertIn('`plaude-thread 1 "alpha"`', reason)
         self.assert_full_rule(reason)

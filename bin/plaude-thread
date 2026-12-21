@@ -7,7 +7,9 @@ launched is for, the orchestrator's own pending tasks on it, or that it waits on
                                 need it: the turn's latest declaration owns them
     plaude-thread <N> [label] --task "<text>"
                                 your own pending task joins N's queue (holds N open
-                                while its agents end)
+                                while its agents end). Without a label it (like
+                                --close) is not a declaration: the next launch
+                                still counts for the turn's latest declaration
     plaude-thread <N> [label] --close "<text>"
                                 that own task leaves N's queue
     plaude-thread <N> [label] --done

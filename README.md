@@ -1001,18 +1001,25 @@ that was not checked. Verify with `/permissions`.
 ## The orchestrator briefing
 
 `install.sh` adds a SessionStart hook (`plans brief --hook`) to the user settings,
-the one SessionStart mechanism plaude has. Every session gets the orchestrator role
-and the relay: the bodies of the installed `orchestrator` and `relay` skills and the
-relay's `orchestrator agents=subagents step=fix` rules (the main session is the
-orchestrator everywhere, since `orchestrator-no-edits.py` keeps its edits with agents
-everywhere). A session that starts in a plaude project's directory -- the one its `PLANS_DIR` fence
+the one SessionStart mechanism plaude has. Every session gets, first, the launch rules
+(`templates/launch-rules.md`: declare the thread, one agent per thread, a named role and a
+deliberate `model`), then the orchestrator role: the relay's `orchestrator
+agents=subagents` rules (the main session is the orchestrator everywhere, since
+`orchestrator-no-edits.py` keeps its edits with agents everywhere), and a list of
+reference files -- the `orchestrator` and `relay` skills, the `step=fix` rules, the
+thread-sound details, the workflow scripts -- each with when to read it. Claude Code
+inlines hook context only up to 10,000 characters (past it the model sees a 2 KB preview
+and a file path), so the briefing is held to 9,000 (`planbrief.BUDGET`): the live tree
+takes only the room left, and an assembly still over budget starts with a warning line
+naming the saved full text (`<config dir>/plaude-briefing/last-briefing.md`). A session that starts in a plaude project's directory -- the one its `PLANS_DIR` fence
 names, or the one a root's `cwd:` contains -- is told it is that project's
 orchestrator and how plaude works there: the planner owns the tree, code changes
 happen in a worktree per agent in the node's repo and land through `plaude-land`,
 batches run as `plaude-step-loop` / `plaude-round`, waits and records are shell, and
 reversible calls are not questions. The text is `templates/orchestrator-brief.md`,
 filled with the project's roles, landing config, lock and sharing, then the live tree
-(unless the project's own SessionStart hook prints it), before the role. Anywhere
+(unless the project's own SessionStart hook prints it), after the launch rules and
+before the role. Anywhere
 else it prints only the role. `s` on a root starts a session seeded as the orchestrator.
 
 ## The project fence

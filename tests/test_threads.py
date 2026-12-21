@@ -1736,7 +1736,7 @@ class Injection(Base):
         # mute silences sounds only: launches still need a thread, so the skill loads
         answer = self.brief()
         text = answer["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("plaude-thread <N>", text)
+        self.assertIn('plaude-thread N "<label>"', text)
         self.assertIn("thread sounds", answer["systemMessage"])
         open(os.path.join(self.config, "plaude-muted"), "w").close()
         self.assertEqual(self.brief(), answer)
@@ -1744,6 +1744,8 @@ class Injection(Base):
     def test_skill_is_micro(self):
         with open(os.path.join(ROOT, "templates", "thread-sounds.md"), encoding="utf-8") as h:
             self.assertLessEqual(len(h.read().strip().splitlines()), 6)
+        with open(os.path.join(ROOT, "templates", "launch-rules.md"), encoding="utf-8") as h:
+            self.assertLessEqual(len(h.read()), 2000)  # inside Claude Code's 2 KB preview
 
 
 if __name__ == "__main__":

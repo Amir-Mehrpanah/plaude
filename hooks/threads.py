@@ -44,7 +44,7 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             MAX_TRAIL): where in the main transcript each one was made, so its turns can
             be tagged to threads after the fact (hooks/threadview.py). Older records
             have none: their turns belong to no thread.
-  touches   the turn's queue edits (`--task`, `--close`) as [n, at] pairs:
+  touches   the turn's bare queue edits (`N --task`, `N --close`, no label) as [n, at] pairs:
             they count as work on n this turn (touched(), active()) but, unlike a
             declaration, never set `current` or own a later launch (consumed with it).
   tasks     {task id: N or 0}: each background task (the `id` of a hook payload's
@@ -1186,8 +1186,8 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
     free and keeps its label and ring time. A launch the turn attributes to n revives
     n either way (attribute()).
 
-    Only a declaration (no `task` or `close`; DONE and WAIT still declare: `N --done`
-    then a launch hands N's rest to that agent) makes n the current thread, the one the
+    Only a declaration (a label given, or no `task` or `close`; DONE and WAIT declare:
+    `N --done` then a launch hands N's rest to that agent) makes n the current thread, the one the
     next agent launch counts for (`current`, `decls`); a queue edit is recorded in
     `touches` instead, so `plaude-thread 3 x; plaude-thread 1 --task y` launches for 3."""
     label = " ".join(label.split())[:LABEL_MAX]
@@ -1243,7 +1243,7 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             else:
                 info.pop("reason", None)
             data["threads"][str(n)] = info
-        if task is None and close is None:
+        if (task is None and close is None) or label:
             data["current"] = n
             data["at"] = at
             decls = data.setdefault("decls", [])

@@ -608,7 +608,7 @@ LAUNCH_RULES = (
     "(2) `model` set deliberately (fable writing, haiku/sonnet simple, opus complex); "
     "(3) the thread declared in this turn with `plaude-thread N \"<label>\"` (or "
     "`plaude-thread <label>`) before the launch -- the latest declaration owns the "
-    "launch, and `--task`/`--close` on another thread do not change it; (4) one live "
+    "launch, and a bare `plaude-thread N --task`/`--close` (no label) does not change it; (4) one live "
     "agent per thread: parallel work in a thread is a Workflow, else wait for its agent "
     "or SendMessage it. Queue your own pending work with `plaude-thread N --task "
     "\"<text>\"`, close it with `--close`/`--done`, and use `--wait \"<why>\"` when "

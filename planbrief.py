@@ -26,6 +26,18 @@ never a sync). Inside the autosync planner run itself (PLAUDE_AUTOSYNC_CHILD=1) 
 hook prints nothing: that session is the planner, not an orchestrator, so it gets no
 role, no relay and no thread-sound rule (plaude-thread is a no-op there).
 
+Size: Claude Code inlines a hook's additionalContext only up to INLINE_LIMIT (10,000)
+characters; past it the model sees a ~2 KB preview and a file path, and in practice never
+opens the file. So the briefing is built to BUDGET, in priority order: the launch rules
+(templates/launch-rules.md: threads, one agent per thread, role and model) first, then the
+project's rules, its live tree (cut to TREE_MAX), the standing orchestrator rules (relay
+`orchestrator agents=subagents`) and a list of reference files with when to read each.
+Long reference material (the orchestrator and relay skills, the fix step, the thread-sound
+details, workflow code) is named by path there, not inlined. Should the assembly still
+exceed BUDGET (fit()), the full text is saved to a file and the injected text starts with a
+warning line naming it, then keeps the parts that fit; tests/test_planbrief_role.py holds a
+typical project under BUDGET.
+
 Which project: the session's `PLANS_DIR` (a project fence) when set; else the
 project whose root's `cwd:` contains the session's directory (the deepest such
 root). A directory no root claims gets no project briefing, only the role.
@@ -42,6 +54,14 @@ TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
                         "orchestrator-brief.md")
 THREADS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
                        "thread-sounds.md")
+LAUNCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
+                      "launch-rules.md")
+# Claude Code (2.1.x) replaces hook context longer than this with a file path and a 2 KB
+# preview ("Output too large (16.6KB) ... Preview (first 2KB)"); the smallest SessionStart
+# briefing it persisted here was 11.4 KB, consistent with its documented 10,000-character cap.
+INLINE_LIMIT = 10000
+BUDGET = 9000  # what the briefing aims for: a margin under INLINE_LIMIT
+TREE_MAX = 1500  # the live tree's share; `plans` prints the rest
 
 
 def real(path):
@@ -152,8 +172,8 @@ def own_hook_prints_tree(cwd):
     return False
 
 
-def tree_listing(tree, project, cwd):
-    if own_hook_prints_tree(cwd):
+def tree_listing(tree, project, cwd, limit=TREE_MAX):
+    if own_hook_prints_tree(cwd) or limit < 300:
         return ""
     plans, progress, unmarked = plantree.load(tree)
     out = subprocess.run([sys.executable, os.path.join(os.path.dirname(
@@ -161,10 +181,27 @@ def tree_listing(tree, project, cwd):
         "--project", project, "--color", "never"], stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True,
         timeout=20).stdout.rstrip()
-    return "## Live plan tree for {} (`plans` shows all of it)\n{}".format(project, out)
+    return "## Live plan tree for {} (`plans` shows all of it)\n{}".format(
+        project, cut_lines(out, limit - 60 - len(project)))
 
 
-def brief(cwd, fence=None):
+def cut_lines(text, limit):
+    """`text` cut at a line end to at most `limit` characters, with a closing line saying
+    how many lines were left out."""
+    if len(text) <= limit:
+        return text
+    lines, kept, size = text.splitlines(), [], 0
+    for line in lines:
+        if size + len(line) + 1 > limit - 60:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    return "\n".join(kept + ["... {} more lines: run `plans`".format(len(lines) - len(kept))])
+
+
+def brief(cwd, fence=None, tree_room=None):
+    """The project's briefing; with its live tree it stays within `tree_room` characters
+    (None: the tree alone gets TREE_MAX)."""
     found = find_project(cwd, fence)
     if not found:
         return ""
@@ -173,50 +210,108 @@ def brief(cwd, fence=None):
         text = handle.read()
     values = {"project": project, "tree": tree, "roles": roles_text(root),
               "land": land_text(root, tree), "lock": lock_text(tree),
-              "shared": shared_text(tree), "tree_listing": tree_listing(tree, project, cwd)}
+              "shared": shared_text(tree), "tree_listing": ""}
     for key, value in values.items():
         text = text.replace("{" + key + "}", value)
-    return text.rstrip() + "\n"
+    text = text.rstrip() + "\n"
+    if tree_room is None:
+        tree_room = TREE_MAX + len(text) + 2
+    listing = tree_listing(tree, project, cwd, min(TREE_MAX, tree_room - len(text) - 2))
+    return text + ("\n" + listing.rstrip() + "\n" if listing else "")
 
 
-def front_matter_dropped(text):
-    lines = text.splitlines(True)
-    if lines and lines[0].strip() == "---":
-        for i in range(1, len(lines)):
-            if lines[i].strip() == "---":
-                return "".join(lines[i + 1:])
-    return text
+def skills_dir():
+    return os.path.join(plantree.claude_dir(), "skills")
+
+
+def has_role():
+    skills = skills_dir()
+    return all(os.path.isfile(os.path.join(skills, name, "SKILL.md"))
+               for name in ("orchestrator", "relay"))
 
 
 def role():
-    """The orchestrator role and the relay, as the installed skills give them; empty
-    when either skill is missing."""
-    skills = os.path.join(plantree.claude_dir(), "skills")
-    parts = []
-    for name in ("orchestrator", "relay"):
-        try:
-            with open(os.path.join(skills, name, "SKILL.md"), encoding="utf-8") as handle:
-                parts.append(front_matter_dropped(handle.read()).strip() + "\n")
-        except OSError:
-            return ""
-    relay = os.path.join(skills, "relay", "scripts", "relay.py")
+    """The orchestrator role's standing rules (relay `orchestrator agents=subagents`);
+    empty when the orchestrator or relay skill is missing. The skills themselves and the
+    step rules are named by path in references(), not inlined."""
+    if not has_role():
+        return ""
+    relay = os.path.join(skills_dir(), "relay", "scripts", "relay.py")
     try:
         rules = subprocess.run([sys.executable, relay, "resolve", "orchestrator",
-                                "agents=subagents", "step=fix"], stdin=subprocess.DEVNULL,
+                                "agents=subagents"], stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                universal_newlines=True, timeout=10).stdout
     except (OSError, subprocess.TimeoutExpired):
         rules = ""
-    return ("The orchestrator role and the relay are loaded (SessionStart hook). Their "
-            "skill files follow; get step rules through the relay as they say.\n\n"
-            + "\n".join(parts) + "\n" + rules).rstrip() + "\n"
+    return ("## The orchestrator role and the relay are loaded (SessionStart hook)\n"
+            "This session is the orchestrator for every task in it. Its standing rules, "
+            "from the relay:\n\n" + rules).rstrip() + "\n"
+
+
+def references():
+    """Where the long reference material lives, one line each saying when to read it."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    lines = ["## Read when needed (not inlined: open the file at that point)"]
+    if has_role():
+        skills = skills_dir()
+        relay = os.path.join(skills, "relay", "scripts", "relay.py")
+        lines += [
+            "- Before briefing a fix for an error an agent, workflow or tool made: "
+            "`python3 {} resolve orchestrator agents=subagents step=fix` (the cause, the "
+            "lowest layer, sibling paths, a test through each; a note is never a fix).".format(relay),
+            "- Before coordinating role agents on a unit of work (writer, critics, "
+            "converge) or briefing one with relay rules: {}/orchestrator/SKILL.md, then "
+            "`python3 {} describe orchestrator` for its steps.".format(skills, relay),
+            "- Before changing a routed skill or choosing a relay descriptor: "
+            "{}/relay/SKILL.md.".format(skills)]
+    lines += [
+        "- For how the band, done rings, reports and the Stop send-back treat threads: "
+        "{}.".format(THREADS),
+        "- Before starting or writing a Workflow: {}/workflows/plaude-step-loop.js and "
+        "plaude-round.js (their header comments).".format(here)]
+    return "\n".join(lines) + "\n"
 
 
 def threads():
-    """The thread-sounds micro skill, muted or not: mute silences sounds and pop-ups
-    only, every launch still belongs to a declared thread (hooks/agent-named.py)."""
-    with open(THREADS, encoding="utf-8") as handle:
+    """The launch rules (threads, one agent per thread, role and model), muted or not:
+    mute silences sounds and pop-ups only, every launch still belongs to a declared
+    thread (hooks/agent-named.py). The thread-sounds micro skill is named in
+    references()."""
+    with open(LAUNCH, encoding="utf-8") as handle:
         return handle.read().strip() + "\n"
+
+
+def fit(parts, budget=BUDGET, save=None):
+    """The briefing from `parts` (text, highest priority first). Within `budget` it is
+    their join. Over it, the full text goes to `save(text)` (returns its path) and the
+    result is a warning line naming that file, then the parts that still fit, in order."""
+    text = "\n".join(p for p in parts if p)
+    if len(text) <= budget:
+        return text
+    path = save(text) if save else None
+    head = ("WARNING: the plaude briefing is {} characters, over its {} budget (Claude Code "
+            "inlines hook context only up to {}); parts are left out. {}\n".format(
+                len(text), budget, INLINE_LIMIT,
+                "Read the full text now: {}".format(path) if path else
+                "Run `plans brief` for the full text."))
+    out = head
+    for part in parts:
+        if part and len(out) + len(part) + 1 <= budget:
+            out += "\n" + part
+    return out
+
+
+def save_full(text):
+    folder = os.path.join(plantree.claude_dir(), "plaude-briefing")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "last-briefing.md")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+    except OSError:
+        return None
 
 
 def main(argv):
@@ -243,17 +338,20 @@ def main(argv):
         cwd = cwd or event.get("cwd")
     cwd = cwd or os.getcwd()
     fence = plantree.fenced_or_exit(args.plans_dir, args.project, default=None)
-    texts = []
-    for part in (lambda: brief(cwd, fence), role, threads):
+    texts = {}
+    # the project's briefing last: its live tree takes the room the other parts leave
+    for key, part in (("sounds", threads), ("loaded", role), ("refs", references),
+                      ("project", lambda: brief(cwd, fence, BUDGET - 8 - sum(
+                          len(t) for t in texts.values())))):
         try:
-            texts.append(part())
+            texts[key] = part()
         except Exception as problem:  # a session start must never fail on the briefing
             sys.stderr.write("plans brief: {}\n".format(problem))
-            texts.append("")
-    project, loaded, sounds = (texts + ["", "", ""])[:3]
-    text = "\n".join(t for t in (project, loaded, sounds) if t)
-    if not text:
+            texts[key] = ""
+    sounds, project, loaded, refs = (texts[k] for k in ("sounds", "project", "loaded", "refs"))
+    if not (sounds or project or loaded):
         return 0
+    text = fit([sounds, project, loaded, refs], save=save_full if args.hook else None)
     if args.hook:
         said = []
         if project:
@@ -261,6 +359,8 @@ def main(argv):
         if loaded:
             said.append("orchestrator role and relay ("
                         + loaded.strip().splitlines()[-1].strip("= ") + ")")
+        if len(text) > BUDGET:
+            said.append("(over budget: {} characters)".format(len(text)))
         if sounds:
             said.append("thread sounds")
         json.dump({"systemMessage": "Loaded the " + " and the ".join(said),
