@@ -154,8 +154,9 @@ test('band contract: @plaude_sel mirrored into @plaude_band_sel while this pane 
   assert.deepEqual(calls[0], ['set-option', '-p', '-t', '%3', '@plaude_sel', '2',
     ';', 'if-shell', '-F', '#{==:#{@plaude_band_pane},%3}', 'set-option -g @plaude_band_sel 2']);
   sel.clear();
-  assert.deepEqual(calls[1], ['set-option', '-p', '-u', '-t', '%3', '@plaude_sel',
-    ';', 'if-shell', '-F', '#{==:#{@plaude_band_pane},%3}', 'set-option -gu @plaude_band_sel']);
+  // mirror unset first: it must run even when the pane is already gone
+  assert.deepEqual(calls[1], ['if-shell', '-F', '#{==:#{@plaude_band_pane},%3}', 'set-option -gu @plaude_band_sel',
+    ';', 'set-option', '-p', '-u', '-t', '%3', '@plaude_sel']);
   // the session id, by which plaude-mute finds this pane
   const sc = [];
   const sess = new PaneSignal({ pane: '%3', option: SESSION_OPTION, run: (c, a, o, cb) => { sc.push(a); cb(); } });

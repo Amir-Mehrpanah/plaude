@@ -76,8 +76,11 @@ export class PaneSignal {
   clear() {
     if (!this.pane) return;
     this.want = null;
-    const mirror = this.mirrored(`set-option -gu ${this.mirror}`);
-    try { this.runSync('tmux', ['set-option', '-p', '-u', '-t', this.pane, this.option, ...mirror], { stdio: 'ignore', timeout: 2000 }); } catch {}
+    // The mirror unset goes first: with the pane already gone the pane unset fails and
+    // tmux aborts the rest of the chain, leaving the band on a dead tui.
+    const mirror = this.mirrored(`set-option -gu ${this.mirror}`).slice(1);
+    const own = ['set-option', '-p', '-u', '-t', this.pane, this.option];
+    try { this.runSync('tmux', mirror.length ? [...mirror, ';', ...own] : own, { stdio: 'ignore', timeout: 2000 }); } catch {}
   }
 }
 

@@ -40,7 +40,7 @@ SEL_RE = r"#\{\?#\{==:" + re.escape(threads.SEL_FORMAT) + r",\d\},#\[.*?\],\}"
 
 def bare(text):
     """A band format without its click ranges and selected-thread styles, '####' (a '#'
-    under the status line's #{E:...}) back to '##': the drawing alone."""
+    under the status line's #{E:...}, as '#{l:####}') back to '##': the drawing alone."""
     text = re.sub(r"#\[(?:range=user\|plaude_(?:mute|t\d)|norange)\]", "", text)
     text = re.sub(SEL_RE, "", text)
     out, opened = [], False
@@ -52,7 +52,7 @@ def bare(text):
         elif re.fullmatch(r"#\[[a-z]+\]", token):
             opened = True
         out.append(token)
-    return "".join(out).replace("####", "##")
+    return "".join(out).replace("#{l:####}", "##")
 SETTLE = 0.8  # the detached play queue: python start, then the stub player
 ON, OFF = "[\u266a]", "[\u2801]"  # the empty cue: sound on, muted (braille thread 1)
 
@@ -1479,7 +1479,7 @@ class Band(Base):
         # '####': the status line expands the band once more (#{E:@plaude_mute})
         self.assertEqual(bare(threads.cue(record, project="de#mo", width=80, style="blink")),
                          "[de##mo: \u266aalpha]")
-        self.assertIn("de####mo", threads.cue(record, project="de#mo", width=80, style=""))
+        self.assertIn("de#{l:####}mo", threads.cue(record, project="de#mo", width=80, style=""))
         self.assertEqual(threads.cue(record, project="de#mo", width=80), "[de#mo: \u266aalpha]")
 
     def test_percent_in_project_and_label_is_escaped(self):
@@ -1487,8 +1487,8 @@ class Band(Base):
         record = threads.sanitize({"threads": {"1": {"label": "50%off", "last": 1.0}},
                                    "decls": [[1, 1.0]]})
         text = threads.cue(record, project="p%H#(x)", width=80, style="")
-        self.assertIn("[p%%H####(x):", text)
-        self.assertEqual(threads.tmux_text("a#%b"), "a####%%b")
+        self.assertIn("[p%%H#{l:####}(x):", text)
+        self.assertEqual(threads.tmux_text("a#%b"), "a#{l:####}%%b")
         self.assertEqual(threads.cue(record, project="p%H", width=80), "[p%H: \u266a50-off]")
 
     def test_label_width_lives_in_the_tmux_conf(self):
@@ -2016,6 +2016,22 @@ class BandClickOnTmux(Base):
                         row())
         time.sleep(1.2)  # a status-interval: a #(...) would have run by now
         self.assertFalse(os.path.exists(marker))
+
+    def test_hash_in_project_draws_as_one_hash(self):
+        """A '#' draws as one '#' wherever it stands: before a '[', before the band's own
+        style tags, doubled, at the end of the name (the band's drawn row, both from the
+        band and from plaude-mute's fallback)."""
+        conf = os.path.join(ROOT, "plaude.tmux.conf")
+        self.assertEqual(self.tmux(self.inner, "-f", conf, "new-session", "-d", "-s", "demo",
+                                   "-x", "80", "-y", "10", "sleep 600").returncode, 0)
+        self.addCleanup(self.tmux, self.inner, "kill-server")
+        self.tmux(self.inner, "set-option", "-g", "status-right-length", "200")
+        threads.declare("s", 1, "alpha")
+        screen, row = self.attach("demo")
+        for project in ("#[fg=red]x", "a#b", "ab#", "a##b", "a#[b"):
+            self.tmux(self.inner, "set-option", "-g", "@plaude_project", project)
+            subprocess.run(["sh", MUTE, "sync"], env=self.env)
+            self.assertTrue(self.wait(lambda: "[%s:" % project in row(), 5), (project, row()))
 
     def test_drag_in_a_shell_pane_still_copies(self):
         """With the mouse on, a drag over a pane whose program does not take the mouse

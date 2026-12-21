@@ -1697,15 +1697,18 @@ SEL_FORMAT = "#{?@plaude_band_pane,#{@plaude_band_sel},#{@plaude_sel}}"
 
 def tmux_text(text):
     """User text (a project name, a label) as literal text in the band's format, which
-    the status line expands twice (#{E:@plaude_mute}): '#' as '####' (never a format,
-    a style or a #(command)), '%' as '%%' (E: runs strftime: never the hour)."""
-    return text.replace("#", "####").replace("%", "%%")
+    the status line expands twice (#{E:@plaude_mute}, then format_draw): '#' as
+    '#{l:####}' (E: yields '##', which draws one '#': never a format, a style or a
+    #(command)), '%' as '%%' (E: runs strftime: never the hour). Not a bare '####': E:
+    keeps '##' before a '[' and the drawing then shows '##', and before a style tag
+    '####' turns the tag into text."""
+    return text.replace("#", "#{l:####}").replace("%", "%%")
 
 
 def render_cells(cells, style, sel_style=None, ranges=None):
     """The text of (char, marked[, owner]) cells: plain without `style`; else a tmux
     format for the status line to expand once more (#{E:@plaude_mute}): text through
-    tmux_text() ('#' as '####', '%' as '%%'),
+    tmux_text() ('#' as '#{l:####}', '%' as '%%'),
     each run of marked cells as #[style]...#[default], each owner's run in its click
     range (#[range=user|plaude_mute], #[range=user|plaude_t<n>], range_name()) and
     #[norange] where no owner, and with `sel_style` each thread run opened by

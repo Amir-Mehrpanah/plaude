@@ -364,7 +364,7 @@ class BandRoom(unittest.TestCase):
         band = self.tmux("show", "-gqv", "@plaude_mute").stdout.rstrip("\n")
         band = re.sub(r"#\{\?#\{==:" + re.escape(threads.SEL_FORMAT) + r",\d\},#\[.*?\],\}", "",
                       band)
-        return len(re.sub(r"#\[[^\]]*\]", "", band).replace("####", "#"))
+        return len(re.sub(r"#\[[^\]]*\]", "", band).replace("#{l:####}", "#"))
 
     def test_empty_status_left_costs_only_the_trailing_cell(self):
         self.assertEqual(self.tmux("show", "-gqv", "status-left").stdout.strip(), "")
@@ -387,6 +387,37 @@ class BandRoom(unittest.TestCase):
         self.tmux("new-window", "-d", "-t", "t")
         # "0:xyz" + separator + "1:xy"
         self.assertEqual(self.room(), self.WIDTH - 1 - 5 - 1 - 4)
+
+    def test_band_pane_prefers_a_live_tui_then_the_latest_window(self):
+        """A SIGKILLed tui leaves its @plaude_session on a surviving shell pane: the
+        band's pane is the pane running node, whichever is newer, and among tuis the
+        one in the most recently active window."""
+        node = os.path.join(self.stubs, "node")
+        shutil.copy(shutil.which("sleep"), node)
+        panes = {}
+
+        def window(name, cmd, sel):
+            pane = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-n", name,
+                             "-t", "t", cmd).stdout.strip()
+            self.tmux("set-option", "-p", "-t", pane, "@plaude_session", "w")
+            self.tmux("set-option", "-p", "-t", pane, "@plaude_sel", sel)
+            panes[name] = pane
+
+        def band_pane():
+            env = dict(os.environ, PATH=self.stubs + os.pathsep + os.environ["PATH"])
+            env.pop("CLAUDE_CODE_SESSION_ID", None)
+            subprocess.run(["sh", os.path.join(TOOLS, "bin", "plaude-mute"), "sync"], env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+            return (self.tmux("show-options", "-gqv", "@plaude_band_pane").stdout.strip(),
+                    self.tmux("show-options", "-gqv", "@plaude_band_sel").stdout.strip())
+
+        window("old", "%s 600" % node, "1")
+        time.sleep(1.2)
+        window("stale", "sleep 600", "3")   # newer, but a shell's pane, not the tui
+        self.assertEqual(band_pane(), (panes["old"], "1"))
+        time.sleep(1.2)
+        window("new", "%s 600" % node, "2")
+        self.assertEqual(band_pane(), (panes["new"], "2"))
 
 
 class WideBandRoom(BandRoom):

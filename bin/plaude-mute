@@ -91,10 +91,11 @@ fallback() {
 }
 
 # literal TEXT: TEXT as literal text in the band's format, which the status line
-# expands twice (#{E:@plaude_mute}): '#' as '####' (never a format, a style or a
-# #(command)), '%' as '%%' (E: runs strftime) -- hooks/threads.py tmux_text.
+# expands twice (#{E:@plaude_mute}): '#' as '#{l:####}' (never a format, a style or a
+# #(command); a bare '####' misdraws before '[' or a style tag), '%' as '%%' (E: runs
+# strftime) -- hooks/threads.py tmux_text.
 literal() {
-    printf '%s\n' "$1" | sed 's/#/####/g; s/%/%%/g'
+    printf '%s\n' "$1" | sed 's/#/#{l:####}/g; s/%/%%/g'
 }
 
 # label [WIDTH [PROJECT [LABEL_WIDTH]]]: the plain cue.
@@ -173,9 +174,20 @@ push() {
     # None found: both unset, and the band reads the viewed pane's @plaude_sel.
     sock=$1 bpane="" bsel=""
     case "$session" in ''|*[!0-9A-Za-z_-]*) ;; *)
+        # Several panes may carry the session (a SIGKILLed tui leaves its options on a
+        # surviving shell): prefer a live pane running node (the tui), then the one
+        # whose window was active last -- all from the one tmux call.
         found=$($run tmux -S "$sock" list-panes -a \
-            -F '#{pane_id} #{@plaude_session} #{@plaude_sel}' 2>/dev/null </dev/null \
-            | awk -v s="$session" '$2 == s { print $1, $3; exit }')
+            -F '#{pane_id}|#{@plaude_session}|#{@plaude_sel}|#{pane_dead}|#{window_activity}|#{pane_current_command}' \
+            2>/dev/null </dev/null \
+            | awk -F'|' -v s="$session" '$2 == s {
+                    rank = ($4 == 0) * 2 + ($6 == "node")
+                    act = $5 + 0
+                    if (!n++ || rank > best || (rank == best && act > when)) {
+                        best = rank; when = act; pick = $1 " " $3
+                    }
+                }
+                END { if (n) print pick }')
         set -- $found
         bpane=${1:-} bsel=${2:-} ;;
     esac
