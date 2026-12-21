@@ -41,6 +41,30 @@ def tool_result(uuid, t):
                 {"type": "tool_result", "tool_use_id": "tu", "content": "3"}]}}
 
 
+def handback(uuid, t, task, marker=None):
+    """A peer hand-back as Claude Code writes it: a meta user entry from another
+    session (generic text)."""
+    e = {"type": "user", "uuid": uuid, "timestamp": stamp(t) if t is not None else "garbage",
+         "isMeta": True, "turnOrigin": "peer",
+         "origin": {"kind": "peer", "from": task, "senderTaskId": task, "body": "report"},
+         "message": {"role": "user", "content": "Another Claude session sent a message:\n"
+                     '<agent-message from="{}">report</agent-message>'.format(task)}}
+    if marker is not None:
+        e.update(turnPromptId=uuid, turnPosition={"promptIndex": 1, "turnIndex": marker})
+    return e
+
+
+def marked(entry, index):
+    """A human prompt with Claude Code's turn markers."""
+    entry = dict(entry, turnOrigin="human", origin={"kind": "human"},
+                 turnPromptId=entry["uuid"], turnPosition={"promptIndex": index, "turnIndex": index})
+    return entry
+
+
+def system(t, subtype="turn_duration"):
+    return {"type": "system", "subtype": subtype, "uuid": "sys" + str(t), "timestamp": stamp(t)}
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -167,6 +191,57 @@ class Tagging(Base):
         self.declare(2, T0 + 6)
         self.assertEqual([(t["uuid"], t["thread"]) for t in threadview.view(SESSION)["turns"]],
                          [("p1", 2)])
+
+
+class Handbacks(Base):
+    def own(self, task_id, n):
+        with threads.locked(SESSION):
+            data = threads.load(SESSION)
+            data["owners"][task_id] = n
+            threads.save(SESSION, data)
+
+    def test_handback_opens_a_turn_tagged_to_its_sender(self):
+        self.write([prompt("p1", T0), reply("a1", T0 + 1), system(T0 + 2),
+                    handback("h1", T0 + 10, "agentA"), reply("a2", T0 + 11), system(T0 + 12)])
+        self.declare(1, T0 + 0.5)
+        self.own("agentA", 3)
+        out = threadview.view(SESSION)
+        self.assertEqual([(t["uuid"], t["kind"], t["thread"]) for t in out["turns"]],
+                         [("p1", "prompt", 1), ("h1", "handback", 3)])
+
+    def test_declaration_in_a_handback_turn_does_not_retag_the_prompt(self):
+        self.write([prompt("p1", T0), handback("h1", T0 + 10, "agentA")])
+        self.declare(1, T0 + 1)
+        self.declare(2, T0 + 11)
+        self.assertEqual([t["thread"] for t in threadview.view(SESSION)["turns"]], [1, 2])
+
+    def test_markers_decide_the_boundaries(self):
+        # with markers, an unmarked notification (it ran no turn) folds into the turn
+        note = prompt("n1", T0 + 15, "<task-notification><task-id>agentA</task-id></task-notification>")
+        self.write([marked(prompt("p1", T0), 1), reply("a", T0 + 1),
+                    handback("h1", T0 + 10, "agentA", marker=2), note,
+                    marked(prompt("p2", T0 + 20), 3)])
+        self.own("agentA", 2)
+        out = threadview.view(SESSION)
+        self.assertEqual([(t["uuid"], t["kind"], t["thread"]) for t in out["turns"]],
+                         [("p1", "prompt", None), ("h1", "handback", 2), ("p2", "prompt", None)])
+
+    def test_from_attribute_when_origin_lacks_the_task(self):
+        e = handback("h1", T0 + 10, "agentB")
+        e["origin"] = {"kind": "peer"}
+        self.write([prompt("p1", T0), e])
+        self.own("agentB", 5)
+        self.assertEqual([t["thread"] for t in threadview.view(SESSION)["turns"]], [None, 5])
+
+    def test_unparseable_opener_time_stays_its_own_turn(self):
+        self.write([prompt("p1", T0), reply("a1", T0 + 1),
+                    handback("h1", None, "agentA"), reply("a2", T0 + 12)])
+        self.declare(1, T0 + 0.5)
+        self.declare(4, T0 + 12.5)
+        self.own("agentA", 3)
+        out = threadview.view(SESSION)
+        self.assertEqual([(t["uuid"], t["at"], t["thread"]) for t in out["turns"]],
+                         [("p1", T0, 1), ("h1", T0 + 12, 4)])
 
 
 class Agents(Base):

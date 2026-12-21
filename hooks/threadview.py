@@ -8,20 +8,29 @@ Read-only: it joins the thread record (hooks/threads.py, <config dir>/plaude-thr
 <session>.json) with the session's main transcript (<config dir>/projects/*/<session>.jsonl)
 and its agents' transcripts (<that dir>/<session>/subagents/agent-<id>.jsonl).
 
-Turns. The main transcript splits into turns at each opener: a user prompt (threads.
-is_prompt) or a task notification (a background task ended; Claude Code runs a turn for
-it, and each turn's Stop consumes its declarations). A turn belongs to the thread its
-latest `plaude-thread N` declaration names (the record's `trail`, by time: made at or
-after the turn's opener and before the next one) -- the rule hooks/agent-named.py applies
-to launches (threads.thread_at). A turn that switches thread mid-way goes to the later
-one. A notification turn with no declaration of its own belongs to the thread that owns
-the notified task (`owners`, from the notification's <task-id>): the agent's result lands
-there, so the thread's last message shows on its tab. Any other turn with no declaration
-belongs to no thread (it shows on tab 0 only, which shows every turn). A record from before `trail` tags no turn.
+Turns. The main transcript splits into turns at each opener. Claude Code marks the entry
+that starts a turn with `turnPosition` (its `turnIndex` counts every turn: a user prompt,
+an agent's peer hand-back, a notification that ran a turn); when the transcript carries
+any such marker, those entries are the openers. An older transcript without markers
+falls back to: a user prompt (threads.is_prompt), a task notification, or a peer
+hand-back (a meta user entry with `origin.kind` "peer", "Another Claude session sent a
+message: <agent-message from=...>"). Sidechain entries never open a turn.
+
+A turn's time span runs from its opener's timestamp (else its first timestamped entry)
+to the next turn's start. It belongs to the thread its latest `plaude-thread N`
+declaration in that span names (the record's `trail`) -- the rule hooks/agent-named.py
+applies to launches (threads.thread_at). A turn that switches thread mid-way goes to the
+later one. A hand-back or notification turn with no declaration of its own belongs to
+the thread that owns the task it reports (`owners`: the hand-back's `origin.senderTaskId`
+or `from=`, the notification's <task-id>), since the agent's result lands there. Any
+other turn with no declaration belongs to no thread (tab 0 only, which shows every
+turn); a turn whose time is unknown is still its own turn, tagged by its task alone. A
+record from before `trail` tags turns by their task only.
 
 Output:
   {"session": ID, "transcript": path or null,
-   "turns": [{"uuid", "at" (epoch), "kind": "prompt"|"notification", "thread": N or null}],
+   "turns": [{"uuid", "at" (epoch or null), "kind": "prompt"|"handback"|"notification"|"other",
+              "thread": N or null}],
    "threads": {"N": {"label", "state", "free", "turns": [uuid, ...],
                      "agents": [{"id", "name", "role", "running", "transcript"}]}}}
 `turns` lists every turn oldest first (tab 0); a thread's `turns` are the uuids of its
@@ -46,67 +55,112 @@ if os.path.dirname(os.path.realpath(__file__)) not in sys.path:
 import threads  # noqa: E402
 
 NOTIFICATION = "<task-notification>"
+PEER = "Another Claude session sent a message:"
+FROM = re.compile(r'<agent-message from="?([A-Za-z0-9_-]+)')
 TASK_ID = re.compile(r"<task-id>\s*([A-Za-z0-9_-]+)\s*</task-id>")
 USAGE = "usage: threadview.py [--session ID] [--thread N]\n"
 
 
-def is_opener(entry):
-    """(True, kind) for a main-transcript entry that starts a turn: a user prompt, or
-    a task notification; else (False, None)."""
-    if not isinstance(entry, dict):
-        return False, None
-    if threads.is_prompt(entry):
-        return True, "prompt"
-    if entry.get("type") != "user" or entry.get("isSidechain") or entry.get("isMeta"):
-        return False, None
+def _content_text(entry):
+    return threads.entry_text((entry.get("message") or {}).get("content")).lstrip()
+
+
+def _is_tool_result(entry):
     content = (entry.get("message") or {}).get("content")
-    if isinstance(content, list) and any(isinstance(p, dict) and p.get("type") == "tool_result"
-                                         for p in content):
-        return False, None
-    if threads.entry_text(content).lstrip().startswith(NOTIFICATION):
-        return True, "notification"
-    return False, None
+    return isinstance(content, list) and any(
+        isinstance(p, dict) and p.get("type") == "tool_result" for p in content)
 
 
-def notified_task(entry):
-    """The task id a task-notification entry names (<task-id>), else None."""
-    text = threads.entry_text((entry.get("message") or {}).get("content"))
-    found = TASK_ID.search(text)
-    return found.group(1) if found else None
+def opener_kind(entry):
+    """What a main-transcript user entry would open: "prompt", "handback",
+    "notification" or "other" (a marked opener of an unknown origin)."""
+    origin = entry.get("origin") if isinstance(entry.get("origin"), dict) else {}
+    kind = origin.get("kind") or entry.get("turnOrigin")
+    text = _content_text(entry)
+    if kind == "peer" or text.startswith(PEER):
+        return "handback"
+    if kind == "task-notification" or text.startswith(NOTIFICATION):
+        return "notification"
+    if kind == "human" or threads.is_prompt(entry):
+        return "prompt"
+    return "other"
+
+
+def is_opener(entry, marked=False):
+    """The kind of turn a main-transcript entry opens, else None. `marked`: the
+    transcript carries turn markers, so only an entry with `turnPosition` opens one."""
+    if not isinstance(entry, dict) or entry.get("isSidechain"):
+        return None
+    if marked:
+        return opener_kind(entry) if isinstance(entry.get("turnPosition"), dict) else None
+    if entry.get("type") != "user" or _is_tool_result(entry):
+        return None
+    kind = opener_kind(entry)
+    if kind == "prompt" and not threads.is_prompt(entry):
+        return None
+    if kind == "other" or (entry.get("isMeta") and kind != "handback"):
+        return None
+    return kind
+
+
+def reported_task(entry, kind):
+    """The task id a hand-back (origin.senderTaskId, else from=) or a notification
+    (<task-id>) reports, else None."""
+    if kind == "handback":
+        origin = entry.get("origin") if isinstance(entry.get("origin"), dict) else {}
+        for key in ("senderTaskId", "from"):
+            if isinstance(origin.get(key), str) and origin[key]:
+                return origin[key]
+        found = FROM.search(_content_text(entry))
+        return found.group(1) if found else None
+    if kind == "notification":
+        found = TASK_ID.search(_content_text(entry))
+        return found.group(1) if found else None
+    return None
 
 
 def turn_openers(lines):
-    """[(uuid, epoch, kind, task id or None)] of the turns in the transcript lines,
-    oldest first (the task id: a notification's). An opener without a timestamp or
-    uuid is skipped (it cannot be placed)."""
-    out = []
+    """[(uuid, start epoch or None, kind, task id or None)] of the turns in the
+    transcript lines, oldest first. The start is the opener's timestamp, else the
+    turn's first timestamped entry. An opener without a uuid gets "turn-<index>"."""
+    entries = []
     for line in lines:
         try:
             entry = json.loads(line)
         except ValueError:
             continue
-        ok, kind = is_opener(entry)
-        if not ok:
-            continue
-        uuid, at = entry.get("uuid"), threads.epoch(entry.get("timestamp"))
-        if isinstance(uuid, str) and uuid and at is not None:
-            out.append((uuid, at, kind,
-                        notified_task(entry) if kind == "notification" else None))
-    return out
+        if isinstance(entry, dict):
+            entries.append(entry)
+    marked = any(isinstance(e.get("turnPosition"), dict) and not e.get("isSidechain")
+                 for e in entries)
+    out = []
+    for entry in entries:
+        kind = is_opener(entry, marked)
+        when = threads.epoch(entry.get("timestamp"))
+        if kind:
+            uuid = entry.get("uuid")
+            if not (isinstance(uuid, str) and uuid):
+                uuid = "turn-{}".format(len(out))
+            out.append([uuid, when, kind, reported_task(entry, kind)])
+        elif out and out[-1][1] is None and when is not None and not entry.get("isSidechain"):
+            out[-1][1] = when
+    return [tuple(t) for t in out]
 
 
 def tag_turns(openers, trail, owners=None):
     """[{"uuid", "at", "kind", "thread"}] for each opener: the thread of the latest
-    declaration in `trail` ([n, at] pairs) made in [its time, the next opener's time),
-    else, for a notification, the thread `owners` gives its task, else None."""
+    declaration in `trail` ([n, at] pairs) made in [its start, the next known start),
+    else the thread `owners` gives the task it reports, else None. A turn with no start
+    takes no declaration."""
     out = []
     owners = owners or {}
     for i, (uuid, start, kind, task) in enumerate(openers):
-        end = openers[i + 1][1] if i + 1 < len(openers) else None
+        end = next((o[1] for o in openers[i + 1:] if o[1] is not None), None)
         best = None
-        for n, at in trail:
-            if at >= start and (end is None or at < end) and (best is None or at >= best[1]):
-                best = (n, at)
+        if start is not None:
+            for n, at in trail:
+                if at >= start and (end is None or at < end) and (best is None or at >= best[1]):
+                    best = (n, at)
         n = best[0] if best else (threads._thread_no(owners.get(task)) if task else None)
         out.append({"uuid": uuid, "at": start, "kind": kind, "thread": n})
     return out
