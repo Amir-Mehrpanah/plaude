@@ -23,6 +23,8 @@ import { readResult, resultRows, stoppedRows, interruptedRow, oneLine, shellOutp
 import { headRows, blockRows, textRows, optionRows } from './promptrows.js';
 import { StatusInfo, lastUsage } from './statusjson.js';
 import { Workflows, askWorkflow, waitingFor } from './workflows.js';
+import { askScreen, askKey, askClick, askHeld, askResult, askTyped, renderAsk, askLines, rememberAsk, isAsk, refusal } from './ask.js';
+import { editorCommand, editText } from './extedit.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
@@ -246,6 +248,7 @@ export class App {
           if (b.type === 'text' && b.text.trim()) this.pushText(b.text.trim(), { md: true, reply: true });
           else if (b.type === 'tool_use' && (b.name === 'Agent' || b.name === 'Task') && b.input?.run_in_background) this.addLaunch(b);
           else if (b.type === 'tool_use' && b.name === 'Workflow') { this.toolBlocks.set(b.id, b); this.workflows.title(b); }
+          else if (isAsk(b)) rememberAsk(b); // the prompt shows it, then its answers
           else if (b.type === 'tool_use') { this.toolBlocks.set(b.id, b); this.pushTool(b); }
         }
         return;
@@ -254,6 +257,8 @@ export class App {
         if (m.parent_tool_use_id) return;
         const c = m.message?.content;
         if (Array.isArray(c)) for (const b of c) if (b.type === 'tool_result' && !this.launchIds?.has(b.tool_use_id)) {
+          const ask = askLines(b, m.tool_use_result);
+          if (ask) { this.push({ render: ask, tool: true }); continue; }
           if (this.toolBlocks.get(b.tool_use_id)?.name !== 'Workflow' || !this.workflows.result(b)) this.pushOutcome(b);
         } else if (b.type === 'text' && b.text === '[Request interrupted by user]') this.push({ render: () => ['', interruptedRow()] });
         return;
@@ -261,17 +266,19 @@ export class App {
       case 'result': {
         const secs = Math.round((this.busy ? Date.now() - this.turnStart : m.duration_ms || 0) / 1000);
         this.busy = false;
+        const declined = !!this.declined && this.declined === this.turnStart;
+        this.declined = null;
         const cancelled = this.workflows.wasCancelled(); // its line says so already
         const errors = (m.subtype !== 'success' && m.errors || []).filter(e => !e.startsWith('[ede_diagnostic]')); // the engine's own notes
-        if (errors.length && !cancelled) this.pushText(errors.join('\n'), { dotColour: C.red });
-        if (/^aborted/.test(m.terminal_reason || '')) { this.flushQueued(); return this.render(); } // "Interrupted" stands there already
+        if (errors.length && !cancelled && !declined) this.pushText(errors.join('\n'), { dotColour: C.red });
+        if (!declined && /^aborted/.test(m.terminal_reason || '')) { this.flushQueued(); return this.render(); } // "Interrupted" stands there already
         const waiting = [...this.agents.values()].filter(a => a.status === 'running').length;
         const done = new Date(); const hhmm = `${String(done.getHours()).padStart(2, '0')}:${String(done.getMinutes()).padStart(2, '0')}`;
         const summary = `✻ Crunched for ${fmtDuration(secs * 1000)} · done ${hhmm}`;
         const wait = waitingFor(waiting, this.workflows.live().length);
         this.waitStart = wait ? this.turnStart : undefined;
         if (wait) this.push({ render: () => ['', wait] });
-        else if (!cancelled && this.turnStart) this.push({ render: () => ['', fg(C.dim, summary)] });
+        else if (!cancelled && !declined && this.turnStart) this.push({ render: () => ['', fg(C.dim, summary)] });
         this.flushQueued();
         return;
       }
@@ -318,7 +325,7 @@ export class App {
   askPermission(name, input, o) {
     return new Promise(resolve => {
       if (name === 'Workflow') return askWorkflow(this, input, o, resolve);
-      if (name === 'AskUserQuestion' && Array.isArray(input.questions)) return this.askQuestion(input, resolve);
+      if (name === 'AskUserQuestion' && Array.isArray(input.questions)) return this.askQuestion(input, resolve, o.signal);
       const opts = [{ label: 'Yes', r: () => ({ behavior: 'allow', updatedInput: input }) }];
       if (o.suggestions?.length && !o.suppressAlwaysAllowRule) {
         const what = name === 'Bash' ? `don't ask again for: ${input.command?.split(' ')[0] ?? ''} commands in ${this.cwd}`
@@ -336,17 +343,52 @@ export class App {
       this.openPrompt(head, question, opts, r => resolve(r ?? { behavior: 'deny', message: 'User cancelled', interrupt: true }), o.signal);
     });
   }
-  askQuestion(input, resolve) {
-    const answers = {}; let i = 0;
-    const next = () => {
-      if (i >= input.questions.length) return resolve({ behavior: 'allow', updatedInput: { ...input, answers } });
-      const q = input.questions[i];
-      this.openPrompt([q.header || 'Question'], q.question, (q.options || []).map(op => ({ label: op.label, r: () => op.label })), r => {
-        if (r === null) return resolve({ behavior: 'deny', message: 'User declined to answer', interrupt: true });
-        answers[q.question] = r; i++; next();
-      });
+  // ask.js: the prompt with the questions, their answers and the review page.
+  askQuestion(input, resolve, signal) {
+    if (refusal(input)) return resolve({ behavior: 'deny', message: refusal(input) });
+    const p = askScreen(input, { held: !!this.editor.text });
+    const close = r => {
+      if (this.prompt !== p) return;
+      this.prompt = null; this._revealed = false;
+      if (p.stash) this.editor.set(p.stash + this.editor.text);
+      if (r) resolve(r);
+      this.render();
     };
-    next();
+    p.act = a => {
+      if (a?.type === 'submit') close({ behavior: 'allow', updatedInput: askResult(p) });
+      else if (a?.type === 'cancel') {
+        const typed = askTyped(p);
+        this.declined = this.turnStart; // the turn ends here, without its summary line
+        close({ behavior: 'deny', message: REJECTED, interrupt: true });
+        if (typed) { this.editor.pos = this.editor.text.length; this.editor.insert(typed); }
+      } else if (a?.type === 'edit') { a.field.set(editText(a.field.text, (cmd, args) => this.handOver(cmd, args))); a.done(); }
+      this.render();
+    };
+    p.render = cols => {
+      const wait = askHeld(p, this.editor.text);
+      if (wait > 0 && wait < Infinity) setTimeout(() => this.render(), wait).unref?.();
+      return renderAsk(p, cols, { rows: this.out.rows || 24, editor: editorCommand().name });
+    };
+    signal?.addEventListener?.('abort', () => close());
+    this.prompt = p; this.render();
+  }
+  // False: the key is not the question's (a draft is still in the input, see askHeld).
+  onAskKey(k) {
+    const p = this.prompt;
+    if (k.ctrl && k.name === 'o') { this.transcriptMode = true; this.scroll = 0; this.render(); return true; }
+    if (this.fullscreen) {
+      if (this.scrollKey(k)) { this.render(); return true; }
+      // An answer typed while the question is scrolled out of place only shows it.
+      if (this.scroll > 0 && (k.name === 'return' || /^[1-9]$/.test(k.seq || ''))) { this.scroll = 0; this._revealed = true; this.render(); return true; }
+    }
+    if (p.held && k.name !== 'escape' && !(k.ctrl && k.name === 'c')) {
+      if (k.ctrl && k.name === 's' && this.editor.text) { p.stash = this.editor.text; this.editor.clear(); this.render(); return true; }
+      return false;
+    }
+    if (p.held) p.act({ type: 'cancel' });
+    else p.act(askKey(p, k));
+    if (p.again) setTimeout(() => this.render(), 810).unref?.();
+    return true;
   }
   // `picker`: a list of its own (/resume), not a question about the chat above it.
   openPrompt(head, question, options, done, signal, picker = false) {
@@ -624,8 +666,8 @@ export class App {
     if (this.search) { this.chatRows(cols, body, marks); return { body, foot: this.searchFooter(cols, rows), marks, width: cols }; }
     if (this.transcriptMode) {
       this.chatRows(cols, body, marks, true); body.push(...this.spinnerLines(now));
-      const left = '  Showing detailed transcript · ctrl+o to toggle · ↑/↓ to scroll · v to open in code · ? for shortcuts';
-      const hint = fg(C.dim, left) + ' '.repeat(Math.max(1, cols - width(left) - 'verbose'.length - 1)) + fg(C.dim, 'verbose');
+      const wait = this.prompt?.ask ? '  dialog waiting' : '', left = (wait ? ' · ' : '  ') + 'Showing detailed transcript · ctrl+o to toggle · ↑/↓ to scroll · v to open in code · ? for shortcuts';
+      const hint = (wait && fg(C.select, wait)) + fg(C.dim, left) + ' '.repeat(Math.max(1, cols - width(wait + left) - 'verbose'.length - 1)) + fg(C.dim, 'verbose');
       const foot = this.shortcuts ? TRANSCRIPT_SHORTCUTS.map(l => fg(C.dim, '  ' + l)) : [hint];
       return { body, foot: [fg(C.border, '─'.repeat(cols)), ...foot], marks, width: cols };
     }
@@ -670,11 +712,13 @@ export class App {
     if (mouse !== !!this._mouse) { this.out.write(mouse ? '\x1b[?1000h\x1b[?1006h\x1b[?1003h' : '\x1b[?1000l\x1b[?1006l\x1b[?1003l'); this._mouse = mouse; }
     if (this.fullscreen) {
       const main = !this.search && !this.transcriptMode;
+      let askRows = 0;
       const question = main && this.prompt && !this.prompt.onKey && !this.prompt.picker;
       if (question) {
         // A question is part of what scrolls, at the end of the chat.
         while (body.length < rows - foot.length) body.push('');
         for (const l of foot) body.push(l);
+        askRows = foot.length;
         foot = [];
       } else if (!this.prompt || !main) {
         // One blank row always stands between the scrolled rows and the footer.
@@ -694,6 +738,7 @@ export class App {
       const shown = body.slice(start, start + avail);
       while (shown.length < avail) shown.push('');
       this.scrollMarks(shown, { cols, start, marks, question });
+      this.askTop = question && this.prompt.ask ? body.length - askRows - start : null;
       const screen = [...shown, ...foot].slice(0, rows);
       let s = '\x1b[?2026h\x1b[H';
       screen.forEach((l, i) => { if (this._prev?.[i] !== l) s += `\x1b[${i + 1};1H\x1b[2K` + clip(l); });
@@ -768,13 +813,14 @@ export class App {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-edit-')), file = path.join(dir, name);
     try { fs.writeFileSync(file, text, { mode: 0o600 }); this.runEditor(file); return fs.readFileSync(file, 'utf8'); } catch { return null; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
-  runEditor(file) {
-    const ed = process.env.VISUAL || process.env.EDITOR || 'vi';
+  runEditor(file) { this.handOver(process.env.VISUAL || process.env.EDITOR || 'vi', [file]); }
+  // Run a program on the terminal in place of the tui.
+  handOver(cmd, args) {
     if (this.inp.setRawMode) this.inp.setRawMode(false);
     if (this._mouse) { this.out.write('\x1b[?1000l\x1b[?1006l\x1b[?1003l'); this._mouse = false; }
     this.out.write('\x1b[>4m');
     if (this.fullscreen) this.out.write('\x1b[?1049l');
-    try { spawnSync(ed, [file], { stdio: 'inherit', shell: false }); } catch {}
+    try { spawnSync(cmd, args, { stdio: 'inherit', shell: false }); } catch {}
     if (this.fullscreen) this.out.write('\x1b[?1049h');
     this.out.write('\x1b[>4;2m');
     if (this.inp.setRawMode) this.inp.setRawMode(true);
@@ -847,7 +893,8 @@ export class App {
       return this.render();
     }
     if (this.prompt?.onKey) { this.prompt.onKey(k); return this.render(); }
-    if (this.prompt) {
+    if (this.prompt?.ask ? this.onAskKey(k) : false) return;
+    if (this.prompt && !this.prompt.ask) {
       const p = this.prompt;
       if (!p.picker && this.fullscreen) {
         if (this.scrollKey(k)) return this.render();
@@ -997,11 +1044,15 @@ export class App {
       this.scrollBy(this.wheel.rows(up ? 1 : -1) * (up ? 1 : -1));
       return this.render();
     }
+    const p = !this.transcriptMode && !this.search && this.prompt?.ask && this.askTop !== null ? this.prompt : null;
+    const hit = p && !p.held ? p.hits.find(h => m.y === this.askTop + h.row + 1 && m.x >= h.x0 && m.x <= h.x1)?.id ?? null : null;
+    if (p && m.b & 32) { if (p.hover !== hit) { p.hover = hit; this.render(); } return; }
     if (rowMouse(this, m)) return;
     if (m.b !== 0) return;
     const spot = this.clicks?.find(c => m.y === c.y && m.x >= c.x0 && m.x <= c.x1);
-    if (!m.up) this.pressed = spot?.y; // these act on release
+    if (!m.up) { this.pressed = spot?.y; this.pressedHit = spot ? null : hit; } // these act on release
     else if (spot && this.pressed === spot.y) { this.pressed = null; spot.go(); this.render(); }
+    else if (hit && this.pressedHit === hit) { this.pressedHit = null; p.act(askClick(p, hit)); }
   }
   exit() {
     this.exiting = true;
@@ -1016,6 +1067,8 @@ function ago(ts) {
   const h = Math.floor(m / 60); if (h < 24) return `${h}h ago`; const d = Math.floor(h / 24); if (d < 30) return `${d}d ago`;
   if (d < 365) return `${Math.floor(d / 30)}mo ago`; return `${Math.floor(d / 365)}y ago`;
 }
+// What Claude reads when the user declines, as Claude Code words it.
+const REJECTED = 'The user doesn\'t want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.';
 const newMessages = n => `${n} new message${n === 1 ? '' : 's'}`;
 function toolTitle(b, whole) {
   const i = b.input || {};

@@ -17,6 +17,7 @@ import { md } from './md.js';
 import { configDir, readJsonl } from './settings.js';
 import { stripTabHint } from './route.js';
 import { readResult, resultRows, interruptedRow, oneLine } from './results.js';
+import { askLines, rememberAsk, isAsk } from './ask.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // tui/ and hooks/ sit side by side in the repo and in ~/.claude/tools.
@@ -112,6 +113,7 @@ function mainBlocks(e) {
   if (e.type === 'assistant') {
     for (const b of Array.isArray(c) ? c : []) {
       if (b.type === 'text' && b.text.trim()) out.push({ at, lines: reply(b.text.trim()) });
+      else if (isAsk(b)) rememberAsk(b);
       else if (b.type === 'tool_use') out.push({ at, lines: dot(toolTitle(b), C.green) });
     }
     return out;
@@ -119,6 +121,8 @@ function mainBlocks(e) {
   if (e.type !== 'user') return [];
   if (Array.isArray(c) && c.some(b => b.type === 'tool_result')) {
     for (const b of c) if (b.type === 'tool_result') {
+      const ask = askLines(b, e.toolUseResult);
+      if (ask) { out.push({ at, lines: ask }); continue; }
       const r = readResult(b);
       out.push({ at, lines: result(r.text.trim() || '(No content)', r.error ? C.red : C.dim) });
     }

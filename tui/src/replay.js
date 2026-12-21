@@ -33,7 +33,7 @@ export function replaySteps(entries) {
     if (e.type === 'assistant' && e.message) { steps.push({ kind: 'message', message: { type: 'assistant', uuid: e.uuid, message: e.message } }); continue; }
     if (e.type !== 'user' || !e.message) continue;
     const c = e.message.content;
-    if (Array.isArray(c) && c.some(b => b.type === 'tool_result')) { steps.push({ kind: 'message', message: { type: 'user', uuid: e.uuid, message: e.message } }); continue; }
+    if (Array.isArray(c) && c.some(b => b.type === 'tool_result')) { steps.push({ kind: 'message', message: { type: 'user', uuid: e.uuid, message: e.message, tool_use_result: e.toolUseResult } }); continue; }
     const text = stripTabHint(userText(c)).trim();
     if (!text) continue;
     const cmd = /<command-name>([^<]*)<\/command-name>/.exec(text);

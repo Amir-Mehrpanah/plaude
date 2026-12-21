@@ -29,6 +29,9 @@ straight to the real `claude`.
     bin/claude-tui.js  terminal setup (alt screen, raw mode, bracketed paste), arg parsing
     src/engine.js      engine = the installed `claude` binary (resolved from PATH each start),
                        driven by @anthropic-ai/claude-agent-sdk over its stream-json control protocol
+    src/ask.js         AskUserQuestion: the prompt and its lists in the chat
+    src/textfield.js   a text input inside a prompt
+    src/extedit.js     ctrl+g: the external editor and its name
     src/app.js         state, transcript rendering, spinner, permission prompts, agent view, keys
     src/md.js          assistant text: markdown -> styled lines (main chat, thread tabs, agent view, ctrl+o)
     src/workflows.js   dynamic workflows: prompt, row with its bar, /workflows panel, lines in the chat
@@ -78,7 +81,7 @@ TUI only renders SDK messages and answers `canUseTool` with its own prompt.
 | When a row goes; the mouse on rows and input | done | as Claude Code 2.1.354 in a private tmux: a completed agent's row goes at once, a failed or stopped one's after 30 s, an open transcript keeps its row until it is left. Click on a row opens its transcript, hover shades it, click in the input moves the cursor. Esc in a running agent's transcript stops the agent, afterwards goes back to main (as does Enter on its row). src/agentrows.js, test/agentrows.test.js |
 | Skills and slash commands (user, project, plugin) | done | list from `supportedCommands()`; `/ping` user command e2e |
 | Permission modes (shift+tab cycle), auto mode, permission prompts | done | `setPermissionMode`; prompt via `canUseTool`, "don't ask again" uses the CLI's suggestions |
-| AskUserQuestion prompts | done | answered through `canUseTool` |
+| AskUserQuestion prompts | done | src/ask.js, as Claude Code 2.1.354 on the fake API (`test/parity/driver.py ... ask`): tab line, descriptions, several answers, "Type something else" (src/textfield.js, ctrl+g opens the editor), the review page, clicks and hover, the lists in the chat. The answers go back through `canUseTool` (`answers`, one string per question; text typed beside a chosen option as `annotations[question].notes`) and Claude reads the same result. Questions with previews are turned down as Claude Code does. Differs: a stashed draft (ctrl+s) returns when the question closes; a question taller than the screen scrolls with the chat, without "↑ N more" |
 | Plugins | done | loaded by the CLI from settings |
 | Mods | partial | mods that change the engine apply (same binary); mods that patch Claude Code's own TUI rendering do not apply to this TUI |
 | Fullscreen and normal mode | done | default fullscreen (alt screen); `--inline` normal mode |

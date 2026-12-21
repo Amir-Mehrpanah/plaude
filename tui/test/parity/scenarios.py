@@ -50,4 +50,30 @@ def workflow(s):
     s.cap("a5-wf-command")
 
 
-SCENARIOS = {"start": (35, start), "edit-perm": (45, edit_perm), "workflow": (35, workflow)}
+def ask(s):
+    """AskUserQuestion: typed text, several answers, the review, declining, a click."""
+    s.k("Escape", w=1)
+    s.say("x:ask", 4)
+    s.cap("60-ask")
+    s.k("Down")
+    s.cap("60-ask-down")
+    s.k("Down")
+    s.l("my own colour")
+    s.cap("60-ask-typed")
+    s.k("Enter", w=1)
+    s.cap("60-q2")
+    s.k("Space", "Down", "Space")
+    s.cap("60-q2-sel")
+    s.k("Tab", w=.6)
+    s.cap("60-q2-tab")
+    s.k("Enter", w=2)
+    s.cap("60-answered")
+    s.say("x:preview", 4)
+    s.cap("61-declined")   # stock turns previews down itself; the audit's name for it
+    s.say("x:ask", 4)
+    x, y = s.find("2. Blue")
+    s.click(x + 3, y, w=1)
+    s.cap("62-click-option")
+
+
+SCENARIOS = {"start": (35, start), "edit-perm": (45, edit_perm), "workflow": (35, workflow), "ask": (45, ask)}

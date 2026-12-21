@@ -76,6 +76,9 @@ const server = http.createServer(async (req, res) => {
   if (!req.url.startsWith('/v1/messages')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{}'); }
   const body = raw ? JSON.parse(raw) : {};
   if (req.url.startsWith('/v1/messages/count_tokens')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"input_tokens":100}'); }
+  // What the last message answers the model's tool calls with, to compare stock with the tui.
+  const last = body.messages?.findLast(m => m.role === 'user')?.content;
+  if (log && Array.isArray(last)) for (const b of last) if (b.type === 'tool_result') fs.appendFileSync(log, `RESULT ${JSON.stringify([b.is_error || false, b.content])}\n`);
   const p = plan(body);
   if (p.err) { res.writeHead(p.err, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Fake bad request from the API' } })); }
   const id = `msg_fake${++n}`;

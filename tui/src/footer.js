@@ -136,8 +136,9 @@ export function agentRows(st, cols, now = Date.now()) {
 export function footer(st, cols, now, at = {}) {
   if (st.prompt?.whole) return st.prompt.render(cols, now); // nothing under it
   const lines = [];
-  if (!st.prompt?.bare) for (const l of st.statusLine || []) lines.push('  ' + fg(C.dim, truncate(l, cols - 2)));
-  if (!st.prompt) lines.push('  ' + threadHint(st, cols) + hintLine(st));
+  if (!st.prompt?.bare || st.prompt.held) for (const l of st.statusLine || []) lines.push('  ' + fg(C.dim, truncate(l, cols - 2)));
+  const typing = !st.prompt || st.prompt.held; // held: a draft is being finished first
+  if (typing) lines.push('  ' + threadHint(st, cols) + hintLine(st));
   // No blank row here (the difference from Claude Code, issues #83402/#60850).
   const rows = agentRows(st, cols, now);
   if (rows.length) at.rows = { line: lines.length, order: st.agentOrder() };
@@ -148,13 +149,14 @@ export function footer(st, cols, now, at = {}) {
       lines.push('  ' + (i === st.suggestionSel ? fg(C.select, truncate(t, cols - 2)) : fg(C.dim, truncate(t, cols - 2))));
     });
   }
-  if (st.prompt) return [...st.prompt.render(cols), ...lines];
+  const prompt = st.prompt ? st.prompt.render(cols) : [];
+  if (!typing) return [...prompt, ...lines];
   // Inline, the input takes what the screen has left (less the borders and
   // the row draw() keeps free): rows beyond it could not be redrawn.
   const max = !st.screenRows ? Infinity : st.fullscreen ? viewportRows(st.screenRows) : Math.max(1, st.screenRows - 3 - lines.length);
   const box = inputBox(st, cols, max, at);
   if (at.rows) at.rows.line += box.length;
-  return [...box, ...lines];
+  return [...prompt, ...box, ...lines];
 }
 export { padEnd };
 // Claude Code's agent-row token count (task_progress usage.total_tokens): the
