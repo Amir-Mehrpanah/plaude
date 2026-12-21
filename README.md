@@ -529,11 +529,13 @@ under another `CLAUDE_CONFIG_DIR` or from another checkout (a test, a sandbox) l
 alone. A server started before the marks existed is adopted only by a sync from the checkout its
 `@plaude_mute_bin` names and with the config dir it was started with.
 
-Clicking a thread on the band (`plaude-mute click`) switches plaude's own interface (tui/) in
-that window to the thread's tab -- it sets `@plaude_req` on the pane that publishes
-`@plaude_sel` -- and counts as seeing the thread: a blinking or waiting entry stops blinking, as
-on your next prompt. The thread that interface shows is drawn in `@plaude_sel_style`, the bright
-shade of the band's colour. This needs tmux's mouse, which `plaude.tmux.conf` turns on (`set -g
+Clicking a thread on the band (`plaude-mute click`) switches plaude's own interface (tui/) of
+the session the band draws to the thread's tab and shows its window -- `plaude-mute sync` finds
+that pane by its `@plaude_session` and keeps it as `@plaude_band_pane`; with none found, the
+interface in the clicked window (the pane that publishes `@plaude_sel`) -- and counts as seeing
+the thread: a blinking or waiting entry stops blinking, as on your next prompt. The thread that
+interface shows (`@plaude_band_sel`, which it keeps in step) is drawn in `@plaude_sel_style`,
+the bright shade of the band's colour. This needs tmux's mouse, which `plaude.tmux.conf` turns on (`set -g
 mouse on`): programs that take the mouse (Claude Code, the tree, tui/) still get every click,
 drag and wheel; in a shell pane a drag selects in tmux copy-mode and letting go copies, also to
 the system clipboard through OSC 52 where the terminal accepts it; Shift+drag still uses the

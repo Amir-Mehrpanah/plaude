@@ -1688,13 +1688,28 @@ def range_name(owner):
     return "plaude_mute" if owner == 0 else "plaude_t{}".format(owner)
 
 
+# The tab the band's interface shows: @plaude_band_sel when `plaude-mute sync` found the
+# tui pane of the session the band draws (@plaude_band_pane; the tui keeps
+# @plaude_band_sel in step as its tab changes, tui/src/plaude.js), else the viewed
+# pane's own @plaude_sel.
+SEL_FORMAT = "#{?@plaude_band_pane,#{@plaude_band_sel},#{@plaude_sel}}"
+
+
+def tmux_text(text):
+    """User text (a project name, a label) as literal text in the band's format, which
+    the status line expands twice (#{E:@plaude_mute}): '#' as '####' (never a format,
+    a style or a #(command)), '%' as '%%' (E: runs strftime: never the hour)."""
+    return text.replace("#", "####").replace("%", "%%")
+
+
 def render_cells(cells, style, sel_style=None, ranges=None):
     """The text of (char, marked[, owner]) cells: plain without `style`; else a tmux
-    format for the status line to expand once more (#{E:@plaude_mute}): '#' as '####',
+    format for the status line to expand once more (#{E:@plaude_mute}): text through
+    tmux_text() ('#' as '####', '%' as '%%'),
     each run of marked cells as #[style]...#[default], each owner's run in its click
     range (#[range=user|plaude_mute], #[range=user|plaude_t<n>], range_name()) and
     #[norange] where no owner, and with `sel_style` each thread run opened by
-    #{?#{==:#{@plaude_sel},<n>},#[sel_style],}, closed by #[default]. `ranges` False
+    #{?#{==:SEL_FORMAT,<n>},#[sel_style],}, closed by #[default]. `ranges` False
     (None: whether any cell has an owner) draws no ranges at all: status-right's own
     plaude_mute covers the band, as for the idle [demo].
 
@@ -1727,13 +1742,13 @@ def render_cells(cells, style, sel_style=None, ranges=None):
             ranged = cell_ranges[i]
         if (marked, owner) != state:
             if owner and sel_style:
-                out.append("#{?#{==:#{@plaude_sel},%d},#[%s],}" % (owner, sel_style))
+                out.append("#{?#{==:%s,%d},#[%s],}" % (SEL_FORMAT, owner, sel_style))
                 styled = True
             if marked and style:
                 out.append("#[" + style + "]")
                 styled = True
             state = (marked, owner)
-        out.append("####" if c == "#" else c)
+        out.append(tmux_text(c))
     if styled:
         out.append("#[default]")
     if ranged is not None:
@@ -1787,12 +1802,23 @@ def latest_session(max_age=CUE_FRESH_SECONDS):
 def session_band(session_id=None, width=None, project=None, label_width=None, linger=False,
                  style=None, sel_style=None):
     """band() for a session (None: the most recently active one still running)."""
+    return session_band_of(session_id, width, project, label_width, linger, style,
+                           sel_style)[1:]
+
+
+def session_band_of(session_id=None, width=None, project=None, label_width=None,
+                    linger=False, style=None, sel_style=None):
+    """(session id, text, moving): session_band() and the session it drew (None: none)."""
     try:
-        data = load(session_id) if session_id else latest_record()
+        if session_id:
+            data = load(session_id)
+        else:
+            session_id, data = latest_session()
     except Exception:
         data = {}
-    return band(data, muted(), width, project, label_width, linger, style,
-                sel_style=sel_style)
+    text, moving = band(data, muted(), width, project, label_width, linger, style,
+                        sel_style=sel_style)
+    return session_id or None, text, moving
 
 
 def band_seen(n, session_id=None):
@@ -1822,6 +1848,7 @@ def session_cue(session_id=None, width=None, project=None, label_width=None):
 
 USAGE = ("usage: threads.py cue [--session ID] [--width N] [--project NAME] [--label-width N]\n"
          "       threads.py band [same] [--style STYLE] [--sel-style STYLE]\n"
+         "         (prints the format, 1/0 moving, and the session id it drew)\n"
          "       threads.py seen N [--session ID]\n")
 
 
@@ -1851,12 +1878,14 @@ def main(argv):
                     opts.get("--project") or None, _int(opts.get("--label-width")))
             if argv[0] == "cue":
                 print(session_cue(*args))
-            else:  # the tmux band: the format on line 1, "1" on line 2 while it moves
-                text, moving = session_band(*args, linger=True,
-                                            style=opts.get("--style", "blink"),
-                                            sel_style=opts.get("--sel-style") or None)
+            else:  # the tmux band: the format on line 1, "1" on line 2 while it moves,
+                # line 3 the session it draws (empty: none; plaude-mute finds its tui pane)
+                session, text, moving = session_band_of(
+                    *args, linger=True, style=opts.get("--style", "blink"),
+                    sel_style=opts.get("--sel-style") or None)
                 print(text)
                 print("1" if moving else "0")
+                print(session or "")
             return 0
     sys.stderr.write(USAGE)
     return 2

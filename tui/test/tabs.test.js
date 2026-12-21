@@ -12,7 +12,7 @@ process.env.CLAUDE_TUI_ENGINE = '/bin/true';
 const { strip } = await import('../src/ansi.js');
 const { parseKeys } = await import('../src/keys.js');
 const { Tabs, ThreadModel, threadBlocks, threadLines, measure, SEL_BG } = await import('../src/tabs.js');
-const { PaneSignal, PaneRequests, parseRequest, SEL_OPTION, REQ_OPTION } = await import('../src/plaude.js');
+const { PaneSignal, PaneRequests, parseRequest, SEL_OPTION, REQ_OPTION, SESSION_OPTION, BAND_SEL_OPTION } = await import('../src/plaude.js');
 const { loadTabKeys } = await import('../src/tabkeys.js');
 const { App } = await import('../src/app.js');
 const { JsonlTail, tail, chatEntry } = await import('../src/jsonl.js');
@@ -147,6 +147,22 @@ test('band contract: @plaude_sel published, @plaude_req read and cleared', () =>
   new PaneRequests({ pane: null, run: () => assert.fail() }).poll();
 });
 
+test('band contract: @plaude_sel mirrored into @plaude_band_sel while this pane is the band\'s', () => {
+  const calls = [], pending = [];
+  const sel = new PaneSignal({ pane: '%3', option: SEL_OPTION, mirror: BAND_SEL_OPTION, run: (c, a, o, cb) => { calls.push(a); pending.push(cb); }, runSync: (c, a) => calls.push(a) });
+  sel.publish('2'); pending.shift()();
+  assert.deepEqual(calls[0], ['set-option', '-p', '-t', '%3', '@plaude_sel', '2',
+    ';', 'if-shell', '-F', '#{==:#{@plaude_band_pane},%3}', 'set-option -g @plaude_band_sel 2']);
+  sel.clear();
+  assert.deepEqual(calls[1], ['set-option', '-p', '-u', '-t', '%3', '@plaude_sel',
+    ';', 'if-shell', '-F', '#{==:#{@plaude_band_pane},%3}', 'set-option -gu @plaude_band_sel']);
+  // the session id, by which plaude-mute finds this pane
+  const sc = [];
+  const sess = new PaneSignal({ pane: '%3', option: SESSION_OPTION, run: (c, a, o, cb) => { sc.push(a); cb(); } });
+  sess.publish('abc-1');
+  assert.deepEqual(sc, [['set-option', '-p', '-t', '%3', '@plaude_session', 'abc-1']]);
+});
+
 function fakeOut() { const o = { columns: 80, rows: 24, data: '', write(s) { o.data += s; } }; return o; }
 function screen(out) { // replay absolute-position draws into a row array
   const rows = Array(out.rows).fill('');
@@ -158,8 +174,12 @@ test('App: tab row above the input, Alt+N / Alt+` / click switch, wheel scrolls,
   const { view } = fixture();
   const out = fakeOut(), published = [];
   const app = new App({ cwd: tmp(), fullscreen: true, stdout: out, tabKeys: loadTabKeys(path.join(tmp(), 'none.json')),
-    threadModel: { poll() {} }, selSignal: { publish: v => published.push(v) } });
+    threadModel: { poll() {} }, selSignal: { publish: v => published.push(v) }, sessionSignal: { publish: v => sessions.push(v) } });
+  const sessions = [];
   app.draw();
+  assert.deepEqual(sessions, [], 'no session id yet: nothing published');
+  app.sessionId = 'sid-1'; app.draw();
+  assert.equal(sessions.at(-1), 'sid-1', 'the session id published on the pane');
   assert.ok(!out.data.includes('\x1b[?1000h'), 'no mouse reporting without threads');
   app.threadModel.onView(view);
   app.draw();

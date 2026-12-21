@@ -25,8 +25,18 @@ export const LEFT_OPTION = '@plaude_left';
 //                "1".."9" (thread N); unset when the interface exits.
 //   @plaude_req  set by anyone on this pane to switch tab: "0".."9" or "last". The
 //                interface polls it (every 0.4s), acts on it and unsets it.
+//   @plaude_session  set by this interface on its pane: its Claude session id.
+//                `plaude-mute sync` finds the tui pane of the session the band draws by
+//                it and records it as the server option @plaude_band_pane (a click
+//                on the band goes there) with its tab as @plaude_band_sel.
+//   @plaude_band_sel  the server option this interface keeps equal to its
+//                @plaude_sel while it is @plaude_band_pane (the band highlights it),
+//                and unsets when it exits.
 export const SEL_OPTION = '@plaude_sel';
 export const REQ_OPTION = '@plaude_req';
+export const SESSION_OPTION = '@plaude_session';
+export const BAND_PANE_OPTION = '@plaude_band_pane';
+export const BAND_SEL_OPTION = '@plaude_band_sel';
 
 export function leftState(app) {
   if (app.prompt || app.search || app.transcriptMode) return 'dialog';
@@ -36,9 +46,16 @@ export function leftState(app) {
 
 export class PaneSignal {
   // `run`/`runSync` are execFile/execFileSync; tests pass recorders.
-  constructor({ pane = process.env.TMUX_PANE, run = execFile, runSync = execFileSync, option = LEFT_OPTION } = {}) {
+  // `mirror`: a server option also set to the state, in the same tmux call, while the
+  // server option BAND_PANE_OPTION names this pane (SEL_OPTION -> BAND_SEL_OPTION).
+  constructor({ pane = process.env.TMUX_PANE, run = execFile, runSync = execFileSync, option = LEFT_OPTION, mirror = null } = {}) {
     this.pane = pane || null; this.run = run; this.runSync = runSync; this.option = option;
-    this.want = null; this.sent = null; this.busy = false;
+    this.mirror = mirror; this.want = null; this.sent = null; this.busy = false;
+  }
+  // tmux args after the pane's own command: `; if-shell -F <this pane is the band's> <cmd>`
+  mirrored(cmd) {
+    if (!this.mirror || !/^%\d+$/.test(this.pane)) return [];
+    return [';', 'if-shell', '-F', `#{==:#{${BAND_PANE_OPTION}},${this.pane}}`, cmd];
   }
   publish(state) {
     if (!this.pane || state === this.want) return;
@@ -51,14 +68,16 @@ export class PaneSignal {
     if (this.busy || this.want === this.sent || this.want === null) return;
     const state = this.want;
     this.busy = true;
-    this.run('tmux', ['set-option', '-p', '-t', this.pane, this.option, String(state)], { timeout: 2000 }, () => {
+    const mirror = /^[0-9]+$/.test(String(state)) ? this.mirrored(`set-option -g ${this.mirror} ${state}`) : [];
+    this.run('tmux', ['set-option', '-p', '-t', this.pane, this.option, String(state), ...mirror], { timeout: 2000 }, () => {
       this.busy = false; this.sent = state; this.flush();
     });
   }
   clear() {
     if (!this.pane) return;
     this.want = null;
-    try { this.runSync('tmux', ['set-option', '-p', '-u', '-t', this.pane, this.option], { stdio: 'ignore', timeout: 2000 }); } catch {}
+    const mirror = this.mirrored(`set-option -gu ${this.mirror}`);
+    try { this.runSync('tmux', ['set-option', '-p', '-u', '-t', this.pane, this.option, ...mirror], { stdio: 'ignore', timeout: 2000 }); } catch {}
   }
 }
 

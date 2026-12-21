@@ -545,6 +545,7 @@ export class App {
     const cols = this.out.columns || 80, rows = this.out.rows || 24;
     if (this.prompt) this.prompt.rows = rows;
     this.opts.selSignal?.publish(String(this.tabs.sel));
+    if (this.sessionId) this.opts.sessionSignal?.publish(this.sessionId);
     const { body, foot } = this.frame(cols, rows);
     const clip = l => truncate(l, cols, '');
     // Mouse reporting only while the tab row is up in fullscreen: a click on it

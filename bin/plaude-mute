@@ -31,13 +31,16 @@
 #                        its session (the UserPromptSubmit hook clears it and syncs); a
 #                        band longer than its room marches (hooks/threads.py band).
 #                        While the band marches, sync sets @plaude_tick on that server.
-#   plaude-mute click RANGE SOCKET WINDOW
+#   plaude-mute click RANGE SOCKET WINDOW [CLIENT]
 #                        a click on the band (plaude.tmux.conf MouseDown1Status, RANGE
 #                        its #{mouse_status_range}): plaude_mute (the project head)
 #                        toggles as above; plaude_tN (thread N's entry) asks the
-#                        interface (tui/) in WINDOW of server SOCKET -- the pane that
-#                        publishes @plaude_sel -- for tab N (@plaude_req N, tui/src/
-#                        plaude.js), and counts as seeing thread N: its blink stops, as
+#                        interface (tui/) of the session the band draws -- the pane
+#                        sync found by its @plaude_session, @plaude_band_pane; CLIENT
+#                        is switched to it -- for tab N (@plaude_req N, tui/src/
+#                        plaude.js); with no such pane, the one in WINDOW of server
+#                        SOCKET that publishes @plaude_sel. It counts as seeing thread
+#                        N: its blink stops, as
 #                        on the user's next prompt (hooks/threads.py band_seen), and
 #                        the band is synced.
 #   plaude-mute tick SOCKET
@@ -85,6 +88,13 @@ have_threads() {
 # band (which means nothing runs): `?`, as for a task with no thread; PROJECT leads.
 fallback() {
     if [ -n "$1" ]; then printf '[%s: ?]\n' "$1"; else printf '[?]\n'; fi
+}
+
+# literal TEXT: TEXT as literal text in the band's format, which the status line
+# expands twice (#{E:@plaude_mute}): '#' as '####' (never a format, a style or a
+# #(command)), '%' as '%%' (E: runs strftime) -- hooks/threads.py tmux_text.
+literal() {
+    printf '%s\n' "$1" | sed 's/#/####/g; s/%/%%/g'
 }
 
 # label [WIDTH [PROJECT [LABEL_WIDTH]]]: the plain cue.
@@ -149,23 +159,48 @@ push() {
             ${width:+--label-width "$width"} ${style:+--style "$style"} \
             ${sel:+--sel-style "$sel"} 2>/dev/null) || out=""
     fi
+    session=""
     if [ -n "$out" ]; then
         value=$(printf '%s\n' "$out" | sed -n 1p)
         moving=$(printf '%s\n' "$out" | sed -n 2p)
+        session=$(printf '%s\n' "$out" | sed -n 3p)
     else
-        value=$(fallback "$project") moving=0
+        value=$(fallback "$(literal "$project")") moving=0
+    fi
+    # The tui pane of the session the band draws (its pane option @plaude_session,
+    # tui/src/plaude.js): @plaude_band_pane, where a click on a thread goes, and its
+    # tab, @plaude_band_sel, which the band highlights (the tui keeps it in step).
+    # None found: both unset, and the band reads the viewed pane's @plaude_sel.
+    sock=$1 bpane="" bsel=""
+    case "$session" in ''|*[!0-9A-Za-z_-]*) ;; *)
+        found=$($run tmux -S "$sock" list-panes -a \
+            -F '#{pane_id} #{@plaude_session} #{@plaude_sel}' 2>/dev/null </dev/null \
+            | awk -v s="$session" '$2 == s { print $1, $3; exit }')
+        set -- $found
+        bpane=${1:-} bsel=${2:-} ;;
+    esac
+    case "$bpane" in %[0-9]*) ;; *) bpane="" ;; esac
+    case "$bsel" in *[!0-9]*) bsel="" ;; esac
+    # one tmux call: the band, its pane and its tick change together
+    set -- set-option -g @plaude_mute "$value" ';' set-option -g @plaude_mute_bin "$self"
+    if [ -n "$bpane" ]; then
+        set -- "$@" ';' set-option -g @plaude_band_pane "$bpane"
+    else
+        set -- "$@" ';' set-option -gqu @plaude_band_pane
+    fi
+    if [ -n "$bpane" ] && [ -n "$bsel" ]; then
+        set -- "$@" ';' set-option -g @plaude_band_sel "$bsel"
+    else
+        set -- "$@" ';' set-option -gqu @plaude_band_sel
     fi
     # @plaude_mute_bin: this very script, which the status bar's ticks and click run
     # (never whatever plaude-mute is first on PATH, maybe an older copy).
     if [ "$moving" = 1 ]; then
-        $run tmux -S "$1" set-option -g @plaude_mute "$value" ';' \
-            set-option -g @plaude_mute_bin "$self" ';' \
-            set-option -g @plaude_tick 1 >/dev/null 2>&1 </dev/null
+        set -- "$@" ';' set-option -g @plaude_tick 1
     else
-        $run tmux -S "$1" set-option -g @plaude_mute "$value" ';' \
-            set-option -g @plaude_mute_bin "$self" ';' \
-            set-option -gqu @plaude_tick >/dev/null 2>&1 </dev/null
+        set -- "$@" ';' set-option -gqu @plaude_tick
     fi
+    $run tmux -S "$sock" "$@" >/dev/null 2>&1 </dev/null
 }
 
 tools() {
@@ -257,15 +292,32 @@ toggle() {
     echo "$state"
 }
 
-# click RANGE SOCKET WINDOW: see the header.
+# click RANGE SOCKET WINDOW [CLIENT]: see the header.
 click() {
     case "$1" in
         plaude_mute) toggle ;;
         plaude_t[1-9])
             n=${1#plaude_t}
-            if tools && [ -S "$2" ] && [ -n "$3" ]; then
-                pane=$($run tmux -S "$2" list-panes -t "$3" -F '#{?@plaude_sel,#{pane_id},}' \
-                    2>/dev/null </dev/null | sed -n '/./{p;q;}')
+            if tools && [ -S "$2" ]; then
+                pane=""
+                # the band's own tui pane (push), while it still runs the interface
+                bpane=$(option "$2" @plaude_band_pane)
+                case "$bpane" in %[0-9]*)
+                    pane=$($run tmux -S "$2" display-message -p -t "$bpane" \
+                        '#{?@plaude_sel,#{pane_id},}' 2>/dev/null </dev/null) ;;
+                esac
+                if [ -n "$pane" ]; then
+                    # show it: its window, in its session, to the client that clicked
+                    if [ -n "$4" ]; then
+                        $run tmux -S "$2" switch-client -c "$4" -t "$pane" \
+                            >/dev/null 2>&1 </dev/null
+                    else
+                        $run tmux -S "$2" select-window -t "$pane" >/dev/null 2>&1 </dev/null
+                    fi
+                elif [ -n "$3" ]; then  # none known: the viewed window's interface
+                    pane=$($run tmux -S "$2" list-panes -t "$3" -F '#{?@plaude_sel,#{pane_id},}' \
+                        2>/dev/null </dev/null | sed -n '/./{p;q;}')
+                fi
                 [ -n "$pane" ] && $run tmux -S "$2" set-option -p -t "$pane" @plaude_req "$n" \
                     >/dev/null 2>&1 </dev/null
             fi
@@ -281,7 +333,7 @@ case "${1:-toggle}" in
     --icon) label "$2" "$3" "$4" ;;
     sync) sync ;;
     tick) tick "${2:-${TMUX%%,*}}" ;;
-    click) click "$2" "$3" "$4" ;;
+    click) click "$2" "$3" "$4" "$5" ;;
     toggle) toggle ;;
-    *) echo "usage: plaude-mute [status|--icon|sync|tick SOCKET|click RANGE SOCKET WINDOW]" >&2; exit 2 ;;
+    *) echo "usage: plaude-mute [status|--icon|sync|tick SOCKET|click RANGE SOCKET WINDOW [CLIENT]]" >&2; exit 2 ;;
 esac

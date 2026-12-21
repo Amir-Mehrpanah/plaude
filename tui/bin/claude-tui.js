@@ -6,7 +6,7 @@ import { parseArgs } from '../src/args.js';
 import { App } from '../src/app.js';
 import { parseKeys, flushKeys, ESC_WAIT } from '../src/keys.js';
 import { resolveClaude } from '../src/engine.js';
-import { PaneSignal, PaneRequests, SEL_OPTION } from '../src/plaude.js';
+import { PaneSignal, PaneRequests, SEL_OPTION, SESSION_OPTION, BAND_SEL_OPTION } from '../src/plaude.js';
 import { makeRestore, trapSignals } from '../src/term.js';
 
 const argv = process.argv.slice(2);
@@ -19,11 +19,12 @@ if (!process.stdin.isTTY || argv.some((a, i) => passthrough.includes(a) && (a.st
 const parsed = parseArgs(argv, () => { try { return execFileSync(resolveClaude() || 'claude', ['--help'], { encoding: 'utf8', timeout: 10000 }); } catch { return ''; } });
 const opts = { cwd: process.cwd(), fullscreen: process.env.CLAUDE_CODE_NO_FLICKER !== '0', ...parsed.opts, pass: parsed.pass,
   signal: new PaneSignal(), // plaude's <Left>: src/plaude.js
-  selSignal: new PaneSignal({ option: SEL_OPTION }) }; // the selected thread tab, for the band
+  selSignal: new PaneSignal({ option: SEL_OPTION, mirror: BAND_SEL_OPTION }), // the selected thread tab, for the band
+  sessionSignal: new PaneSignal({ option: SESSION_OPTION }) }; // the session id: the band finds this pane by it
 const prompt = parsed.prompt;
 const out = process.stdout;
 const restore = makeRestore({ out, stdin: process.stdin, fullscreen: opts.fullscreen,
-  onRestore: () => { opts.signal.clear(); opts.selSignal.clear(); } });
+  onRestore: () => { opts.signal.clear(); opts.selSignal.clear(); opts.sessionSignal.clear(); } });
 out.on('error', () => {}); // a closed terminal (SIGHUP): nothing left to draw on
 opts.onExit = () => {
   restore();

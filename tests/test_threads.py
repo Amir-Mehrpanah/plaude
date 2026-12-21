@@ -25,11 +25,24 @@ THREAD = os.path.join(ROOT, "bin", "plaude-thread")
 MUTE = os.path.join(ROOT, "bin", "plaude-mute")
 
 
+def tmux_sockdir():
+    """tmux's socket dir under the suite's TMUX_TMPDIR, made 0700 as tmux demands (it
+    refuses to use a dir others can read: a default-umask 0755 one fails the server)."""
+    sockdir = os.path.join(os.environ["TMUX_TMPDIR"], "tmux-%d" % os.getuid())
+    os.makedirs(sockdir, mode=0o700, exist_ok=True)
+    os.chmod(sockdir, 0o700)
+    return sockdir
+
+
+# a thread run's selected-thread conditional (hooks/threads.py render_cells)
+SEL_RE = r"#\{\?#\{==:" + re.escape(threads.SEL_FORMAT) + r",\d\},#\[.*?\],\}"
+
+
 def bare(text):
     """A band format without its click ranges and selected-thread styles, '####' (a '#'
     under the status line's #{E:...}) back to '##': the drawing alone."""
     text = re.sub(r"#\[(?:range=user\|plaude_(?:mute|t\d)|norange)\]", "", text)
-    text = re.sub(r"#\{\?#\{==:#\{@plaude_sel\},\d\},#\[.*?\],\}", "", text)
+    text = re.sub(SEL_RE, "", text)
     out, opened = [], False
     for token in re.split(r"(#\[[a-z]+\])", text):
         if token == "#[default]":
@@ -1189,8 +1202,7 @@ class Cue(Base):
 
     def test_sync_fits_the_cue_to_the_band(self):
         import socket
-        sockdir = os.path.join(os.environ["TMUX_TMPDIR"], "tmux-%d" % os.getuid())
-        os.makedirs(sockdir, exist_ok=True)
+        sockdir = tmux_sockdir()
         sockpath = os.path.join(sockdir, "plaude-widthtest-%d" % os.getpid())
         server = socket.socket(socket.AF_UNIX)
         server.bind(sockpath)
@@ -1227,8 +1239,7 @@ class Cue(Base):
 
     def test_band_between_half_and_full_room_is_shown_whole(self):
         import socket
-        sockdir = os.path.join(os.environ["TMUX_TMPDIR"], "tmux-%d" % os.getuid())
-        os.makedirs(sockdir, exist_ok=True)
+        sockdir = tmux_sockdir()
         sockpath = os.path.join(sockdir, "plaude-fulltest-%d" % os.getpid())
         server = socket.socket(socket.AF_UNIX)
         server.bind(sockpath)
@@ -1292,8 +1303,7 @@ class Cue(Base):
         self.assertTrue(os.environ["TMUX_TMPDIR"].startswith(os.environ["PLAUDE_TEST_HERMETIC"]))
         self.assertNotIn("TMUX", os.environ)
         import socket
-        sockdir = os.path.join(os.environ["TMUX_TMPDIR"], "tmux-%d" % os.getuid())
-        os.makedirs(sockdir, exist_ok=True)
+        sockdir = tmux_sockdir()
         sockpath = os.path.join(sockdir, "plaude-threadtest-%d" % os.getpid())
         server = socket.socket(socket.AF_UNIX)
         server.bind(sockpath)
@@ -1472,6 +1482,15 @@ class Band(Base):
         self.assertIn("de####mo", threads.cue(record, project="de#mo", width=80, style=""))
         self.assertEqual(threads.cue(record, project="de#mo", width=80), "[de#mo: \u266aalpha]")
 
+    def test_percent_in_project_and_label_is_escaped(self):
+        # E: (#{E:@plaude_mute}) runs strftime: '%' as '%%', or p%H draws as the hour
+        record = threads.sanitize({"threads": {"1": {"label": "50%off", "last": 1.0}},
+                                   "decls": [[1, 1.0]]})
+        text = threads.cue(record, project="p%H#(x)", width=80, style="")
+        self.assertIn("[p%%H####(x):", text)
+        self.assertEqual(threads.tmux_text("a#%b"), "a####%%b")
+        self.assertEqual(threads.cue(record, project="p%H", width=80), "[p%H: \u266a50-off]")
+
     def test_label_width_lives_in_the_tmux_conf(self):
         with open(os.path.join(ROOT, "plaude.tmux.conf"), encoding="utf-8") as h:
             conf = h.read()
@@ -1531,14 +1550,15 @@ class Band(Base):
                "--width", "80", "--project", "demo", "--label-width", "16"]
         run = lambda *extra: [bare(line) for line in subprocess.run(
             cmd + list(extra), stdout=subprocess.PIPE, universal_newlines=True).stdout.splitlines()]
-        self.assertEqual(run(), ["[demo: #[blink]\u266bbeta#[default]]", "0"])
+        # line 3: the session drawn, for plaude-mute to find its tui pane
+        self.assertEqual(run(), ["[demo: #[blink]\u266bbeta#[default]]", "0", "s"])
         self.assertEqual(run("--style", "reverse"),
-                         ["[demo: #[reverse]\u266bbeta#[default]]", "0"])
+                         ["[demo: #[reverse]\u266bbeta#[default]]", "0", "s"])
         with threads.locked("s"):
             record = threads.load("s")
             threads.seen(record)
             threads.save("s", record)
-        self.assertEqual(run(), ["[demo]", "0"])
+        self.assertEqual(run(), ["[demo]", "0", "s"])
 
 
 @unittest.skipUnless(shutil.which("tmux"), "no tmux")
@@ -1651,7 +1671,7 @@ def owned_runs(text):
     """[(range or None, drawn text)] of a band format: each run of cells under one click
     range, in order (styles and the selected-thread conditionals dropped)."""
     runs, current = [], None
-    for token in re.split(r"(#\[[^\]]*\]|#\{\?#\{==:#\{@plaude_sel\},\d\},#\[.*?\],\})", text):
+    for token in re.split(r"(#\[[^\]]*\]|" + SEL_RE + ")", text):
         if token.startswith("#[range=user|"):
             current = token[len("#[range=user|"):-1]
         elif token == "#[norange]":
@@ -1689,7 +1709,8 @@ class BandClick(Base):
             ("plaude_t3", "\u266b\u266agamma"), (None, "]")])
         # every thread run, and only those, says how to draw it when selected
         for n in (1, 2, 3):
-            self.assertEqual(text.count("#{?#{==:#{@plaude_sel},%d},#[%s],}" % (n, SEL)), 1)
+            self.assertEqual(text.count("#{?#{==:%s,%d},#[%s],}"
+                                        % (threads.SEL_FORMAT, n, SEL)), 1)
         self.assertEqual(text.count("@plaude_sel"), 3)
         # the lingering one still blinks, inside its range
         self.assertIn("#[blink]\u266bbeta#[default]#[norange]", text)
@@ -1748,7 +1769,8 @@ class BandClick(Base):
                 if name != "plaude_mute" and drawn != entries[name]:
                     cut.add(name)
                     # a cut entry keeps its selected style too
-                    self.assertIn("@plaude_sel},%s" % name[len("plaude_t"):], text)
+                    self.assertIn(threads.SEL_FORMAT + ",%s" % name[len("plaude_t"):],
+                                  text)
         self.assertEqual(cut, {"plaude_t1", "plaude_t2", "plaude_t3"})
 
     def test_byte_budget(self):
@@ -1895,6 +1917,105 @@ class BandClickOnTmux(Base):
         click(row().index("demo") + 1)
         self.assertTrue(self.wait(lambda: os.path.exists(flag), 5))
         self.assertEqual(req(), "")  # and asks for no tab
+
+    def attach(self, session):
+        """A client of the inner server's `session`, seen in an outer server's pane:
+        (screen with SGR, bottom row)."""
+        inner_sock = os.path.join(self.sockdir, self.inner)
+        self.assertEqual(self.tmux(self.outer, "-f", os.devnull, "new-session", "-d", "-s", "o",
+                                   "-x", "80", "-y", "10",
+                                   "env -u TMUX tmux -S %s attach -t %s" % (inner_sock, session)
+                                   ).returncode, 0)
+        self.addCleanup(self.tmux, self.outer, "kill-server")
+        self.assertTrue(self.wait(lambda: self.tmux(self.inner, "list-clients").stdout.strip()))
+        screen = lambda: self.tmux(self.outer, "capture-pane", "-e", "-p", "-t", "o").stdout
+        row = lambda: self.tmux(self.outer, "capture-pane", "-p", "-t", "o"
+                                ).stdout.splitlines()[-1]
+        return screen, row
+
+    def click_at(self, x):
+        time.sleep(0.6)  # past tmux's double-click time: a single click
+        self.tmux(self.outer, "send-keys", "-t", "o", "-l",
+                  "\x1b[<0;%d;10M\x1b[<0;%d;10m" % (x + 1, x + 1))
+
+    def test_click_goes_to_the_tui_of_the_session_the_band_draws(self):
+        """Two sessions on one server: the band draws session s, whose tui runs in
+        session `work`, while the client views `demo` (another tui, another Claude
+        session). The highlight is work's tab, a click asks work's tui and shows it."""
+        conf = os.path.join(ROOT, "plaude.tmux.conf")
+        for name in ("demo", "work"):
+            self.assertEqual(self.tmux(self.inner, "-f", conf, "new-session", "-d", "-s", name,
+                                       "-x", "80", "-y", "10", "sleep 600").returncode, 0)
+        self.addCleanup(self.tmux, self.inner, "kill-server")
+        self.tmux(self.inner, "set-option", "-g", "@plaude_project", "demo")
+        self.tmux(self.inner, "set-option", "-g", "status-style", "fg=white,bg=blue")
+        pane = lambda name: self.tmux(self.inner, "display", "-p", "-t", name,
+                                      "#{pane_id}").stdout.strip()
+        work, demo = pane("work"), pane("demo")
+        # as tui/src/plaude.js leaves them: demo's tui on tab 2 of another session,
+        # work's on tab 3 of s
+        for p, sid, sel in ((demo, "other", "2"), (work, "s", "3")):
+            self.tmux(self.inner, "set-option", "-p", "-t", p, "@plaude_session", sid)
+            self.tmux(self.inner, "set-option", "-p", "-t", p, "@plaude_sel", sel)
+        threads.declare("s", 2, "beta")
+        threads.declare("s", 3, "gamma")
+        subprocess.run(["sh", MUTE, "sync"], env=self.env)
+        self.assertEqual(self.option("@plaude_band_pane"), work)
+        self.assertEqual(self.option("@plaude_band_sel"), "3")
+        screen, row = self.attach("demo")
+        # work's tab 3 is highlighted, not demo's 2
+        self.assertTrue(self.wait(lambda: "\x1b[104m\u266b\u266agamma" in screen(), 5),
+                        screen())
+        self.assertNotIn("\x1b[104m\u266bbeta", screen())
+        # the tui changes tab: it mirrors @plaude_sel into @plaude_band_sel (plaude.js)
+        self.tmux(self.inner, "set-option", "-p", "-t", work, "@plaude_sel", "2", ";",
+                  "if-shell", "-F", "#{==:#{@plaude_band_pane},%s}" % work,
+                  "set-option -g @plaude_band_sel 2")
+        self.assertEqual(self.option("@plaude_band_sel"), "2")
+        self.assertTrue(self.wait(lambda: "\x1b[104m\u266bbeta" in screen(), 5), screen())
+        req = lambda p: self.tmux(self.inner, "display", "-p", "-t", p,
+                                  "#{@plaude_req}").stdout.strip()
+        line = row()
+        self.click_at(line.index("gamma"))
+        self.assertTrue(self.wait(lambda: req(work) == "3", 5), (line, req(work)))
+        self.assertEqual(req(demo), "")
+        # and the client now shows work
+        self.assertTrue(self.wait(lambda: self.tmux(
+            self.inner, "list-clients", "-F", "#{client_session}").stdout.strip() == "work", 5))
+        # work's tui gone (its pane options unset): back to the viewed window's interface
+        for opt in ("@plaude_session", "@plaude_sel"):
+            self.tmux(self.inner, "set-option", "-p", "-u", "-t", work, opt)
+        subprocess.run(["sh", MUTE, "sync"], env=self.env)
+        self.assertEqual(self.option("@plaude_band_pane"), "")
+        self.assertEqual(self.option("@plaude_band_sel"), "")
+
+    def test_project_text_is_never_a_format(self):
+        """A project name with '%' and '#(...)' draws as itself, from the band and from
+        plaude-mute's own fallback (no hooks/threads.py beside it): never the hour,
+        never a command run."""
+        conf = os.path.join(ROOT, "plaude.tmux.conf")
+        self.assertEqual(self.tmux(self.inner, "-f", conf, "new-session", "-d", "-s", "demo",
+                                   "-x", "80", "-y", "10", "sleep 600").returncode, 0)
+        self.addCleanup(self.tmux, self.inner, "kill-server")
+        marker = os.path.join(self.tmp, "ran")
+        project = "p%%H#(touch %s)" % marker
+        self.tmux(self.inner, "set-option", "-g", "@plaude_project", project)
+        self.tmux(self.inner, "set-option", "-g", "status-right-length", "200")
+        threads.declare("s", 1, "alpha")
+        subprocess.run(["sh", MUTE, "sync"], env=self.env)
+        screen, row = self.attach("demo")
+        self.assertTrue(self.wait(lambda: "[p%H#(touch" in row(), 5), row())
+        # the fallback: a lone copy, marked as this server's install
+        lone = os.path.join(self.tmp, "lone")
+        os.makedirs(os.path.join(lone, "bin"))
+        shutil.copy(MUTE, os.path.join(lone, "bin"))
+        self.tmux(self.inner, "set-option", "-g", "@plaude_tools_dir", os.path.realpath(lone))
+        subprocess.run(["sh", os.path.join(lone, "bin", "plaude-mute"), "sync"], env=self.env)
+        self.assertTrue(self.option("@plaude_mute").endswith(": ?]"), self.option("@plaude_mute"))
+        self.assertTrue(self.wait(lambda: "[p%H#(touch" in row() and ": ?]" in row(), 5),
+                        row())
+        time.sleep(1.2)  # a status-interval: a #(...) would have run by now
+        self.assertFalse(os.path.exists(marker))
 
     def test_drag_in_a_shell_pane_still_copies(self):
         """With the mouse on, a drag over a pane whose program does not take the mouse
