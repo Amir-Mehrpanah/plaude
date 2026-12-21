@@ -18,6 +18,8 @@ On first import it puts into os.environ, which every subprocess inherits or copi
   plaude-thread on every thread change) sets @plaude_mute on every plaude tmux server in
   tmux's socket dir and on the one $TMUX names, and any test tmux server lands there too,
   so tests see only the suite's own sockets, never the user's running servers;
+- TMPDIR: a temp dir, so per-user state hooks keep under ${TMPDIR:-/tmp} (the agent
+  time limit's first-seen stamps) is the suite's own, never a stale real entry;
 - stub aplay first on PATH (notifyguard stubs the other players and notify-send).
 """
 
@@ -57,6 +59,9 @@ if "PLAUDE_TEST_HERMETIC" not in os.environ:
     _TMUXDIR = os.path.join(_BASE, "tmux")
     os.makedirs(_TMUXDIR)
     os.environ["PLAUDE_TEST_TMUX_TMPDIR"] = _TMUXDIR
+    _TMP = os.path.join(_BASE, "tmp")
+    os.makedirs(_TMP)
+    os.environ["TMPDIR"] = _TMP
     os.environ["PLAUDE_TEST_HERMETIC"] = _BASE
     os.environ["HOME"] = _HOME
     os.environ["CLAUDE_CONFIG_DIR"] = _CONFIG
