@@ -17,7 +17,8 @@ $I set -g mouse on; $I set -g status off
 $O new-session -d -s o -x 100 -y 30 "env -u TMUX $I attach -t s"; $O set -g status off
 sleep 5
 key() { $I send-keys -t s "$@"; sleep 0.4; }
-wheel() { for _ in $(seq "$2"); do $O send-keys -t o -l $'\e[<'"$1"';10;5M'; done; sleep 0.6; }
+# Notches 0.1 s apart, one row each; the rest after them makes the next call a new gesture.
+wheel() { for _ in $(seq "$2"); do $O send-keys -t o -l $'\e[<'"$1"';10;5M'; sleep 0.1; done; sleep 1.6; }
 top() { $I capture-pane -p -t s | grep -oE 'mark-[0-9]+' | head -1 | cut -d- -f2; }
 mode() { $I display -p -t s '#{pane_in_mode}#{mouse_any_flag}'; }
 check() { if eval "$2"; then echo "ok - $1"; else echo "not ok - $1"; fail=1; fi; }
@@ -26,13 +27,14 @@ b=$(top)
 check "no tab row, mouse reporting on" "! $I capture-pane -p -t s | grep -q '0 main' && [ \"\$(mode)\" = 01 ]"
 wheel 64 4; u=$(top); check "wheel up shows older lines ($b -> $u), no copy-mode" "[ $u -lt $b ] && [ \"\$(mode)\" = 01 ]"
 wheel 65 10; check "wheel down returns to the bottom" "[ \"\$(top)\" = $b ]"
-key PageUp; check "PageUp" "[ \"\$(top)\" -lt $b ]"; key PageDown; check "PageDown" "[ \"\$(top)\" = $b ]"
-$I send-keys -t s -l '!sleep 2; echo late'; key Enter; wheel 64 6
-before=$($I capture-pane -p -t s | head -15); sleep 2.5
+key PageUp; check "PageUp" "[ \"\$(top)\" -lt $b ]"; check "the way back is shown" "$I capture-pane -p -t s | grep -q 'Jump to bottom (ctrl+end) ↓'"; key PageDown; check "PageDown" "[ \"\$(top)\" = $b ]"
+$I send-keys -t s -l '!sleep 4; echo late'; key Enter; wheel 64 6
+before=$($I capture-pane -p -t s | head -15); sleep 3
 check "output while scrolled up does not move the view" "[ \"\$before\" = \"\$($I capture-pane -p -t s | head -15)\" ]"
-wheel 65 12; check "and is there at the bottom" "$I capture-pane -p -t s | grep -q '^ .*late$'"
+check "and is announced" "$I capture-pane -p -t s | grep -q '1 new message (ctrl+end) ↓'"
+key C-End; check "and is there at the bottom" "$I capture-pane -p -t s | grep -q '^ .*late$'"
 key C-o; t=$(top); wheel 64 4; check "wheel in the transcript" "[ \"\$(top)\" -lt $t ] && [ \"\$(mode)\" = 01 ]"; key C-o
-key C-r; wheel 64 2; check "ctrl+r: the wheel moves to the third prompt" "$I capture-pane -p -t s | grep -qE '❯ .*mark-39'"
+key C-r; r=$($I capture-pane -p -t s); wheel 64 2; check "ctrl+r: the wheel does nothing" "[ \"\$r\" = \"\$($I capture-pane -p -t s)\" ]"
 key Escape; check "the prompt is still empty" "! $I capture-pane -p -t s | tail -6 | grep -qE '\\[<|;10;5M'"
 key -l /exit; key Enter; sleep 1; check "exits" "! $I has-session -t s 2>/dev/null"
 exit $fail

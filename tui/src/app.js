@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import os from 'node:os';
-import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd, pinned } from './ansi.js';
+import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd, overlay, pinned } from './ansi.js';
 import { md, mdKept } from './md.js';
 import { footer, fmtDuration, fmtTokens, usageTotal } from './footer.js';
 import { startEngine, resolveClaude, engineVersion } from './engine.js';
@@ -17,11 +17,11 @@ import { loadTabKeys, matchTabKey } from './tabkeys.js';
 import { Tabs, ThreadModel, threadLinesAsync } from './tabs.js';
 import { Route, promptHash } from './route.js';
 import { tail, chatEntry } from './jsonl.js';
+import { Wheel } from './wheel.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
-const SEARCH_ROWS = 8; // prompts listed on the ctrl+r screen
-const TRANSCRIPT_SHORTCUTS = ['↑/↓ or j/k to scroll · PgUp/PgDn to page', 'v to open in $EDITOR', 'ctrl+o, esc or q to exit transcript', 'any key to close this help'];
+const TRANSCRIPT_SHORTCUTS = ['↑/↓/j/k to scroll · ctrl+u/d to move half a page · space/b to move a page · g/G to go to top/bottom', 'v to open in $EDITOR', 'ctrl+o, esc or q to exit transcript', 'any key to close this help'];
 const VERBS = ['Infusing', 'Churning', 'Pondering', 'Brewing', 'Cogitating', 'Musing', 'Simmering', 'Percolating', 'Mulling', 'Noodling', 'Conjuring', 'Crafting'];
 const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
 const LOCAL_CMDS = [
@@ -61,7 +61,10 @@ export class App {
     this.prompt = null; this.statusLine = [];
     this.sessionId = opts.resume || null;
     this.commands = [...LOCAL_CMDS];
-    this.scroll = 0; this.liveHeight = 0; this.printed = 0;
+    this.scroll = 0; // rows from the bottom
+    this.seen = 0; // how many of this.lines were there when the view left the bottom
+    this.wheel = new Wheel();
+    this.liveHeight = 0; this.printed = 0;
     this.streamText = new Map(); this.toolBlocks = new Map();
     this.model = opts.model || this.settings.model || '';
     this.version = engineVersion(resolveClaude());
@@ -107,20 +110,20 @@ export class App {
       const w = (opts.md ? md : wrap)(text, cols - 2);
       at = cols;
       return kept = ['', ...w.map((l, i) => (i === 0 ? (col ? fg(col, dot) : dot) + ' ' : '  ') + (opts.dim ? fg(C.dim, l) : l))];
-    } });
+    }, reply: opts.reply, tool: opts.tool });
   }
   pushUser(text) {
     this.push({ render: cols => ['', ...wrap(text, cols - 2).map((l, i) => {
       const s = (i === 0 ? fg(C.dim, '❯') + ' ' : '  ') + fg(C.userFg, l);
       return bg(C.userBg, s + ' '.repeat(Math.max(0, cols - width(s))));
-    })] });
+    })], prompt: text.startsWith('/') ? undefined : text });
   }
   addLaunch(b) {
     (this.launchIds ||= new Set()).add(b.id);
     if (!this.launchGroup || this.launchGroup.turn !== this.turnStart) {
       const g = { turn: this.turnStart, names: [] };
       this.launchGroup = g;
-      this.push({ render: () => ['', `● ${g.names.length} background agent${g.names.length > 1 ? 's' : ''} launched ${fg(C.dim, '(↓ to manage)')}`,
+      this.push({ tool: true, render: () => ['', `● ${g.names.length} background agent${g.names.length > 1 ? 's' : ''} launched ${fg(C.dim, '(↓ to manage)')}`,
         ...g.names.map((n, i) => '   ' + fg(C.dim, i === g.names.length - 1 ? '└' : '├') + ' ' + n)] });
     }
     this.launchGroup.names.push(b.input.description || 'agent');
@@ -199,9 +202,9 @@ export class App {
         if (m.agent_id && this.agents.has(m.agent_id) && m.message?.usage) { this.agents.get(m.agent_id).tokens = usageTotal(m.message.usage); this.render(); }
         if (m.parent_tool_use_id) return;
         for (const b of m.message.content || []) {
-          if (b.type === 'text' && b.text.trim()) this.pushText(b.text.trim(), { md: true });
+          if (b.type === 'text' && b.text.trim()) this.pushText(b.text.trim(), { md: true, reply: true });
           else if (b.type === 'tool_use' && (b.name === 'Agent' || b.name === 'Task') && b.input?.run_in_background) this.addLaunch(b);
-          else if (b.type === 'tool_use') { this.toolBlocks.set(b.id, b); this.pushText(toolTitle(b), { dotColour: C.green }); }
+          else if (b.type === 'tool_use') { this.toolBlocks.set(b.id, b); this.pushText(toolTitle(b), { dotColour: C.green, tool: true }); }
         }
         return;
       }
@@ -298,9 +301,10 @@ export class App {
     };
     next();
   }
-  openPrompt(head, question, options, done, signal) {
+  // `picker`: a list of its own (/resume), not a question about the chat above it.
+  openPrompt(head, question, options, done, signal, picker = false) {
     const self = this;
-    const p = { sel: 0, options, done: v => { self.prompt = null; done(v); self.render(); },
+    const p = { sel: 0, options, picker, done: v => { self.prompt = null; self._revealed = false; done(v); self.render(); },
       render(cols) {
         const l = [fg(C.border, '─'.repeat(cols))];
         head.forEach((h, i) => l.push(i === 0 ? ' ' + bold(h) : h));
@@ -426,7 +430,7 @@ export class App {
       if (!id) return;
       this.engine.close(); this.lines = []; this.agents.clear(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = id; this.start();
       this.pushText(`Resumed ${id}`, { dim: true });
-    });
+    }, undefined, true);
   }
 
   // ---- status line command from settings
@@ -477,7 +481,7 @@ export class App {
     const now = Date.now();
     const stale = !c || c.cols !== cols || c.view !== v;
     if (stale || now - (this._threadChecked || 0) >= 500) { this._threadChecked = now; this.rebuildThread(n, cols, v); }
-    return c ? c.lines : ['', fg(C.dim, `  Loading thread ${n}…`)];
+    return c || { cols, lines: ['', fg(C.dim, `  Loading thread ${n}…`)], marks: [] };
   }
   rebuildThread(n, cols, v) {
     if (this._threadBuild) { this._threadAgain = true; return this._threadBuild; }
@@ -489,8 +493,9 @@ export class App {
       const sig = tails.map(x => `${x.file}:${x.version}`).join('|');
       const c = this._threadCache.get(n);
       if (c && c.cols === cols && c.view === v && c.sig === sig) return;
-      const lines = await threadLinesAsync(v, n, cols, f => tail(f, chatEntry).entries); // yields to input
-      this._threadCache.set(n, { cols, view: v, sig, lines });
+      const marks = [];
+      const lines = await threadLinesAsync(v, n, cols, f => tail(f, chatEntry).entries, 8, marks); // yields to input
+      this._threadCache.set(n, { cols, view: v, sig, lines, marks });
       if (this.tabs.sel === n) this.render();
     })().catch(() => {}).finally(() => {
       this._threadBuild = null;
@@ -531,24 +536,54 @@ export class App {
     else out.push('', fg(C.dim, `Agent ${a.status}`), '');
     return out;
   }
+  // The main chat's rows, with a mark { row, n, key, prompt } per item. While the view
+  // is away from the bottom, a divider stands above what came since (Claude Code's).
+  chatRows(cols, body, marks, verbose) {
+    const at = !verbose && this.fullscreen && (this.scroll > 0 || this._revealed) && this.seen < this.lines.length ? this.seen : -1;
+    this.lines.forEach((it, i) => {
+      if (i === at) {
+        const t = ` ${newMessages(this.unseen())} `, left = Math.floor((cols - t.length) / 2);
+        body.push('', fg(C.dim, '─'.repeat(Math.max(0, left)) + t + '─'.repeat(Math.max(0, cols - left - t.length))));
+      }
+      const ls = it.render(cols, verbose);
+      marks.push({ row: body.length, n: ls.length, key: it, prompt: it.prompt });
+      for (const l of ls) body.push(l);
+    });
+  }
+  // Messages since the view left the bottom, counted as Claude Code does: a run of
+  // Claude's replies is one, tool calls alone are none, and anything at all is at least 1.
+  unseen() {
+    const items = this.lines.slice(this.seen);
+    let n = 0, run = false;
+    for (const it of items) { if (it.tool) continue; if (it.reply && !run) n++; run = !!it.reply; }
+    return items.length ? Math.max(1, n) : 0;
+  }
+  // { body, foot, marks, width }: the scrolled rows, the fixed rows under them, where
+  // each item starts in body, and the width body was laid out at (a thread tab shows
+  // its old layout until the rebuild for a new width is done).
   frame(cols, rows, now = Date.now()) {
-    if (this.search) return { body: [...this.header(cols), ...this.lines.flatMap(it => it.render(cols))], foot: this.searchFooter(cols, rows) };
+    const body = this.header(cols), marks = [];
+    if (this.search) { this.chatRows(cols, body, marks); return { body, foot: this.searchFooter(cols, rows), marks, width: cols }; }
     if (this.transcriptMode) {
-      const body = [...this.header(cols), ...this.lines.flatMap(it => it.render(cols, true)), ...this.spinnerLines(now)];
+      this.chatRows(cols, body, marks, true); body.push(...this.spinnerLines(now));
       const left = '  Showing detailed transcript · ctrl+o to toggle · ↑/↓ to scroll · v to open in code · ? for shortcuts';
       const hint = fg(C.dim, left) + ' '.repeat(Math.max(1, cols - width(left) - 'verbose'.length - 1)) + fg(C.dim, 'verbose');
-      if (this.shortcuts) return { body, foot: [fg(C.border, '─'.repeat(cols)), ...TRANSCRIPT_SHORTCUTS.map(l => fg(C.dim, '  ' + l))] };
-      return { body, foot: [fg(C.border, '─'.repeat(cols)), hint] };
+      const foot = this.shortcuts ? TRANSCRIPT_SHORTCUTS.map(l => fg(C.dim, '  ' + l)) : [hint];
+      return { body, foot: [fg(C.border, '─'.repeat(cols)), ...foot], marks, width: cols };
     }
-    let foot = footer(this.st, cols, now);
+    let foot = footer(this.st, cols, now), laid = cols;
     const tabRow = this.tabs.row(cols);
     if (tabRow) foot = [tabRow, ...foot];
-    let body;
-    if (this.viewing !== 'main' && this.agents.has(this.viewing)) body = [...this.header(cols), '', ...this.agentView(cols, now)];
-    else if (this.tabs.sel) body = [...this.header(cols), ...this.threadBody(cols), ...this.route.lines(this.tabs.sel).map(l => fg(C.yellow, l)), ...this.spinnerLines(now)];
-    else body = [...this.header(cols), ...this.lines.flatMap(it => it.render(cols)), ...this.spinnerLines(now)];
+    if (this.viewing !== 'main' && this.agents.has(this.viewing)) body.push('', ...this.agentView(cols, now));
+    else if (this.tabs.sel) {
+      const t = this.threadBody(cols), top = body.length;
+      laid = t.cols;
+      for (const l of t.lines) body.push(l);
+      for (const m of t.marks) marks.push({ ...m, row: m.row + top });
+      body.push(...this.route.lines(this.tabs.sel).map(l => fg(C.yellow, l)), ...this.spinnerLines(now));
+    } else { this.chatRows(cols, body, marks); body.push(...this.spinnerLines(now)); }
     if (!this.busy && this.viewing === 'main') body.push('');
-    return { body, foot };
+    return { body, foot, marks, width: laid };
   }
   render() {
     if (this._rq) return;
@@ -561,7 +596,11 @@ export class App {
     this.editor.width = inputWidth(cols);
     this.opts.selSignal?.publish(String(this.tabs.sel));
     if (this.sessionId) this.opts.sessionSignal?.publish(this.sessionId);
-    const { body, foot } = this.frame(cols, rows);
+    // Another conversation in place of the one drawn (/clear, /resume, a compacted
+    // replay: any new this.lines) is not growth of it. It opens at its bottom.
+    if (this._drawn && this._drawn.lines !== this.lines) { this._drawn = null; this.scroll = 0; this._revealed = false; }
+    const { body, foot: rowsBelow, marks, width: laid } = this.frame(cols, rows);
+    let foot = rowsBelow;
     const clip = l => pinned(truncate(l, cols, ''));
     // Mouse reporting all through fullscreen: the alternate screen has no scrollback,
     // so without it neither the terminal nor tmux has anything to scroll. The price
@@ -571,19 +610,31 @@ export class App {
     if (mouse !== !!this._mouse) { this.out.write(mouse ? '\x1b[?1000h\x1b[?1006h' : '\x1b[?1000l\x1b[?1006l'); this._mouse = mouse; }
     this.tabRowY = null;
     if (this.fullscreen) {
+      const main = !this.search && !this.transcriptMode;
+      const tabs = main && this.tabs.visible();
+      const question = main && this.prompt && !this.prompt.onKey && !this.prompt.picker;
+      if (question) {
+        // A question is part of what scrolls, at the end of the chat (only the tab row stays).
+        const ask = tabs ? foot.slice(1) : foot;
+        foot = tabs ? foot.slice(0, 1) : [];
+        while (body.length < rows - foot.length - ask.length) body.push('');
+        for (const l of ask) body.push(l);
+      } else if (!this.prompt || !main) {
+        // One blank row always stands between the scrolled rows and the footer.
+        if (body.at(-1) === '') body.pop();
+        foot = ['', ...foot];
+      }
       const avail = Math.max(1, rows - foot.length);
-      if (this.tabs.visible() && !this.search && !this.transcriptMode && avail < rows) this.tabRowY = avail + 1;
+      if (tabs && avail < rows) this.tabRowY = avail + foot.length - rowsBelow.length + 1;
+      if (question && tabs) this.tabRowY = rows;
       const maxScroll = Math.max(0, body.length - avail);
-      // scroll counts from the bottom. Scrolled up, output added below (or a footer
-      // that grew) must not move the text being read: keep the top line in place. At
-      // the bottom (0) the view follows; another view or width starts afresh.
-      const view = [this.tabs.sel, this.viewing, this.transcriptMode, !!this.search, cols].join();
-      if (this.scroll > 0 && this._drawn?.view === view) this.scroll = Math.max(0, this.scroll + maxScroll - this._drawn.maxScroll);
-      this._drawn = { view, maxScroll };
-      this.scroll = Math.min(this.scroll, maxScroll);
-      const start = Math.max(0, body.length - avail - this.scroll);
+      const start = this.place({ marks, maxScroll, laid, view: [this.tabs.sel, this.viewing, this.transcriptMode].join() });
+      this.avail = avail;
+      if (this.scroll > 0) this._revealed = false;
+      else if (!this._revealed) this.seen = this.lines.length;
       const shown = body.slice(start, start + avail);
       while (shown.length < avail) shown.push('');
+      this.scrollMarks(shown, { cols, start, marks, question });
       const screen = [...shown, ...foot].slice(0, rows);
       let s = '\x1b[?2026h\x1b[H';
       screen.forEach((l, i) => { if (this._prev?.[i] !== l) s += `\x1b[${i + 1};1H\x1b[2K` + clip(l); });
@@ -606,6 +657,43 @@ export class App {
     }
   }
 
+  // The first row shown. this.scroll counts rows from the bottom: at 0 the view follows
+  // the output; above it, the text at the top stays where it is whatever changes below
+  // or around it (more output, a taller footer, a new width), as in Claude Code: the
+  // item at the top is found again, and the row within it in proportion if its height
+  // changed.
+  place({ marks, maxScroll, laid, view }) {
+    const was = this._drawn;
+    if (this.scroll > 0 && was?.view === view) {
+      const m = was.marks.findLast(x => x.row <= was.start);
+      const now = m && was.start < m.row + m.n ? marks.find(x => x.key === m.key) : null;
+      let top = was.laid === laid ? was.start : null;
+      if (now) top = now.row + (now.n === m.n ? was.start - m.row : Math.round((was.start - m.row) * now.n / m.n));
+      if (top !== null) this.scroll = maxScroll - top + this.scroll - was.scroll;
+    }
+    this.scroll = Math.max(0, Math.min(this.scroll, maxScroll));
+    const start = maxScroll - this.scroll;
+    this._drawn = { lines: this.lines, view, laid, marks, start, scroll: this.scroll };
+    return start;
+  }
+  // Scrolled up in the chat or a thread tab, Claude Code draws over the first row the
+  // prompt that row belongs to, and over the last one the way back to the bottom. Both
+  // can be clicked (this.clicks, see onMouse).
+  scrollMarks(shown, { cols, start, marks, question }) {
+    this.clicks = [];
+    if (!this.scroll || this.transcriptMode || this.viewing !== 'main') return;
+    const p = marks.findLast(m => m.prompt && m.row + 1 <= start); // the row after its blank one
+    if (p) {
+      const row = p.row + 1;
+      if (row < start) shown[0] = bg(C.userBg, fg(C.userFg, padEnd('❯ ' + truncate(p.prompt.replace(/\s+/g, ' ').trim(), cols - 2).replace('\x1b[0m', ''), cols)));
+      this.clicks.push({ y: 1, x0: 1, x1: cols, go: () => { this.scroll += start - row; } });
+    }
+    const n = this.tabs.sel ? 0 : this.unseen();
+    const t = ` ${question ? 'Waiting for your answer' : n ? newMessages(n) : 'Jump to bottom'} (ctrl+end) ↓ `;
+    const x = Math.max(0, Math.round((cols - width(t)) / 2)), y = shown.length;
+    shown[y - 1] = overlay(shown[y - 1], x, bg(C.userBg, fg(C.userFg, t)));
+    this.clicks.push({ y, x0: x + 1, x1: x + width(t), go: () => { this.scroll = 0; } });
+  }
   // ctrl+o then v: write the plain transcript to a temp file and open it in $VISUAL/$EDITOR.
   openTranscriptInEditor() {
     const cols = this.out.columns || 80;
@@ -621,6 +709,7 @@ export class App {
     if (this.fullscreen) this.out.write('\x1b[?1049h');
     this.out.write('\x1b[>4;2m');
     if (this.inp.setRawMode) this.inp.setRawMode(true);
+    this._prev = null; // the editor drew over the screen: every row is written again
     this.render();
   }
 
@@ -637,7 +726,7 @@ export class App {
   }
   searchFooter(cols, rows) {
     const m = this.searchMatches(); const sr = this.search;
-    const listH = SEARCH_ROWS, boxW = Math.max(20, cols - 28);
+    const listH = 8, boxW = Math.max(20, cols - 28);
     const shown = m.slice(0, listH).reverse(); // newest at the bottom
     const selIdx = shown.length - 1 - sr.sel;
     const listW = cols - boxW - 2;
@@ -682,15 +771,17 @@ export class App {
       if ((k.ctrl && k.name === 'o') || k.name === 'escape' || (k.ctrl && k.name === 'c') || k.seq === 'q') { this.transcriptMode = false; this.scroll = 0; }
       else if (k.seq === '?') this.shortcuts = true;
       else if (k.seq === 'v') return this.openTranscriptInEditor();
-      else if (k.name === 'up' || k.seq === 'k') this.scroll++;
-      else if (k.name === 'down' || k.seq === 'j') this.scroll = Math.max(0, this.scroll - 1);
-      else if (k.name === 'pageup') this.scroll += 10;
-      else if (k.name === 'pagedown') this.scroll = Math.max(0, this.scroll - 10);
+      else this.scrollKey(k, true);
       return this.render();
     }
     if (this.prompt?.onKey) { this.prompt.onKey(k); return this.render(); }
     if (this.prompt) {
       const p = this.prompt;
+      if (!p.picker && this.fullscreen) {
+        if (this.scrollKey(k)) return this.render();
+        // An answer typed while the question is scrolled out of place only shows it.
+        if (this.scroll > 0 && (k.name === 'return' || /^[1-9]$/.test(k.seq || ''))) { this.scroll = 0; this._revealed = true; return this.render(); }
+      }
       if (k.name === 'up') p.sel = (p.sel + p.options.length - 1) % p.options.length;
       else if (k.name === 'down' || k.name === 'tab') p.sel = (p.sel + 1) % p.options.length;
       else if (k.name === 'return') p.done(p.options[p.sel].r());
@@ -712,8 +803,7 @@ export class App {
       for (const a of this.agents.values()) if (a.status === 'running') this.engine.q.stopTask(a.id).catch(() => {});
       return;
     }
-    if (k.name === 'pageup') { this.scroll += 10; return this.render(); }
-    if (k.name === 'pagedown') { this.scroll = Math.max(0, this.scroll - 10); return this.render(); }
+    if (this.scrollKey(k)) return this.render();
     if (k.shift && k.name === 'tab') {
       const i = MODES.indexOf(this.permissionMode);
       this.permissionMode = MODES[(i + 1) % MODES.length];
@@ -734,7 +824,7 @@ export class App {
     if (this.vim && this.focus === 'input' && !(k.name === 'escape' && this.vim.mode === 'NORMAL') && this.vim.key(k)) { this.sugSel = 0; return this.render(); }
     if (k.name === 'escape') {
       if (this.busy) this.engine.q.interrupt().catch(() => {});
-      else if (this.viewing !== 'main') this.viewing = 'main';
+      else if (this.viewing !== 'main') this.view('main');
       return this.render();
     }
     if (k.name === 'down' && this.editor.atLastRow() && !this.editor.browsingHistory() && this.agentOrder().length) {
@@ -744,13 +834,33 @@ export class App {
     }
     if (k.name === 'return' && !k.shift && !k.meta) {
       if (this.editor.text.endsWith('\\')) { this.editor.backspace(); this.editor.insert('\n'); return this.render(); }
-      if (this.viewing !== 'main') { this.viewing = 'main'; }
+      if (this.viewing !== 'main') this.view('main');
       this.sugSel = 0; this.submit(); return this.render();
     }
     if (k.ctrl && k.name === 'v') { this.editor.pasteImage(); return this.render(); }
     this.sugSel = 0;
     this.editor.key(k);
     this.render();
+  }
+  // Show the main chat or an agent's transcript, at the bottom.
+  view(id) { this.viewing = id; this.scroll = 0; }
+  // Claude Code's scroll keys: PageUp/PageDown half a page, ctrl+home/ctrl+end the top
+  // and the bottom; in the transcript also ctrl+u/d, a whole page on ctrl+b/f and
+  // b/space, a line on the arrows, j/k and ctrl+n/p, the ends on g/G and home/end.
+  scrollKey(k, transcript) {
+    if (!this.fullscreen) return false;
+    const page = Math.max(1, (this.avail || 1) - 1), half = Math.max(1, Math.floor(page / 2));
+    const is = (...names) => names.includes((k.ctrl ? 'ctrl+' : '') + (k.name === ' ' ? 'space' : k.shift && k.seq?.length === 1 ? k.seq : k.name));
+    const by = is('pageup') ? half : is('pagedown') ? -half : is('ctrl+home') ? Infinity : is('ctrl+end') ? -Infinity
+      : !transcript ? 0
+      : is('up', 'k', 'ctrl+p') ? 1 : is('down', 'j', 'ctrl+n') ? -1 : is('ctrl+u') ? half : is('ctrl+d') ? -half
+      : is('b', 'ctrl+b') ? page : is('space', 'ctrl+f') ? -page : is('g', 'home') ? Infinity : is('G', 'end') ? -Infinity : 0;
+    if (by) this.scrollBy(by);
+    return !!by;
+  }
+  scrollBy(n) {
+    this.scroll = Math.max(0, this.scroll + n);
+    if (this.scroll === Infinity) this.scroll = this._drawn ? this._drawn.scroll + this._drawn.start : 0;
   }
   // The agent list keeps stock Claude Code's positions: above the first agent is
   // the main position (agentSel -1, stock's "main" row; the tui draws no row for it,
@@ -765,12 +875,12 @@ export class App {
     else if (k.name === 'escape') this.focus = 'input';
     else if (k.name === 'return') {
       const id = order[this.agentSel];
-      this.viewing = !id || this.viewing === id ? 'main' : id; this.focus = 'input'; this.scroll = 0;
+      this.view(!id || this.viewing === id ? 'main' : id); this.focus = 'input';
     } else if (k.seq === 'x') {
       const id = order[this.agentSel];
       const a = this.agents.get(id);
       if (a?.status === 'running') { this.engine.q.stopTask(id).catch(() => {}); a.status = 'stopped'; a.endTime = Date.now(); }
-      else if (a) { this.agents.delete(id); if (this.viewing === id) this.viewing = 'main'; this.agentSel = Math.min(this.agentSel, this.agentOrder().length - 1); if (this.agentOrder().length === 0) this.focus = 'input'; }
+      else if (a) { this.agents.delete(id); if (this.viewing === id) this.view('main'); this.agentSel = Math.min(this.agentSel, this.agentOrder().length - 1); if (this.agentOrder().length === 0) this.focus = 'input'; }
     } else if (k.seq && !k.ctrl && k.seq.length === 1 && k.seq >= ' ') { this.focus = 'input'; this.editor.key(k); }
     this.render();
   }
@@ -779,27 +889,27 @@ export class App {
   onTabKey(tab) {
     this.tabRequest = tab;
     if (!this.tabs.request(tab)) return;
-    this.viewing = 'main'; this.scroll = 0;
+    this.view('main');
     if (this.focus === 'agents') this.focus = 'input';
     this.render();
   }
-  // SGR mouse report (keys.js): wheel scrolls, a left click on the tab row switches.
-  // On the ctrl+r screen the wheel moves through the listed prompts; under a
-  // question it scrolls the chat above; /model and /config cover the chat, so there
-  // it does nothing.
+  // SGR mouse report (keys.js): the wheel scrolls wherever the pointer is
+  // (src/wheel.js: how far); a left click switches tab on the tab row, and on the rows
+  // drawn while scrolled up goes to that prompt or to the bottom. The wheel does
+  // nothing, as in Claude Code, on ctrl+r and over the /model, /config and /resume lists.
   onMouse(m) {
     if (m.b & 64) {
       if (m.b & 2) return; // sideways wheel (66, 67)
-      if (this.search) {
-        if (m.b & 1) this.onSearchKey({ name: 'down' });
-        else if (this.search.sel < SEARCH_ROWS - 1) this.onSearchKey({ name: 'up' });
-        return;
-      }
-      if (this.prompt?.onKey && !this.transcriptMode) return;
-      if (m.b & 1) this.scroll = Math.max(0, this.scroll - 3); else this.scroll += 3;
+      if (this.search || ((this.prompt?.onKey || this.prompt?.picker) && !this.transcriptMode)) return;
+      const up = !(m.b & 1);
+      this.scrollBy(this.wheel.rows(up ? 1 : -1) * (up ? 1 : -1));
       return this.render();
     }
-    if (m.b === 0 && !m.up && this.tabRowY && m.y === this.tabRowY) {
+    if (m.b !== 0) return;
+    const spot = this.clicks?.find(c => m.y === c.y && m.x >= c.x0 && m.x <= c.x1);
+    if (!m.up) this.pressed = spot?.y; // these act on release
+    else if (spot && this.pressed === spot.y) { this.pressed = null; spot.go(); return this.render(); }
+    if (!m.up && this.tabRowY && m.y === this.tabRowY) {
       const n = this.tabs.hit(m.x);
       if (n !== null) this.onTabKey({ goto: n });
     }
@@ -817,6 +927,7 @@ function ago(ts) {
   const h = Math.floor(m / 60); if (h < 24) return `${h}h ago`; const d = Math.floor(h / 24); if (d < 30) return `${d}d ago`;
   if (d < 365) return `${Math.floor(d / 30)}mo ago`; return `${Math.floor(d / 365)}y ago`;
 }
+const newMessages = n => `${n} new message${n === 1 ? '' : 's'}`;
 function toolTitle(b) {
   const i = b.input || {};
   const arg = i.file_path || i.command || i.pattern || i.description || i.url || i.query || i.skill || '';

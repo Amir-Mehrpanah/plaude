@@ -75,6 +75,22 @@ export function pinned(s) {
   }
   return out;
 }
+// `s` with `text` drawn over it from column `x` (0-based); what `s` has on either side
+// stays, with its styling. A wide character cut by an edge leaves a blank there.
+export function overlay(s, x, text) {
+  const end = x + width(text);
+  let before = '', after = '', codes = '', w = 0;
+  for (const [t, cw] of pieces(s)) {
+    if (cw === null) { if (w < x) before += t; if (after) after += t; else codes += t; continue; }
+    if (w + cw <= x) before += t;
+    else if (w >= end) after += t;
+    else if (w + cw > end) after = ' '.repeat(w + cw - end);
+    w += cw;
+  }
+  // `text` is no part of a hyperlink it lands on; `codes` opens that again after it.
+  const close = before.includes('\x1b]8;') ? '\x1b]8;;\x1b\\' : '';
+  return padEnd(before, x) + close + '\x1b[0m' + text + (after ? codes + after : '') + '\x1b[0m';
+}
 export const padEnd = (s, n) => s + ' '.repeat(Math.max(0, n - width(s)));
 
 // Word-wrap plain text to `w` columns; returns array of lines.

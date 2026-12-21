@@ -166,7 +166,7 @@ function mainBlocks(e) {
   if (e.isMeta || HARNESS.some(h => text.startsWith(h))) return [];
   const cmd = /<command-name>([^<]*)<\/command-name>/.exec(text);
   if (cmd) return [{ at, lines: () => ['', bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, cmd[1].trim()) + ' ')] }];
-  return [{ at, lines: userRow(text) }];
+  return [{ at, prompt: text, lines: userRow(text) }];
 }
 
 function agentBlocks(e, name) {
@@ -247,11 +247,14 @@ export function threadLines(view, n, cols, read = readJsonl) {
 }
 // The same, yielding to the event loop every `slice` ms so keystrokes are handled
 // while a big thread is laid out for the first time (the tui's rebuild uses this).
-export async function threadLinesAsync(view, n, cols, read = readJsonl, slice = 8) {
+// `marks` receives { row, n, key, prompt } per block: where it starts, its height.
+export async function threadLinesAsync(view, n, cols, read = readJsonl, slice = 8, marks = []) {
   const blocks = threadBlocks(view, n, read), out = [];
   let t0 = performance.now();
   for (const b of blocks) {
-    for (const l of b.lines(cols)) out.push(l);
+    const ls = b.lines(cols);
+    marks.push({ row: out.length, n: ls.length, key: b, prompt: b.prompt });
+    for (const l of ls) out.push(l);
     if (performance.now() - t0 > slice) { await new Promise(r => setImmediate(r)); t0 = performance.now(); }
   }
   return tailLines(view?.threads?.[String(n)], n, out);

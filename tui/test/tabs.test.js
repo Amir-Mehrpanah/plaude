@@ -204,7 +204,7 @@ test('App: tab row above the input, Alt+N / Alt+` / click switch, wheel scrolls,
   for (const k of parseKeys('\x1b0')) app.onKey(k);
   assert.equal(app.tabs.sel, 0);
   for (const k of parseKeys('\x1b[<64;5;5M\x1b[<64;5;5M\x1b[<65;5;5M')) app.onKey(k);
-  assert.equal(app.scroll, 3);
+  assert.equal(app.scroll, 2, 'the first notch back is held (src/wheel.js)');
   assert.equal(app.editor.text, '', 'mouse and tab keys never reach the prompt');
   app.draw();
   assert.deepEqual([...new Set(published)], ['0', '1']);
@@ -212,34 +212,40 @@ test('App: tab row above the input, Alt+N / Alt+` / click switch, wheel scrolls,
 });
 
 const UP = '\x1b[<64;5;5M', DOWN = '\x1b[<65;5;5M';
+const steady = { rows: () => 1 }; // one row a notch, whatever the test's speed (test/wheel.test.js has the real one)
+const line = i => `line ${i}`;
 function chat(opts = {}) { // 100 numbered lines, no threads
   const out = fakeOut();
   const app = new App({ cwd: tmp(), fullscreen: true, stdout: out, threadModel: { poll() {} }, ...opts });
-  app.render = () => app.draw();
-  const add = (a, b) => app.lines.push({ render: () => Array.from({ length: b - a }, (_, i) => `line ${a + i}`) });
-  add(0, 100); app.draw();
-  return { app, out, add, keys: s => { for (const k of parseKeys(s)) app.onKey(k); }, top: () => screen(out)[0], text: () => screen(out).slice(0, 8).join('\n') };
+  app.render = () => app.draw(); app.wheel = steady;
+  const add = (a, b, more = {}) => app.push({ render: () => Array.from({ length: b - a }, (_, i) => line(a + i)), ...more });
+  add(0, 100);
+  const rows = () => screen(out);
+  const n = () => { const s = rows(), i = s.findIndex(l => /^line \d+/.test(l)); return Number(/\d+/.exec(s[i])[0]) - i; }; // the line on (or under) the first row
+  return { app, out, add, rows, n, keys: s => { for (const k of parseKeys(s)) app.onKey(k); }, pill: () => rows().map(l => /(\S.*) \(ctrl\+end\) ↓/.exec(l)?.[1]).find(Boolean)?.replace(/^line \d+ +/, '') };
 }
 
 test('App: the wheel scrolls without thread tabs and in the transcript; new output keeps the place', () => {
-  const { app, out, add, keys, top } = chat();
+  const { app, out, add, keys, n, rows, pill } = chat();
   assert.equal(app.tabs.visible(), false);
   assert.ok(out.data.includes('\x1b[?1000h\x1b[?1006h'), 'reporting on');
-  const n = () => Number(/^line (\d+)$/.exec(top())[1]);
   const bottom = n();
-  keys(UP + UP); assert.equal(n(), bottom - 6, 'older lines shown');
-  add(100, 110); app.draw(); assert.equal(n(), bottom - 6, 'output below does not move the view');
-  keys(DOWN); assert.equal(n(), bottom - 3);
-  keys('\x1b[5~'); assert.equal(n(), bottom - 13, 'PageUp');
-  keys('\x1b[6~'); assert.equal(n(), bottom - 3, 'PageDown');
-  keys(DOWN.repeat(5)); assert.equal(app.scroll, 0);
-  add(110, 115); app.draw(); assert.equal(n(), bottom + 15, 'at the bottom the view follows');
-  keys(UP.repeat(100)); assert.match(top(), /Claude Code/, 'stops at the top');
-  keys('\x1b[<66;5;5M\x1b[<67;5;5M'); assert.match(top(), /Claude Code/, 'sideways wheel ignored');
+  assert.equal(pill(), undefined, 'nothing drawn over the chat at the bottom');
+  keys(UP + UP); assert.equal(n(), bottom - 2, 'older lines shown');
+  assert.equal(pill(), 'Jump to bottom');
+  add(100, 110, { reply: true }); assert.equal(n(), bottom - 2, 'output below does not move the view');
+  assert.equal(pill(), '1 new message');
+  add(110, 111, { tool: true }); add(111, 112); add(112, 113, { reply: true }); assert.equal(pill(), '2 new messages');
+  keys('\x1b[1;5F'); assert.equal(app.scroll, 0, 'ctrl+end'); assert.equal(pill(), undefined);
+  assert.ok(!rows().some(l => l.includes('new message')), 'the divider went');
+  add(113, 118); assert.equal(rows().filter(Boolean).filter(l => /^line/.test(l)).at(-1), 'line 117', 'at the bottom the view follows');
+  keys('\x1b[1;5H'); assert.match(rows()[0], /Claude Code/, 'ctrl+home');
+  keys(UP.repeat(5) + DOWN); assert.ok(!/Claude Code/.test(rows()[0]), 'notches past the top are not owed back');
+  keys('\x1b[<66;5;5M\x1b[<67;5;5M'); assert.equal(app.scroll, app._drawn.scroll);
 
-  keys('\x0f'); assert.equal(app.transcriptMode, true);
+  keys('\x0f'); assert.equal(app.transcriptMode, true); assert.equal(app.scroll, 0);
   const t = n();
-  keys(UP); assert.equal(n(), t - 3, 'wheel in the transcript');
+  keys(UP); assert.equal(n(), t - 1, 'wheel in the transcript'); assert.equal(pill(), undefined, 'no pill there');
   assert.ok(!out.data.includes('\x1b[?1000l'), 'reporting stays on');
   keys('\x0f'); assert.equal(app.scroll, 0);
   keys(UP); app.send = () => {}; app.editor.set('hi'); keys('\r');
@@ -247,34 +253,151 @@ test('App: the wheel scrolls without thread tabs and in the transcript; new outp
   assert.equal(app.editor.text, '');
 });
 
+test('App: PageUp/PageDown move half the view; the transcript has Claude Code\'s scroll keys', () => {
+  const { app, out, keys, n } = chat();
+  out.rows = 30; app.draw();
+  const half = Math.floor((app.avail - 1) / 2), at = n();
+  keys('\x1b[5~'); assert.equal(n(), at - half); keys('\x1b[5~'); assert.equal(n(), at - 2 * half);
+  keys('\x1b[6~'); assert.equal(n(), at - half);
+  keys('abc'); assert.equal(n(), at - half, 'typing does not move the view'); keys('\x15');
+  keys('\x0f'); const t = n(), page = app.avail - 1, h = Math.floor(page / 2);
+  for (const [k, d] of [['k', 1], ['j', 0], ['\x1b[A', 1], ['\x1b[B', 0], ['\x10', 1], ['\x0e', 0], ['\x15', h], ['\x04', 0], ['\x1b[5~', h], ['\x1b[6~', 0],
+    ['b', page], [' ', 0], ['\x02', page], ['\x06', 0]]) { keys(k); assert.equal(n(), t - d, JSON.stringify(k)); }
+  for (const [top, end] of [['g', 'G'], ['\x1b[H', '\x1b[F'], ['\x1b[1;5H', '\x1b[1;5F']]) {
+    keys(top); assert.match(screen(out)[0], /Claude Code/); keys(end); assert.equal(n(), t);
+  }
+});
+
+test('App: a conversation that replaces the one shown opens at its bottom', () => {
+  for (const how of ['/clear', '/resume', 'compact']) {
+    const { app, keys, add, pill } = chat();
+    app.engine = { close() {} }; app.start = () => { add(0, 300); };
+    keys(UP.repeat(4)); assert.equal(app.scroll, 4);
+    if (how === '/clear') { app.editor.set(how); keys('\r'); }
+    else if (how === '/resume') {
+      const picker = { picker: true, sel: 0, options: [{ label: 'x', r: () => 'id-2' }], render: () => ['pick'] };
+      picker.done = () => { app.prompt = null; app.lines = []; app.start(); };
+      app.prompt = picker; app.draw();
+      const at = app.scroll; assert.ok(at > 0);
+      keys(UP + '\x1b[5~'); assert.equal(app.scroll, at, 'neither wheel nor PageUp moves the chat behind the picker');
+      keys('\r');
+    } else { app.lines = []; add(0, 300); }
+    assert.equal(app.scroll, 0, how); assert.equal(pill(), undefined, how);
+    assert.ok(screen(app.out).includes('line 299'), how);
+  }
+});
+
+test('App: /resume opens a picker the wheel leaves alone', () => {
+  const { app, keys } = chat();
+  const dir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', app.cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+  fs.mkdirSync(dir, { recursive: true });
+  jsonl(dir, 'aaaa.jsonl', [{ ...ask(0, 'an earlier question', 'u1'), sessionId: 'aaaa', cwd: app.cwd }, say(1, 'reply')]);
+  app.resumePicker();
+  assert.ok(app.prompt?.options.length, 'a session is listed');
+  const before = screen(app.out).join('\n');
+  keys(UP.repeat(3)); assert.equal(app.scroll, 0); assert.equal(screen(app.out).join('\n'), before);
+});
+
+test('App: a new width keeps the text at the top, in the chat and in a thread tab', async () => {
+  const { app, out, keys, add, rows } = chat();
+  const para = i => ({ text: `p${i} ` + 'word '.repeat(30) });
+  for (let i = 0; i < 20; i++) app.pushText(para(i).text);
+  keys(UP.repeat(24)); // p.. on or near the first row
+  const first = () => /p\d+ /.exec(rows().find(l => /p\d+ /.test(l)))[0];
+  let p = first();
+  for (const cols of [50, 120, 80]) { out.columns = cols; out.data = ''; app._prev = null; app.draw(); assert.equal(first(), p, `chat at ${cols}`); }
+
+  const { view, scout } = fixture();
+  for (let i = 0; i < 25; i++) fs.appendFileSync(scout, JSON.stringify(say(30 + i, para(i).text)) + '\n');
+  app.threadModel.onView(view); keys('\x1b1');
+  const settle = async () => { app._threadChecked = 0; app.draw(); await app._threadBuild; app.draw(); };
+  await settle();
+  keys(UP.repeat(24)); p = first();
+  for (const cols of [50, 120, 80]) {
+    out.columns = cols; out.data = ''; app._prev = null; app.draw();
+    assert.equal(first(), p, 'the old layout until the rebuild is done');
+    await settle(); assert.equal(first(), p, `thread at ${cols}`);
+  }
+});
+
+test('App: leaving an agent view returns to the bottom of main', () => {
+  for (const leave of ['\x1b', '\r']) {
+    const { app, keys } = chat();
+    app.agents.set('a1', { id: 'a1', description: 'd', status: 'completed', startTime: 0, endTime: 1, seq: 1, tokens: 0 });
+    app.agentView = () => Array.from({ length: 80 }, (_, i) => `agent ${i}`);
+    app.view('a1'); app.draw();
+    keys(UP.repeat(6)); assert.equal(app.scroll, 6);
+    assert.ok(!screen(app.out).some(l => l.includes('ctrl+end')), 'no pill in an agent view');
+    keys(leave);
+    assert.equal(app.viewing, 'main'); assert.equal(app.scroll, 0, JSON.stringify(leave));
+  }
+});
+
+test('App: back from the editor (v in the transcript) every row is drawn again', () => {
+  const { app, out, keys } = chat();
+  keys('\x0f'); const before = screen(out);
+  const was = process.env.VISUAL; process.env.VISUAL = '/bin/true'; out.data = '';
+  try { keys('v'); } finally { if (was === undefined) delete process.env.VISUAL; else process.env.VISUAL = was; }
+  assert.deepEqual(screen(out), before);
+});
+
+test('App: scrolled up, the prompt above the view stays on the first row; it and the pill are clickable', () => {
+  const { app, keys, add, rows, pill } = chat();
+  app.pushUser('first  question\nand more'); add(100, 150); app.pushUser('/slash'); add(150, 160);
+  keys(UP.repeat(3));
+  assert.equal(rows()[0].trimEnd(), '❯ first question and more', 'a slash command is not a prompt');
+  const y = rows().findIndex(l => l.includes('(ctrl+end)')) + 1, x = rows()[y - 1].indexOf('Jump') + 1;
+  keys(`\x1b[<0;${x};${y}M`); assert.equal(app.scroll, 3, 'acts on release');
+  keys(`\x1b[<0;${x};${y}m`); assert.equal(app.scroll, 0);
+  keys(UP + '\x1b[<0;3;1M\x1b[<0;3;1m');
+  assert.equal(rows()[0].trimEnd(), '❯ first  question', 'the prompt itself, at the top'); assert.match(rows()[1], /and more/);
+  keys('\x1b[1;5H'); assert.match(rows()[0], /Claude Code/); assert.equal(pill(), 'Jump to bottom');
+});
+
 test('App: the wheel scrolls a thread tab, which keeps its place as the thread grows', async () => {
   const { view, scout } = fixture();
   const append = (a, b) => { for (let i = a; i < b; i++) fs.appendFileSync(scout, JSON.stringify(say(30 + i, `step ${i}`)) + '\n'); };
   append(0, 25);
-  const { app, keys, top, text } = chat();
+  const { app, keys, rows } = chat();
+  const text = () => rows().slice(1, 8).join('\n');
   app.threadModel.onView(view); keys('\x1b1');
   const settle = async () => { app._threadChecked = 0; app.draw(); await app._threadBuild; app.draw(); };
   await settle();
   const bottom = text();
-  keys(UP + UP); const up = text(); assert.notEqual(up, bottom);
+  keys(UP.repeat(5)); const up = text(); assert.notEqual(up, bottom);
   append(25, 29); await settle();
-  assert.equal(app.scroll > 6, true, 'the thread grew below'); assert.equal(text(), up);
-  keys(UP.repeat(60)); assert.match(top(), /Claude Code/);
-  keys(DOWN.repeat(60)); assert.ok(screen(app.out).some(l => l.includes('step 28')));
+  assert.equal(app.scroll > 5, true, 'the thread grew below'); assert.equal(text(), up);
+  assert.match(rows()[0], /^❯ second ask/, 'the thread\'s prompt on the first row');
+  keys(UP.repeat(90)); assert.match(rows()[0], /Claude Code/);
+  keys(DOWN.repeat(90)); assert.ok(rows().some(l => l.includes('step 28')));
 });
 
-test('App: wheel on ctrl+r, a question and a full-height screen; reporting off inline and with noMouse', () => {
-  const { app, keys } = chat();
+test('App: a question scrolls with the chat; an answer typed while it is out of place only shows it', () => {
+  const { app, add, keys, rows, pill } = chat();
+  const answers = [];
+  const askNow = () => app.openPrompt(['Bash'], 'Proceed?', [{ label: 'Yes', r: () => 1 }, { label: 'No', r: () => 0 }], v => answers.push(v));
+  keys(UP + UP); add(100, 101, { reply: true });
+  const top = rows()[0]; askNow();
+  assert.equal(rows()[0], top, 'a question arriving does not move the view');
+  assert.equal(pill(), 'Waiting for your answer');
+  for (const k of ['1', '\r']) {
+    keys('\x1b[5~' + k); assert.deepEqual(answers, []); assert.equal(app.scroll, 0);
+    assert.ok(rows().some(l => l.includes('❯ 1. Yes')));
+  }
+  assert.ok(rows().some(l => /^─+ 1 new message ─+$/.test(l)) || app._revealed);
+  keys(UP); assert.ok(!rows().some(l => l.includes('esc to cancel')), 'the question scrolls');
+  keys('\x1b[1;5F1'); assert.deepEqual(answers, [1]);
+  askNow(); keys(UP.repeat(3) + '\x1b'); assert.deepEqual(answers, [1, null], 'esc cancels it from anywhere');
+});
+
+test('App: the wheel leaves ctrl+r, /model and /config alone; reporting off inline and with noMouse', () => {
+  const { app, keys, n } = chat();
+  keys(UP.repeat(3)); const at = n();
   app.openSearch();
   app.search.all = Array.from({ length: 20 }, (_, i) => ({ display: `p${i}`, project: app.cwd, timestamp: 0 }));
-  keys(UP + UP + DOWN); assert.deepEqual([app.search.sel, app.search.q, app.scroll], [1, '', 0]);
-  keys(UP.repeat(30)); assert.equal(app.search.sel, 7, 'stays on the listed prompts');
-  keys(DOWN.repeat(30)); assert.equal(app.search.sel, 0);
-  keys('\x1b');
-  const answers = [];
-  app.openPrompt(['Bash'], 'Proceed?', [{ label: 'Yes', r: () => 1 }, { label: 'No', r: () => 0 }], v => answers.push(v));
-  keys(UP); assert.deepEqual([app.scroll, app.prompt.sel, answers.length], [3, 0, 0], 'scrolls the chat above the question');
-  keys(DOWN + '\x1b');
+  assert.equal(n(), at, 'ctrl+r keeps the view');
+  keys(UP + UP + DOWN); assert.deepEqual([app.search.sel, app.search.q, n()], [0, '', at]);
+  keys('\x1b'); assert.equal(n(), at); keys(DOWN.repeat(9));
   app.configPanel(); const p = app.prompt, before = JSON.stringify(p);
   keys(UP + DOWN + UP); assert.equal(app.scroll, 0); assert.equal(JSON.stringify(p), before);
   assert.equal(app.editor.text, '');
@@ -328,15 +451,15 @@ test('App: thread tab renders without reading transcripts; appends show after a 
   const syncReads = []; const orig = fs.readFileSync;
   fs.readFileSync = (f, ...a) => { if (String(f).endsWith('.jsonl')) syncReads.push(f); return orig(f, ...a); };
   try {
-    assert.match(app.threadBody(80).map(strip).join('\n'), /Loading thread 1/);
+    assert.match(app.threadBody(80).lines.map(strip).join('\n'), /Loading thread 1/);
     await app._threadBuild;
-    assert.ok(app.threadBody(80).map(strip).some(l => l.includes('scout found it')));
+    assert.ok(app.threadBody(80).lines.map(strip).some(l => l.includes('scout found it')));
     fs.appendFileSync(scout, JSON.stringify(say(40, 'scout again')) + '\n');
     app._threadChecked = 0;
-    const before = app.threadBody(80);
+    const before = app.threadBody(80).lines;
     assert.ok(!before.map(strip).some(l => l.includes('scout again')), 'the render draws the last built view');
     await app._threadBuild;
-    assert.ok(app.threadBody(80).map(strip).some(l => l.includes('scout again')));
+    assert.ok(app.threadBody(80).lines.map(strip).some(l => l.includes('scout again')));
   } finally { fs.readFileSync = orig; }
   assert.deepEqual(syncReads, [], 'no synchronous transcript read on the render path');
   assert.ok(tail(scout, chatEntry).offset === fs.statSync(scout).size);
