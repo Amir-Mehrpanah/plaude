@@ -20,6 +20,13 @@
 import { execFile, execFileSync } from 'node:child_process';
 
 export const LEFT_OPTION = '@plaude_left';
+// Thread tabs (src/tabs.js), the contract with the band (plan 06-ent-plaude-bandclick-band):
+//   @plaude_sel  set by this interface on its pane: the selected tab, "0" (main) or
+//                "1".."9" (thread N); unset when the interface exits.
+//   @plaude_req  set by anyone on this pane to switch tab: "0".."9" or "last". The
+//                interface polls it (every 0.4s), acts on it and unsets it.
+export const SEL_OPTION = '@plaude_sel';
+export const REQ_OPTION = '@plaude_req';
 
 export function leftState(app) {
   if (app.prompt || app.search || app.transcriptMode) return 'dialog';
@@ -29,8 +36,8 @@ export function leftState(app) {
 
 export class PaneSignal {
   // `run`/`runSync` are execFile/execFileSync; tests pass recorders.
-  constructor({ pane = process.env.TMUX_PANE, run = execFile, runSync = execFileSync } = {}) {
-    this.pane = pane || null; this.run = run; this.runSync = runSync;
+  constructor({ pane = process.env.TMUX_PANE, run = execFile, runSync = execFileSync, option = LEFT_OPTION } = {}) {
+    this.pane = pane || null; this.run = run; this.runSync = runSync; this.option = option;
     this.want = null; this.sent = null; this.busy = false;
   }
   publish(state) {
@@ -44,13 +51,37 @@ export class PaneSignal {
     if (this.busy || this.want === this.sent || this.want === null) return;
     const state = this.want;
     this.busy = true;
-    this.run('tmux', ['set-option', '-p', '-t', this.pane, LEFT_OPTION, state], { timeout: 2000 }, () => {
+    this.run('tmux', ['set-option', '-p', '-t', this.pane, this.option, String(state)], { timeout: 2000 }, () => {
       this.busy = false; this.sent = state; this.flush();
     });
   }
   clear() {
     if (!this.pane) return;
     this.want = null;
-    try { this.runSync('tmux', ['set-option', '-p', '-u', '-t', this.pane, LEFT_OPTION], { stdio: 'ignore', timeout: 2000 }); } catch {}
+    try { this.runSync('tmux', ['set-option', '-p', '-u', '-t', this.pane, this.option], { stdio: 'ignore', timeout: 2000 }); } catch {}
+  }
+}
+
+// A tab-switch request on the pane (@plaude_req): poll() reads it, unsets it and
+// hands { goto: n } or { last: true } to onRequest. One tmux call in flight.
+export function parseRequest(v) {
+  v = String(v ?? '').trim();
+  if (v === 'last') return { last: true };
+  return /^[0-9]$/.test(v) ? { goto: Number(v) } : null;
+}
+export class PaneRequests {
+  constructor({ pane = process.env.TMUX_PANE, run = execFile, onRequest = () => {} } = {}) {
+    this.pane = pane || null; this.run = run; this.onRequest = onRequest; this.busy = false;
+  }
+  poll() {
+    if (!this.pane || this.busy) return;
+    this.busy = true;
+    this.run('tmux', ['display-message', '-p', '-t', this.pane, `#{${REQ_OPTION}}`], { timeout: 2000 }, (err, out) => {
+      const v = err ? '' : String(out || '').trim();
+      if (!v) { this.busy = false; return; }
+      this.run('tmux', ['set-option', '-p', '-u', '-t', this.pane, REQ_OPTION], { timeout: 2000 }, () => { this.busy = false; });
+      const r = parseRequest(v);
+      if (r) this.onRequest(r);
+    });
   }
 }

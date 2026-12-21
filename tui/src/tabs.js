@@ -1,0 +1,218 @@
+// Thread tabs (plan 06-ent-plaude-bandclick): tab 0 is the full main chat, tab N
+// is plaude thread N -- its main-chat turns and its agents' transcripts,
+// interleaved by time, each agent message labelled with the agent's name.
+//
+// The model comes from hooks/threadview.py (one JSON object per session:
+// turns[{uuid,at,kind,thread}], threads{N:{label,state,free,opened,turns,agents}}).
+// ThreadModel runs it, off the render path, only when the thread record, the main
+// transcript or a subagent transcript changed. Tabs holds the selection, the
+// previous tab (Alt+`), what the user has seen of each thread (the unseen marker)
+// and the tab row's click regions.
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { C, fg, bg, bold, width, truncate, wrap } from './ansi.js';
+import { configDir, readJsonl } from './settings.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+// tui/ and hooks/ sit side by side in the repo and in ~/.claude/tools.
+export const threadviewScript = () => process.env.PLAUDE_THREADVIEW || path.resolve(HERE, '../../hooks/threadview.py');
+export const SEL_BG = 238; // the selected tab: a slightly lighter grey than the input rows
+
+const statSig = f => { try { const s = fs.statSync(f); return `${s.size}:${s.mtimeMs}`; } catch { return '-'; } };
+const fileSize = f => { try { return fs.statSync(f).size; } catch { return 0; } };
+
+// How much there is to see in thread N: its turn count plus its agents'
+// transcript bytes. Grows when anything new lands in the thread.
+export function measure(view) {
+  const out = {};
+  for (const [n, t] of Object.entries(view?.threads || {})) {
+    out[n] = (t.turns?.length || 0) + (t.agents || []).reduce((s, a) => s + (a.transcript ? fileSize(a.transcript) : 0), 0);
+  }
+  return out;
+}
+
+export class ThreadModel {
+  // `run` is execFile; tests pass a fake. onView(view) gets each fresh model.
+  constructor({ run = execFile, script = threadviewScript(), onView = () => {} } = {}) {
+    this.run = run; this.script = script; this.onView = onView;
+    this.busy = false; this.sig = null; this.session = null; this.view = null;
+  }
+  signature(session) {
+    const rec = path.join(configDir(), 'plaude-threads', `${session}.json`);
+    const parts = [statSig(rec)];
+    const main = this.view?.session === session ? this.view.transcript : null;
+    if (main) {
+      parts.push(statSig(main));
+      const sub = path.join(path.dirname(main), session, 'subagents');
+      try { for (const f of fs.readdirSync(sub).sort()) if (f.endsWith('.jsonl')) parts.push(f + statSig(path.join(sub, f))); } catch {}
+    } else parts.push(String(Date.now() >> 12)); // no transcript known yet: retry every ~4s
+    return parts.join('|');
+  }
+  // Called on a timer; at most one threadview run in flight.
+  poll(session) {
+    if (!session || this.busy || !fs.existsSync(this.script)) return;
+    if (session !== this.session) { this.session = session; this.sig = null; this.view = null; }
+    const sig = this.signature(session);
+    if (sig === this.sig) return;
+    this.busy = true;
+    this.run('python3', [this.script, '--session', session], { timeout: 15000, maxBuffer: 16 << 20 }, (err, stdout) => {
+      this.busy = false;
+      if (err || session !== this.session) return;
+      let v; try { v = JSON.parse(stdout); } catch { return; }
+      const first = this.view?.session !== session;
+      this.view = v;
+      // The first answer names the transcript; watch it from here on.
+      this.sig = first ? this.signature(session) : sig;
+      this.onView(v);
+    });
+  }
+}
+
+export class Tabs {
+  constructor() { this.view = null; this.sel = 0; this.prev = 0; this.seen = {}; this.size = {}; this.loaded = false; this.regions = []; }
+  threads() { return Object.keys(this.view?.threads || {}).map(Number).filter(n => n >= 1 && n <= 9).sort((a, b) => a - b); }
+  visible() { return this.threads().length > 0; }
+  setView(view, size = measure(view)) {
+    this.view = view; this.size = size;
+    // What is there at startup counts as seen; a thread that shows up later is new.
+    if (!this.loaded) { this.seen = { ...size }; this.loaded = true; }
+    if (this.sel && !this.threads().includes(this.sel)) { this.prev = this.sel; this.sel = 0; }
+    this.seen[this.sel] = this.size[this.sel];
+  }
+  unseen(n) { return n !== this.sel && (this.size[n] || 0) > (this.seen[n] || 0); }
+  select(n) {
+    if (n === this.sel || (n !== 0 && !this.threads().includes(n))) return false;
+    this.prev = this.sel; this.sel = n; this.seen[n] = this.size[n];
+    return true;
+  }
+  // { last: true } | { goto: n } (tabkeys.js; the band's @plaude_req)
+  request(r) {
+    if (r?.last) return this.select(this.threads().includes(this.prev) ? this.prev : 0);
+    return Number.isInteger(r?.goto) ? this.select(r.goto) : false;
+  }
+  // The tab row, or null when the session has no threads. Records click regions
+  // (1-based columns) for hit().
+  row(cols) {
+    if (!this.visible()) return null;
+    const ns = [0, ...this.threads()];
+    const room = Math.max(4, Math.floor((cols - 2 - ns.length * 6) / Math.max(1, ns.length - 1)));
+    let s = ' ', x = 2; this.regions = [];
+    for (const n of ns) {
+      const t = this.view.threads[String(n)];
+      const label = n === 0 ? 'main' : truncate((t.label || '').replace(/\s+/g, ' ').trim() || `thread ${n}`, room);
+      const mark = this.unseen(n) ? ' ●' : '';
+      const plain = ` ${n} ${label}${mark} `;
+      const w = width(plain);
+      let cell;
+      if (n === this.sel) cell = bg(SEL_BG, fg(C.userFg, ` ${n} ${label}`) + (mark ? fg(C.yellow, mark) : '') + ' ');
+      else cell = fg(C.dim, ` ${n} `) + fg(n && t.free ? C.border : C.dim, label) + (mark ? fg(C.yellow, mark) : '') + ' ';
+      this.regions.push({ x0: x, x1: x + w - 1, n });
+      s += cell + ' '; x += w + 1;
+    }
+    return truncate(s, cols, '');
+  }
+  hit(x) { return this.regions.find(r => x >= r.x0 && x <= r.x1)?.n ?? null; }
+}
+
+// ---- thread view: blocks { at, agent?, lines(cols) }, sorted by time
+const HARNESS = ['<system-reminder>', '<local-command-', '<command-message>', '<bash-', 'Caveat: ', '[Request interrupted'];
+const ts = e => { const t = Date.parse(e?.timestamp || ''); return Number.isFinite(t) ? t : null; };
+const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b?.type === 'text').map(b => b.text).join('\n') : '';
+export function toolTitle(b) {
+  const i = b.input || {};
+  const arg = i.file_path || i.command || i.pattern || i.description || i.url || i.query || i.skill || '';
+  return `${bold(b.name)}(${String(arg).split('\n')[0].slice(0, 100)})`;
+}
+const dot = (text, col) => cols => ['', ...wrap(text, cols - 2).map((l, i) => (i ? '  ' : (col ? fg(col, '●') : '●') + ' ') + l)];
+const userRow = text => cols => ['', ...wrap(text, cols - 2).slice(0, 8).map((l, i) => {
+  const s = (i === 0 ? fg(C.dim, '❯') + ' ' : '  ') + fg(C.userFg, l);
+  return bg(C.userBg, s + ' '.repeat(Math.max(0, cols - width(s))));
+})];
+const result = (text, colour) => cols => wrap(text, cols - 6).slice(0, 3).map((l, i) => (i === 0 ? '  ⎿  ' : '     ') + fg(colour, l));
+
+function mainBlocks(e) {
+  if (!e || e.isSidechain || !e.message) return [];
+  const at = ts(e), c = e.message.content, out = [];
+  if (e.type === 'assistant') {
+    for (const b of Array.isArray(c) ? c : []) {
+      if (b.type === 'text' && b.text.trim()) out.push({ at, lines: dot(b.text.trim()) });
+      else if (b.type === 'tool_use') out.push({ at, lines: dot(toolTitle(b), C.green) });
+    }
+    return out;
+  }
+  if (e.type !== 'user') return [];
+  if (Array.isArray(c) && c.some(b => b.type === 'tool_result')) {
+    for (const b of c) if (b.type === 'tool_result') {
+      const t = Array.isArray(b.content) ? textOf(b.content) : String(b.content ?? '');
+      out.push({ at, lines: result(t.trim().split('\n')[0] || '(No content)', b.is_error ? C.red : C.dim) });
+    }
+    return out;
+  }
+  const text = textOf(c).trim();
+  if (!text) return [];
+  if (text.startsWith('<task-notification>')) {
+    const sum = /<summary>([\s\S]*?)<\/summary>/.exec(text)?.[1]?.trim() || 'task notification';
+    return [{ at, lines: cols => ['', fg(C.dim, truncate('↩ ' + sum, cols))] }];
+  }
+  if (e.origin?.kind === 'peer' || text.startsWith('Another Claude session sent a message')) {
+    const from = /<agent-message from="?([^"\s>]+)/.exec(text)?.[1] || e.origin?.from || 'an agent';
+    return [{ at, lines: cols => ['', fg(C.dim, truncate(`↩ hand-back from ${from}`, cols))] }];
+  }
+  if (e.isMeta || HARNESS.some(h => text.startsWith(h))) return [];
+  const cmd = /<command-name>([^<]*)<\/command-name>/.exec(text);
+  if (cmd) return [{ at, lines: () => ['', bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, cmd[1].trim()) + ' ')] }];
+  return [{ at, lines: userRow(text) }];
+}
+
+function agentBlocks(e, name) {
+  if (!e?.message) return [];
+  const at = ts(e), c = e.message.content, label = fg(C.agentBorder, name) + ' ' + fg(C.dim, '›') + ' ', out = [];
+  if (e.type === 'assistant') {
+    for (const b of Array.isArray(c) ? c : []) {
+      if (b.type === 'text' && b.text.trim()) out.push({ at, agent: name, lines: dot(label + b.text.trim(), C.agentBorder) });
+      else if (b.type === 'tool_use') out.push({ at, agent: name, lines: dot(label + toolTitle(b), C.green) });
+    }
+  } else if (e.type === 'user' && !(Array.isArray(c) && c.some(b => b.type === 'tool_result'))) {
+    const t = textOf(c).trim();
+    if (t && !t.startsWith('<system-reminder>')) out.push({ at, agent: name, lines: cols => ['', fg(C.dim, '› to ') + fg(C.agentBorder, name),
+      bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, truncate(t.replace(/\s+/g, ' '), cols - 2)))] });
+  }
+  return out;
+}
+
+export const agentName = a => a.name || a.role || String(a.id || 'agent').slice(0, 8);
+
+// Thread N's blocks, oldest first. `read` is readJsonl (tests pass a fake).
+export function threadBlocks(view, n, read = readJsonl) {
+  const t = view?.threads?.[String(n)];
+  if (!t) return [];
+  const sources = [];
+  if (view.transcript && t.turns?.length) {
+    const entries = read(view.transcript);
+    const idx = new Map(); entries.forEach((e, i) => { if (e?.uuid) idx.set(e.uuid, i); });
+    const starts = (view.turns || []).map(x => idx.get(x.uuid)).filter(i => i !== undefined).sort((a, b) => a - b);
+    const main = [];
+    for (const u of t.turns) {
+      const i = idx.get(u); if (i === undefined) continue;
+      const end = starts.find(s => s > i) ?? entries.length;
+      for (let j = i; j < end; j++) main.push(...mainBlocks(entries[j]));
+    }
+    sources.push(main);
+  }
+  for (const a of t.agents || []) if (a.transcript) sources.push(read(a.transcript).flatMap(e => agentBlocks(e, agentName(a))));
+  // An entry without a timestamp keeps its place after the one before it.
+  const all = [];
+  sources.forEach((src, s) => { let last = 0; src.forEach((b, i) => { if (b.at == null) b.at = last; else last = b.at; all.push({ b, s, i }); }); });
+  all.sort((x, y) => x.b.at - y.b.at || x.s - y.s || x.i - y.i);
+  return all.map(x => x.b);
+}
+
+export function threadLines(view, n, cols, read = readJsonl) {
+  const t = view?.threads?.[String(n)];
+  const out = threadBlocks(view, n, read).flatMap(b => b.lines(cols));
+  for (const a of t?.agents || []) if (a.running) out.push('', fg(C.dim, `  ${agentName(a)} is working…`));
+  if (!out.length) out.push('', fg(C.dim, `  Nothing in thread ${n} yet`));
+  return out;
+}

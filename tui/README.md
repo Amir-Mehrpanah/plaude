@@ -34,7 +34,9 @@ straight to the real `claude`.
     src/editor.js      prompt editor: multiline, history, word ops, image attachments
     src/keys.js        raw input parser (CSI, kitty/xterm modified keys, paste)
     src/settings.js    reads the same settings/history/transcript files the CLI uses
-    src/plaude.js      under plaude: what <Left> means here, kept in the tmux pane option @plaude_left
+    src/plaude.js      under plaude: what <Left> means here, kept in the tmux pane option @plaude_left;
+                       the selected thread tab (@plaude_sel) and tab-switch requests (@plaude_req)
+    src/tabs.js        thread tabs: tab row, per-thread chat (from hooks/threadview.py), unseen markers
 
 The engine is Claude Code itself (`settingSources: user, project, local`, the
 `claude_code` system-prompt and tool presets). Hooks, plugins, skills, agents,
@@ -74,7 +76,7 @@ TUI only renders SDK messages and answers `canUseTool` with its own prompt.
 | Prompt history, multiline (shift/alt+enter, ctrl+j, `\`+enter), `!` shell, @ files | done | unit tests; history in the CLI's `history.jsonl` |
 | Images | done | ctrl+v from clipboard (wl-paste/xclip), pasted image paths |
 | Key bindings: esc interrupt, ctrl+c x2 exit, ctrl+d, ctrl+a/e/u/k/w, PgUp/PgDn | done | |
-| Tab-switch keys: alt+1..9 tab N, alt+\` last tab (`~/.claude/tui-keys.json` `tab.goto` / `tab.last` override) | partial | parsed as ESC+key, CSI-u and xterm modifyOtherKeys forms (test/tabkeys.test.js); thread tabs not built yet, so the key is only recorded. ctrl+tab / ctrl+digit are not defaults (VS Code keeps ctrl+digit, sends ctrl+tab as tab); probe: test/keyprobe.sh |
+| Thread tabs: alt+1..9 tab N, alt+0 main, alt+\` last tab, click on the tab row (`~/.claude/tui-keys.json` `tab.goto` / `tab.last` override) | added | tab 0 = the full main chat; tab N = plaude thread N's main-chat turns and its agents' transcripts, by time, agent messages labelled `name ›`. The row shows only when the session has threads; the selected tab has a lighter background, a thread with unseen activity a yellow ●. Model: hooks/threadview.py, rerun when the record or a transcript changes. Keys parsed as ESC+key, CSI-u and xterm modifyOtherKeys forms (test/tabkeys.test.js, test/tabs.test.js, test/tabs-capture.sh). Mouse reporting (SGR, clicks only, no motion) is on only while the row shows in fullscreen: the wheel then scrolls the chat and drag-select needs Shift+drag (terminal selection); under tmux, clicks reach the tui only with `mouse on`. ctrl+tab / ctrl+digit are not defaults (VS Code keeps ctrl+digit, sends ctrl+tab as tab); probe: test/keyprobe.sh |
 | Messaging a running subagent from its view | missing | 2.1.353 queues the text on the viewed task in-process (`viewingAgentTaskId`); SDK 0.3.353 has no control request or user-message field that targets a task (control subtypes checked: none besides `stop_task`), so the input still goes to main |
 | ctrl+o transcript mode (scroll, `v` opens transcript in $EDITOR, `?` shortcuts panel) | partial | implemented; not checked against a 2.1.353 capture: the shortcuts panel text is our own, what `v` opens is unconfirmed, per-message timestamp/model headers and the fuller transcript detail are missing |
 | ctrl+r prompt search (ctrl+s scope everywhere / this project) | partial | implemented; the "this project" scope label is unconfirmed by capture |

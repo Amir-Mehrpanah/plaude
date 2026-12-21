@@ -1,5 +1,6 @@
 // Raw terminal input -> key events. Handles CSI/SS3 sequences, kitty/xterm
-// modified Enter (CSI 13;2u, CSI 27;2;13~), Alt-prefix, bracketed paste.
+// modified Enter (CSI 13;2u, CSI 27;2;13~), Alt-prefix, bracketed paste, and SGR
+// mouse reports (CSI < b;x;y M/m) as { name: 'mouse', mouse: { b, x, y, up } }.
 const CSI = { A: 'up', B: 'down', C: 'right', D: 'left', H: 'home', F: 'end', Z: 'tab' };
 const TILDE = { 1: 'home', 2: 'insert', 3: 'delete', 4: 'end', 5: 'pageup', 6: 'pagedown', 7: 'home', 8: 'end' };
 export function parseKeys(buf, state = { paste: null }) {
@@ -12,6 +13,10 @@ export function parseKeys(buf, state = { paste: null }) {
     }
     if (s.startsWith('\x1b[200~')) { state.paste = ''; s = s.slice(6); continue; }
     let m;
+    if ((m = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/.exec(s))) {
+      out.push({ name: 'mouse', mouse: { b: +m[1], x: +m[2], y: +m[3], up: m[4] === 'm' } });
+      s = s.slice(m[0].length); continue;
+    }
     if ((m = /^\x1b\[(\d+);(\d+)u/.exec(s)) || (m = /^\x1b\[27;(\d+);(\d+)~/.exec(s))) {
       let code, mod;
       if (m[0].endsWith('u')) { code = +m[1]; mod = +m[2]; } else { mod = +m[1]; code = +m[2]; }

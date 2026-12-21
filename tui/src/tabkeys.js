@@ -2,8 +2,8 @@
 //   { "tab.last": ["alt+`"], "tab.goto": ["alt+{n}"] }
 // A value is one key or a list. A key is modifiers (ctrl, alt or meta, shift)
 // and a key name joined by "+": "alt+`", "ctrl+tab". In "tab.goto", {n} stands
-// for the digits 1-9. A missing file, bad JSON or a missing entry keeps the default.
-// Defaults: Alt+1..9 = tab N, Alt+` = last tab. Alt keys reach the tui through the
+// for the digits 0-9 (0 is the main chat). A missing file, bad JSON or a missing entry keeps the default.
+// Defaults: Alt+1..9 = tab N, Alt+0 = tab 0 (main), Alt+` = last tab. Alt keys reach the tui through the
 // VS Code terminal and tmux as ESC+key (probe 2026-12-21), or as CSI-u /
 // CSI 27;3;code~ when tmux forwards modifyOtherKeys; keys.js parses all three.
 // Ctrl+Tab and Ctrl+digit are not defaults: VS Code keeps Ctrl+1..9 and sends
@@ -47,7 +47,7 @@ export function matchTabKey(k, keys) {
   if (!k || k.paste !== undefined) return null;
   for (const s of keys['tab.last'] || []) if (k.name === s.name && same(k, s)) return { last: true };
   for (const s of keys['tab.goto'] || []) {
-    if (s.name === '{n}' && /^[1-9]$/.test(k.name || '') && same(k, s)) return { goto: Number(k.name) };
+    if (s.name === '{n}' && /^[0-9]$/.test(k.name || '') && same(k, s)) return { goto: Number(k.name) };
   }
   return null;
 }

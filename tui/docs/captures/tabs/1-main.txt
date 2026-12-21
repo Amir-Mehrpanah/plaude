@@ -1,0 +1,30 @@
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   /tmp/tui-tabs-AM9G/proj
+
+❯ hello
+
+● Hello from the fake model.
+
+✻ Crunched for 0s · done 15:06
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  0 main   1 flaky build   2 docs pass   4 old topic
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  STATUS-LINE-OK
+  ⏸ manual mode on (shift+tab to cycle)

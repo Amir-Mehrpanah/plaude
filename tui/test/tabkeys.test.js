@@ -11,7 +11,7 @@ const hit = (bytes, keys) => parseKeys(bytes).map(k => matchTabKey(k, keys));
 
 test('defaults: Alt+digit and Alt+` as ESC+key (VS Code terminal, tmux)', () => {
   const keys = loadTabKeys(path.join(tmp(), 'none.json'));
-  assert.deepEqual(hit('\x1b1\x1b9\x1b`', keys), [{ goto: 1 }, { goto: 9 }, { last: true }]);
+  assert.deepEqual(hit('\x1b1\x1b9\x1b`\x1b0', keys), [{ goto: 1 }, { goto: 9 }, { last: true }, { goto: 0 }]);
 });
 
 test('defaults: Alt+digit and Alt+` in CSI-u and xterm modifyOtherKeys forms', () => {
@@ -22,8 +22,8 @@ test('defaults: Alt+digit and Alt+` in CSI-u and xterm modifyOtherKeys forms', (
 
 test('defaults leave ordinary keys and Ctrl+Tab / Ctrl+digit alone', () => {
   const keys = loadTabKeys(path.join(tmp(), 'none.json'));
-  // plain Tab (Ctrl+Tab in VS Code), Shift+Tab, digit, `, Alt+0, Alt+l, Ctrl+Left, Shift+Enter
-  assert.deepEqual(hit('\t\x1b[Z1`\x1b0\x1bl\x1b[1;5D\x1b[13;2u', keys), Array(8).fill(null));
+  // plain Tab (Ctrl+Tab in VS Code), Shift+Tab, digit, `, Alt+l, Ctrl+Left, Shift+Enter
+  assert.deepEqual(hit('\t\x1b[Z1`\x1bl\x1b[1;5D\x1b[13;2u', keys), Array(7).fill(null));
   // Ctrl+Tab, Ctrl+1, Ctrl+3 where the terminal does send them (CSI-u, xterm)
   assert.deepEqual(hit('\x1b[9;5u\x1b[49;5u\x1b[27;5;51~', keys), [null, null, null]);
   assert.equal(matchTabKey({ paste: '\x1b1' }, keys), null);

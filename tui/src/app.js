@@ -12,6 +12,7 @@ import { Editor } from './editor.js';
 import { Vim } from './vim.js';
 import { leftState } from './plaude.js';
 import { loadTabKeys, matchTabKey } from './tabkeys.js';
+import { Tabs, ThreadModel, threadLines } from './tabs.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
@@ -33,6 +34,10 @@ export class App {
     this.inp = opts.stdin || process.stdin;
     this.fullscreen = opts.fullscreen;
     this.tabKeys = opts.tabKeys || loadTabKeys();
+    // Thread tabs (src/tabs.js): the model is refreshed by pollThreads() on a timer.
+    this.tabs = new Tabs();
+    this.threadModel = opts.threadModel || new ThreadModel();
+    this.threadModel.onView = v => { this.tabs.setView(v); this._threadCache = null; this.render(); };
     this.settings = S.loadSettings(this.cwd);
     this.permissionMode = opts.permissionMode || this.settings.permissions?.defaultMode || 'default';
     this.lines = []; // committed transcript items: {lines(cols)=>string[]}
@@ -307,7 +312,7 @@ export class App {
     S.appendHistory(this.cwd, raw, this.sessionId);
     const t = raw.trim();
     if (t === '/exit' || t === '/quit') return this.exit();
-    if (t === '/clear') { this.engine.close(); this.lines = []; this.agents.clear(); this.sessionId = null; this.opts.continueSession = false; this.start(); return this.render(); }
+    if (t === '/clear') { this.engine.close(); this.lines = []; this.agents.clear(); this.tabs = new Tabs(); this.sessionId = null; this.opts.continueSession = false; this.start(); return this.render(); }
     if (t === '/resume') return this.resumePicker();
     if (t === '/model') return this.modelPicker();
     if (t === '/config' || t === '/settings') return this.configPanel();
@@ -398,7 +403,7 @@ export class App {
     if (!sessions.length) return this.pushResult('No conversations found to resume');
     this.openPrompt(['Resume Session'], 'Pick a conversation:', sessions.map(s => ({ label: `${new Date(s.mtime).toLocaleString()}  ${s.first}`, r: () => s.id })), id => {
       if (!id) return;
-      this.engine.close(); this.lines = []; this.agents.clear(); this.sessionId = id; this.start();
+      this.engine.close(); this.lines = []; this.agents.clear(); this.tabs = new Tabs(); this.sessionId = id; this.start();
       this.pushText(`Resumed ${id}`, { dim: true });
     });
   }
@@ -432,6 +437,21 @@ export class App {
       for (const e of S.readJsonl(f)) if (e.type === 'assistant' && e.message?.usage) t = usageTotal(e.message.usage);
       a.tokens = Math.max(a.tokens || 0, t);
     }
+  }
+  // ---- thread tabs
+  pollThreads() { this.threadModel.poll(this.sessionId); }
+  // Thread N's chat, rebuilt only when its transcripts changed (checked at most
+  // every 0.5s, so a busy turn does not re-read them on every frame).
+  threadBody(cols) {
+    const n = this.tabs.sel, v = this.tabs.view, c = this._threadCache;
+    const now = Date.now();
+    if (c && c.n === n && c.cols === cols && c.view === v && now - c.checked < 500) return c.lines;
+    const t = v?.threads?.[String(n)] || {};
+    const sig = [v?.transcript, ...(t.agents || []).map(a => a.transcript)].filter(Boolean).map(f => { try { const st = fs.statSync(f); return st.size + ':' + st.mtimeMs; } catch { return '-'; } }).join('|');
+    if (c && c.n === n && c.cols === cols && c.view === v && c.sig === sig) { c.checked = now; return c.lines; }
+    const lines = threadLines(v, n, cols);
+    this._threadCache = { n, cols, view: v, sig, checked: now, lines };
+    return lines;
   }
   // ---- rendering
   header(cols) {
@@ -471,9 +491,12 @@ export class App {
       if (this.shortcuts) return { body, foot: [fg(C.border, '─'.repeat(cols)), ...TRANSCRIPT_SHORTCUTS.map(l => fg(C.dim, '  ' + l))] };
       return { body, foot: [fg(C.border, '─'.repeat(cols)), hint] };
     }
-    const foot = footer(this.st, cols, now);
+    let foot = footer(this.st, cols, now);
+    const tabRow = this.tabs.row(cols);
+    if (tabRow) foot = [tabRow, ...foot];
     let body;
     if (this.viewing !== 'main' && this.agents.has(this.viewing)) body = [...this.header(cols), '', ...this.agentView(cols, now)];
+    else if (this.tabs.sel) body = [...this.header(cols), ...this.threadBody(cols), ...this.spinnerLines(now)];
     else body = [...this.header(cols), ...this.lines.flatMap(it => it.render(cols)), ...this.spinnerLines(now)];
     if (!this.busy && this.viewing === 'main') body.push('');
     return { body, foot };
@@ -486,10 +509,17 @@ export class App {
     this.opts.signal?.publish(leftState(this));
     const cols = this.out.columns || 80, rows = this.out.rows || 24;
     if (this.prompt) this.prompt.rows = rows;
+    this.opts.selSignal?.publish(String(this.tabs.sel));
     const { body, foot } = this.frame(cols, rows);
     const clip = l => truncate(l, cols, '');
+    // Mouse reporting only while the tab row is up in fullscreen: a click on it
+    // switches tab, the wheel scrolls. Off otherwise, so the terminal keeps its own.
+    const mouse = !!(this.fullscreen && this.tabs.visible() && !this.search && !this.transcriptMode && !this.opts.noMouse);
+    if (mouse !== !!this._mouse) { this.out.write(mouse ? '\x1b[?1000h\x1b[?1006h' : '\x1b[?1000l\x1b[?1006l'); this._mouse = mouse; }
+    this.tabRowY = null;
     if (this.fullscreen) {
       const avail = Math.max(1, rows - foot.length);
+      if (this.tabs.visible() && !this.search && !this.transcriptMode && avail < rows) this.tabRowY = avail + 1;
       const maxScroll = Math.max(0, body.length - avail);
       this.scroll = Math.min(this.scroll, maxScroll);
       const start = Math.max(0, body.length - avail - this.scroll);
@@ -502,7 +532,7 @@ export class App {
       this._prev = screen;
     } else {
       // Inline mode: committed transcript goes to scrollback once; live region redrawn.
-      const committedCount = this.viewing === 'main' ? body.length - this.spinnerLines(Date.now()).length - (this.busy ? 0 : 1) : 0;
+      const committedCount = this.viewing === 'main' && !this.tabs.sel ? body.length - this.spinnerLines(Date.now()).length - (this.busy ? 0 : 1) : 0;
       let s = this.liveHeight ? `\x1b[${this.liveHeight}F\x1b[J` : '\x1b[1G\x1b[J';
       if (this.printed > committedCount) this.printed = committedCount;
       for (const l of body.slice(this.printed, committedCount)) s += clip(l) + '\n';
@@ -523,6 +553,7 @@ export class App {
     fs.writeFileSync(file, text);
     const ed = process.env.VISUAL || process.env.EDITOR || 'vi';
     if (this.inp.setRawMode) this.inp.setRawMode(false);
+    if (this._mouse) { this.out.write('\x1b[?1000l\x1b[?1006l'); this._mouse = false; }
     this.out.write('\x1b[>4m');
     if (this.fullscreen) this.out.write('\x1b[?1049l');
     try { spawnSync(ed, [file], { stdio: 'inherit', shell: false }); } catch {}
@@ -581,6 +612,7 @@ export class App {
 
   // ---- keys
   onKey(k) {
+    if (k.mouse) return this.onMouse(k.mouse);
     if (this.search) return this.onSearchKey(k);
     const tab = matchTabKey(k, this.tabKeys);
     if (tab) return this.onTabKey(tab);
@@ -671,9 +703,26 @@ export class App {
     } else if (k.seq && !k.ctrl && k.seq.length === 1 && k.seq >= ' ') { this.focus = 'input'; this.editor.key(k); }
     this.render();
   }
-  // Tab-switch key ({ last: true } or { goto: n }, see tabkeys.js). The thread
-  // tabs (plan 06-ent-plaude-bandclick) act on it; until then it is only recorded.
-  onTabKey(tab) { this.tabRequest = tab; }
+  // Tab switch: a key ({ last: true } or { goto: n }, see tabkeys.js), a click on
+  // the tab row, or the band's @plaude_req (src/plaude.js).
+  onTabKey(tab) {
+    this.tabRequest = tab;
+    if (!this.tabs.request(tab)) return;
+    this.viewing = 'main'; this.scroll = 0;
+    if (this.focus === 'agents') this.focus = 'input';
+    this.render();
+  }
+  // SGR mouse report (keys.js): wheel scrolls, a left click on the tab row switches.
+  onMouse(m) {
+    if (m.b & 64) {
+      if (m.b & 1) this.scroll = Math.max(0, this.scroll - 3); else this.scroll += 3;
+      return this.render();
+    }
+    if (m.b === 0 && !m.up && this.tabRowY && m.y === this.tabRowY) {
+      const n = this.tabs.hit(m.x);
+      if (n !== null) this.onTabKey({ goto: n });
+    }
+  }
   exit() {
     this.exiting = true;
     try { this.engine?.close(); } catch {}
