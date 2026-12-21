@@ -42,6 +42,20 @@ class Status(unittest.TestCase):
         for name in "abc":
             self.plan(name, "backlog", "r")
 
+    def test_note_is_written_with_the_status(self):
+        self.tree()
+        done = self.run_plans("status", "live", "a", "--note", "waiting on review")
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        with open(os.path.join(self.dir, "p", "a.md")) as handle:
+            self.assertIn("note: waiting on review\n", handle.read())
+        self.assertEqual(self.status_of("a"), "live")
+
+    def test_an_empty_note_is_refused_and_nothing_written(self):
+        self.tree()
+        done = self.run_plans("status", "live", "a", "--note", "")
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(self.status_of("a"), "backlog")
+
     def test_sets_every_id(self):
         self.tree()
         done = self.run_plans("status", "live", "a", "b")

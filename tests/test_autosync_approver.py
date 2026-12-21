@@ -84,6 +84,44 @@ class Server(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return [json.loads(line) for line in done.stdout.splitlines()]
 
+    def test_a_nul_path_is_denied_and_the_server_keeps_answering(self):
+        tree = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tree, True)
+
+        def call(ident, path):
+            return {"jsonrpc": "2.0", "id": ident, "method": "tools/call", "params": {
+                "name": "approve", "arguments": {"tool_name": "Edit",
+                                                 "input": {"file_path": path}}}}
+        bad = os.path.join(tree, "a\x00b.md")
+        self.assertEqual(autosync_approver.decide(tree, "Edit", {"file_path": bad})["behavior"],
+                         "deny")
+        replies = self.talk(tree, [call(1, bad), call(2, os.path.join(tree, "ok.md"))])
+        self.assertEqual([r["id"] for r in replies], [1, 2])
+        verdicts = [json.loads(r["result"]["content"][0]["text"]) for r in replies]
+        self.assertEqual([v["behavior"] for v in verdicts], ["deny", "allow"])
+
+    def test_an_unexpected_failure_gets_an_error_reply_not_a_dead_server(self):
+        import io
+        out = io.StringIO()
+        real = autosync_approver.answer
+        calls = []
+
+        def flaky(tree, message):
+            calls.append(message)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            return real(tree, message)
+        autosync_approver.answer = flaky
+        try:
+            autosync_approver.serve("/tmp", io.StringIO(
+                '{"jsonrpc":"2.0","id":1,"method":"ping"}\n'
+                '{"jsonrpc":"2.0","id":2,"method":"ping"}\n'), out)
+        finally:
+            autosync_approver.answer = real
+        replies = [json.loads(x) for x in out.getvalue().splitlines()]
+        self.assertIn("error", replies[0])
+        self.assertEqual(replies[1]["result"], {})
+
     def test_handshake_list_and_verdicts(self):
         tree = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tree, True)

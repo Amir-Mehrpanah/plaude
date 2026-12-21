@@ -43,10 +43,15 @@ def inside(tree, path):
 def decide(tree, tool_name, tool_input):
     """The handler's answer for one permission request, as Claude Code reads it."""
     tool_input = tool_input if isinstance(tool_input, dict) else {}
-    if tool_name in FILE_TOOLS and inside(tree, tool_input.get("file_path")):
-        return {"behavior": "allow", "updatedInput": tool_input}
+    try:
+        if tool_name in FILE_TOOLS and inside(tree, tool_input.get("file_path")):
+            return {"behavior": "allow", "updatedInput": tool_input}
+        root = os.path.realpath(tree)
+    except (ValueError, OSError) as exc:
+        return {"behavior": "deny", "message": "plan autosync: the path could not be "
+                "resolved ({}); refused.".format(exc)}
     return {"behavior": "deny", "message": "plan autosync: only Edit and Write on files "
-            "under {} are approved; {} was not.".format(os.path.realpath(tree), tool_name)}
+            "under {} are approved; {} was not.".format(root, tool_name)}
 
 
 SCHEMA = {"type": "object", "properties": {
@@ -87,7 +92,13 @@ def serve(tree, stdin=sys.stdin, stdout=sys.stdout):
             message = json.loads(line)
         except ValueError:
             continue
-        reply = answer(tree, message)
+        try:
+            reply = answer(tree, message)
+        except Exception as exc:  # one bad request must not end the server
+            ident = message.get("id") if isinstance(message, dict) else None
+            reply = None if ident is None else {
+                "jsonrpc": "2.0", "id": ident,
+                "error": {"code": -32603, "message": "internal error: {}".format(exc)}}
         if reply is not None:
             stdout.write(json.dumps(reply) + "\n")
             stdout.flush()

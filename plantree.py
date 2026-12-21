@@ -762,12 +762,15 @@ def set_status(plans, plan, status):
         write_rollup(plans, with_rollup(after, [plan["plan"]])[1])
 
 
-def set_statuses(plans, status, ids):
+def set_statuses(plans, status, ids, note=None):
     """`plans status`: `set_status` for every id, all checked before any is written.
     Each id is checked against the tree as the ones before it would leave it, so the
     root-status invariant holds for the whole batch. The roll-up of every written id's
     ancestors is written in the same call. Returns the refusal lines (nothing
-    written) or []."""
+    written) or []. `note` (`--note`) is written to every id's `note:` with its status;
+    it must be one non-empty line."""
+    if note is not None and (not note.strip() or "\n" in note or "\r" in note):
+        return ["--note must be one non-empty line"]
     if status not in STATUS_STYLE:
         return ["unknown status: {} (one of {})".format(status, ", ".join(sorted(STATUS_STYLE)))]
     if not ids:
@@ -784,6 +787,8 @@ def set_statuses(plans, status, ids):
         trial[plan_id] = dict(trial[plan_id], status=status)
     for plan_id in ids:
         set_field(plans[plan_id]["path"], "status", status)
+        if note is not None:
+            set_field(plans[plan_id]["path"], "note", note.strip())
     write_rollup(plans, with_rollup(trial, ids)[1])
     return []
 
@@ -1074,7 +1079,7 @@ def main():
                         help="`record`: a finished, passed step is a trial")
     parser.add_argument("--no-hold", action="store_true",
                         help="`record`: on a failed verdict, set no `last_attempt:` hold")
-    parser.add_argument("--note", help="`record`: set the node's `note:` in the same write")
+    parser.add_argument("--note", help="`record`, `status`: set the node's `note:` in the same write")
     parser.add_argument("--dry-run", action="store_true",
                         help="`rollup`: print the changes without writing them")
     parser.add_argument("--plans-dir", default=None)
@@ -1203,7 +1208,7 @@ def main():
                 warning = claim_warning(current[plan_id]) if plan_id in current else None
                 if warning:
                     sys.stderr.write("warning: {} -- taking it over\n".format(warning))
-        problems = set_statuses(current, args.target, extra)
+        problems = set_statuses(current, args.target, extra, note=args.note)
         if problems:
             refuse("\n".join(problems))
         return 0
