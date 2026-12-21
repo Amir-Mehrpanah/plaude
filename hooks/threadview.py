@@ -11,8 +11,9 @@ and its agents' transcripts (<that dir>/<session>/subagents/agent-<id>.jsonl).
 Turns. The main transcript splits into turns at each opener. Claude Code marks the entry
 that starts a turn with `turnPosition` (its `turnIndex` counts every turn: a user prompt,
 an agent's peer hand-back, a notification that ran a turn); when the transcript carries
-any such marker, those entries are the openers. An older transcript without markers
-falls back to: a user prompt (threads.is_prompt), a task notification, or a peer
+such markers, the marked entries are the openers from the first one on. Entries before
+it (an older transcript, or a session resumed across a Claude Code upgrade) fall back
+to: a user prompt (threads.is_prompt), a task notification, or a peer
 hand-back (a meta user entry with `origin.kind` "peer", "Another Claude session sent a
 message: <agent-message from=...>"). Sidechain entries never open a turn.
 
@@ -131,10 +132,11 @@ def turn_openers(lines):
             continue
         if isinstance(entry, dict):
             entries.append(entry)
-    marked = any(isinstance(e.get("turnPosition"), dict) and not e.get("isSidechain")
-                 for e in entries)
+    marked = False  # from the first marked entry on, only markers open turns
     out = []
     for entry in entries:
+        if isinstance(entry.get("turnPosition"), dict) and not entry.get("isSidechain"):
+            marked = True
         kind = is_opener(entry, marked)
         when = threads.epoch(entry.get("timestamp"))
         if kind:

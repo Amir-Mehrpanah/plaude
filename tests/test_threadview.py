@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 from contextlib import redirect_stderr, redirect_stdout
 
 import hermetic  # noqa: F401
@@ -225,6 +226,16 @@ class Handbacks(Base):
         out = threadview.view(SESSION)
         self.assertEqual([(t["uuid"], t["kind"], t["thread"]) for t in out["turns"]],
                          [("p1", "prompt", None), ("h1", "handback", 2), ("p2", "prompt", None)])
+
+    def test_unmarked_turns_before_the_first_marker_use_the_fallback(self):
+        note = prompt("n1", T0 + 25, "<task-notification><task-id>agentA</task-id></task-notification>")
+        self.write([prompt("p0", T0), handback("h0", T0 + 5, "agentA"), reply("a", T0 + 6),
+                    marked(prompt("p1", T0 + 20), 1), note,
+                    handback("h1", T0 + 30, "agentA", marker=2)])
+        self.own("agentA", 2)
+        out = threadview.view(SESSION)
+        self.assertEqual([(t["uuid"], t["thread"]) for t in out["turns"]],
+                         [("p0", None), ("h0", 2), ("p1", None), ("h1", 2)])
 
     def test_from_attribute_when_origin_lacks_the_task(self):
         e = handback("h1", T0 + 10, "agentB")
