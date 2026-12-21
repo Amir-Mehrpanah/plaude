@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""PreToolUse / PostToolUse / PostToolUseFailure hook (matcher "Agent|Workflow|SendMessage"):
+"""PreToolUse / PostToolUse / PostToolUseFailure hook (matcher "Agent|Workflow|SendMessage";
+PostToolUse on TaskStop too):
 the one place that decides agent names.
 
 PreToolUse, every session:
@@ -25,12 +26,16 @@ plan autosync run, where `plaude-thread` cannot declare:
     is always reserved on its declared thread and recorded there (bind()), never as
     thread 0, so the band lists every running agent's thread; a launch this hook cannot
     record (no declaration, or the hook itself failed) is denied, never let through.
-  * One live agent per thread: while ♫♫-implementer (or a workflow, ♫♫-workflow) runs or
-    is launching on thread 4, any second Agent or Workflow launch on thread 4 is denied:
-    parallel agents in a thread must run as a Workflow, whose own agents may run side by
-    side (the workflow is one task on the thread's queue; it ends, and the thread may
-    ring, when its last agent has ended). So live names are unique: the glyph names the
-    thread, and a thread holds one.
+  * One agent per thread: outside a Workflow a thread has one agent for its current piece
+    of work. Once an agent has run on thread 4, live or ended (threads.worker()), any other
+    Agent launch there is denied: implement, verify, fix and land run as one Workflow,
+    whose own agents may run side by side or in turn (the workflow is one task on the
+    thread's queue; it ends, and the thread may ring, when its last agent has ended). The
+    same agent goes on by SendMessage. A Workflow is denied only while something is live
+    or launching on the thread; after one ran, the next work there is a Workflow again (or
+    its resume). A thread that rang (`--done`, freed), or whose number goes to another
+    label, starts clean. A launch refused, or failed before it started an agent, does not
+    count. So live names are unique: the glyph names the thread, and a thread holds one.
   * Agent: the call goes on with updatedInput (no permissionDecision, so the permission
     flow is unchanged). With the thread's own agent type (below), whose name the agent
     list's first column already shows, `description` is the task only: a leading
@@ -70,7 +75,10 @@ plan autosync run, where `plaude-thread` cannot declare:
         args.plaudeTypes (an exempt session) it returns the type unchanged. plaudeType may
         appear nowhere else (no redefinition, shadowing or alias), the text plaudeTypes
         nowhere outside the helper (strings included), and `args` is never assigned or
-        declared.
+        declared. An inline script that calls plaudeType without defining it gets the
+        helper added right after its opening `export const meta = {...}` (with_helper());
+        where that is not safe, and in a saved script, it is refused with the helper's
+        text to paste.
     Anything else is refused with the line of the call. A script the hook cannot find or
     read is refused too, and so is every Workflow when the check itself fails (the
     planround import or the scan raises): it fails closed, unlike the rest of this hook.
@@ -97,9 +105,11 @@ plan autosync run, where `plaude-thread` cannot declare:
 PreToolUse on SendMessage (main session, same exemptions): a message to an ended agent
 (tool_input.to: its id or `<glyph>-<role>` name, threads.find_agent()) resumes it on its
 thread (threads.resume_target()). It is denied when another agent is live or launching on
-that thread (threads.resume_conflict()): one live agent per thread, parallel agents must
-run as a Workflow. A message to a running agent, a resume onto a free thread, or to an
-unknown recipient passes; a resume that passes reserves its thread under the agent's name
+that thread, or another agent or a workflow has run there for its current piece of work
+(threads.resume_conflict()): one agent per thread, more work is a Workflow. An agent id
+plaude never recorded (a workflow's own agent) counts as another agent on the declared
+thread. A message to a running agent, a resume of the thread's own agent or onto a thread
+nothing ran on, or to any other unknown recipient passes; a resume that passes reserves its thread under the agent's name
 (threads.reserve_resume()), so a launch or another resume in the same message is refused,
 until its PostToolUse or PostToolUseFailure drops the reservation (or it lapses).
 
@@ -111,13 +121,19 @@ launch; the Stop reads the same from the transcript (threads.resumes()).
 
 PostToolUse (main session): an async launch (the response's agentId, or a workflow's
 "Task ID") joins its thread's queue under its name (threads.bind()); a foreground call
-that has ended (its reply's status completed, failed, ...: threads.ended_response()) only
-lapses its reservation. Any other reply, one naming no task id this hook can read, keeps
+that has ended (its reply's status completed, failed, ...: threads.ended_response())
+lapses its reservation, and counts as the thread's agent when it ran (completed, or an
+agentId in the reply: threads.ran_foreground()). Any other reply, one naming no task id this hook can read, keeps
 the reservation on its thread as a running launch (threads.keep()): it holds the thread
 and shows on the band until the turn's Stop settles it (threads.adopt_kept(): the running
 ids still untracked join that thread). PostToolUseFailure lapses it. A reservation
 whose call returned without a PostToolUse (refused by another hook or the user) lapses at
 the next launch on the thread, and every one lapses at the turn's Stop.
+
+PostToolUse on TaskStop (main session): the stopped agent, workflow or shell leaves its
+thread's queue and the band at once (threads.stopped()), so the thread takes a Workflow, or
+a message to that agent, in the same turn. No sound plays here. A failed stop
+(PostToolUseFailure, or a reply that is not a success) releases nothing.
 
 PreToolUse waits at most LOCK_WAIT (3 s) for the session record's lock, well inside the
 hook's 10 s timeout (a hook Claude Code kills counts as no answer, and the launch would run
@@ -357,6 +373,33 @@ def _depth0(code, at):
     return depth == 0
 
 
+def with_helper(src):
+    """`src` with plaude's plaudeType helper added after its opening `export const meta =
+    {...}`, when it calls plaudeType and never defines or otherwise names it; else src
+    unchanged (the check then says what is wrong). Added on the meta block's last line, so
+    line numbers stay."""
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    import planround
+    code = planround.scan(src)[1]
+    uses = _words(code, "plaudeType")
+    if not uses or any(not re.match(r"\s*\(", code[m.end():])
+                       or re.search(r"(?:\.|(?<![A-Za-z0-9_$])function\s*\*?)\s*$", code[:m.start()])
+                       for m in uses):
+        return src
+    meta = re.match(r"\s*export\s+const\s+meta\s*=\s*\{", code)
+    end = planround.match_close(code, meta.end() - 1, "{", "}") if meta else -1
+    if end < 0:
+        return src
+    at = end + 1
+    semi = re.match(r"\s*;", code[at:])
+    if semi:
+        return src[:at + semi.end()] + " " + PLAUDE_TYPE_HELPER + ";" + src[at + semi.end():]
+    # no `;`: only where the next line clearly starts a new statement
+    if not re.match(r"[^\S\n]*(?:\n\s*(?!(?:in|instanceof)\b)[A-Za-z_$]|\s*$)", code[at:]):
+        return src
+    return src[:at] + "; " + PLAUDE_TYPE_HELPER + ";" + src[at:]
+
+
 def agent_types_in(src, types):
     """(deny reason, rewritten src) for a workflow script: every agent() call passes, as its
     second and last argument, one plain object literal whose single agentType entry is a
@@ -496,10 +539,10 @@ def agent_types_in(src, types):
                     "plaudeType(<a literal or a name>). {}".format(line, how)), src
         uses += 1
     named = len(_words(outside, "plaudeType"))
-    if uses and not helpers:
+    if named and not helpers:
         return ("the workflow uses plaudeType but does not define it as plaude's helper "
-                "does, byte for byte (workflows/plaude-step-loop.js): one definition at the top "
-                "level, `{}`".format(PLAUDE_TYPE_HELPER)), src
+                "does, byte for byte (workflows/plaude-step-loop.js). Paste this line at the top "
+                "level, right after the `export const meta = {{...}}` block: `{}`".format(PLAUDE_TYPE_HELPER)), src
     if named != uses:
         return ("the workflow names plaudeType other than in an agent() call's agentType "
                 "(a redefinition, a shadowing name or an alias); only plaude's helper line "
@@ -526,7 +569,7 @@ def workflow_input(data, n):
             return "Workflow refused: " + why + ".", None
         if src is not None:
             try:
-                why, new = agent_types_in(src, types)
+                why, new = agent_types_in(with_helper(src) if how == "script" else src, types)
             except Exception as exc:  # fail closed: an unchecked script would run unnamed agents
                 return ("Workflow refused: the agent-type check of the workflow script could not "
                         "run ({}: {}), so its agents' types are unknown.".format(
@@ -583,17 +626,31 @@ def name_launch(data):
             if why:
                 return why, None
         name, taken = threads.reserve(record, n, role, data.get("tool_use_id") or "",
-                                      done_tools=done_tools)
+                                      done_tools=done_tools,
+                                      workflow=data["tool_name"] == "Workflow")
         if name is None:
-            return ("{0} is live on thread {1}, and a thread runs one agent at a time. "
-                    "Parallel agents in a thread must run as a Workflow (its agents may run "
-                    "side by side). Otherwise wait for {0} to end, or give this work to it "
-                    "(SendMessage). {2} {3}".format(taken, n, current_note(record, n),
-                                                   LAUNCH_RULES)), None
+            return " ".join((busy(record, n, taken), current_note(record, n),
+                             LAUNCH_RULES)), None
         threads.save(session, record)
     if data["tool_name"] == "Agent":
         return None, label(name, data["tool_input"], thread_type(n, role))
     return None, updated
+
+
+def busy(record, n, taken):
+    """Why thread n takes no other agent: `taken` is live there, or has run there."""
+    if taken in threads.live_names(record, n):
+        return ("{0} is live on thread {1}, and outside a Workflow a thread has one agent. "
+                "Give this work to {0} (SendMessage), or, once it has ended or you stopped it "
+                "(TaskStop), run the rest (implement, verify, fix, land) as one "
+                "Workflow.".format(taken, n))
+    if (threads.parse_name(taken) or (n, ""))[1] == WORKFLOW_ROLE:
+        return ("{0} has run on thread {1}, so further work there is a Workflow again: run the "
+                "work (implement, verify, fix, land) as one Workflow, or resume that one "
+                "(resumeFromRunId).".format(taken, n))
+    return ("{0} has already run on thread {1}, and outside a Workflow a thread has one agent "
+            "for its piece of work, live or ended. Run the work (implement, verify, fix, land) "
+            "as one Workflow, or continue {0} itself (SendMessage).".format(taken, n))
 
 
 MODEL_REASON = ("Pick the model for this agent deliberately and pass it as `model`: "
@@ -608,9 +665,10 @@ LAUNCH_RULES = (
     "(2) `model` set deliberately (fable writing, haiku/sonnet simple, opus complex); "
     "(3) the thread declared in this turn with `plaude-thread N \"<label>\"` (or "
     "`plaude-thread <label>`) before the launch -- the latest declaration owns the "
-    "launch, and a bare `plaude-thread N --task`/`--close` (no label) does not change it; (4) one live "
-    "agent per thread: parallel work in a thread is a Workflow, else wait for its agent "
-    "or SendMessage it. Queue your own pending work with `plaude-thread N --task "
+    "launch, and a bare `plaude-thread N --task`/`--close` (no label) does not change it; (4) one agent "
+    "per thread, live or ended: continue it with SendMessage; work that needs another "
+    "agent (implement, verify, fix, land) runs as one Workflow, which the user has asked "
+    "for as a standing rule. Queue your own pending work with `plaude-thread N --task "
     "\"<text>\"`, close it with `--close`/`--done`, and use `--wait \"<why>\"` when "
     "you need the user.")
 
@@ -668,9 +726,12 @@ def transcript_state(data):
     return since, done_tools
 
 
+AGENT_ID = re.compile(r"a[0-9a-f]{16}")  # an agent id as Claude Code makes them
+
+
 def check_resume(data):
     """The refusal of a main-session SendMessage that would resume an ended agent onto a
-    thread where another agent is live, or None."""
+    thread where another agent is live or has run, or None."""
     if not threaded(data) or not isinstance(data.get("tool_input"), dict):
         return None
     session = data["session_id"]
@@ -679,20 +740,24 @@ def check_resume(data):
     since, done_tools = transcript_state(data)
     with threads.locked(session, LOCK_WAIT):
         record = threads.load(session)
-        agent = threads.find_agent(record, data["tool_input"].get("to"))
+        to = data["tool_input"].get("to")
+        agent = threads.find_agent(record, to)
         if agent is None:
-            return None
-        n, taken = threads.reserve_resume(record, agent, threads.declared(record, since),
-                                          data.get("tool_use_id"), done_tools=done_tools)
+            n = threads.declared(record, since)
+            last = threads.worker(record, n) if n else None
+            if not (last and last["id"] and isinstance(to, str)
+                    and AGENT_ID.fullmatch(to.strip()) and to.strip() != last["id"]):
+                return None
+            taken = last["name"]
+        else:
+            n, taken = threads.reserve_resume(record, agent, threads.declared(record, since),
+                                              data.get("tool_use_id"), done_tools=done_tools)
         if n and not taken:
             threads.save(session, record)
-    if not taken:
-        return None
-    return ("{0} is live on thread {1}, and a thread runs one agent at a time: resuming "
-            "{2} there would run two. Parallel agents in a thread must run as a Workflow "
-            "(its agents may run side by side). Otherwise wait for {0} to end, or give "
-            "this work to it (SendMessage). {3}".format(taken, n, data["tool_input"].get("to"),
-                                                        LAUNCH_RULES))
+        if not taken:
+            return None
+        return "Resuming {} would put another agent on thread {}. {} {}".format(
+            to, n, busy(record, n, taken), LAUNCH_RULES)
 
 
 # PreToolUse waits this long at most for the session record's lock, well inside the hook's
@@ -720,6 +785,41 @@ def pre_checked(data):
     if why or not threaded(data) or not isinstance(data.get("tool_input"), dict):
         return why, None
     return name_launch(data)
+
+
+def stopped_id(data):
+    """The task id a successful TaskStop's PostToolUse reports, else None."""
+    if data.get("hook_event_name") != "PostToolUse":
+        return None
+    reply = data.get("tool_response")
+    if isinstance(reply, str):
+        try:
+            reply = json.loads(reply)
+        except ValueError:
+            reply = {"message": reply}
+    if not isinstance(reply, dict) or reply.get("error") or not re.match(
+            r"Successfully stopped", str(reply.get("message") or "")):
+        return None
+    given = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    for value in (reply.get("task_id"), given.get("task_id")):
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def post_stop(data):
+    """A TaskStop that succeeded releases its task from its thread and the band."""
+    task = stopped_id(data)
+    if not task or not threaded(data) or not os.path.exists(threads.state_path(data["session_id"])):
+        return
+    with threads.locked(data["session_id"]):
+        record = threads.load(data["session_id"])
+        changed = threads.stopped(record, task)
+        if changed:
+            threads.save(data["session_id"], record)
+    if changed:
+        import notify  # its tmux push only: nothing rings here
+        notify.sync_cue()
 
 
 def post(data):
@@ -759,7 +859,12 @@ def post(data):
         if ids:
             threads.bind(record, data["tool_use_id"], ids[0])
         elif ended:  # failed, or a foreground call that has ended: nothing runs on
-            threads.unreserve(record, data["tool_use_id"])
+            found = threads.unreserve(record, data["tool_use_id"])
+            reply = data.get("tool_response")
+            reply = reply if isinstance(reply, dict) else {}
+            agent = reply.get("agentId") if isinstance(reply.get("agentId"), str) else ""
+            if found and (agent or reply.get("status") == "completed"):  # it ran
+                threads.ran_foreground(record, found[0], found[1], agent)
         else:  # a reply naming no task id: it may run on, so it stays on its thread
             threads.keep(record, data["tool_use_id"])
         threads.save(session, record)
@@ -767,6 +872,9 @@ def post(data):
 
 def main():
     data = json.load(sys.stdin)
+    if isinstance(data, dict) and data.get("tool_name") == "TaskStop":
+        post_stop(data)
+        return
     if not isinstance(data, dict) or data.get("tool_name") not in TOOLS + ("SendMessage",):
         return
     if data.get("hook_event_name") in ("PostToolUse", "PostToolUseFailure"):

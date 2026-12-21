@@ -1,5 +1,5 @@
 """Agent names and the per-thread task queue: hooks/agent-named.py (thread required,
-`<glyph>-<role>` names, one live agent per thread), hooks/agent-time-limit.py (no
+`<glyph>-<role>` names, one agent per thread), hooks/agent-time-limit.py (no
 background shell in an agent), and the done ring when a thread's queue goes empty
 (hooks/threads.py, hooks/notify.py)."""
 import json
@@ -131,19 +131,21 @@ class Names(Base):
         self.assertEqual(self.launch("verifier", "t2")["permissionDecision"], "deny")
         self.subagent_stop("a1")
         threads.declare(S, 1, "alpha")  # a new turn on the thread
-        self.assertEqual(self.launch("verifier", "t3")["updatedInput"]["description"],
-                         "\u266a-verifier: fix the parser")
+        self.assertEqual(self.launch("verifier", "t3")["permissionDecision"], "deny")  # it ran
+        self.assertIn("updatedInput", self.launch("verifier", "t4", name="Workflow"))
 
     def test_failed_or_foreground_launch_lapses(self):
         threads.declare(S, 1, "alpha")
         self.launch("implementer", "t1")
         self.posted("t1", {"error": "x"}, event="PostToolUseFailure")
         self.assertIn("updatedInput", self.launch("implementer", "t2"))
-        self.posted("t2", {"status": "completed",  # foreground: it ran and ended
+        self.posted("t2", {"status": "completed", "agentId": "f1",  # foreground: ran, ended
                            "content": [{"type": "text", "text": "the result"}]})
         record = threads.load(S)
         self.assertEqual((record["tasks"], record["threads"]["1"].get("pending")), ({}, None))
-        self.assertIn("updatedInput", self.launch("implementer", "t3"))
+        self.assertEqual(threads.worker(record, 1), {"id": "f1", "name": "\u266a-implementer"})
+        self.assertEqual(self.launch("implementer", "t3")["permissionDecision"], "deny")
+        self.assertEqual(threads.find_agent(record, "\u266a-implementer"), "f1")  # resumable
 
     def test_workflow_joins_the_queue_by_task_id(self):
         threads.declare(S, 3, "alpha")
@@ -249,7 +251,7 @@ class MutedNames(Base):
 class LaunchRules(Base):
     """One refusal names every launch requirement, and a queue edit on another thread
     never changes which thread the next launch counts for."""
-    RULES = ("subagent_type", "`model`", 'plaude-thread N "<label>"', "one live agent per thread",
+    RULES = ("subagent_type", "`model`", 'plaude-thread N "<label>"', "one agent per thread, live or ended",
              "--task")
 
     def assert_full_rule(self, reason):
@@ -493,6 +495,38 @@ class WorkflowAgentTypes(Base):
                 ("const plaudeType = (r) => r\n" + HELPER_USE, ("byte for byte",))):
             self.denied(self.run_wf({"script": script}), *words)
 
+    def test_a_missing_helper_is_added_after_the_meta_block(self):
+        helper = self.named.PLAUDE_TYPE_HELPER
+        for n, meta in enumerate(("export const meta = { name: 'a', x: { y: '}' } }",
+                                  "// top\nexport const meta = {\n  name: 'a',\n};",
+                                  "export const meta = { name: 'a' } // note")):
+            out = self.run_wf({"script": meta + "\n" + HELPER_USE}, tool="h%d" % n)
+            self.assertNotIn("permissionDecision", out, meta)
+            new = out["updatedInput"]["script"]
+            self.assertEqual(new.count(helper), 1)
+            self.assertEqual(new.count("\n"), (meta + "\n" + HELPER_USE).count("\n"))
+            self.assertTrue(new.endswith("\n" + HELPER_USE))
+            if shutil.which("node"):
+                path = os.path.join(self.config, "h.mjs")
+                with open(path, "w") as h:
+                    h.write("const args = {}, agent = async () => 0, role = 'writer', "
+                            "st = {}, x = 1;\n" + new)
+                p = subprocess.run(["node", "--check", path], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT)
+                self.assertEqual(p.returncode, 0, p.stdout)
+            record = threads.load(S)
+            threads.unreserve(record, "h%d" % n)
+            threads.save(S, record)
+        meta = "export const meta = { name: 'a' }\n"
+        for script in (HELPER_USE, meta + "const plaudeType = (r) => r\n" + HELPER_USE,
+                       meta + "function plaudeType(r) { return r }\n" + HELPER_USE,
+                       meta + "(async () => 1)()\n" + HELPER_USE):
+            self.denied(self.run_wf({"script": script}), helper, "Paste this line")
+        path = os.path.join(self.config, "s.js")
+        with open(path, "w") as h:
+            h.write(meta + HELPER_USE)
+        self.denied(self.run_wf({"scriptPath": path}), helper)
+
     def test_exempt_sessions_are_untouched(self):
         script = "await agent('x', { label: 'no type' })"
         payload = {"hook_event_name": "PreToolUse", "session_id": S, "agent_id": "sub1",
@@ -642,7 +676,7 @@ class WorkflowAgentTypes(Base):
 
 
 class Resumes(Base):
-    """A resumed agent holds its thread like a launch: one live agent per thread."""
+    """A resumed agent holds its thread like a launch: one agent per thread."""
 
     def start(self, n, label, tool, agent, role="implementer"):
         threads.declare(S, n, label)
@@ -671,20 +705,22 @@ class Resumes(Base):
         self.assertIn("\u266b-verifier", out["permissionDecisionReason"])
         self.assertIsNone(self.message("a2", "s2"))  # a message to itself, running: passes
         self.subagent_stop("a2")
-        self.assertIn("updatedInput", self.launch("implementer", "t3"))  # ended: free again
+        self.assertEqual(self.launch("implementer", "t3")["permissionDecision"], "deny")
+        self.assertIsNone(self.message("a2", "s3"))  # ended: it alone goes on
 
     def test_a_resume_onto_a_busy_thread_is_refused(self):
         self.start(1, "alpha", "t1", "a1")
         self.subagent_stop("a1")
-        self.start(1, "alpha", "t2", "b1", "verifier")  # within the slot hold: thread 1
+        self.assertIn("updatedInput", self.launch("x", "t2", name="Workflow"))
+        self.posted("t2", "Workflow launched in background. Task ID: b1", name="Workflow")
         for to in ("a1", "\u266a-implementer"):  # by id or by name
             out = self.message(to)
             self.assertEqual(out["permissionDecision"], "deny")
             self.assertIn("Workflow", out["permissionDecisionReason"])
-            self.assertIn("\u266a-verifier", out["permissionDecisionReason"])
+            self.assertIn("\u266a-workflow", out["permissionDecisionReason"])
         self.assertIsNone(self.message("nobody"))  # unknown: passes
         self.subagent_stop("b1")
-        self.assertIsNone(self.message("a1"))  # b1 ended: the resume may run
+        self.assertIn("has run on", self.message("a1")["permissionDecisionReason"])
 
     def test_a_resumed_agent_keeps_its_thread_busy_at_stop(self):
         self.start(3, "gamma", "t1", "a3")
@@ -719,7 +755,7 @@ class Resumes(Base):
     def test_a_launch_then_a_resume_in_one_message_is_refused(self):
         self.start(5, "alpha", "t1", "a5")
         self.subagent_stop("a5")
-        threads.declare(S, 5, "alpha")
+        threads.declare(S, 5, "beta")  # another piece of work on the slot
         self.assertIn("updatedInput", self.launch("verifier", "t2"))  # pending, not returned
         out = self.message("a5", "s1")
         self.assertEqual(out["permissionDecision"], "deny")
@@ -731,7 +767,8 @@ class Resumes(Base):
         threads.declare(S, 4, "alpha")
         self.assertIsNone(self.message("a4", "s1"))
         self.posted("s1", {"error": "x"}, event="PostToolUseFailure", name="SendMessage")
-        self.assertIn("updatedInput", self.launch("verifier", "t2"))
+        self.assertFalse(threads.load(S)["threads"]["4"].get("pending"))
+        self.assertIn("updatedInput", self.launch("verifier", "t2", name="Workflow"))
 
     def test_a_reply_turn_that_resumes_an_agent_is_not_sent_back(self):
         # thread 3 opened in an earlier turn; this turn only messages its ended agent
@@ -764,6 +801,126 @@ class Resumes(Base):
         threads.declare(S, 1, "alpha")
         self.assertEqual(self.launch("implementer", "t1")["updatedInput"]["subagent_type"],
                          "implementer")
+
+
+class OneAgent(Base):
+    """Outside a Workflow a thread has one agent for its piece of work, live or ended."""
+    start, message, resume = Resumes.start, Resumes.message, Resumes.resume
+
+    def refused(self, out, *words):
+        self.assertEqual((out or {}).get("permissionDecision"), "deny", out)
+        for word in ("Workflow",) + words:
+            self.assertIn(word, out["permissionDecisionReason"])
+
+    def workflow(self, tool, task):
+        self.assertIn("updatedInput", self.launch(tool=tool, name="Workflow"))
+        self.posted(tool, "Workflow launched in background. Task ID: " + task, name="Workflow")
+
+    def stop_task(self, task, response=None, event="PostToolUse"):
+        if response is None:
+            response = {"message": "Successfully stopped task: %s (x)" % task, "task_id": task,
+                        "task_type": "local_agent"}
+        self.hook(NAMED, {"hook_event_name": event, "session_id": S, "tool_name": "TaskStop",
+                          "tool_use_id": "k1", "tool_input": {"task_id": task},
+                          "tool_response": response})
+
+    def stop(self):
+        """The turn's Stop, sound on, nothing running: (sent back, threads rung)."""
+        path = os.path.join(self.config, "t.jsonl")
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 60))
+        with open(path, "w") as handle:
+            handle.write(json.dumps({"type": "user", "timestamp": stamp,
+                                     "message": {"content": "stop it"}}) + "\n")
+        p = subprocess.run([sys.executable, NOTIFY], input=json.dumps(
+            {"hook_event_name": "Stop", "session_id": S, "cwd": "/x/demo",
+             "transcript_path": path, "background_tasks": []}).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=dict(self.env, PLAUDE_NOTIFY_SOUND="1", PLAUDE_NOTIFY_MIN_SECONDS="0"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return b"block" in p.stdout, self.rung()
+
+    def test_the_implementer_verifier_implementer_sequence(self):
+        self.start(2, "beta", "t1", "a1")
+        self.subagent_stop("a1")
+        threads.declare(S, 2, "beta")
+        self.refused(self.launch("verifier", "t2"), "\u266b-implementer has already run",
+                     "implement, verify, fix, land")
+        self.refused(self.launch("implementer", "t3"), "has already run")
+        self.assertIsNone(self.message("\u266b-implementer"))  # the same agent goes on
+        self.resume("a1")
+        self.subagent_stop("a1")
+        self.workflow("w1", "wf1")
+        self.refused(self.message("a1"), "\u266b-workflow is live")
+        self.subagent_stop("wf1")
+        self.refused(self.message("a1"), "\u266b-workflow has run")
+        self.refused(self.launch("verifier", "t4"), "\u266b-workflow has run")
+        self.refused(self.message("a0123456789abcdef"), "\u266b-workflow")  # one of its agents
+        self.workflow("w2", "wf2")  # a Workflow again
+
+    def test_finished_or_relabelled_starts_clean(self):
+        self.start(2, "beta", "t1", "a1")
+        threads.declare(S, 2, "beta", mark=threads.DONE)
+        self.assertEqual(self.subagent_stop("a1"), [2])
+        self.start(2, "beta", "t2", "a2", "verifier")  # it rang: new work
+        threads.declare(S, 2, "gamma")  # a2 is live: the label changes nothing
+        self.subagent_stop("a2")
+        self.refused(self.launch("implementer", "t3"), "\u266b-verifier")
+        threads.declare(S, 2, "GAMMA")  # the same label
+        self.refused(self.launch("implementer", "t3"))
+        threads.declare(S, 2, "delta")
+        self.assertIn("updatedInput", self.launch("implementer", "t3"))
+
+    def test_done_but_not_rung_is_the_same_work(self):
+        self.start(2, "beta", "t1", "a1")
+        self.subagent_stop("a1")
+        threads.declare(S, 2, "beta", mark=threads.DONE)
+        threads.declare(S, 2, "beta")
+        self.refused(self.launch("verifier", "t2"))
+
+    def test_older_records_are_migrated(self):
+        self.start(2, "beta", "t1", "a1")
+        self.subagent_stop("a1")
+        self.start(3, "gamma", "t2", "a2")
+        threads.declare(S, 4, "empty")
+        record = threads.load(S)
+        want = record.pop("workers")
+        threads.save(S, record)
+        self.assertEqual(threads.load(S)["workers"], want)
+        self.assertEqual(sorted(want), ["2", "3"])
+        self.assertIsNone(self.message("a1"))
+        threads.declare(S, 4, "empty")
+        self.assertIn("updatedInput", self.launch("verifier", "t3"))
+        for bad in ([], "x", {"2": 1}, {"2": {"id": 3, "name": "x"}}, {"7": {"id": "a", "name": "x"}}):
+            self.assertNotIn("7", threads.sanitize(dict(record, workers=bad))["workers"])
+
+    def test_taskstop_releases_at_once(self):
+        self.start(2, "beta", "t1", "a1")
+        for bad in ("Error: no task a1", {"error": "x", "task_id": "a1"}, {}):
+            self.stop_task("a1", bad)
+        self.stop_task("a1", event="PostToolUseFailure")
+        self.assertEqual(threads.load(S)["tasks"], {"a1": 2})  # a failed stop frees nothing
+        self.refused(self.launch(tool="w1", name="Workflow"), "is live")
+        self.stop_task("a1")
+        record = threads.load(S)
+        self.assertEqual((record["tasks"], record["names"], threads.live_names(record, 2)),
+                         ({}, {}, set()))
+        self.refused(self.launch("verifier", "t2"), "has already run")
+        self.workflow("w1", "wf1")  # the same turn
+        self.stop_task("wf1")
+        self.assertEqual(threads.load(S)["tasks"], {})
+
+    def test_taskstop_never_makes_a_done_sound(self):
+        self.start(2, "beta", "t1", "a1")
+        threads.declare(S, 2, "beta", mark=threads.DONE)
+        with threads.locked(S):  # that turn ended with the agent still running
+            record = threads.load(S)
+            threads.close(record)
+            threads.consume(record)
+            threads.save(S, record)
+        self.stop_task("a1")
+        self.assertEqual(threads.completed(threads.load(S)), [])
+        self.assertEqual(self.stop(), (True, []))  # asked for --done or --wait instead
+        threads.declare(S, 2, "beta", mark=threads.DONE)
+        self.assertEqual(self.stop(), (False, [2]))
 
 
 class Slots(Base):

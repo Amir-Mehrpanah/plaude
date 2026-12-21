@@ -42,7 +42,7 @@ memory is written, a third `PreToolUse` hook,
 `hooks/agent-named.py` on `Agent|Workflow`, which refuses an agent with a generic
 name (no `subagent_type`, `general-purpose` or `claude`, or a workflow script that
 sets such an `agentType`) and, in the main session, names each launch after its thread
-(a workflow's agents too) and allows one live agent per thread (on `PostToolUse` and `PostToolUseFailure` too: it
+(a workflow's agents too) and allows one agent per thread outside a Workflow, live or ended (on `PostToolUse` and `PostToolUseFailure` too: it
 puts the launched agent on its thread's queue; see
 [Desktop notifications](#desktop-notifications)), a `UserPromptSubmit` hook, `hooks/kwmatch.py`, which
 hands Claude the meaning of any `/kw` keyword found in a prompt (see
@@ -349,9 +349,15 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
   `description` with the name (`♫♫-implementer: <task>`; one already led by it is kept).
   It does this through `updatedInput`, leaving the permission flow alone. It adds no other key, since the Agent
   tool's schema refuses unknown ones; `PLAUDE_AGENT_SET_NAME=1` also sets `name`, for a
-  Claude Code whose Agent schema has it. A thread runs one agent at a time: a second Agent or Workflow
-  launch while one is live on the thread is refused; parallel agents in a thread run as a
-  Workflow, which is one task on the queue until its last agent ends. Its PostToolUse puts
+  Claude Code whose Agent schema has it. Outside a Workflow a thread has one agent for its
+  current piece of work: once one has run there, live or ended, launching another is refused,
+  and the work (implement, verify, fix, land) runs as one Workflow, which is one task on the
+  queue until its last agent ends. The same agent goes on by `SendMessage`. A Workflow is
+  refused only while something is live on the thread; after one ran, further work there is a
+  Workflow again or its resume. A thread that rang, or whose number goes to another label,
+  starts clean; a launch refused, or failed before an agent started, does not count. A
+  successful `TaskStop` releases the stopped task from its thread and the band at once,
+  with no done sound. The hook's PostToolUse puts
   the launched agent on the queue; a refused or failed launch's reservation lapses, as
   does a foreground call's that has ended. A reply naming no task id the hook can read
   keeps the launch on its thread, shown on the band, until the turn's `Stop` gives it the
@@ -377,7 +383,9 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
   script (a saved workflow or a `scriptPath` script with literal types is refused: a
   rewrite would drop its name, and swapping `scriptPath` for `script` is not measured), or
   `plaudeType(<role>)`, with the script carrying the exact helper line
-  `workflows/plaude-step-loop.js`, `plaude-round.js` and the writing workflows carry. The
+  `workflows/plaude-step-loop.js`, `plaude-round.js` and the writing workflows carry (an inline
+  script that calls `plaudeType` without defining it gets the line added after its `meta`
+  block, or, where that is not safe, is refused with the line to paste). The
   hook sets `args.plaudeTypes` to the thread's types, from which the helper maps the role;
   any other type throws at the spawn. A call without `agentType`, with a role plaude does
   not know (one of the nine above), or with a type it cannot resolve is refused with the
@@ -391,8 +399,8 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
 - A `SendMessage` that resumes an ended agent (`resumedAgentId`) puts it back on the
   thread it first ran for (else the turn's declaration) until its `SubagentStop`, under
   its `<glyph>-<role>` name, so it holds the thread like a launch. A resume onto a thread
-  where another agent is live or launching is refused (one agent per thread; parallel
-  agents run as a Workflow); a resume that passes reserves the thread until its call
+  where another agent is live or launching, or another agent or a workflow has run for the
+  current piece of work, is refused (one agent per thread; more is a Workflow); a resume that passes reserves the thread until its call
   returns, so a launch or another resume in the same message is refused too.
 - A tool banned in one project only is a `check:` on that project's plan, routed by
   `plans route`: e.g. `PreToolUse:mcp__claude-in-chrome__computer echo 'Use
@@ -1037,7 +1045,7 @@ that was not checked. Verify with `/permissions`.
 
 `install.sh` adds a SessionStart hook (`plans brief --hook`) to the user settings,
 the one SessionStart mechanism plaude has. Every session gets, first, the launch rules
-(`templates/launch-rules.md`: declare the thread, one agent per thread, a named role and a
+(`templates/launch-rules.md`: declare the thread, one agent per thread outside a Workflow, a named role and a
 deliberate `model`), then the orchestrator role: the relay's `orchestrator
 agents=subagents` rules (the main session is the orchestrator everywhere, since
 `orchestrator-no-edits.py` keeps its edits with agents everywhere), and a list of

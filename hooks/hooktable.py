@@ -36,9 +36,9 @@ HOOKS = (
          "hook memory-gate.py"),
     # The one place agents are named: Agent and Workflow calls that would run
     # general-purpose (or claude, or no type) are refused; in the main session each launch
-    # needs a declared thread, a model and runs as <thread glyph>-<role>, one live agent per
-    # thread (a SendMessage that would resume an ended agent onto a thread where another
-    # agent is live is refused too). Its Post events put the launched (or, by
+    # needs a declared thread, a model and runs as <thread glyph>-<role>, one agent per thread,
+    # live or ended; more work there is a Workflow (a SendMessage that would resume an ended
+    # agent onto a thread where another one is live or has run is refused too). Its Post events put the launched (or, by
     # SendMessage, resumed) agent on its thread's queue.
     Hook("PreToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow|SendMessage", None,
          "hook agent-named.py"),
@@ -46,6 +46,11 @@ HOOKS = (
          "hook agent-named.py on PostToolUse"),
     Hook("PostToolUseFailure", "hooks/agent-named.py", "", 10, "Agent|Workflow|SendMessage", None,
          "hook agent-named.py on PostToolUseFailure"),
+    # A stopped agent leaves its thread and the band at once. A row of its own, with an
+    # argument (the script ignores it) that tells it from the row above, so install.sh adds
+    # it to settings that already have that one.
+    Hook("PostToolUse", "hooks/agent-named.py", " stop", 10, "TaskStop", None,
+         "hook agent-named.py on TaskStop"),
     # Every agent has a time limit, whatever tool it calls (no matcher).
     Hook("PreToolUse", "hooks/agent-time-limit.py", "", 10, None, None,
          "hook agent-time-limit.py"),

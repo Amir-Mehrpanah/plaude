@@ -9,7 +9,7 @@ and the orchestrator's own open tasks (`plaude-thread <N> --task "<text>"`, clos
 queue goes from non-empty to empty (drain()); `--wait` parks it on the user. This module
 keeps that record and answers, from hook payloads, which threads are complete
 (completed()) and which have stalled (idle()). It also names agents: `<glyph>-<role>`,
-one live agent per role and thread (reserve(), used by hooks/agent-named.py).
+one agent per thread and piece of work (reserve(), worker(), used by hooks/agent-named.py).
 
 Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload's
 `session_id` (the CLAUDE_CODE_SESSION_ID of the session's Bash commands). Fields:
@@ -60,7 +60,14 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
   names     {task id: agent name}: the `<glyph>-<role>` of each tracked agent (bind(); a
             resumed agent gets its name back on its thread, attribute()).
   roles     {task id: role}: each named agent's role, kept after it ends, so a resume
-            restores its name and holds its thread (one live agent per thread).
+            restores its name and holds its thread (one agent per thread).
+  workers   {"N": {"id", "name"}}: the agent or workflow that last ran on thread N for its
+            current piece of work, live or ended (worker()): outside a Workflow nothing
+            else may run there. Set once a launch has started an agent (bind(),
+            ran()) or a resume woke one (attribute()); dropped when the thread rings
+            (played()) or its slot goes to another label (declare()). `id` is "" when the
+            call named none. A record without the field (written before it) gets it from
+            the threads' `work` (migrated_workers()).
   braille   the ids in `roles` named while muted (⠇-verifier): a resume gives an agent
             back the name it launched with, whatever the mute state (launch_form()).
   sounded   {"N": epoch}: when N's done sound last played; a Stop whose turn started
@@ -745,6 +752,13 @@ def sanitize(data):
     forms = data.get("braille")
     data["braille"] = [i for i in forms if isinstance(i, str) and i in data["roles"]][-MAX_DONE:] \
         if isinstance(forms, list) else []
+    workers = data.get("workers")
+    if not isinstance(workers, dict):  # a record from before the field
+        workers = migrated_workers(data)
+    data["workers"] = {
+        k: {"id": w["id"], "name": w["name"]} for k, w in workers.items()
+        if k in clean and not clean[k].get("free") and isinstance(w, dict)
+        and isinstance(w.get("id"), str) and isinstance(w.get("name"), str) and w["name"]}
     sounded = data.get("sounded")
     proc = data.pop("proc", None)
     if (isinstance(proc, list) and len(proc) == 2
@@ -757,6 +771,22 @@ def sanitize(data):
             if _thread_no(key) and _number(value) is not None:
                 data["sounded"][str(_thread_no(key))] = _number(value)
     return data
+
+
+def migrated_workers(data):
+    """`workers` for a record written before the field: per live thread its running named
+    agent, else the last agent of its `work` whose role is known (shells have none)."""
+    out = {}
+    for key, info in data["threads"].items():
+        n = int(key)
+        ids = [i for i in info.get("work") or () if i in data["roles"]
+               and data["owners"].get(i) == n]
+        ids += [i for i, k in data["tasks"].items() if k == n and i in data["names"]]
+        if ids and not info.get("free"):
+            i = ids[-1]
+            out[key] = {"id": i, "name": data["names"].get(i) or agent_name(
+                n, data["roles"][i], launch_form(data, i))}
+    return out
 
 
 def save(session_id, data):
@@ -926,11 +956,42 @@ def live_names(data, n):
     return held
 
 
-def reserve(data, n, role, tool, now=None, done_tools=()):
+def worker(data, n):
+    """{"id", "name"} of the agent or workflow that has run on thread n for its current
+    piece of work, live or ended, else None (nothing ran yet, or the thread rang)."""
+    if ((data.get("threads") or {}).get(str(n)) or {}).get("free"):
+        return None
+    return (data.get("workers") or {}).get(str(n))
+
+
+def ran(data, n, task_id, name):
+    """Agent or workflow `task_id` ("" when its call named none) ran on thread n as
+    `name`: the thread is its (worker())."""
+    data.setdefault("workers", {})[str(n)] = {"id": task_id or "", "name": name}
+
+
+def ran_foreground(data, n, name, agent):
+    """A foreground call ran and ended on thread n under `name`: it counts as the thread's
+    agent, and its id `agent`, when known, is kept so a SendMessage can continue it."""
+    info = data["threads"].setdefault(str(n), {"last": time.time()})
+    if info.pop("free", None):
+        info["opened"] = time.time()
+        info.pop("work", None)
+    ran(data, n, agent, name)
+    if agent:
+        owners = data.setdefault("owners", {})
+        owners[agent] = n
+        while len(owners) > MAX_DONE:
+            owners.pop(next(iter(owners)))
+        remember(data, agent, name.split("-", 1)[1], braille(name))
+
+
+def reserve(data, n, role, tool, now=None, done_tools=(), workflow=False):
     """Reserve the name of a `role` agent (or "workflow") about to launch on thread n
     (tool_use_id `tool`). Returns (name, None), or (None, held) when an agent or workflow
-    already runs or is launching on n (`held`: its name): outside a workflow a thread runs
-    one agent at a time, so two live agents never share a thread, nor a name. Pending
+    already runs or is launching on n (`held`: its name), or, unless this launch is a
+    `workflow`, when one has run on n for its current piece of work and ended (worker()):
+    outside a Workflow a thread has one agent, continued by SendMessage. Pending
     launches whose tool_use_id is in `done_tools` (their call already returned: refused
     or failed) or older than PENDING_SECONDS lapse first."""
     now = time.time() if now is None else now
@@ -941,6 +1002,8 @@ def reserve(data, n, role, tool, now=None, done_tools=()):
     held = sorted(live_names(data, n))
     if held:
         return None, held[0]
+    if worker(data, n) and not workflow:
+        return None, worker(data, n)["name"]
     info["pending"].append({"name": name, "tool": tool or "", "at": now})
     del info["pending"][:-MAX_QUEUE]
     return name, None
@@ -1007,6 +1070,7 @@ def adopt_kept(data, running):
         name = held[0][1]["name"]
         data.setdefault("names", {})[loose[0]] = name
         remember(data, loose[0], name.split("-", 1)[1], braille(name))
+        ran(data, n, loose[0], name)
     return loose
 
 
@@ -1028,6 +1092,7 @@ def bind(data, tool, task_id, now=None):
     if data["tasks"].get(task_id) == n:
         data.setdefault("names", {})[task_id] = name
         remember(data, task_id, name.split("-", 1)[1], braille(name))
+        ran(data, n, task_id, name)
     return n
 
 
@@ -1081,8 +1146,9 @@ def resume_target(data, agent, n=None, now=None):
 def resume_conflict(data, agent, n=None, now=None, done_tools=()):
     """(thread, held name) when resuming agent `agent` would put a second live agent on
     its thread (a running named agent, or a pending launch not yet returned (`done_tools`)
-    nor older than PENDING_SECONDS), else None. A running agent (a message, not a
-    resume), an unknown one, or a thread with no other live agent passes."""
+    nor older than PENDING_SECONDS), or when another agent or a workflow has run there
+    for the thread's current piece of work (worker()), else None. A running agent (a
+    message, not a resume), an unknown one, or the thread's own agent passes."""
     now = time.time() if now is None else now
     if agent in (data.get("tasks") or {}):
         return None
@@ -1095,14 +1161,17 @@ def resume_conflict(data, agent, n=None, now=None, done_tools=()):
     info = (data.get("threads") or {}).get(str(k)) or {}
     others.update(p["name"] for p in info.get("pending") or ()
                   if not lapsed(p, now, done_tools) and p.get("agent") != agent)
-    return (k, sorted(others)[0]) if others else None
+    if others:
+        return k, sorted(others)[0]
+    last = worker(data, k)
+    return (k, last["name"]) if last and last["id"] != agent else None
 
 
 def reserve_resume(data, agent, n, tool, now=None, done_tools=()):
     """Reserve the thread a SendMessage `tool` resuming ended agent `agent` runs on, as
     reserve() does for a launch, so a launch or another resume in the same message is
     refused until its PostToolUse (unreserve()). Returns (thread, None), (thread, held)
-    when another agent is live or launching there, or (None, None) when no reservation is
+    when another agent is live, launching or has run there, or (None, None) when no reservation is
     needed (a running or unknown agent, no thread)."""
     now = time.time() if now is None else now
     if agent in (data.get("tasks") or {}):
@@ -1235,7 +1304,9 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
     same reason): the caller then plays needs-you.
 
     A new topic on n (n live, or free and not a report): n is live, a label replaces
-    the old one, and a free n forgets its last ring, so its own done sound plays. A
+    the old one, and a free n forgets its last ring, so its own done sound plays. A freed
+    n, or one under another label with nothing live on it, also forgets the agent that ran
+    there (worker()). A
     report (is_report: n rang since the prompt, nothing runs for it): only the
     declaration is recorded, so the Stop is not sent back and stays silent; n stays
     free and keeps its label and ring time. A launch the turn attributes to n revives
@@ -1253,6 +1324,7 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             n = assign(data, label, now)
             if stale(data, n, now):  # an abandoned topic's slot: a new topic now
                 data["threads"].pop(str(n), None)
+                data["workers"].pop(str(n), None)
         n = clamp(n)
         at = time.time() if now is None else now
         if task or not is_report(data, n, label, since, by_label):
@@ -1263,6 +1335,10 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
                 info.pop("blink", None)
                 info.pop("work", None)
                 info["opened"] = at
+                data["workers"].pop(str(n), None)
+            old = (info.get("label") or "").strip().lower()
+            if label and old and label.lower() != old and (by_label or not live_names(data, n)):
+                data["workers"].pop(str(n), None)  # the slot goes to another piece of work
             info.pop("closed", None)  # declared again: the turn closing it is a later one
             if label:
                 info["label"] = label
@@ -1478,6 +1554,9 @@ def attribute(data, launches, n, since=None):
             if info.pop("free", None):
                 info["opened"] = time.time()  # a new topic on a freed number
                 info.pop("work", None)
+                data.setdefault("workers", {}).pop(str(k), None)
+            if resume:
+                ran(data, k, i, data["names"][i])
             info.setdefault("opened", time.time())
             work = info.setdefault("work", [])
             work.append(i)
@@ -1515,6 +1594,23 @@ def finish(data, running=None, ended=()):
     return sorted(n for n in touched if drain(data, n))
 
 
+def stopped(data, task_id):
+    """TaskStop ended task `task_id`: it leaves its thread's queue now, not at the turn's
+    Stop (a stopped agent fires no SubagentStop). It stays the thread's worker(): it ran.
+    Being stopped is not finishing: a thread called done in an earlier turn, whose queue
+    this empties, is open again (no done sound; the Stop asks for `--done` or `--wait`).
+    Returns True when the task was tracked."""
+    if task_id not in (data.get("tasks") or {}):
+        return False
+    for n in finish(data, ended={task_id}):
+        info = data["threads"][str(n)]
+        if "closed" in info:
+            info["state"] = OPEN
+            info.pop("settled", None)
+            info.pop("closed", None)
+    return True
+
+
 def prune(data, keep):
     """Drop recorded task ids not in `keep`; True when something was dropped."""
     before = len(data.get("tasks") or {})
@@ -1544,6 +1640,7 @@ def played(data, n, now=None, blink=True):
         info.pop("blink", None)
     for key in ("state", "reason", "work", "closed", "queue", "pending", "settled", "ended"):
         info.pop(key, None)
+    data.setdefault("workers", {}).pop(str(n), None)  # the next work here starts clean
     data["sounded"][str(n)] = now
 
 

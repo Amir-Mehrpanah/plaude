@@ -83,6 +83,7 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("added          the planner hook on PreToolUse", out)
         self.assertIn("added          hook orchestrator-no-edits.py", out)
         self.assertIn("added          hook agent-named.py", out)
+        self.assertIn("added          hook agent-named.py on TaskStop", out)
         self.assertIn("added          hook agent-time-limit.py", out)
         self.assertIn("added          hook plans-fence.py", out)
         self.assertIn("added          the orchestrator briefing on SessionStart", out)
@@ -181,7 +182,7 @@ class InstallSettings(unittest.TestCase):
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
         # notify.py on SubagentStop, UserPromptSubmit and SessionStart, agent-named.py on Post*
-        self.assertEqual(len(commands), 18)
+        self.assertEqual(len(commands), 19)
         logged = os.path.getsize(notifyguard.LOG) if os.path.exists(notifyguard.LOG) else 0
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,
