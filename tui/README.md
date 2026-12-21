@@ -74,6 +74,7 @@ TUI only renders SDK messages and answers `canUseTool` with its own prompt.
 | Prompt history, multiline (shift/alt+enter, ctrl+j, `\`+enter), `!` shell, @ files | done | unit tests; history in the CLI's `history.jsonl` |
 | Images | done | ctrl+v from clipboard (wl-paste/xclip), pasted image paths |
 | Key bindings: esc interrupt, ctrl+c x2 exit, ctrl+d, ctrl+a/e/u/k/w, PgUp/PgDn | done | |
+| Tab-switch keys: alt+1..9 tab N, alt+\` last tab (`~/.claude/tui-keys.json` `tab.goto` / `tab.last` override) | partial | parsed as ESC+key, CSI-u and xterm modifyOtherKeys forms (test/tabkeys.test.js); thread tabs not built yet, so the key is only recorded. ctrl+tab / ctrl+digit are not defaults (VS Code keeps ctrl+digit, sends ctrl+tab as tab); probe: test/keyprobe.sh |
 | Messaging a running subagent from its view | missing | 2.1.353 queues the text on the viewed task in-process (`viewingAgentTaskId`); SDK 0.3.353 has no control request or user-message field that targets a task (control subtypes checked: none besides `stop_task`), so the input still goes to main |
 | ctrl+o transcript mode (scroll, `v` opens transcript in $EDITOR, `?` shortcuts panel) | partial | implemented; not checked against a 2.1.353 capture: the shortcuts panel text is our own, what `v` opens is unconfirmed, per-message timestamp/model headers and the fuller transcript detail are missing |
 | ctrl+r prompt search (ctrl+s scope everywhere / this project) | partial | implemented; the "this project" scope label is unconfirmed by capture |

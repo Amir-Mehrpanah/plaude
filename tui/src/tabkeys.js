@@ -1,16 +1,19 @@
 // Tab-switch keys, user-configurable in ~/.claude/tui-keys.json (CLAUDE_CONFIG_DIR):
-//   { "tab.last": ["alt+l", "ctrl+tab"], "tab.goto": ["alt+{n}", "ctrl+{n}"] }
+//   { "tab.last": ["alt+`"], "tab.goto": ["alt+{n}"] }
 // A value is one key or a list. A key is modifiers (ctrl, alt or meta, shift)
-// and a key name joined by "+": "alt+l", "ctrl+tab". In "tab.goto", {n} stands
+// and a key name joined by "+": "alt+`", "ctrl+tab". In "tab.goto", {n} stands
 // for the digits 1-9. A missing file, bad JSON or a missing entry keeps the default.
-// Defaults: Alt+digit and Alt+l reach the tui through the VS Code terminal and
-// tmux (probe 2026-12-21); Ctrl+Tab / Ctrl+digit only reach it from terminals
-// that send CSI-u or modifyOtherKeys, and are harmless where they do not arrive.
+// Defaults: Alt+1..9 = tab N, Alt+` = last tab. Alt keys reach the tui through the
+// VS Code terminal and tmux as ESC+key (probe 2026-12-21), or as CSI-u /
+// CSI 27;3;code~ when tmux forwards modifyOtherKeys; keys.js parses all three.
+// Ctrl+Tab and Ctrl+digit are not defaults: VS Code keeps Ctrl+1..9 and sends
+// Ctrl+Tab as plain Tab (which fills the prompt suggestion). A config can still
+// name them for terminals that deliver them.
 import fs from 'node:fs';
 import path from 'node:path';
 import { configDir } from './settings.js';
 
-export const DEFAULT_TAB_KEYS = { 'tab.last': ['alt+l', 'ctrl+tab'], 'tab.goto': ['alt+{n}', 'ctrl+{n}'] };
+export const DEFAULT_TAB_KEYS = { 'tab.last': ['alt+`'], 'tab.goto': ['alt+{n}'] };
 export const tabKeysFile = () => path.join(configDir(), 'tui-keys.json');
 
 export function loadTabKeys(file = tabKeysFile()) {
