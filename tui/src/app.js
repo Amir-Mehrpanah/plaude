@@ -608,6 +608,7 @@ export class App {
   }
   spinnerLines(now) {
     if (!this.busy || this.prompt?.key) return []; // none over a workflow's prompt
+    if (this.prompt?.ask) return ['']; // none while a question is open, only the blank row above it
     const f = SPIN[Math.floor(now / 120) % SPIN.length];
     const el = fmtDuration(now - this.turnStart);
     return ['', fg(C.spinner, `${f} ${this.verb}… `) + fg(C.dim, `(${el} · ↓ ${fmtTokens(this.turnTokens)} tokens)`), ''];

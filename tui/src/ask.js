@@ -48,8 +48,9 @@ export function askResult(p) {
 // What had been typed when the prompt is closed without an answer: it goes to the input.
 export const askTyped = p => p.qs.map(q => q.field.text).filter(t => t.trim()).join('\n');
 
+// The tab under the mouse stays lit until the mouse moves; an answer's row is gone.
 function goTab(p, tab) {
-  p.tab = Math.max(0, Math.min(p.qs.length, tab)); p.hover = null; p.review = 0;
+  p.tab = Math.max(0, Math.min(p.qs.length, tab)); if (p.hover?.[0] !== 't') p.hover = null; p.review = 0;
   const q = p.qs[p.tab];
   if (q) q.row = !q.multi && q.picked.size ? [...q.picked][0] : 0;
 }
@@ -177,7 +178,7 @@ export function renderAsk(p, cols, { rows = Infinity, editor = 'VS Code' } = {})
       const cell = ` ${t} `, w = width(cell);
       if (x + 1 + w > cols - 2 && x > 2) { out.push(line); line = ' '; x = 1; }
       hits.push({ row: out.length, x0: x + 2, x1: x + 1 + w, id: 't' + i });
-      line += ' ' + (i === p.tab ? `\x1b[1;7m${cell}\x1b[0m` : p.hover === 't' + i ? `\x1b[4m${cell}\x1b[0m` : cell);
+      line += ' ' + (i === p.tab ? `\x1b[1;${p.hover === 't' + i ? '4;' : ''}7m${cell}\x1b[0m` : p.hover === 't' + i ? `\x1b[4m${cell}\x1b[0m` : cell);
       x += 1 + w;
     });
     out.push(line);

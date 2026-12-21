@@ -15,6 +15,7 @@ const { askScreen, askKey, askResult, renderAsk, askLines, rememberAsk, refusal 
 const { threadLines } = await import('../src/tabs.js');
 const { replaySteps } = await import('../src/replay.js');
 const { App } = await import('../src/app.js');
+const { editText, editorCommand } = await import('../src/extedit.js');
 
 const COLOUR = { question: 'Which colour do you like?', header: 'Colour', multiSelect: false, options: [{ label: 'Red', description: 'A warm colour' }, { label: 'Blue', description: 'A cool colour' }] };
 const FRUITS = { question: 'Which fruits?', header: 'Fruits', multiSelect: true, options: [{ label: 'Apple', description: 'Crisp' }, { label: 'Pear', description: 'Soft' }, { label: 'Plum', description: 'Tart' }] };
@@ -135,6 +136,46 @@ test('App: hover lights an answer, clicks answer, switch and submit', async () =
   mouse(0, '2. Blue'); assert.equal(a.prompt.tab, 1);
   mouse(0, 'Tart'); mouse(0, '1. [ ] Apple'); mouse(0, 'Submit'); mouse(0, '1. Submit answers');
   assert.deepEqual((await r).updatedInput.answers, { [COLOUR.question]: 'Blue', [FRUITS.question]: 'Apple, Plum' });
+});
+
+test('App: the tab under the mouse is underlined, also when active and after a switch', () => {
+  const { a, ask, mouse, keys } = app();
+  ask(COLOUR, FRUITS);
+  const tabs = () => a._prev.find(l => strip(l).startsWith('  Ask'));
+  mouse(0, 'Fruits'); mouse(35, 'Fruits');
+  assert.ok(tabs().includes('\x1b[1;4;7m Fruits '));
+  keys(LEFT); assert.ok(tabs().includes('\x1b[4m Fruits ')); assert.ok(tabs().includes('\x1b[1;7m Colour '));
+  mouse(35, 'Fruits'); keys(RIGHT); assert.ok(tabs().includes('\x1b[1;4;7m Fruits '), 'the click and the key keep it');
+  mouse(35, 'Pear'); assert.ok(tabs().includes('\x1b[1;7m Fruits '));
+  keys(LEFT); assert.equal(a.prompt.hover, null, 'an answer of the other page is not under the mouse');
+});
+
+test('App: no working spinner while a question is open, in ctrl+o and with a held draft neither', () => {
+  const { a, ask, keys, screen } = app();
+  const spins = () => { a.draw(); return screen().some(l => l.includes(`${a.verb}… (`)); };
+  a.busy = true; a.turnStart = Date.now(); a.verb = 'Testing';
+  assert.ok(spins());
+  a.editor.set('draft'); ask(COLOUR); assert.ok(!spins(), 'held');
+  keys('\x15'); a.prompt.free = 1; assert.ok(!spins());
+  assert.deepEqual(plain(a.spinnerLines(Date.now())), [''], 'one blank row stays above the question');
+  a.transcriptMode = true; assert.ok(!spins(), 'ctrl+o'); a.transcriptMode = false;
+  keys('1'); assert.equal(a.prompt, null); assert.ok(spins(), 'back once it is answered');
+});
+
+test('ctrl+g: one newline at the end of the file is the editor\'s, more are the user\'s', () => {
+  const edited = end => editText('text', (cmd, args) => fs.appendFileSync(args.at(-1), end));
+  for (const [end, back] of [['', 'text'], [' e\n', 'text e'], [' e  \n', 'text e  '], [' e\r\n', 'text e'], ['\n\n \n', 'text\n\n '],
+    [' a\r\nb\r\n', 'text a\r\nb'], [' e\n\n', 'text e\n\n'], [' e\n\n\n', 'text e\n\n\n'], [' e\r\n\r\n', 'text e\r\n\r\n']]) assert.equal(edited(end), back);
+  assert.equal(editText('', (cmd, args) => fs.appendFileSync(args.at(-1), '\n')), '');
+});
+
+test('ctrl+g: a blank $VISUAL counts as none', () => {
+  const { VISUAL, EDITOR } = process.env;
+  try {
+    process.env.VISUAL = ' '; process.env.EDITOR = ' nano ';
+    assert.deepEqual(editorCommand(), { cmd: 'nano', args: [], name: 'nano' });
+    process.env.EDITOR = ' '; assert.ok(editorCommand().cmd);
+  } finally { process.env.VISUAL = VISUAL; if (EDITOR === undefined) delete process.env.EDITOR; else process.env.EDITOR = EDITOR; }
 });
 
 test('App: declining gives the typed text back to the input; previews are turned down', async () => {
