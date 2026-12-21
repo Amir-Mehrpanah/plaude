@@ -30,6 +30,10 @@ HOOKS = (
     # The main session hands every file edit to an agent.
     Hook("PreToolUse", "hooks/orchestrator-no-edits.py", "", 10, EDITS, None,
          "hook orchestrator-no-edits.py"),
+    # Auto-memory (projects/*/memory/) is written only with the user's approval: file
+    # tools and writing Bash aimed there get "ask".
+    Hook("PreToolUse", "hooks/memory-gate.py", "", 10, EDITS, None,
+         "hook memory-gate.py"),
     # The one place agents are named: Agent and Workflow calls that would run
     # general-purpose (or claude, or no type) are refused; in the main session each launch
     # needs a declared thread, a model and runs as <thread glyph>-<role>, one live agent per
