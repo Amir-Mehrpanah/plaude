@@ -9,7 +9,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tabs-'));
 process.env.CLAUDE_CONFIG_DIR = tmp();
 process.env.CLAUDE_TUI_ENGINE = '/bin/true';
 
-const { strip } = await import('../src/ansi.js');
+const { strip, width, overlay } = await import('../src/ansi.js');
 const { parseKeys } = await import('../src/keys.js');
 const { Tabs, ThreadModel, threadBlocks, threadLines, measure, SEL_BG } = await import('../src/tabs.js');
 const { PaneSignal, PaneRequests, parseRequest, SEL_OPTION, REQ_OPTION, SESSION_OPTION, BAND_SEL_OPTION } = await import('../src/plaude.js');
@@ -318,6 +318,60 @@ test('App: a new width keeps the text at the top, in the chat and in a thread ta
     assert.equal(first(), p, 'the old layout until the rebuild is done');
     await settle(); assert.equal(first(), p, `thread at ${cols}`);
   }
+});
+
+test('App: scrolled up, a prompt that wraps onto more rows, and shrinks again, leaves the view alone', () => {
+  const { view } = fixture();
+  const { app, out, keys, add, n, rows, pill } = chat();
+  out.rows = 40; app.threadModel.onView(view); app.draw();
+  const footerAt = () => rows().findIndex(l => l.startsWith('  0 main'));
+  const spaced = why => { const y = footerAt(); assert.equal(y + 1, app.tabRowY, why); assert.equal(rows()[y - 1], '', why); assert.match(rows()[y + 1], /^─/, why); };
+  spaced('at the bottom');
+  const y0 = footerAt();
+  keys('word '.repeat(40)); assert.ok(footerAt() < y0, 'the box grew');
+  assert.equal(rows()[footerAt() - 2], 'line 99', 'at the bottom the view follows the box up'); spaced('grown');
+  keys('\x15'.repeat(9)); assert.equal(app.editor.text, ''); assert.equal(footerAt(), y0);
+
+  keys(UP.repeat(5)); const at = n();
+  keys('word '.repeat(40)); assert.ok(footerAt() < y0);
+  assert.equal(n(), at, 'grown'); assert.equal(pill(), 'Jump to bottom'); spaced('scrolled and grown');
+  for (let i = 0; i < 12; i++) keys('more words to pass the window '.repeat(4));
+  assert.ok(rows().some(l => /↑ \d+ more/.test(l)), 'the input scrolls inside its own window');
+  assert.equal(n(), at); spaced('window full');
+  add(100, 103); assert.equal(n(), at, 'output meanwhile');
+  const y = rows().findIndex(l => l.includes('(ctrl+end)')) + 1;
+  assert.equal(y, app.avail, 'the pill is on the last chat row, above the blank one');
+  app.editor.set(''); app.draw(); assert.equal(footerAt(), y0); assert.equal(n(), at, 'shrunk'); assert.equal(app.scroll, 10, '5, 3 new lines and the divider'); spaced('shrunk');
+  keys('word '.repeat(40));
+  const py = rows().findIndex(l => l.includes('(ctrl+end)')) + 1, px = rows()[py - 1].indexOf('message') + 1;
+  keys(`\x1b[<0;${px};${py}M\x1b[<0;${px};${py}m`); assert.equal(app.scroll, 0, 'the pill is clicked where it now is');
+  assert.equal(rows()[footerAt() - 2], 'line 102');
+  keys(UP.repeat(3) + `\x1b[<0;26;${app.tabRowY}M\x1b[<0;26;${app.tabRowY}m`); assert.equal(app.tabs.sel, 3, 'and so is the tab row');
+});
+
+test('App: markdown replies laid out anew at another width keep their place; replies are counted', () => {
+  const { app, out, keys, rows, pill } = chat();
+  const reply = i => `## p${i} title\n\n${'some **bold** `code` words '.repeat(8)}\n\n| a | b |\n|---|---|\n| ${'left cell '.repeat(6)}| ${'right '.repeat(8)}|\n\n- one\n- two`;
+  const say1 = t => app.onMessage({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: t }] } });
+  for (let i = 0; i < 12; i++) { app.pushUser(`q${i}`); say1(reply(i)); }
+  const top = () => /^❯ (q\d+)/.exec(rows()[0])?.[1];
+  assert.ok(!rows().some(l => l.includes('**')), 'drawn as markdown');
+  keys(UP.repeat(50)); const q = top(); assert.ok(q);
+  const height = app._drawn.marks.find(m => m.prompt === q).row;
+  for (const cols of [44, 130, 80]) { out.columns = cols; out.data = ''; app._prev = null; app.draw(); assert.equal(top(), q, `at ${cols}`); }
+  assert.equal(app._drawn.marks.find(m => m.prompt === q).row, height);
+  say1('**done**'); assert.match(pill(), / 1 new message$/); assert.equal(top(), q);
+});
+
+test('overlay: wide characters, emoji sequences and hyperlinks under the text drawn over them', () => {
+  const at = (s, x, t) => { const o = overlay(s, x, t); return [strip(o), width(o)]; };
+  assert.deepEqual(at('abcdefgh', 2, 'XX'), ['abXXefgh', 8]);
+  assert.deepEqual(at('ab', 4, 'XX'), ['ab  XX', 6]);
+  assert.deepEqual(at('漢字漢字', 1, 'XX'), [' XX 漢字', 8], 'a character cut in half leaves a blank');
+  assert.deepEqual(at('👩‍💻👍🏽⚠️ end', 2, 'XX'), ['👩‍💻XX⚠️ end', 10], 'a sequence counts as one character');
+  const open = '\x1b]8;;http://x\x1b\\', close = '\x1b]8;;\x1b\\';
+  assert.equal(overlay(`${open}abcdef${close}`, 2, 'XX'), `${open}ab${close}\x1b[0mXX${open}ef${close}\x1b[0m`);
+  assert.equal(overlay(`${open}abcd${close}`, 2, 'XX'), `${open}ab${close}\x1b[0mXX\x1b[0m`, 'no link left open');
 });
 
 test('App: leaving an agent view returns to the bottom of main', () => {
