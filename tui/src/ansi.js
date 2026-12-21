@@ -12,7 +12,7 @@ export const inverse = s => `\x1b[7m${s}\x1b[0m`;
 const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g;
 export const strip = s => String(s).replace(ANSI_RE, '');
 
-function cpWidth(cp) {
+export function cpWidth(cp) {
   if (cp === 0 || cp < 32 || (cp >= 0x7f && cp < 0xa0)) return 0;
   if (cp >= 0x300 && cp <= 0x36f) return 0;
   if (cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
@@ -41,7 +41,8 @@ export function truncate(s, max, ell = '…') {
     if (w + cw > max - width(ell)) break;
     out += ch; w += cw; i += ch.length;
   }
-  return out + ell + '\x1b[0m';
+  // Cut inside a hyperlink: close it, or it runs on over what is drawn next.
+  return out + ell + '\x1b[0m' + (out.includes('\x1b]8;') ? '\x1b]8;;\x1b\\' : '');
 }
 export const padEnd = (s, n) => s + ' '.repeat(Math.max(0, n - width(s)));
 

@@ -30,6 +30,7 @@ straight to the real `claude`.
     src/engine.js      engine = the installed `claude` binary (resolved from PATH each start),
                        driven by @anthropic-ai/claude-agent-sdk over its stream-json control protocol
     src/app.js         state, transcript rendering, spinner, permission prompts, agent view, keys
+    src/md.js          assistant text: markdown -> styled lines (main chat, thread tabs, agent view, ctrl+o)
     src/footer.js      input box, status line, mode/hint row, agent list (pure, unit-tested)
     src/editor.js      prompt editor: multiline, history, word ops, image attachments
     src/keys.js        raw input parser (CSI, kitty/xterm modified keys, paste)
@@ -90,6 +91,7 @@ TUI only renders SDK messages and answers `canUseTool` with its own prompt.
 | Other built-in interactive screens | missing | not implemented; their text forms go to the CLI |
 | Header/logo details | differs | logo not coloured (174 on 16); blank rows around the header differ (real 1 before, 2 after; ours 0 and 1); prompt uses `❯ ` where real uses `❯` + no-break space; real hides "(shift+tab to cycle)" after a slash command |
 | `entrypoint` field in transcripts | differs | the CLI records `sdk-*` instead of `cli` and hooks see `CLAUDE_CODE_ENTRYPOINT=sdk-*`; the CLI also sets `CLAUDE_CODE_SESSION_ATTENDED=0`. The engine gets `CLAUDE_TUI=<tui pid>`: a hook whose nearest Claude Code ancestor is that pid's child is the replica's attended session (a nested `claude -p` inherits the variable but is not that child) |
+| Markdown in assistant text | partial | cell-for-cell (text, bold/italic/underline, colours, links) equal to 2.1.354 captures of two sample replies at 80 and 44 columns: test/md.test.js, docs/captures/md. Differs: no syntax colours in code blocks with a language; text is drawn when its block is complete, not while it streams; inside a quote, wrapped list items hang under their text and nested tables are drawn as tables; link titles are left out |
 | Token counts on agent rows | partial | same formula as Claude Code (`task_progress` total_tokens = latest usage input + cache + output), fed by `task_progress`/`task_notification` and by `forwardSubagentText` subagent messages. While a subagent's first response is still streaming the SDK forwards nothing, so the row shows 0 where Claude Code shows the request's input tokens (100 on the fake API) |
 
 ## Tests

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd } from './ansi.js';
+import { md, mdKept } from './md.js';
 import { footer, fmtDuration, fmtTokens, usageTotal } from './footer.js';
 import { startEngine, resolveClaude, engineVersion } from './engine.js';
 import * as S from './settings.js';
@@ -98,9 +99,12 @@ export class App {
   pushText(text, opts = {}) {
     const dot = opts.dot ?? '●';
     const col = opts.dotColour;
+    let at = null, kept = null; // drawn every frame: laid out once per width
     this.push({ render: cols => {
-      const w = wrap(text, cols - 2);
-      return ['', ...w.map((l, i) => (i === 0 ? (col ? fg(col, dot) : dot) + ' ' : '  ') + (opts.dim ? fg(C.dim, l) : l))];
+      if (cols === at) return kept;
+      const w = (opts.md ? md : wrap)(text, cols - 2);
+      at = cols;
+      return kept = ['', ...w.map((l, i) => (i === 0 ? (col ? fg(col, dot) : dot) + ' ' : '  ') + (opts.dim ? fg(C.dim, l) : l))];
     } });
   }
   pushUser(text) {
@@ -193,7 +197,7 @@ export class App {
         if (m.agent_id && this.agents.has(m.agent_id) && m.message?.usage) { this.agents.get(m.agent_id).tokens = usageTotal(m.message.usage); this.render(); }
         if (m.parent_tool_use_id) return;
         for (const b of m.message.content || []) {
-          if (b.type === 'text' && b.text.trim()) this.pushText(b.text.trim());
+          if (b.type === 'text' && b.text.trim()) this.pushText(b.text.trim(), { md: true });
           else if (b.type === 'tool_use' && (b.name === 'Agent' || b.name === 'Task') && b.input?.run_in_background) this.addLaunch(b);
           else if (b.type === 'tool_use') { this.toolBlocks.set(b.id, b); this.pushText(toolTitle(b), { dotColour: C.green }); }
         }
@@ -515,7 +519,7 @@ export class App {
         const t = typeof c === 'string' ? c : c.filter(b => b.type === 'text').map(b => b.text).join('\n');
         out.push('', fg(C.dim, '›') + ' ' + fg(C.dim, 'From main'), bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, truncate(t, cols - 2))));
       } else if (e.type === 'assistant') for (const b of c || []) {
-        if (b.type === 'text' && b.text.trim()) out.push('', ...wrap(b.text.trim(), cols - 2).map((l, i) => (i ? '  ' : '● ') + l));
+        if (b.type === 'text' && b.text.trim()) out.push('', ...mdKept(b, b.text.trim(), cols - 2).map((l, i) => (i ? '  ' : '● ') + l));
         if (b.type === 'tool_use') out.push('', fg(C.green, '●') + ' ' + toolTitle(b));
       }
     }
@@ -591,7 +595,7 @@ export class App {
   // ctrl+o then v: write the plain transcript to a temp file and open it in $VISUAL/$EDITOR.
   openTranscriptInEditor() {
     const cols = this.out.columns || 80;
-    const text = this.lines.flatMap(it => it.render(cols, true)).map(l => l.replace(/\x1b\[[0-9;]*m/g, '')).join('\n') + '\n';
+    const text = this.lines.flatMap(it => it.render(cols, true)).map(strip).join('\n') + '\n';
     const file = path.join(os.tmpdir(), `claude-transcript-${process.pid}.txt`);
     fs.writeFileSync(file, text);
     const ed = process.env.VISUAL || process.env.EDITOR || 'vi';

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { C, fg, bg, bold, width, truncate, wrap } from './ansi.js';
+import { md } from './md.js';
 import { configDir, readJsonl } from './settings.js';
 import { stripTabHint } from './route.js';
 
@@ -127,6 +128,7 @@ export function toolTitle(b) {
   return `${bold(b.name)}(${String(arg).split('\n')[0].slice(0, 100)})`;
 }
 const dot = (text, col) => cols => ['', ...wrap(text, cols - 2).map((l, i) => (i ? '  ' : (col ? fg(col, '●') : '●') + ' ') + l)];
+const reply = (text, col, lead) => cols => ['', ...md(text, cols - 2, { lead }).map((l, i) => (i ? '  ' : (col ? fg(col, '●') : '●') + ' ') + l)];
 const userRow = text => cols => ['', ...wrap(text, cols - 2).slice(0, 8).map((l, i) => {
   const s = (i === 0 ? fg(C.dim, '❯') + ' ' : '  ') + fg(C.userFg, l);
   return bg(C.userBg, s + ' '.repeat(Math.max(0, cols - width(s))));
@@ -138,7 +140,7 @@ function mainBlocks(e) {
   const at = ts(e), c = e.message.content, out = [];
   if (e.type === 'assistant') {
     for (const b of Array.isArray(c) ? c : []) {
-      if (b.type === 'text' && b.text.trim()) out.push({ at, lines: dot(b.text.trim()) });
+      if (b.type === 'text' && b.text.trim()) out.push({ at, lines: reply(b.text.trim()) });
       else if (b.type === 'tool_use') out.push({ at, lines: dot(toolTitle(b), C.green) });
     }
     return out;
@@ -170,9 +172,10 @@ function mainBlocks(e) {
 function agentBlocks(e, name) {
   if (!e?.message) return [];
   const at = ts(e), c = e.message.content, label = fg(C.agentBorder, name) + ' ' + fg(C.dim, '›') + ' ', out = [];
+  const lead = [{ t: name, c: `38;5;${C.agentBorder}` }, { t: ' ' }, { t: '›', c: `38;5;${C.dim}` }, { t: ' ' }];
   if (e.type === 'assistant') {
     for (const b of Array.isArray(c) ? c : []) {
-      if (b.type === 'text' && b.text.trim()) out.push({ at, agent: name, lines: dot(label + b.text.trim(), C.agentBorder) });
+      if (b.type === 'text' && b.text.trim()) out.push({ at, agent: name, lines: reply(b.text.trim(), C.agentBorder, lead) });
       else if (b.type === 'tool_use') out.push({ at, agent: name, lines: dot(label + toolTitle(b), C.green) });
     }
   } else if (e.type === 'user' && !(Array.isArray(c) && c.some(b => b.type === 'tool_result'))) {
