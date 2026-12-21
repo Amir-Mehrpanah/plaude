@@ -20,6 +20,7 @@ import { tail, chatEntry } from './jsonl.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
+const SEARCH_ROWS = 8; // prompts listed on the ctrl+r screen
 const TRANSCRIPT_SHORTCUTS = ['↑/↓ or j/k to scroll · PgUp/PgDn to page', 'v to open in $EDITOR', 'ctrl+o, esc or q to exit transcript', 'any key to close this help'];
 const VERBS = ['Infusing', 'Churning', 'Pondering', 'Brewing', 'Cogitating', 'Musing', 'Simmering', 'Percolating', 'Mulling', 'Noodling', 'Conjuring', 'Crafting'];
 const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
@@ -320,6 +321,7 @@ export class App {
     const raw = this.editor.text;
     if (!raw.trim()) return;
     this.editor.commit();
+    this.scroll = 0; // show the message just sent and its reply
     S.appendHistory(this.cwd, raw, this.sessionId);
     const t = raw.trim();
     if (t === '/exit' || t === '/quit') return this.exit();
@@ -561,15 +563,23 @@ export class App {
     if (this.sessionId) this.opts.sessionSignal?.publish(this.sessionId);
     const { body, foot } = this.frame(cols, rows);
     const clip = l => pinned(truncate(l, cols, ''));
-    // Mouse reporting only while the tab row is up in fullscreen: a click on it
-    // switches tab, the wheel scrolls. Off otherwise, so the terminal keeps its own.
-    const mouse = !!(this.fullscreen && this.tabs.visible() && !this.search && !this.transcriptMode && !this.opts.noMouse);
+    // Mouse reporting all through fullscreen: the alternate screen has no scrollback,
+    // so without it neither the terminal nor tmux has anything to scroll. The price
+    // is that a plain drag no longer selects text in the terminal; Shift+drag does.
+    // Inline mode leaves the mouse and the scrollback to the terminal.
+    const mouse = !!(this.fullscreen && !this.opts.noMouse);
     if (mouse !== !!this._mouse) { this.out.write(mouse ? '\x1b[?1000h\x1b[?1006h' : '\x1b[?1000l\x1b[?1006l'); this._mouse = mouse; }
     this.tabRowY = null;
     if (this.fullscreen) {
       const avail = Math.max(1, rows - foot.length);
       if (this.tabs.visible() && !this.search && !this.transcriptMode && avail < rows) this.tabRowY = avail + 1;
       const maxScroll = Math.max(0, body.length - avail);
+      // scroll counts from the bottom. Scrolled up, output added below (or a footer
+      // that grew) must not move the text being read: keep the top line in place. At
+      // the bottom (0) the view follows; another view or width starts afresh.
+      const view = [this.tabs.sel, this.viewing, this.transcriptMode, !!this.search, cols].join();
+      if (this.scroll > 0 && this._drawn?.view === view) this.scroll = Math.max(0, this.scroll + maxScroll - this._drawn.maxScroll);
+      this._drawn = { view, maxScroll };
       this.scroll = Math.min(this.scroll, maxScroll);
       const start = Math.max(0, body.length - avail - this.scroll);
       const shown = body.slice(start, start + avail);
@@ -627,7 +637,7 @@ export class App {
   }
   searchFooter(cols, rows) {
     const m = this.searchMatches(); const sr = this.search;
-    const listH = 8, boxW = Math.max(20, cols - 28);
+    const listH = SEARCH_ROWS, boxW = Math.max(20, cols - 28);
     const shown = m.slice(0, listH).reverse(); // newest at the bottom
     const selIdx = shown.length - 1 - sr.sel;
     const listW = cols - boxW - 2;
@@ -774,8 +784,18 @@ export class App {
     this.render();
   }
   // SGR mouse report (keys.js): wheel scrolls, a left click on the tab row switches.
+  // On the ctrl+r screen the wheel moves through the listed prompts; under a
+  // question it scrolls the chat above; /model and /config cover the chat, so there
+  // it does nothing.
   onMouse(m) {
     if (m.b & 64) {
+      if (m.b & 2) return; // sideways wheel (66, 67)
+      if (this.search) {
+        if (m.b & 1) this.onSearchKey({ name: 'down' });
+        else if (this.search.sel < SEARCH_ROWS - 1) this.onSearchKey({ name: 'up' });
+        return;
+      }
+      if (this.prompt?.onKey && !this.transcriptMode) return;
       if (m.b & 1) this.scroll = Math.max(0, this.scroll - 3); else this.scroll += 3;
       return this.render();
     }

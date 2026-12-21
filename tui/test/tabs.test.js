@@ -181,10 +181,10 @@ test('App: tab row above the input, Alt+N / Alt+` / click switch, wheel scrolls,
   assert.deepEqual(sessions, [], 'no session id yet: nothing published');
   app.sessionId = 'sid-1'; app.draw();
   assert.equal(sessions.at(-1), 'sid-1', 'the session id published on the pane');
-  assert.ok(!out.data.includes('\x1b[?1000h'), 'no mouse reporting without threads');
+  assert.ok(out.data.includes('\x1b[?1000h\x1b[?1006h'), 'mouse reporting on in fullscreen, threads or not');
   app.threadModel.onView(view);
   app.draw();
-  assert.ok(out.data.includes('\x1b[?1000h\x1b[?1006h'), 'mouse reporting on once tabs show');
+  assert.equal(out.data.split('\x1b[?1000h').length, 2, 'turned on once');
   let s = screen(out);
   const y = s.findIndex(l => l.startsWith('  0 main'));
   assert.equal(y + 1, app.tabRowY);
@@ -209,6 +209,76 @@ test('App: tab row above the input, Alt+N / Alt+` / click switch, wheel scrolls,
   app.draw();
   assert.deepEqual([...new Set(published)], ['0', '1']);
   await new Promise(r => setImmediate(r));
+});
+
+const UP = '\x1b[<64;5;5M', DOWN = '\x1b[<65;5;5M';
+function chat(opts = {}) { // 100 numbered lines, no threads
+  const out = fakeOut();
+  const app = new App({ cwd: tmp(), fullscreen: true, stdout: out, threadModel: { poll() {} }, ...opts });
+  app.render = () => app.draw();
+  const add = (a, b) => app.lines.push({ render: () => Array.from({ length: b - a }, (_, i) => `line ${a + i}`) });
+  add(0, 100); app.draw();
+  return { app, out, add, keys: s => { for (const k of parseKeys(s)) app.onKey(k); }, top: () => screen(out)[0], text: () => screen(out).slice(0, 8).join('\n') };
+}
+
+test('App: the wheel scrolls without thread tabs and in the transcript; new output keeps the place', () => {
+  const { app, out, add, keys, top } = chat();
+  assert.equal(app.tabs.visible(), false);
+  assert.ok(out.data.includes('\x1b[?1000h\x1b[?1006h'), 'reporting on');
+  const n = () => Number(/^line (\d+)$/.exec(top())[1]);
+  const bottom = n();
+  keys(UP + UP); assert.equal(n(), bottom - 6, 'older lines shown');
+  add(100, 110); app.draw(); assert.equal(n(), bottom - 6, 'output below does not move the view');
+  keys(DOWN); assert.equal(n(), bottom - 3);
+  keys('\x1b[5~'); assert.equal(n(), bottom - 13, 'PageUp');
+  keys('\x1b[6~'); assert.equal(n(), bottom - 3, 'PageDown');
+  keys(DOWN.repeat(5)); assert.equal(app.scroll, 0);
+  add(110, 115); app.draw(); assert.equal(n(), bottom + 15, 'at the bottom the view follows');
+  keys(UP.repeat(100)); assert.match(top(), /Claude Code/, 'stops at the top');
+  keys('\x1b[<66;5;5M\x1b[<67;5;5M'); assert.match(top(), /Claude Code/, 'sideways wheel ignored');
+
+  keys('\x0f'); assert.equal(app.transcriptMode, true);
+  const t = n();
+  keys(UP); assert.equal(n(), t - 3, 'wheel in the transcript');
+  assert.ok(!out.data.includes('\x1b[?1000l'), 'reporting stays on');
+  keys('\x0f'); assert.equal(app.scroll, 0);
+  keys(UP); app.send = () => {}; app.editor.set('hi'); keys('\r');
+  assert.equal(app.scroll, 0, 'sending a message returns to the bottom');
+  assert.equal(app.editor.text, '');
+});
+
+test('App: the wheel scrolls a thread tab, which keeps its place as the thread grows', async () => {
+  const { view, scout } = fixture();
+  const append = (a, b) => { for (let i = a; i < b; i++) fs.appendFileSync(scout, JSON.stringify(say(30 + i, `step ${i}`)) + '\n'); };
+  append(0, 25);
+  const { app, keys, top, text } = chat();
+  app.threadModel.onView(view); keys('\x1b1');
+  const settle = async () => { app._threadChecked = 0; app.draw(); await app._threadBuild; app.draw(); };
+  await settle();
+  const bottom = text();
+  keys(UP + UP); const up = text(); assert.notEqual(up, bottom);
+  append(25, 29); await settle();
+  assert.equal(app.scroll > 6, true, 'the thread grew below'); assert.equal(text(), up);
+  keys(UP.repeat(60)); assert.match(top(), /Claude Code/);
+  keys(DOWN.repeat(60)); assert.ok(screen(app.out).some(l => l.includes('step 28')));
+});
+
+test('App: wheel on ctrl+r, a question and a full-height screen; reporting off inline and with noMouse', () => {
+  const { app, keys } = chat();
+  app.openSearch();
+  app.search.all = Array.from({ length: 20 }, (_, i) => ({ display: `p${i}`, project: app.cwd, timestamp: 0 }));
+  keys(UP + UP + DOWN); assert.deepEqual([app.search.sel, app.search.q, app.scroll], [1, '', 0]);
+  keys(UP.repeat(30)); assert.equal(app.search.sel, 7, 'stays on the listed prompts');
+  keys(DOWN.repeat(30)); assert.equal(app.search.sel, 0);
+  keys('\x1b');
+  const answers = [];
+  app.openPrompt(['Bash'], 'Proceed?', [{ label: 'Yes', r: () => 1 }, { label: 'No', r: () => 0 }], v => answers.push(v));
+  keys(UP); assert.deepEqual([app.scroll, app.prompt.sel, answers.length], [3, 0, 0], 'scrolls the chat above the question');
+  keys(DOWN + '\x1b');
+  app.configPanel(); const p = app.prompt, before = JSON.stringify(p);
+  keys(UP + DOWN + UP); assert.equal(app.scroll, 0); assert.equal(JSON.stringify(p), before);
+  assert.equal(app.editor.text, '');
+  for (const o of [{ fullscreen: false }, { noMouse: true }]) assert.ok(!chat(o).out.data.includes('\x1b[?1000h'), JSON.stringify(o));
 });
 
 test('JsonlTail: reads only appended bytes, waits for a whole line, restarts on truncation', async () => {
