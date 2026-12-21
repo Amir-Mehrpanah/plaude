@@ -2100,6 +2100,12 @@ class Liveness(Base):
         self.assertEqual(threads.lingering(threads.load("p")), [])
         self.assertEqual(threads.active(threads.load("p")), [])  # gone from the band too
 
+    def test_system_and_scheduled_frames_are_harness_text(self):
+        for text in ("[SYSTEM NOTIFICATION - NOT USER INPUT]\nsomething finished",
+                     "\n  [SCHEDULED TASK - AUTOMATED FIRING OF A CONFIGURED PROMPT]\nrun"):
+            self.assertTrue(threads.harness_text(text), text[:40])
+        self.assertFalse(threads.harness_text("please run the checks"))
+
     def test_every_user_form_clears_the_blink(self):
         for text in self.USER_SAMPLES:
             self.assertTrue(notify.from_user({"prompt": text}), text[:40])

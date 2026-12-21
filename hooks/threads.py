@@ -169,7 +169,9 @@ PEER = "Another Claude session sent a message:"
 # marks scheduler fires only (notify.from_user() reads it first), so this one list tells
 # the rest of the harness's turns from the user's. Texts from Claude Code's own strings
 # and the session transcripts.
-HARNESS_PREFIXES = ("<task-notification>", PEER, "<agent-message", "<system-reminder>",
+HARNESS_PREFIXES = ("[SYSTEM NOTIFICATION - NOT USER INPUT]",
+                    "[SCHEDULED TASK - AUTOMATED FIRING OF A CONFIGURED PROMPT]",
+                    "<task-notification>", PEER, "<agent-message", "<system-reminder>",
                     "<local-command-stdout>", "<local-command-stderr>",
                     "<local-command-caveat>", "<bash-stdout>", "<bash-stderr>",
                     "[Request interrupted by user", "[Your previous response ",
