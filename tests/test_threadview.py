@@ -1,0 +1,216 @@
+"""The per-thread view (hooks/threadview.py) and the declaration trail it reads
+(hooks/threads.py `trail`): main-chat turns tagged to threads, each thread's agents."""
+import datetime
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+import hermetic  # noqa: F401
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "hooks"))
+import threads  # noqa: E402
+import threadview  # noqa: E402
+
+SESSION = "sess-1"
+T0 = 1_700_000_000.0
+
+
+def stamp(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def prompt(uuid, t, text="do the thing"):
+    return {"type": "user", "uuid": uuid, "timestamp": stamp(t),
+            "message": {"role": "user", "content": text}}
+
+
+def reply(uuid, t):
+    return {"type": "assistant", "uuid": uuid, "timestamp": stamp(t),
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}}
+
+
+def tool_result(uuid, t):
+    return {"type": "user", "uuid": uuid, "timestamp": stamp(t),
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tu", "content": "3"}]}}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.saved = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = self.tmp
+        self.addCleanup(self.restore)
+        self.proj = os.path.join(self.tmp, "projects", "-some-project")
+        os.makedirs(self.proj)
+        self.main = os.path.join(self.proj, SESSION + ".jsonl")
+
+    def restore(self):
+        if self.saved is None:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            os.environ["CLAUDE_CONFIG_DIR"] = self.saved
+
+    def write(self, entries):
+        with open(self.main, "w", encoding="utf-8") as handle:
+            for e in entries:
+                handle.write(json.dumps(e) + "\n")
+
+    def declare(self, n, at, label=""):
+        threads.declare(SESSION, n, label, now=at, since=at - 1)
+
+    def stop(self):
+        """A turn's Stop: its declarations are consumed, the trail stays."""
+        with threads.locked(SESSION):
+            data = threads.load(SESSION)
+            threads.consume(data)
+            threads.save(SESSION, data)
+
+
+class Trail(Base):
+    def test_declarations_persist_across_stops(self):
+        self.declare(1, T0 + 1)
+        self.stop()
+        self.declare(2, T0 + 5)
+        data = threads.load(SESSION)
+        self.assertEqual(data["decls"], [[2, T0 + 5]])
+        self.assertEqual(data["trail"], [[1, T0 + 1], [2, T0 + 5]])
+
+    def test_trail_is_capped(self):
+        for i in range(threads.MAX_TRAIL + 5):
+            self.declare(1 + i % 3, T0 + i)
+        trail = threads.load(SESSION)["trail"]
+        self.assertEqual(len(trail), threads.MAX_TRAIL)
+        self.assertEqual(trail[-1][1], T0 + threads.MAX_TRAIL + 4)
+
+    def test_bad_trail_degrades_to_empty(self):
+        self.assertEqual(threads.trail("x"), [])
+        self.assertEqual(threads.trail([[0, 1.0], [3, "t"], [True, 1.0], [2, 4.0], [5]]),
+                         [[2, 4.0]])
+
+
+class Tagging(Base):
+    def test_turns_follow_their_latest_declaration(self):
+        self.write([prompt("p1", T0), reply("a1", T0 + 2),
+                    prompt("p2", T0 + 10), reply("a2", T0 + 12),
+                    prompt("p3", T0 + 20), reply("a3", T0 + 21),
+                    prompt("p4", T0 + 30)])
+        self.declare(1, T0 + 1, "docs")
+        self.stop()
+        self.declare(2, T0 + 11, "tests")
+        self.stop()
+        self.declare(1, T0 + 31)
+        out = threadview.view(SESSION)
+        self.assertEqual(out["transcript"], self.main)
+        self.assertEqual([(t["uuid"], t["thread"]) for t in out["turns"]],
+                         [("p1", 1), ("p2", 2), ("p3", None), ("p4", 1)])
+        self.assertEqual(out["threads"]["1"]["turns"], ["p1", "p4"])
+        self.assertEqual(out["threads"]["1"]["label"], "docs")
+        self.assertEqual(out["threads"]["2"]["turns"], ["p2"])
+
+    def test_switch_mid_turn_goes_to_the_later_thread(self):
+        self.write([prompt("p1", T0), reply("a1", T0 + 2), tool_result("r1", T0 + 3),
+                    reply("a2", T0 + 5), prompt("p2", T0 + 10)])
+        self.declare(1, T0 + 1)
+        self.declare(3, T0 + 4)
+        out = threadview.view(SESSION)
+        self.assertEqual([t["thread"] for t in out["turns"]], [3, None])
+        self.assertEqual(out["threads"]["3"]["turns"], ["p1"])
+        self.assertEqual(out["threads"]["1"]["turns"], [])
+        self.assertEqual(len(out["turns"]), 2)  # tab 0 keeps every turn
+
+    def test_notification_opens_its_own_turn(self):
+        note = prompt("n1", T0 + 10, "<task-notification>agent done</task-notification>")
+        self.write([prompt("p1", T0), note, reply("a", T0 + 12)])
+        self.declare(1, T0 + 1)
+        self.declare(2, T0 + 11)
+        out = threadview.view(SESSION)
+        self.assertEqual([(t["uuid"], t["kind"], t["thread"]) for t in out["turns"]],
+                         [("p1", "prompt", 1), ("n1", "notification", 2)])
+
+    def test_harness_and_sidechain_entries_do_not_open_turns(self):
+        side = dict(prompt("s1", T0 + 3), isSidechain=True)
+        hook = prompt("h1", T0 + 4, "<system-reminder>x</system-reminder>")
+        self.write([prompt("p1", T0), side, hook, tool_result("r", T0 + 5)])
+        self.declare(2, T0 + 6)
+        self.assertEqual([(t["uuid"], t["thread"]) for t in threadview.view(SESSION)["turns"]],
+                         [("p1", 2)])
+
+
+class Agents(Base):
+    def test_running_and_finished_agents_listed_with_transcripts(self):
+        sub = os.path.join(self.proj, SESSION, "subagents")
+        os.makedirs(sub)
+        open(os.path.join(sub, "agent-a1.jsonl"), "w").close()
+        self.write([prompt("p1", T0)])
+        self.declare(1, T0 + 1)
+        with threads.locked(SESSION):
+            data = threads.load(SESSION)
+            threads.attribute(data, [("a1", T0 + 2), ("a2", T0 + 3), ("sh1", T0 + 4)], 1)
+            data["names"]["a1"] = "x-implementer"
+            data["roles"]["a1"] = "implementer"
+            threads.finish(data, ended=["a1"])
+            threads.save(SESSION, data)
+        got = threadview.view(SESSION)["threads"]["1"]["agents"]
+        self.assertEqual([(a["id"], a["running"]) for a in got],
+                         [("a1", False), ("a2", True), ("sh1", True)])
+        self.assertEqual(got[0]["role"], "implementer")
+        self.assertEqual(got[0]["transcript"], os.path.join(sub, "agent-a1.jsonl"))
+        self.assertIsNone(got[1]["transcript"])
+
+
+class Missing(Base):
+    def test_no_record_no_transcript(self):
+        out = threadview.view("nobody")
+        self.assertEqual(out, {"session": "nobody", "transcript": None, "turns": [],
+                               "threads": {}})
+
+    def test_old_record_without_trail_tags_nothing(self):
+        self.write([prompt("p1", T0), prompt("p2", T0 + 10)])
+        path = threads.state_path(SESSION)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            json.dump({"threads": {"1": {"label": "old", "last": T0}},
+                       "decls": [[1, T0 + 1]], "owners": {"a9": 1}}, handle)
+        out = threadview.view(SESSION)
+        self.assertEqual([t["thread"] for t in out["turns"]], [None, None])
+        self.assertEqual(out["threads"]["1"]["turns"], [])
+        self.assertEqual([a["id"] for a in out["threads"]["1"]["agents"]], ["a9"])
+
+    def test_corrupt_record_and_lines(self):
+        with open(self.main, "w") as handle:
+            handle.write("not json\n" + json.dumps(prompt("p1", T0)) + "\n[1]\n")
+        path = threads.state_path(SESSION)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            handle.write("{broken")
+        out = threadview.view(SESSION)
+        self.assertEqual([t["uuid"] for t in out["turns"]], ["p1"])
+        self.assertEqual(out["threads"], {})
+
+
+class Cli(Base):
+    def test_cli_prints_json_and_one_thread(self):
+        self.write([prompt("p1", T0)])
+        self.declare(4, T0 + 1, "build")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(threadview.main(["--session", SESSION]), 0)
+        self.assertEqual(json.loads(buf.getvalue())["threads"]["4"]["turns"], ["p1"])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(threadview.main(["--session", SESSION, "--thread", "4"]), 0)
+        self.assertEqual(json.loads(buf.getvalue())["label"], "build")
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(threadview.main(["--session", SESSION, "--thread", "0"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

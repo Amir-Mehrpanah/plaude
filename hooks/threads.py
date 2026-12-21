@@ -40,6 +40,10 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             made after the turn's last user prompt.
   decls     the turn's declarations as [n, at] pairs, oldest first (consumed with
             `current`).
+  trail     every declaration as [n, at], oldest first, kept across turns (the last
+            MAX_TRAIL): where in the main transcript each one was made, so its turns can
+            be tagged to threads after the fact (hooks/threadview.py). Older records
+            have none: their turns belong to no thread.
   tasks     {task id: N or 0}: each background task (the `id` of a hook payload's
             background_tasks entry; for an agent also SubagentStop's `agent_id`) under
             the thread it was launched for: the latest declaration made before the
@@ -120,6 +124,7 @@ import threadsound  # noqa: E402  (the glyph table: notes, braille while muted)
 MAX_THREADS = 9
 MAX_TASKS = 200
 MAX_DECLS = 20
+MAX_TRAIL = 400      # declarations `trail` keeps across turns
 MAX_DONE = 200
 MAX_WORK = 50        # task ids a thread's `work` keeps
 MAX_QUEUE = 20       # own tasks, and pending launches, a thread keeps
@@ -582,6 +587,19 @@ def clamp(n):
     return _thread_no(n) or 1
 
 
+def trail(items):
+    """The well-typed [n, at] pairs of a `trail` field, oldest first, the last
+    MAX_TRAIL; anything else (an older record without one) is []."""
+    out = []
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            n, at = _thread_no(item[0]), _number(item[1])
+            if n is not None and at is not None:
+                out.append([n, at])
+    out.sort(key=lambda pair: pair[1])
+    return out[-MAX_TRAIL:]
+
+
 def sanitize(data):
     """A record with every field well typed: a wrongly typed field degrades to absent
     (no declaration, no thread), never to an exception that would silence the Stop."""
@@ -645,6 +663,7 @@ def sanitize(data):
                 n, at = _thread_no(item[0]), _number(item[1])
                 if n is not None and at is not None:
                     data["decls"].append([n, at])
+    data["trail"] = trail(data.get("trail"))
     tasks = data.get("tasks")
     data["tasks"] = {}
     if isinstance(tasks, dict):
@@ -1212,6 +1231,8 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
         decls = data.setdefault("decls", [])
         decls.append([n, at])
         del decls[:-MAX_DECLS]
+        data["trail"] = trail(data.get("trail")) + [[n, at]]
+        del data["trail"][:-MAX_TRAIL]
         save(session_id, data)
     return n
 
