@@ -11,6 +11,7 @@ import { replaySteps } from './replay.js';
 import { Editor } from './editor.js';
 import { Vim } from './vim.js';
 import { leftState } from './plaude.js';
+import { loadTabKeys, matchTabKey } from './tabkeys.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
@@ -31,6 +32,7 @@ export class App {
     this.out = opts.stdout || process.stdout;
     this.inp = opts.stdin || process.stdin;
     this.fullscreen = opts.fullscreen;
+    this.tabKeys = opts.tabKeys || loadTabKeys();
     this.settings = S.loadSettings(this.cwd);
     this.permissionMode = opts.permissionMode || this.settings.permissions?.defaultMode || 'default';
     this.lines = []; // committed transcript items: {lines(cols)=>string[]}
@@ -521,9 +523,11 @@ export class App {
     fs.writeFileSync(file, text);
     const ed = process.env.VISUAL || process.env.EDITOR || 'vi';
     if (this.inp.setRawMode) this.inp.setRawMode(false);
+    this.out.write('\x1b[>4m');
     if (this.fullscreen) this.out.write('\x1b[?1049l');
     try { spawnSync(ed, [file], { stdio: 'inherit', shell: false }); } catch {}
     if (this.fullscreen) this.out.write('\x1b[?1049h');
+    this.out.write('\x1b[>4;2m');
     if (this.inp.setRawMode) this.inp.setRawMode(true);
     this.render();
   }
@@ -578,6 +582,8 @@ export class App {
   // ---- keys
   onKey(k) {
     if (this.search) return this.onSearchKey(k);
+    const tab = matchTabKey(k, this.tabKeys);
+    if (tab) return this.onTabKey(tab);
     if (this.transcriptMode) {
       if (this.shortcuts) { this.shortcuts = false; return this.render(); }
       if ((k.ctrl && k.name === 'o') || k.name === 'escape' || (k.ctrl && k.name === 'c') || k.seq === 'q') { this.transcriptMode = false; this.scroll = 0; }
@@ -665,6 +671,9 @@ export class App {
     } else if (k.seq && !k.ctrl && k.seq.length === 1 && k.seq >= ' ') { this.focus = 'input'; this.editor.key(k); }
     this.render();
   }
+  // Tab-switch key ({ last: true } or { goto: n }, see tabkeys.js). The thread
+  // tabs (plan 06-ent-plaude-bandclick) act on it; until then it is only recorded.
+  onTabKey(tab) { this.tabRequest = tab; }
   exit() {
     this.exiting = true;
     try { this.engine?.close(); } catch {}

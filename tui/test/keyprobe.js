@@ -22,8 +22,8 @@ const req = !process.env.PLAUDE_PROBE_NOREQ; // set it to see what an app that d
 if (req) process.stdout.write('\x1b[>4;2m');
 const done = () => { if (req) process.stdout.write('\x1b[>4;0m'); process.stdin.setRawMode(false); out(`# log: ${log}`); process.exit(0); };
 out(head + (req ? '' : ' (no modifyOtherKeys request)'));
-out('Press, in order: Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1, Ctrl+2, Alt+1, Alt+2, Alt+`, Alt+0,');
-out('Ctrl+Alt+1, Ctrl+PageUp, Ctrl+PageDown, Alt+Left, Alt+Right, then plain Tab. q quits.');
+out('Press, in order: Ctrl+Tab, Ctrl+1, Alt+1, Alt+2, Alt+9, Alt+0, Alt+-, Alt+=, Alt+l,');
+out('Alt+\\, then plain Tab. q quits.');
 out('A key that prints no line never reached this program.');
 let lastC = 0;
 process.stdin.on('data', (b) => {
