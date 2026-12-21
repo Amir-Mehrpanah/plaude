@@ -13,6 +13,7 @@ import { Vim } from './vim.js';
 import { leftState } from './plaude.js';
 import { loadTabKeys, matchTabKey } from './tabkeys.js';
 import { Tabs, ThreadModel, threadLinesAsync } from './tabs.js';
+import { Route, withTabHint } from './route.js';
 import { tail, chatEntry } from './jsonl.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
@@ -38,7 +39,9 @@ export class App {
     // Thread tabs (src/tabs.js): the model is refreshed by pollThreads() on a timer.
     this.tabs = new Tabs();
     this.threadModel = opts.threadModel || new ThreadModel();
-    this.threadModel.onView = v => { this.tabs.setView(v); this._threadChecked = 0; this.render(); };
+    // One input (src/route.js): the tab typed on is a hint; a mismatch shows a notice.
+    this.route = new Route();
+    this.threadModel.onView = v => { this.tabs.setView(v); this.route.check(v); this._threadChecked = 0; this.render(); };
     this._threadCache = new Map(); // tab N -> its last built view (threadBody)
     this.settings = S.loadSettings(this.cwd);
     this.permissionMode = opts.permissionMode || this.settings.permissions?.defaultMode || 'default';
@@ -322,7 +325,9 @@ export class App {
     if (t.startsWith('!')) return this.runBash(t.slice(1).trim());
     this.pushUser(t);
     const ctx = this.pendingBash; this.pendingBash = null; this.engineContext = '';
-    this.send(this.withImages(ctx ? ctx + '\n' + t : t));
+    const tab = this.tabs.sel;
+    this.route.submitted(tab);
+    this.send(withTabHint(this.withImages(ctx ? ctx + '\n' + t : t), tab, this.tabs.view?.threads?.[String(tab)]?.label));
   }
   withImages(t) {
     const imgs = this.editor.takeImages();
@@ -526,7 +531,7 @@ export class App {
     if (tabRow) foot = [tabRow, ...foot];
     let body;
     if (this.viewing !== 'main' && this.agents.has(this.viewing)) body = [...this.header(cols), '', ...this.agentView(cols, now)];
-    else if (this.tabs.sel) body = [...this.header(cols), ...this.threadBody(cols), ...this.spinnerLines(now)];
+    else if (this.tabs.sel) body = [...this.header(cols), ...this.threadBody(cols), ...this.route.lines(this.tabs.sel).map(l => fg(C.yellow, l)), ...this.spinnerLines(now)];
     else body = [...this.header(cols), ...this.lines.flatMap(it => it.render(cols)), ...this.spinnerLines(now)];
     if (!this.busy && this.viewing === 'main') body.push('');
     return { body, foot };

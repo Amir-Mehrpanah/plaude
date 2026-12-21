@@ -15,7 +15,8 @@ sys.path.insert(0, TOOLS)
 import planbrief  # noqa: E402
 
 LAUNCH_RULES = ('plaude-thread N "<label>"', "One agent per thread", "`model`",
-                "never general-purpose", "--task")
+                "never general-purpose", "--task", "SendMessage",
+                "<plaude-tab")
 
 
 class Role(unittest.TestCase):

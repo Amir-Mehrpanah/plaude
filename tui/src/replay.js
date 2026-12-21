@@ -10,6 +10,8 @@
 // Sidechain (subagent) and meta entries are not part of the main conversation, and
 // harness-injected user text (reminders, notifications, command output) is skipped.
 
+import { stripTabHint } from './route.js';
+
 const HARNESS = ['<system-reminder>', '<task-notification>', '<local-command-', '<command-message>', '<bash-', 'Caveat: ', '[Request interrupted'];
 
 function userText(content) {
@@ -29,7 +31,7 @@ export function replaySteps(entries) {
     if (e.type !== 'user' || !e.message) continue;
     const c = e.message.content;
     if (Array.isArray(c) && c.some(b => b.type === 'tool_result')) { steps.push({ kind: 'message', message: { type: 'user', message: e.message } }); continue; }
-    const text = userText(c).trim();
+    const text = stripTabHint(userText(c)).trim();
     if (!text) continue;
     const cmd = /<command-name>([^<]*)<\/command-name>/.exec(text);
     if (cmd) {

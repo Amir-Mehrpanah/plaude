@@ -14,6 +14,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { C, fg, bg, bold, width, truncate, wrap } from './ansi.js';
 import { configDir, readJsonl } from './settings.js';
+import { stripTabHint } from './route.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // tui/ and hooks/ sit side by side in the repo and in ~/.claude/tools.
@@ -119,7 +120,7 @@ export class Tabs {
 // ---- thread view: blocks { at, agent?, lines(cols) }, sorted by time
 const HARNESS = ['<system-reminder>', '<local-command-', '<command-message>', '<bash-', 'Caveat: ', '[Request interrupted'];
 const ts = e => { const t = Date.parse(e?.timestamp || ''); return Number.isFinite(t) ? t : null; };
-const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b?.type === 'text').map(b => b.text).join('\n') : '';
+const textOf = c => stripTabHint(typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b?.type === 'text').map(b => b.text).join('\n') : '');
 export function toolTitle(b) {
   const i = b.input || {};
   const arg = i.file_path || i.command || i.pattern || i.description || i.url || i.query || i.skill || '';
