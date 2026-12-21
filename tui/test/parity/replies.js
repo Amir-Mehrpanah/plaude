@@ -12,6 +12,8 @@ const REPLIES = {
  bash:()=>({blocks:[T('Bash',{command:'seq 1 40',description:'Print numbers'})]}),
  bashfail:()=>({blocks:[T('Bash',{command:'ls /nonexistent-dir; exit 3',description:'List a missing directory'})]}),
  bashperm:()=>({blocks:[T('Bash',{command:'touch zz.txt && rm -f zz.txt',description:'Make and remove a file'})]}),
+ bashwide:()=>({blocks:[T('Bash',{command:'touch '+'a'.repeat(100)+' '+'word '.repeat(20)+'; rm -rf IMPORTANT\n\techo second',description:'A long description '.repeat(8)+'END'})]}),
+ askwide:()=>({blocks:[T('AskUserQuestion',{questions:[{question:'Which one of these '.repeat(6)+'?',header:'Pick',multiSelect:false,options:[{label:'First '+'choice '.repeat(16)+'END',description:'d'},{label:'Two',description:'e'}]}]})]}),
  bashlong:()=>({blocks:[T('Bash',{command:'sleep 25; echo finished',description:'Wait a while'})]}),
  edit:()=>({blocks:[T('Read',{file_path:P+'/a.py'})],then:[T('Edit',{file_path:P+'/a.py',old_string:'    return 2',new_string:'    x = 3\n    return x'})]}),
  write:()=>({blocks:[T('Write',{file_path:P+'/new.py',content:Array.from({length:20},(_,i)=>'v'+i+' = '+i).join('\n')+'\n'})]}),

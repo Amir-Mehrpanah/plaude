@@ -63,6 +63,8 @@ export function truncate(s, max, ell = '…') {
   // Cut inside a hyperlink: close it, or it runs on over what is drawn next.
   return out + ell + '\x1b[0m' + (out.includes('\x1b]8;') ? '\x1b]8;;\x1b\\' : '');
 }
+// A screen line that must fit: marked when text is lost, not when only blanks are.
+export const fit = (s, cols) => width(s) <= cols ? s : truncate(s, cols, width(strip(s).trimEnd()) > cols ? '…' : '');
 // A whole screen line, with the cursor set to the right column after each character
 // that terminals disagree on (⚠️ is 1 or 2 wide), so that what follows stays in line.
 const UNSURE = /[\p{Extended_Pictographic}\p{RI}\p{M}\p{Cf}\u2630-\u2637\u268a-\u268f\u4dc0-\u4dff]/u;

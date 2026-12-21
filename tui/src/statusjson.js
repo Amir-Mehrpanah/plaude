@@ -1,7 +1,7 @@
 // What Claude Code hands the statusLine command on stdin, put together from what the
 // engine reports: the plan's 5h/7d windows from `rate_limit_event`, cost from `result`,
 // the rest asked for at the start and after a turn. Field for field as Claude Code
-// 2.1.354 sends it (compared on the fake API), except `prompt_id` and `prompt_cache`,
+// 2.1.354 sends it (compared on the fake API), except `prompt_cache`,
 // which the engine does not report.
 import path from 'node:path';
 import { transcriptPath } from './settings.js';
@@ -20,12 +20,15 @@ function addDirs(pass, cwd) {
   return dirs.map(d => path.resolve(cwd, d));
 }
 
+// The context right after a compaction, until the next reply.
+export const EMPTY = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+
 export class StatusInfo {
   constructor(onChange = () => {}) { this.onChange = onChange; this.limits = {}; this.reset(); }
   // Another conversation; the plan's windows are the account's and stay.
   reset() {
     this.cost = { usd: 0, api: 0, added: 0, removed: 0 }; this.started = Date.now();
-    this.usage = this.next = null; this.percentage = null; this.sizes = {}; this.applied = {}; this.fast = false; this.edited = false;
+    this.usage = this.next = null; this.percentage = null; this.sizes = {}; this.applied = {}; this.fast = false; this.edited = false; this.promptId = null;
   }
   // At a start: the figures so far (a resumed session has cost and context already).
   // One get_usage is one read of the plan's usage, as Claude Code itself does at a start.
@@ -33,6 +36,8 @@ export class StatusInfo {
     this.reset(); this.q = q; this.usage = usage || null;
     return this.readContext().then(() => this.readUsage());
   }
+  // The prompt being answered; there is none until the first one of this run.
+  prompted(id) { this.promptId = id; this.onChange(); }
   async readUsage() {
     const q = this.q;
     const u = await q?.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?.({ skipBehaviors: true }).catch(() => null);
@@ -76,7 +81,7 @@ export class StatusInfo {
       this.readContext(m.message.usage);
       if (m.message.content?.some?.(b => EDITS.has(b.name))) this.edited = true;
     } else if (m.type === 'system' && m.subtype === 'compact_boundary') {
-      this.usage = this.next = null; // nothing is known until the next reply
+      this.usage = EMPTY; this.next = null; this.onChange();
     } else if (m.type === 'result') {
       if (typeof m.total_cost_usd === 'number') this.cost.usd = m.total_cost_usd;
       if (typeof m.duration_api_ms === 'number') this.cost.api = m.duration_api_ms;
@@ -90,9 +95,10 @@ export class StatusInfo {
   json({ sessionId, cwd, model, modelName, version, settings = {}, pass = [] }) {
     const id = this.applied.model || model, u = this.usage;
     const input = u ? (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0) : 0;
-    const output = u?.output_tokens || 0, used = u ? this.percentage : null;
+    const output = u?.output_tokens || 0, used = u === EMPTY ? 0 : u ? this.percentage : null;
     return {
       session_id: sessionId, transcript_path: sessionId ? transcriptPath(cwd, sessionId) : null, cwd,
+      ...(this.promptId ? { prompt_id: this.promptId } : {}),
       ...(this.applied.effort ? { effort: { level: this.applied.effort } } : {}),
       model: { id, display_name: modelName(id) },
       workspace: { current_dir: cwd, project_dir: cwd, added_dirs: [...settings.permissions?.additionalDirectories || [], ...addDirs(pass, cwd)] },
@@ -113,7 +119,7 @@ export class StatusInfo {
 // The usage of a transcript's last reply, for a resumed session.
 export function lastUsage(entries) {
   for (const e of entries.toReversed()) {
-    if (e?.subtype === 'compact_boundary') return null;
+    if (e?.subtype === 'compact_boundary') return EMPTY;
     if (e?.type === 'assistant' && !e.isSidechain && e.message?.usage && e.message.model !== '<synthetic>') return e.message.usage;
   }
   return null;

@@ -27,7 +27,15 @@ class Queue {
   }
 }
 
-export function startEngine({ cwd, resume, continueSession, permissionMode, model, canUseTool, onMessage, onExit, extraArgs = {}, pass = [] }) {
+// A hook of the tui's own, beside the user's: it only tells which prompt is being answered
+// (the status line's prompt_id), which no message of the engine does. Not on PreCompact as
+// well: the engine writes "PreCompact [callback] completed" into the conversation. So the id
+// of a /compact itself is not known.
+export const promptHooks = onPrompt => ({
+  UserPromptSubmit: [{ hooks: [async i => { if (i.prompt_id && !i.agent_id) onPrompt(i.prompt_id); return {}; }] }],
+});
+
+export function startEngine({ cwd, resume, continueSession, permissionMode, model, canUseTool, onMessage, onPrompt, onExit, extraArgs = {}, pass = [] }) {
   const input = new Queue();
   const exe = resolveClaude();
   const env = { ...process.env };
@@ -53,6 +61,7 @@ export function startEngine({ cwd, resume, continueSession, permissionMode, mode
       resume, continue: continueSession,
       permissionMode, model,
       env,
+      ...(onPrompt ? { hooks: promptHooks(onPrompt) } : {}),
       extraArgs,
       // Every argument claude-tui does not consume goes on the engine's command line.
       spawnClaudeCodeProcess: engineSpawner(pass, process.env.CLAUDE_TUI_DEBUG),

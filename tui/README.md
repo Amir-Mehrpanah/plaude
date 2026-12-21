@@ -44,6 +44,7 @@ straight to the real `claude`.
                        is the band's, the server options @plaude_band_pane / @plaude_band_sel it mirrors the tab into
     src/statusjson.js  the statusLine command's JSON, from the engine's reports
     src/results.js     tool results, `!` output, interruptions: wording and the "… +N lines" cut
+    src/promptrows.js  permission prompts and questions: their whole text, wrapped
     src/tabs.js        thread tabs: the selected thread and its chat (from hooks/threadview.py)
 
 The engine is Claude Code itself (`settingSources: user, project, local`, the
@@ -80,7 +81,7 @@ TUI only renders SDK messages and answers `canUseTool` with its own prompt.
 | Mods | partial | mods that change the engine apply (same binary); mods that patch Claude Code's own TUI rendering do not apply to this TUI |
 | Fullscreen and normal mode | done | default fullscreen (alt screen); `--inline` normal mode |
 | Mouse wheel, scroll keys | done | as Claude Code 2.1.354 in a private tmux: a row a notch, faster when spun (src/wheel.js; `CLAUDE_CODE_SCROLL_SPEED`), wherever the pointer is; PageUp/PageDown half a page, ctrl+home/ctrl+end the ends, and the transcript's own keys (`?`). Scrolled up, the text stays put while output arrives or the width changes, the prompt it belongs to is held on the first row, and the last row shows `Jump to bottom`, `N new messages` or `Waiting for your answer` `(ctrl+end) ↓`; both rows are clickable. Sending returns to the bottom, typing does not. A permission or AskUserQuestion prompt scrolls with the chat. The wheel does nothing on ctrl+r, /model, /config and /resume. Fullscreen turns on mouse reporting (SGR: clicks, wheel and motion), so a plain drag selects no text; Shift+drag (Option+drag on macOS) uses the terminal's own selection. `--inline` leaves the mouse to the terminal. Under tmux it needs `mouse on`. Not done: `{`/`}`, `/` search and `[` in the transcript. test/tabs.test.js, test/wheel.test.js, test/scroll-tmux.sh |
-| Status line command from settings | done | run with Claude Code's JSON on stdin (src/statusjson.js: 5h/7d limits, context, cost; without `prompt_id` and `prompt_cache`, which the engine does not report), refreshed on changes and every `refreshInterval` s |
+| Status line command from settings | done | run with Claude Code's JSON on stdin (src/statusjson.js: 5h/7d limits, context, cost; without `prompt_cache`, which the engine does not report), refreshed on changes and every `refreshInterval` s |
 | tmux | done | tested in private tmux servers; tmux config untouched |
 | Resume / continue / compaction / transcript file | done | `--resume`, `--continue`, `/resume` picker, `/compact` passes to the CLI; transcript written by the CLI |
 | Prompt history, multiline (shift/alt+enter, ctrl+j, `\`+enter), `!` shell, @ files | done | unit tests; history in the CLI's `history.jsonl` |

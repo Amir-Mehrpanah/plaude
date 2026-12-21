@@ -9,7 +9,8 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'statusjson-'));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 process.env.CLAUDE_CONFIG_DIR = dir;
 process.env.CLAUDE_TUI_ENGINE = '/bin/true';
-const { StatusInfo, lastUsage } = await import('../src/statusjson.js');
+const { promptHooks } = await import('../src/engine.js');
+const { StatusInfo, lastUsage, EMPTY } = await import('../src/statusjson.js');
 const { App } = await import('../src/app.js');
 
 const usage = { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 61234, cache_read_input_tokens: 150000 };
@@ -85,7 +86,38 @@ test('--add-dir and the settings\' directories are listed; an engine without the
 test('lastUsage: the last main-conversation reply since the last compaction', () => {
   const a = (u, more) => ({ type: 'assistant', message: { usage: u }, ...more });
   assert.equal(lastUsage([a(1), a(2), a(3, { isSidechain: true })]), 2);
-  assert.equal(lastUsage([a(1), { type: 'system', subtype: 'compact_boundary' }]), null);
+  assert.equal(lastUsage([a(1), { type: 'system', subtype: 'compact_boundary' }]), EMPTY);
+  assert.equal(lastUsage([]), null);
+});
+
+test('after a compaction the context is empty, not unknown, until the next reply; also on --continue', async () => {
+  const none = { total_input_tokens: 0, total_output_tokens: 0, context_window_size: 1000000, current_usage: { ...EMPTY }, used_percentage: 0, remaining_percentage: 100 };
+  const settle = () => new Promise(r => setTimeout(r, 5));
+  const app = new App({ cwd: dir, stdout: { write() {}, columns: 80, rows: 24 }, stdin: {} }), s = app.status;
+  await s.start(engine());
+  const reply = { type: 'assistant', uuid: 'k1', message: { model: 'claude-opus-5-6', usage, content: [] } };
+  app.onMessage(reply); await settle();
+  assert.equal(json(s).context_window.used_percentage, 46);
+  app.onMessage({ type: 'system', subtype: 'compact_boundary' });
+  app.onMessage(reply); // kept, and sent again: not a new reply
+  app.onMessage({ type: 'result', subtype: 'success' }); await settle();
+  assert.deepEqual(json(s).context_window, none);
+  app.onMessage({ ...reply, uuid: 'k2' }); await settle();
+  assert.equal(json(s).context_window.used_percentage, 46);
+  const resumed = new StatusInfo();
+  await resumed.start(engine(), lastUsage([reply, { type: 'system', subtype: 'compact_boundary' }]));
+  assert.deepEqual(json(resumed).context_window, none);
+});
+
+test('prompt_id: the prompt being answered, from the engine\'s hooks; none before the first', async () => {
+  const s = new StatusInfo(), hooks = promptHooks(id => s.prompted(id));
+  const fire = (name, input) => hooks[name][0].hooks[0](input);
+  assert.ok(!('prompt_id' in json(s)));
+  assert.deepEqual(await fire('UserPromptSubmit', { prompt_id: 'p1' }), {}, 'the hook changes nothing');
+  assert.equal(json(s).prompt_id, 'p1');
+  await fire('UserPromptSubmit', { prompt_id: 'p2' }); await fire('UserPromptSubmit', { prompt_id: 'p3', agent_id: 'a' });
+  assert.equal(json(s).prompt_id, 'p2');
+  assert.deepEqual(Object.keys(hooks), ['UserPromptSubmit'], 'one on PreCompact is written into the conversation');
 });
 
 test('a change while the command runs is shown by one more run', async () => {

@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { truncate } from './ansi.js';
 
 export const configDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } };
@@ -49,7 +50,7 @@ export function listSessions(cwd, limit = 20) {
         if (e.type === 'user' && Array.isArray(e.message?.content)) { const t = e.message.content.find(b => b.type === 'text'); if (t) { first = t.text; break; } }
       }
     } catch {}
-    return { id: f.replace(/\.jsonl$/, ''), mtime: m, first: first.replace(/\s+/g, ' ').slice(0, 80) };
+    return { id: f.replace(/\.jsonl$/, ''), mtime: m, first: truncate(first.replace(/\s+/g, ' ').trim(), 500) };
   });
 }
 // Subagent transcript (written by the CLI) for the agent-view screen.

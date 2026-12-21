@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import os from 'node:os';
-import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd, overlay, pinned } from './ansi.js';
+import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd, overlay, pinned, fit } from './ansi.js';
 import { md, mdKept } from './md.js';
 import { footer, fmtDuration, fmtTokens, usageTotal } from './footer.js';
 import { startEngine, resolveClaude, engineVersion } from './engine.js';
@@ -20,6 +20,7 @@ import { tail, chatEntry } from './jsonl.js';
 import { Wheel } from './wheel.js';
 import { goesAt, settle, endLine, INTERRUPTED, hover, mouse as rowMouse } from './agentrows.js';
 import { readResult, resultRows, stoppedRows, interruptedRow, oneLine, shellOutput } from './results.js';
+import { headRows, blockRows, textRows, optionRows } from './promptrows.js';
 import { StatusInfo, lastUsage } from './statusjson.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
@@ -170,7 +171,7 @@ export class App {
       permissionMode: this.permissionMode, model: this.opts.model,
       pass: this.opts.pass,
       canUseTool: (name, input, o) => this.askPermission(name, input, o),
-      onMessage: m => this.onMessage(m),
+      onMessage: m => this.onMessage(m), onPrompt: id => this.status.prompted(id),
       onExit: e => { if (e && !this.exiting) this.pushText(`Engine error: ${e.message}`, { dotColour: C.red }); this.busy = false; this.render(); },
     });
     this.status.start(this.engine.q, this._lastUsage);
@@ -212,9 +213,9 @@ export class App {
     if (process.env.CLAUDE_TUI_DEBUG) fs.appendFileSync(process.env.CLAUDE_TUI_DEBUG, `MSG ${m.type}/${m.subtype || ''} ${m.type === 'system' ? JSON.stringify(m).slice(0, 300) : ''}\n`);
     if (m.session_id && !this.sessionId) this.sessionId = m.session_id;
     if (m.session_id) this.sessionId = m.session_id;
-    if (!this._replaying) this.status.message(m);
     // After a compaction the engine sends the messages it kept once more.
     if (m.uuid && (m.type === 'assistant' || m.type === 'user')) { if (this.drawn.has(m.uuid)) return; this.drawn.add(m.uuid); }
+    if (!this._replaying) this.status.message(m);
     switch (m.type) {
       case 'system': return this.onSystem(m);
       case 'stream_event': {
@@ -314,10 +315,10 @@ export class App {
       }
       opts.push({ label: 'No', r: () => ({ behavior: 'deny', message: 'The user doesn\'t want to proceed with this tool use. The tool use was rejected.', interrupt: true }) });
       const file = input.file_path ? path.relative(this.cwd, String(input.file_path)) || String(input.file_path) : '';
-      const head = name === 'Bash' ? ['Bash command', '', '  ' + String(input.command ?? ''), '  ' + fg(C.dim, String(input.description ?? ''))]
-        : name === 'Write' ? ['Create file', ' ' + file]
-        : name === 'Edit' || name === 'MultiEdit' ? ['Edit file', ' ' + file]
-        : [o.title || name, ' ' + fg(C.dim, truncate(JSON.stringify(input), 200))];
+      const head = name === 'Bash' ? ['Bash command', '', cols => blockRows(input.command ?? '', cols), cols => blockRows(input.description ?? '', cols, l => fg(C.dim, l))]
+        : name === 'Write' ? ['Create file', file]
+        : name === 'Edit' || name === 'MultiEdit' ? ['Edit file', file]
+        : [o.title || name, cols => textRows(truncate(JSON.stringify(input), 200), cols, l => fg(C.dim, l))];
       const question = name === 'Write' ? `Do you want to create ${path.basename(file)}?` : name === 'Edit' ? `Do you want to make this edit to ${path.basename(file)}?` : 'Do you want to proceed?';
       this.openPrompt(head, question, opts, r => resolve(r ?? { behavior: 'deny', message: 'User cancelled', interrupt: true }), o.signal);
     });
@@ -339,13 +340,8 @@ export class App {
     const self = this;
     const p = { sel: 0, options, picker, done: v => { self.prompt = null; self._revealed = false; done(v); self.render(); },
       render(cols) {
-        const l = [fg(C.border, '─'.repeat(cols))];
-        head.forEach((h, i) => l.push(i === 0 ? ' ' + bold(h) : h));
-        l.push(' ' + question);
-        options.forEach((op, i) => {
-          const lab = `${i + 1}. ${op.label}`;
-          l.push(i === p.sel ? ' ' + fg(C.select, '❯ ' + lab) : '   ' + lab);
-        });
+        const l = [fg(C.border, '─'.repeat(cols)), ...headRows(head, cols), ...textRows(question, cols)];
+        options.forEach((op, i) => l.push(...optionRows(i + 1, op.label, i === p.sel, cols, picker)));
         l.push('', ' ' + fg(C.dim, 'esc to cancel'));
         return l;
       } };
@@ -638,7 +634,7 @@ export class App {
     if (this._drawn && this._drawn.lines !== this.lines) { this._drawn = null; this.scroll = 0; this._revealed = false; }
     const { body, foot: rowsBelow, marks, width: laid, at } = this.frame(cols, rows);
     let foot = rowsBelow;
-    const clip = l => pinned(truncate(l, cols, ''));
+    const clip = l => pinned(fit(l, cols));
     // Mouse reporting all through fullscreen: the alternate screen has no scrollback,
     // so without it neither the terminal nor tmux has anything to scroll. The price
     // is that a plain drag no longer selects text in the terminal; Shift+drag does.
