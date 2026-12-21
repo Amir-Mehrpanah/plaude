@@ -37,7 +37,10 @@ function plan(body) {
     return { blocks: [{ type: 'text', text: 'Fake title' }] };
   }
   if (toolResult) return { blocks: [{ type: 'text', text: 'Done.' }] };
-  if (/SLOW/.test(text)) return { blocks: [{ type: 'text', text: 'working slowly. '.repeat(12) }], slow: Number(process.env.FAKE_SLOW_MS || 60000) };
+  // A quick first block, then a slow one: Claude Code writes each finished block
+  // (with the message's usage) to the agent transcript, as a real reply's thinking
+  // or first text block lands before the rest streams.
+  if (/SLOW/.test(text)) return { blocks: [{ type: 'text', text: 'Starting.' }, { type: 'text', text: 'working slowly. '.repeat(12), slow: true }], slow: Number(process.env.FAKE_SLOW_MS || 60000) };
   if (/spawn agents/i.test(text)) {
     return { blocks: [1, 2].map(i => ({ type: 'tool_use', id: `toolu_ag${Date.now()}${i}`, name: agentTool,
       input: { description: `Sleeper ${i}`, prompt: `SLOW task number ${i}`, subagent_type: 'general-purpose', run_in_background: true } })) };
@@ -74,7 +77,7 @@ const server = http.createServer(async (req, res) => {
       sse(res, 'content_block_start', { type: 'content_block_start', index: i, content_block: { type: 'text', text: '' } });
       const chunks = b.text.match(/.{1,16}/gs) || [''];
       for (const c of chunks) {
-        if (p.slow) await sleep(p.slow / chunks.length);
+        if (p.slow && (b.slow || !p.blocks.some(x => x.slow))) await sleep(p.slow / chunks.length);
         if (res.destroyed) return;
         sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: c } });
       }

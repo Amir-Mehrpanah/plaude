@@ -42,6 +42,9 @@ check "enter opens transcript" "grep -q 'Message @general-purpose' $OUT/tui-4-vi
 check "x stops an agent" "grep -q 'stopped ·' $OUT/tui-5-stop.txt"
 check "permission prompt shown" "grep -q 'Do you want to create fake-out.txt' $OUT/tui-6-permission.txt"
 check "hooks fired (SessionStart, PreToolUse, Stop)" "grep -q SessionStart $OUT/tui-hooks.log && grep -q PreToolUse $OUT/tui-hooks.log && grep -q Stop $OUT/tui-hooks.log"
+check "running agent rows count tokens" "[ \$(grep -cE 'Sleeper [12] .* · ↑ [1-9][0-9.k]* tokens' $OUT/tui-1-agents.txt) -eq 2 ]"
+# Up×3 out of the agent list then Enter (above) must not resend the earlier prompt.
+check "no second pair of Sleepers started" "[ \$(grep -c 'background agents launched' $OUT/tui-7-slash.txt) -le 1 ] && [ \$(grep -cE 'general-purpose  Sleeper [12] ' $OUT/tui-7-slash.txt) -eq 2 ]"
 check "slash command ran" "grep -q '/ping' $OUT/tui-7-slash.txt && grep -q 'Hello from the fake model' $OUT/tui-7-slash.txt"
 rm -rf "$SB"
 exit $fail

@@ -71,5 +71,16 @@ test('App: agentOrder has no main; enter on the viewed agent returns to main', a
   assert.equal(app.viewing, 'main');
   Object.assign(app, { focus: 'agents', agentSel: 0 });
   app.onAgentKey({ name: 'up' });
+  assert.deepEqual([app.focus, app.agentSel], ['agents', -1], 'up from the first agent: the main position');
+  app.onAgentKey({ name: 'up' });
   assert.equal(app.focus, 'input');
+  Object.assign(app, { focus: 'agents', agentSel: -1, viewing: 'a2' });
+  app.onAgentKey({ name: 'return' });
+  assert.deepEqual([app.focus, app.viewing], ['input', 'main'], 'enter on the main position views main');
+});
+
+test('main position: no row selected, hint as stock', () => {
+  const st = state({ focus: 'agents', agentSel: -1 });
+  assert.ok(agentRows(st, 120, 9000).every(r => !strip(r).startsWith('❯')));
+  assert.equal(strip(hintLine(st)), '↑/↓ to select');
 });

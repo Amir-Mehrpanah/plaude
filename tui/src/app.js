@@ -707,7 +707,9 @@ export class App {
       return this.render();
     }
     if (k.name === 'down' && this.editor.atLastRow() && !this.editor.browsingHistory() && this.agentOrder().length) {
-      this.focus = 'agents'; this.agentSel = Math.max(0, this.agentOrder().indexOf(this.viewing)); return this.render();
+      // Lands on the row being viewed; viewing main, that is the main position
+      // (agentSel -1, see onAgentKey).
+      this.focus = 'agents'; this.agentSel = this.agentOrder().indexOf(this.viewing); return this.render();
     }
     if (k.name === 'return' && !k.shift && !k.meta) {
       if (this.editor.text.endsWith('\\')) { this.editor.backspace(); this.editor.insert('\n'); return this.render(); }
@@ -719,13 +721,21 @@ export class App {
     this.editor.key(k);
     this.render();
   }
+  // The agent list keeps stock Claude Code's positions: above the first agent is
+  // the main position (agentSel -1, stock's "main" row; the tui draws no row for it,
+  // the hint reads "↑/↓ to select"). Up from the first agent goes there, Up from
+  // there to the prompt, so the same presses that leave stock's list leave this one
+  // and an extra press cannot reach the prompt history. Keys here never touch the
+  // history; only typed text moves to the prompt.
   onAgentKey(k) {
     const order = this.agentOrder();
-    if (k.name === 'up') { if (this.agentSel === 0) this.focus = 'input'; else this.agentSel--; }
+    if (k.name === 'up') { if (this.agentSel < 0) this.focus = 'input'; else this.agentSel--; }
     else if (k.name === 'down') this.agentSel = Math.min(order.length - 1, this.agentSel + 1);
     else if (k.name === 'escape') this.focus = 'input';
-    else if (k.name === 'return') { this.viewing = this.viewing === order[this.agentSel] ? 'main' : order[this.agentSel]; this.focus = 'input'; this.scroll = 0; }
-    else if (k.seq === 'x') {
+    else if (k.name === 'return') {
+      const id = order[this.agentSel];
+      this.viewing = !id || this.viewing === id ? 'main' : id; this.focus = 'input'; this.scroll = 0;
+    } else if (k.seq === 'x') {
       const id = order[this.agentSel];
       const a = this.agents.get(id);
       if (a?.status === 'running') { this.engine.q.stopTask(id).catch(() => {}); a.status = 'stopped'; a.endTime = Date.now(); }

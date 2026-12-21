@@ -251,3 +251,38 @@ test('App: agent view and token poll read the agent transcript incrementally', a
   await tail(f, chatEntry).running;
   assert.ok(app.agentView(80, Date.now()).map(strip).some(l => l.includes('working')));
 });
+
+test('App: agent list keys never load prompt history; leaving it takes stock\'s presses', () => {
+  const app = new App({ cwd: tmp(), fullscreen: true, stdout: fakeOut(), tabKeys: loadTabKeys(path.join(tmp(), 'none.json')),
+    threadModel: { poll() {} }, selSignal: { publish() {} } });
+  app.editor.history = ['spawn agents now'];
+  app.engine = { q: { stopTask: async () => {}, interrupt: async () => {} } };
+  for (const [id, seq] of [['s1', 1], ['s2', 2]]) app.agents.set(id, { id, description: id, status: 'running', startTime: Date.now(), tokens: 0, seq });
+  const press = (...names) => { for (const n of names) app.onKey({ name: n }); };
+  const sent = []; app.submit = () => sent.push(app.editor.text);
+  // stock: Down lands on the row being viewed (main), Down again on the newest agent
+  press('down'); assert.deepEqual([app.focus, app.agentSel], ['agents', -1]);
+  press('down', 'down'); assert.equal(app.agentOrder()[app.agentSel], 's1');
+  // every navigation key inside the list leaves the prompt alone
+  press('left', 'right', 'home', 'end', 'up', 'up');
+  assert.equal(app.editor.text, ''); assert.deepEqual([app.focus, app.agentSel], ['agents', -1]);
+  // e2e's sequence: up out of the list, then Enter: nothing is sent
+  press('up');
+  assert.equal(app.focus, 'input'); assert.equal(app.editor.text, '');
+  press('return'); assert.deepEqual(sent.filter(Boolean), []);
+  // only a further Up, from the prompt, recalls history (as in stock)
+  press('up'); assert.equal(app.editor.text, 'spawn agents now');
+});
+
+test('App: a running agent row counts tokens from its first finished block', () => {
+  // The shape Claude Code forwards (forwardSubagentText) when a subagent's block
+  // finishes mid-reply; no subagent stream events reach the SDK before that.
+  const app = new App({ cwd: tmp(), fullscreen: true, stdout: fakeOut(), tabKeys: loadTabKeys(path.join(tmp(), 'none.json')),
+    threadModel: { poll() {} }, selSignal: { publish() {} } });
+  app.onMessage({ type: 'system', subtype: 'task_started', task_id: 'ag9', tool_use_id: 'tu9', description: 'Sleeper', task_type: 'local_agent', is_backgrounded: true });
+  assert.equal(app.agents.get('ag9').tokens, 0);
+  app.onMessage({ type: 'assistant', parent_tool_use_id: 'tu9', agent_id: 'ag9', message: { role: 'assistant', content: [{ type: 'text', text: 'Starting.' }],
+    stop_reason: null, usage: { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } });
+  assert.equal(app.agents.get('ag9').tokens, 110);
+  assert.equal(app.lines.length, 0, 'the subagent text stays out of the main chat');
+});
