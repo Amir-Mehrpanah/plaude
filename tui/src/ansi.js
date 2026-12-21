@@ -33,6 +33,15 @@ export function graphemeWidth(g) {
   for (const ch of g) w += cpWidth(ch);
   return w;
 }
+// Marks for src/select.js inside drawn rows, taken off before a row is written: SOFT(n)
+// where a row goes on after a soft wrap (n: the spaces dropped there), NOSEL around what
+// a selection leaves out. Only rows laid out inside marking() carry them.
+let marks = false;
+export function marking(f) { const was = marks; marks = true; try { return f(); } finally { marks = was; } }
+export const SOFT = n => (marks ? `\x1b]7770;${n}\x07` : '');
+export const NOSEL = s => (marks ? `\x1b]7771;1\x07${s}\x1b]7771;0\x07` : s);
+export const SOFT_RE = /^\x1b\]7770;(\d+)\x07$/, NOSEL_RE = /^\x1b\]7771;([01])\x07$/;
+export const unmark = s => (s.includes('\x1b]777') ? s.replace(/\x1b\]777[01];\d+\x07/g, '') : s);
 export function width(s) {
   s = strip(s);
   if (/^[\x20-\x7e]*$/.test(s)) return s.length;
@@ -41,7 +50,7 @@ export function width(s) {
   return w;
 }
 // Escape codes and characters of a styled string, in order: [text, columns or null].
-function* pieces(s) {
+export function* pieces(s) {
   s = String(s);
   let at = 0;
   for (const m of s.matchAll(ANSI_RE)) {
@@ -100,23 +109,24 @@ export function wrap(text, w) {
   const out = [];
   for (const para of String(text).split('\n')) {
     if (para === '') { out.push(''); continue; }
-    let line = '';
+    let line = '', soft = ''; // soft: the mark of a row that goes on from the one above
+    const push = l => out.push(soft + l);
     for (const word of para.split(/(\s+)/)) {
       if (word === '') continue;
       if (width(line + word) <= w) { line += word; continue; }
-      if (line.trim() !== '') out.push(line.replace(/\s+$/, ''));
+      if (line.trim() !== '') { const l = line.trimEnd(); push(l); soft = SOFT(line.length - l.length + (/^\s/.test(word) ? word.length : 0)); }
       line = /^\s+$/.test(word) ? '' : word;
       if (width(line) > w) {
         let part = '', pw = 0;
         for (const g of graphemes(line)) {
           const gw = graphemeWidth(g);
-          if (part && pw + gw > w) { out.push(part); part = ''; pw = 0; }
+          if (part && pw + gw > w) { push(part); soft = SOFT(0); part = ''; pw = 0; }
           part += g; pw += gw;
         }
         line = part;
       }
     }
-    out.push(line.replace(/\s+$/, ''));
+    push(line.replace(/\s+$/, ''));
   }
   return out;
 }

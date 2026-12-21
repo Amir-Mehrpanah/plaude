@@ -5,7 +5,7 @@
 //   md(text, w, { lead })  `lead` (styled nodes, e.g. an agent's name) goes in front
 //                          of the first paragraph, or on a line of its own
 // A node is { t: text, b, d, i, u: on/off, c: colour SGR, l: link URL }.
-import { C, strip, width, graphemes, graphemeWidth } from './ansi.js';
+import { C, strip, width, graphemes, graphemeWidth, SOFT, NOSEL } from './ansi.js';
 
 const CODE = `38;5;${C.select}`, LINK = '94', DIM = `38;5;${C.dim}`;
 
@@ -161,12 +161,14 @@ function untab(nodes) {
 // tables (`keep`) it is then left out, with the spaces at line ends.
 function wrapNodes(nodes, w, keep = false) {
   const lines = [];
-  let line = [], lw = 0, soft = false;
+  let line = [], lw = 0, soft = false, cut = 0; // cut: blanks dropped at the last break
   w = Math.max(1, w);
   const end = isSoft => {
     if (!keep) {
-      if (soft && line[0]?.ch === ' ') line.shift();
-      while (line.at(-1)?.ch === ' ') line.pop();
+      if (soft && line[0]?.ch === ' ') { line.shift(); cut++; }
+      if (soft) line.soft = cut;
+      cut = 0;
+      while (line.at(-1)?.ch === ' ') { line.pop(); cut++; }
     }
     lines.push(line); line = []; lw = 0; soft = isSoft;
   };
@@ -189,8 +191,9 @@ function wrapNodes(nodes, w, keep = false) {
     if (ch === ' ') { flush(); if (lw >= w) end(true); put(c); } else { word.push(c); ww += c.w; }
   }
   flush(); end(false);
-  return lines.map(joined);
+  return lines.map(l => Object.assign(joined(l), { soft: l.soft }));
 }
+const softly = l => (l.soft === undefined || !l.length ? '' : SOFT(l.soft)); // ansi.js
 // Characters { ch, n: their node } -> nodes.
 function joined(l) {
   const out = [];
@@ -398,7 +401,7 @@ function ordinal(n, depth) {
 function draw(blocks, w, st = {}, ind = 0, lead = null, depth = 0) {
   const out = [], pad = ' '.repeat(ind);
   const gap = () => { if (out.length && out.at(-1) !== '') out.push(''); };
-  const flow = (nodes, base = st) => { for (const l of wrapNodes(nodes, w - ind)) out.push(l.length ? pad + paint(l, base) : ''); };
+  const flow = (nodes, base = st) => { for (const l of wrapNodes(nodes, w - ind)) out.push(l.length ? pad + softly(l) + paint(l, base) : ''); };
   if (lead && blocks[0]?.k !== 'para') flow(lead);
   blocks.forEach((b, n) => {
     if (b.k === 'para') flow(lead && !n ? [...lead, ...inline(b.text)] : inline(b.text));
@@ -408,10 +411,10 @@ function draw(blocks, w, st = {}, ind = 0, lead = null, depth = 0) {
     else if (b.k === 'code') {
       const known = !b.lang || LANGS.has(b.lang.toLowerCase());
       if (!known) for (const l of wrapNodes([{ t: b.lang, c: DIM }], w)) out.push(paint(l, st));
-      for (const l of wrapNodes([{ t: b.body.join('\n'), c: b.lang ? undefined : CODE }], w)) out.push(paint(l, st));
+      for (const l of wrapNodes([{ t: b.body.join('\n'), c: b.lang ? undefined : CODE }], w)) out.push(softly(l) + paint(l, st));
     } else if (b.k === 'quote') {
       const bar = paint([{ t: '▎', d: true }], st);
-      for (const l of trimEnd(draw(b.body, w - 2, { ...st, i: true }))) out.push(l ? bar + ' ' + l : bar);
+      for (const l of trimEnd(draw(b.body, w - 2, { ...st, i: true }))) out.push(NOSEL(l ? bar + ' ' : bar) + l);
     } else if (b.k === 'list') for (const it of b.items) {
       // Lists nested deep in a narrow window stop moving right; their marker loses its space.
       let mk = it.num === null ? '- ' : ordinal(it.num, depth) + '. ', sub = ind + mk.length;

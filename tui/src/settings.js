@@ -77,6 +77,14 @@ export function writeUserSettings(patch) {
   return cur;
 }
 // Global config (~/.claude.json, or $CLAUDE_CONFIG_DIR/.claude.json): theme etc.
-export function readGlobalConfig() {
-  return readJson(process.env.CLAUDE_CONFIG_DIR ? path.join(process.env.CLAUDE_CONFIG_DIR, '.claude.json') : path.join(os.homedir(), '.claude.json'));
+const globalConfigFile = () => path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
+export function readGlobalConfig() { return readJson(globalConfigFile()); }
+// Claude Code keeps much more in it: written in one step, and never over a file that
+// cannot be read.
+export function writeGlobalConfig(patch) {
+  let f = globalConfigFile(), cur = {}, mode = 0o600;
+  try { f = fs.realpathSync(f); mode = fs.statSync(f).mode & 0o777; cur = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const tmp = `${f}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ ...cur, ...patch }, null, 2), { mode });
+  fs.renameSync(tmp, f);
 }

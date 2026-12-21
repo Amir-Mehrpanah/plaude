@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { C, fg, bg, bold, width, truncate, wrap } from './ansi.js';
+import { C, fg, bg, bold, width, truncate, wrap, marking } from './ansi.js';
 import { md } from './md.js';
 import { configDir, readJsonl } from './settings.js';
 import { stripTabHint } from './route.js';
@@ -228,7 +228,7 @@ export async function threadLinesAsync(view, n, cols, read = readJsonl, slice = 
   const blocks = threadBlocks(view, n, read), out = [];
   let t0 = performance.now();
   for (const b of blocks) {
-    const ls = b.lines(cols);
+    const ls = marking(() => b.lines(cols));
     marks.push({ row: out.length, n: ls.length, key: b, prompt: b.prompt });
     for (const l of ls) out.push(l);
     if (performance.now() - t0 > slice) { await new Promise(r => setImmediate(r)); t0 = performance.now(); }

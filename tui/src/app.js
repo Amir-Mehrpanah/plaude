@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import os from 'node:os';
-import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd, overlay, pinned, fit } from './ansi.js';
+import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd, overlay, pinned, fit, marking, unmark } from './ansi.js';
 import { md, mdKept } from './md.js';
 import { footer, fmtDuration, fmtTokens, usageTotal } from './footer.js';
 import { startEngine, resolveClaude, engineVersion } from './engine.js';
@@ -25,6 +25,7 @@ import { StatusInfo, lastUsage } from './statusjson.js';
 import { Workflows, askWorkflow, waitingFor } from './workflows.js';
 import { askScreen, askKey, askClick, askHeld, askResult, askTyped, renderAsk, askLines, rememberAsk, isAsk, refusal } from './ask.js';
 import { editorCommand, editText } from './extedit.js';
+import * as select from './select.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
@@ -521,7 +522,7 @@ export class App {
     p.onKey = k => {
       const a = configKey(p, k);
       if (!a) return;
-      if (a.type === 'set') { try { S.writeUserSettings({ [a.key]: a.value }); this.settings = S.loadSettings(this.cwd); } catch {} return; }
+      if (a.type === 'set') { try { (a.global ? S.writeGlobalConfig : S.writeUserSettings)({ [a.key]: a.value }); this.settings = S.loadSettings(this.cwd); } catch {} return; }
       this.prompt = null;
       if (p.changes.length) { this.pushCommand('/config'); for (const c of p.changes) this.pushNote(`Set ${c.label} to ${bold(c.shown)}`); }
     };
@@ -713,12 +714,12 @@ export class App {
     // Another conversation in place of the one drawn (/clear, /resume, a compacted
     // replay: any new this.lines) is not growth of it. It opens at its bottom.
     if (this._drawn && this._drawn.lines !== this.lines) { this._drawn = null; this.scroll = 0; this._revealed = false; }
-    const { body, foot: rowsBelow, marks, width: laid, at } = this.frame(cols, rows);
+    const { body, foot: rowsBelow, marks, width: laid, at } = marking(() => this.frame(cols, rows)); // select.js reads the marks
     let foot = rowsBelow;
-    const clip = l => pinned(fit(l, cols));
+    const clip = l => pinned(fit(unmark(l), cols));
     // Mouse reporting all through fullscreen: the alternate screen has no scrollback,
     // so without it neither the terminal nor tmux has anything to scroll. The price
-    // is that a plain drag no longer selects text in the terminal; Shift+drag does.
+    // is that a plain drag no longer selects text in the terminal: src/select.js does it.
     // Inline mode leaves the mouse and the scrollback to the terminal.
     const mouse = !!(this.fullscreen && !this.opts.noMouse);
     if (mouse !== !!this._mouse) { this.out.write(mouse ? '\x1b[?1000h\x1b[?1006h\x1b[?1003h' : '\x1b[?1000l\x1b[?1006l\x1b[?1003l'); this._mouse = mouse; }
@@ -742,6 +743,7 @@ export class App {
       const above = foot.length - rowsBelow.length;
       this.footAt = { at: question ? null : at, top: avail + above + 1, cols };
       hover(this, foot, above);
+      select.notice(this, foot, cols);
       const maxScroll = Math.max(0, body.length - avail);
       const start = this.place({ marks, maxScroll, laid, view: [this.tabs.sel, this.viewing, this.transcriptMode].join() });
       this.avail = avail;
@@ -752,6 +754,8 @@ export class App {
       this.scrollMarks(shown, { cols, start, marks, question });
       this.askTop = question && this.prompt.ask ? body.length - askRows - start : null;
       const screen = [...shown, ...foot].slice(0, rows);
+      select.draw(this, screen, { body, foot, marks, start, avail, cols, stuck: this.stuck, scrolls: this.wheelScrolls(),
+        view: [this.tabs.sel, this.viewing, this.transcriptMode, !!this.search, cols].join() });
       let s = '\x1b[?2026h\x1b[H';
       screen.forEach((l, i) => { if (this._prev?.[i] !== l) s += `\x1b[${i + 1};1H\x1b[2K` + clip(l); });
       this.out.write(s + '\x1b[?2026l');
@@ -797,15 +801,16 @@ export class App {
   // prompt that row belongs to, and over the last one the way back to the bottom. Both
   // can be clicked (this.clicks, see onMouse).
   scrollMarks(shown, { cols, start, marks, question }) {
-    this.clicks = [];
+    this.clicks = []; this.stuck = false; // whether a prompt stands over the first row
     if (!this.scroll || this.transcriptMode || this.viewing !== 'main') return;
     const p = marks.findLast(m => m.prompt && m.row + 1 <= start); // the row after its blank one
     if (p) {
       this._drawn.lead = 1;
       const row = p.row + 1;
-      if (row < start) shown[0] = bg(C.userBg, fg(C.userFg, padEnd('❯ ' + truncate(p.prompt.replace(/\s+/g, ' ').trim(), cols - 2).replace('\x1b[0m', ''), cols)));
+      if (this.stuck = row < start) shown[0] = bg(C.userBg, fg(C.userFg, padEnd('❯ ' + truncate(p.prompt.replace(/\s+/g, ' ').trim(), cols - 2).replace('\x1b[0m', ''), cols)));
       this.clicks.push({ y: 1, x0: 1, x1: cols, go: () => { this.scroll += start - row; } });
     }
+    if (this.selection) return; // Claude Code has no label then
     const n = this.tabs.sel ? 0 : this.unseen();
     const t = ` ${question ? 'Waiting for your answer' : n ? newMessages(n) : 'Jump to bottom'} (ctrl+end) ↓ `;
     const x = Math.max(0, Math.round((cols - width(t)) / 2)), y = shown.length;
@@ -891,6 +896,7 @@ export class App {
   // ---- keys
   onKey(k) {
     if (k.mouse) return this.onMouse(k.mouse);
+    if (select.key(this, k)) return;
     if (this.search) return this.onSearchKey(k);
     this.nextAsk();
     settle(this);
@@ -1043,15 +1049,17 @@ export class App {
     if (this.focus === 'agents') this.focus = 'input';
     this.render();
   }
+  wheelScrolls() { return !(this.search || ((this.prompt?.onKey || this.prompt?.picker) && !this.transcriptMode)); }
   // SGR mouse report (keys.js): the wheel scrolls wherever the pointer is
   // (src/wheel.js: how far); src/agentrows.js has the agent rows and the input; a left
   // click on the rows drawn while scrolled up goes to that prompt or to the bottom. The
   // wheel does nothing, as in Claude Code, on ctrl+r and over the /model, /config and
   // /resume lists.
   onMouse(m) {
+    if (select.mouse(this, m)) return;
     if (m.b & 64) {
       if (m.b & 2) return; // sideways wheel (66, 67)
-      if (this.search || ((this.prompt?.onKey || this.prompt?.picker) && !this.transcriptMode)) return;
+      if (!this.wheelScrolls()) return;
       const up = !(m.b & 1);
       this.scrollBy(this.wheel.rows(up ? 1 : -1) * (up ? 1 : -1));
       return this.render();

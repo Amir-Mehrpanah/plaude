@@ -109,7 +109,7 @@ export const CONFIG_ROWS = [
   { label: 'Use auto mode during plan', key: null, def: true, type: 'bool' },
   { label: 'Respect .gitignore in file picker', key: 'respectGitignore', def: true, type: 'bool' },
   { label: 'Skip the /copy picker', key: null, def: false, type: 'bool' },
-  { label: 'Copy on select', key: null, def: true, type: 'bool' },
+  { label: 'Copy on select', key: 'copyOnSelect', def: true, type: 'bool', global: true },
   { label: 'Auto-scroll', key: null, def: true, type: 'bool' },
   { label: 'Open agents view by default', key: null, def: false, type: 'bool' },
   { label: '← opens agents', key: null, def: true, type: 'bool' },
@@ -125,6 +125,7 @@ export function configScreen({ settings, global = {}, info = {} }) {
   return { kind: 'config', bare: true, settings: { ...settings }, global, info, tab: 1, focus: 'search', query: '', sel: 0, top: 0, changes: [], rows: 35 };
 }
 export function rowValue(r, s, g) {
+  if (r.global) s = g;
   if (r.type === 'bool') return on(r.key && s[r.key] !== undefined ? s[r.key] : r.def);
   return r.value(s, g);
 }
@@ -158,9 +159,10 @@ export function configKey(p, k) {
   else if ((k.name === 'space' || k.seq === ' ' || k.name === 'return') && rows[p.sel]?.type === 'bool') {
     const r = rows[p.sel];
     if (!r.key || r.disabled) return null;
-    const cur = p.settings[r.key] !== undefined ? p.settings[r.key] : r.def;
-    p.settings[r.key] = !cur;
-    const ch = { type: 'set', key: r.key, value: !cur, label: r.label, shown: on(!cur) };
+    const kept = r.global ? p.global : p.settings;
+    const cur = kept[r.key] !== undefined ? kept[r.key] : r.def;
+    kept[r.key] = !cur;
+    const ch = { type: 'set', key: r.key, ...(r.global && { global: true }), value: !cur, label: r.label, shown: on(!cur) };
     p.changes = p.changes.filter(c => c.key !== r.key).concat(ch);
     return ch;
   }

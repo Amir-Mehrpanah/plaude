@@ -7,6 +7,7 @@ import { App } from '../src/app.js';
 import { parseKeys, flushKeys, ESC_WAIT } from '../src/keys.js';
 import { resolveClaude } from '../src/engine.js';
 import { PaneSignal, PaneRequests, ShownThread, SEL_OPTION, SESSION_OPTION, BAND_SEL_OPTION } from '../src/plaude.js';
+import { copyText } from '../src/clipboard.js';
 import { makeRestore, trapSignals } from '../src/term.js';
 
 const argv = process.argv.slice(2);
@@ -18,6 +19,7 @@ if (!process.stdin.isTTY || argv.some((a, i) => passthrough.includes(a) && (a.st
 // Everything not consumed here is passed through to the engine (src/args.js).
 const parsed = parseArgs(argv, () => { try { return execFileSync(resolveClaude() || 'claude', ['--help'], { encoding: 'utf8', timeout: 10000 }); } catch { return ''; } });
 const opts = { cwd: process.cwd(), fullscreen: process.env.CLAUDE_CODE_NO_FLICKER !== '0', ...parsed.opts, pass: parsed.pass,
+  clipboard: copyText,
   signal: new PaneSignal(), // plaude's <Left>: src/plaude.js
   selSignal: new PaneSignal({ option: SEL_OPTION, mirror: BAND_SEL_OPTION }), // the selected thread tab, for the band
   sessionSignal: new PaneSignal({ option: SESSION_OPTION }) }; // the session id: the band finds this pane by it
