@@ -17,7 +17,9 @@
 // exits, so a pane that has it is running this interface (the tmux binding and
 // plantui use it in place of the guess). It lives and dies with the pane, so a
 // reused pane id can never inherit it. Outside tmux (no TMUX_PANE) nothing is set.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const LEFT_OPTION = '@plaude_left';
 // Thread tabs (src/tabs.js), the contract with the band (plan 06-ent-plaude-bandclick-band):
@@ -25,9 +27,9 @@ export const LEFT_OPTION = '@plaude_left';
 //                "1".."9" (thread N); unset when the interface exits.
 //   @plaude_req  set on this pane by a click on the band (`plaude-mute click`): "1".."9",
 //                the thread clicked. The interface polls it (every 0.4s), acts on it and
-//                unsets it: it shows that thread, or main when it already shows it; the
-//                repeats of a double click do nothing (Tabs.click). "0" (main) and "last"
-//                (the previous tab) are accepted too.
+//                unsets it: it shows that thread, or main when it already shows it (the
+//                repeats of a double click do nothing: Tabs.click). "0" (main) and
+//                "last" (the previous tab) are accepted too.
 //   @plaude_session  set by this interface on its pane: its Claude session id.
 //                `plaude-mute sync` finds the tui pane of the session the band draws by
 //                it and records it as the server option @plaude_band_pane (a click
@@ -95,8 +97,10 @@ export class PaneSignal {
     const mirror = /^[0-9]+$/.test(String(state)) ? this.mirrored(`set-option -g ${this.mirror} ${state}`) : [];
     this.run('tmux', ['set-option', '-p', '-t', this.pane, this.option, String(state), ...mirror], { timeout: 2000 }, () => {
       this.busy = false; this.sent = state; this.flush();
+      if (this.settled()) this.onSettled?.();
     });
   }
+  settled() { return !this.busy && this.want === this.sent; }
   clear() {
     if (!this.pane) return;
     this.want = null;
@@ -107,6 +111,44 @@ export class PaneSignal {
     for (const m of this.marks) own.push(';', 'set-option', '-p', '-u', '-t', this.pane, TAB_OPTION + m.h);
     this.marks = [];
     try { this.runSync('tmux', mirror.length ? [...mirror, ';', ...own] : own, { stdio: 'ignore', timeout: 2000 }); } catch {}
+  }
+}
+
+// Tells the band which thread's chat is shown: it keeps that thread's entry, finished or
+// not, until the chat is left. Opening or leaving a chat counts as seeing the thread, by
+// a key as by a click: `plaude-mute seen SESSION N...` stops its blink and redraws the
+// band. It runs once `signals` (@plaude_sel, @plaude_session) are on the pane, where the
+// redraw reads them, one call at a time.
+const MUTE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/plaude-mute');
+export class ShownThread {
+  constructor({ pane = process.env.TMUX_PANE, run = execFile, detach = spawn, signals = [] } = {}) {
+    this.pane = pane || null; this.run = run; this.detach = detach; this.signals = signals;
+    this.at = { session: null, n: 0 }; this.todo = []; this.busy = false;
+    for (const s of signals) s.onSettled = () => this.flush();
+  }
+  set(session, n) {
+    const { at } = this;
+    if (!this.pane || (at.session === session && at.n === n)) return;
+    this.at = { session, n };
+    for (const t of [at, this.at]) if (t.session && t.n) this.todo.push(t);
+    this.flush();
+  }
+  // The arguments for one session's threads waiting, taken off the list.
+  next() {
+    const { session } = this.todo[0], mine = this.todo.filter(t => t.session === session);
+    this.todo = this.todo.filter(t => t.session !== session);
+    return [MUTE, 'seen', session, ...new Set(mine.map(t => String(t.n)))];
+  }
+  flush() {
+    if (this.busy || !this.todo.length || !this.signals.every(s => s.settled())) return;
+    this.busy = true;
+    this.run('sh', this.next(), { timeout: 20000 }, () => { this.busy = false; this.flush(); });
+  }
+  // The interface exits, its pane options already unset: that leaves the chat too.
+  close() {
+    if (!this.at.n || !this.at.session) return;
+    this.todo = [this.at];
+    try { this.detach('sh', this.next(), { detached: true, stdio: 'ignore' }).on('error', () => {}).unref(); } catch {}
   }
 }
 

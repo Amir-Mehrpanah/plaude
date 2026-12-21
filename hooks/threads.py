@@ -102,8 +102,10 @@ running work. `live` (not free) only decides numbering. One that rang (only a qu
 drained after the orchestrator's `--done` rings, drain()) stays, marked (blinking),
 until the user's own next prompt in that session (lingering(): `blink` in its entry; the
 UserPromptSubmit hook clears it, seen(), but not for a harness-submitted prompt such as
-a task notification); then it leaves the band. A thread waiting on the user blinks from
-its `--wait` until that prompt too (calling()), and stays, marked, until answered.
+a task notification) or until its chat was seen in the interface (tui/, band_seen());
+then it leaves the band, with that chat while it is the one shown (`shown`). A thread
+waiting on the user blinks from its `--wait` until then too (calling()), and stays,
+marked, until answered.
 The cue fits its width by marching, never by cutting (band(), marquee()). The tmux band
 reads the most recently changed record of a session that still runs (latest_record(),
 session_live()): a session that ended shows nothing, so with no session running the band
@@ -111,7 +113,7 @@ is just [project].
 
     python3 threads.py cue [--session ID] [--width N] [--project NAME] [--label-width N]
                                             the status cue, e.g. [\u266adocs, \u266btests]
-    python3 threads.py band [same] [--style STYLE]
+    python3 threads.py band [same] [--style STYLE] [--shown "SESSION=N[,N] ..."]
                                             the tmux band (with the threads that rang
                                             and await the user's next prompt): the
                                             format, then 1 while it marches, else 0
@@ -1724,7 +1726,7 @@ def seen(data, n=None):
 
 
 def band(data, is_muted=False, width=None, project=None, label_width=None, linger=False,
-         style=None, now=None, sel_style=None):
+         style=None, now=None, sel_style=None, shown=()):
     """(text, moving): the cue and whether it changes with time alone.
 
     The entries are the active threads (active()) and, with `linger` (the tmux band),
@@ -1747,6 +1749,10 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     next event (a lingering entry blinks by its style and leaves at an event, the next
     prompt).
 
+    `shown`: the threads whose chat the band's interface shows (or was just asked to):
+    each keeps its entry, finished and seen or not, so it can be clicked to go back to
+    the main chat; it blinks only while it lingers.
+
     As a tmux format (`style` given) every cell also says what a click on it does
     (render_cells()): the project head is the range `plaude_mute`, thread n's entry the
     range `plaude_t<n>` (`plaude-mute click`), and the separators, the closing bracket,
@@ -1758,14 +1764,14 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     now = time.time() if now is None else now
     threads = data.get("threads") or {}
     width = max(1, int(CUE_WIDTH if width is None else width))
-    shown = set(active(data))
-    after = (set(lingering(data)) - shown) if linger else set()
+    listed = set(active(data))
+    after = (set(lingering(data)) - listed) if linger else set()
     flash = after | (set(calling(data)) if linger else set())
     entries = [(glyph(n, is_muted)
                 + (WAIT_MARK if (threads.get(str(n)) or {}).get("state") == WAIT else "")
                 + (slug((threads.get(str(n)) or {}).get("label", ""), label_width)
                    or UNTITLED), n in flash, n)
-               for n in sorted(shown | after)]
+               for n in sorted(listed | after | {n for n in shown if str(n) in threads})]
     if unowned(data):  # a running task with no thread still shows: never an empty band
         entries.append((UNOWNED_MARK, False, None))
     if project:  # idle: [demo], muted or not (mute swaps glyphs, and idle draws none)
@@ -1925,8 +1931,9 @@ def session_band(session_id=None, width=None, project=None, label_width=None, li
 
 
 def session_band_of(session_id=None, width=None, project=None, label_width=None,
-                    linger=False, style=None, sel_style=None):
-    """(session id, text, moving): session_band() and the session it drew (None: none)."""
+                    linger=False, style=None, sel_style=None, shown=None):
+    """(session id, text, moving): session_band() and the session it drew (None: none).
+    `shown`: {session id: the threads its interface shows} (band())."""
     try:
         if session_id:
             data = load(session_id)
@@ -1935,14 +1942,23 @@ def session_band_of(session_id=None, width=None, project=None, label_width=None,
     except Exception:
         data = {}
     text, moving = band(data, muted(), width, project, label_width, linger, style,
-                        sel_style=sel_style)
+                        sel_style=sel_style, shown=(shown or {}).get(session_id, ()))
     return session_id or None, text, moving
 
 
+def parse_shown(text):
+    """{session id: [thread, ...]} of `band --shown`: "SESSION=N[,N] ..." (plaude-mute)."""
+    out = {}
+    for item in (text or "").split():
+        session, _, numbers = item.partition("=")
+        out[session] = [n for n in map(_thread_no, numbers.split(",")) if n]
+    return out
+
+
 def band_seen(n, session_id=None):
-    """The user clicked thread n on the band (`plaude-mute click`): it counts as seeing
-    it, as a prompt does (seen()), in the session the band shows (None: latest_session()).
-    Returns whether its blink stopped (the band needs a redraw)."""
+    """The user clicked thread n on the band (`plaude-mute click`), or opened or left its
+    chat (`plaude-mute seen`): it counts as seeing it, as a prompt does (seen()), in the
+    session `session_id` (None: the one the band shows, latest_session()). Returns whether its blink stopped (the band needs a redraw)."""
     n = _thread_no(n)
     if n is None:
         return False
@@ -1966,6 +1982,7 @@ def session_cue(session_id=None, width=None, project=None, label_width=None):
 
 USAGE = ("usage: threads.py cue [--session ID] [--width N] [--project NAME] [--label-width N]\n"
          "       threads.py band [same] [--style STYLE] [--sel-style STYLE]\n"
+         "                       [--shown 'SESSION=N[,N] ...']\n"
          "         (prints the format, 1/0 moving, and the session id it drew)\n"
          "       threads.py seen N [--session ID]\n")
 
@@ -1987,7 +2004,7 @@ def main(argv):
     if argv and argv[0] in ("cue", "band"):
         opts, rest = {}, argv[1:]
         names = ("--session", "--width", "--project", "--label-width", "--style",
-                 "--sel-style")
+                 "--sel-style", "--shown")
         while len(rest) >= 2 and rest[0] in names:
             opts[rest[0]] = rest[1]
             rest = rest[2:]
@@ -2000,7 +2017,8 @@ def main(argv):
                 # line 3 the session it draws (empty: none; plaude-mute finds its tui pane)
                 session, text, moving = session_band_of(
                     *args, linger=True, style=opts.get("--style", "blink"),
-                    sel_style=opts.get("--sel-style") or None)
+                    sel_style=opts.get("--sel-style") or None,
+                    shown=parse_shown(opts.get("--shown")))
                 print(text)
                 print("1" if moving else "0")
                 print(session or "")

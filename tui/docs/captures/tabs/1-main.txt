@@ -1,12 +1,12 @@
  ▐▛███▛█   Claude Code v2.1.354
 ▝▜██████▀  Opus 5.6 · API Usage Billing
- ▝▝   ▝▝   /tmp/tui-tabs-pgAW/proj
+ ▝▝   ▝▝   /tmp/tui-tabs-nHet/proj
 
 ❯ hello
 
 ● Hello from the fake model.
 
-✻ Crunched for 0s · done 21:23
+✻ Crunched for 0s · done 23:27
 
 
 

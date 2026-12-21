@@ -484,7 +484,7 @@ whose background work still runs; a waiting thread (`--wait`) carries `?` after 
 (`[♫?beta]`). Numbering is separate: `plaude-thread list` still shows every live number,
 each with its glyph (`3  ♫♪ gamma`; `3  ⠇ gamma` muted) and its queue.
 A thread that rang (only an emptied queue rings) stays on the tmux band until your next
-message in that session, blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal
+message in that session, or until you have seen its chat, blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal
 that does not blink; VS Code's terminal blinks only with `"terminal.integrated.textBlinking": true`, off by default). Each id is drawn as notes joined to its topic: as many
 `♫` (2 each) as fit, plus a `♪` for an odd id (`♪` 1, `♫` 2, `♫♪` 3, `♫♫` 4, `♫♫♪` 5), e.g.
 `[♪alpha, ♫beta, ♫♪gamma]`; `[♪]` with no active thread. On the band topics are slugged and
@@ -545,7 +545,9 @@ the session the band draws to the thread's chat (clicking the thread it already 
 the main chat; a double click counts once) and shows its window -- `plaude-mute sync` finds
 that pane by its `@plaude_session` and keeps it as `@plaude_band_pane`; with none found, the
 interface in the clicked window (the pane that publishes `@plaude_sel`) -- and counts as seeing
-the thread: a blinking or waiting entry stops blinking, as on your next prompt. The thread that
+the thread: a blinking or waiting entry stops blinking, as on your next prompt. So does opening or
+leaving its chat by a key. A finished thread keeps its entry while its chat is the one shown, so it
+can be clicked to go back to main, and leaves the band with the chat. The thread that
 interface shows (`@plaude_band_sel`, which it keeps in step) is drawn in `@plaude_sel_style`,
 the bright shade of the band's colour. This needs tmux's mouse, which `plaude.tmux.conf` turns on (`set -g
 mouse on`): programs that take the mouse (Claude Code, the tree, tui/) still get every click,

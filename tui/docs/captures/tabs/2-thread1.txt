@@ -1,6 +1,6 @@
  ▐▛███▛█   Claude Code v2.1.354
 ▝▜██████▀  Opus 5.6 · API Usage Billing
- ▝▝   ▝▝   /tmp/tui-tabs-pgAW/proj
+ ▝▝   ▝▝   /tmp/tui-tabs-nHet/proj
 
 ❯ look into the flaky build
 

@@ -38,11 +38,17 @@
 #                        interface (tui/) of the session the band draws -- the pane
 #                        sync found by its @plaude_session, @plaude_band_pane; CLIENT
 #                        is switched to it -- for thread N's chat, or main when it
-#                        shows N already (@plaude_req N, tui/src/plaude.js); with no such pane, the one in WINDOW of server
-#                        SOCKET that publishes @plaude_sel. It counts as seeing thread
+#                        shows N already (@plaude_req N, tui/src/plaude.js); with no
+#                        such pane, the one in WINDOW of server SOCKET that publishes
+#                        @plaude_sel. It counts as seeing thread
 #                        N: its blink stops, as
 #                        on the user's next prompt (hooks/threads.py band_seen), and
 #                        the band is synced.
+#   plaude-mute seen SESSION N...
+#                        the interface (tui/) opened or left the chats of threads N: they
+#                        count as seen, as above, and the band is synced. It keeps the
+#                        thread whose chat is shown, finished or not, and drops a
+#                        finished one with this call as its chat is left.
 #   plaude-mute tick SOCKET
 #                        sync that one server: the status bar runs it, through
 #                        #{?@plaude_tick,#(... tick ...),}, once per
@@ -146,6 +152,29 @@ option() {
     $run tmux -S "$1" show-options -gqv "$2" 2>/dev/null </dev/null
 }
 
+# What an interface (tui/) shows, "SEL|REQ" of its pane: the thread whose chat it is on
+# (@plaude_sel, 0 the main one) and the one a click just asked for (@plaude_req, not acted
+# on yet); "-" for none.
+shows='#{?#{m/r:^[0-9]$,#{@plaude_sel}},#{@plaude_sel},-}|#{?#{m/r:^[1-9]$,#{@plaude_req}},#{@plaude_req},-}'
+
+# tui_panes SOCKET: per Claude session with a tui pane (its pane option @plaude_session,
+# tui/src/plaude.js) a line "SESSION PANE SEL|REQ". Several panes may carry a session (a
+# SIGKILLed tui leaves its options on a surviving shell): prefer a live pane running node
+# (the tui), then the one whose window was active last -- all from the one tmux call.
+tui_panes() {
+    $run tmux -S "$1" list-panes -a \
+        -F "#{pane_id}|#{@plaude_session}|$shows|#{pane_dead}|#{window_activity}|#{pane_current_command}" \
+        2>/dev/null </dev/null \
+        | awk -F'|' '$1 ~ /^%[0-9]+$/ && $2 ~ /^[0-9A-Za-z_-]+$/ {
+                rank = ($5 == 0) * 2 + ($7 == "node")
+                act = $6 + 0
+                if (!($2 in pick) || rank > best[$2] || (rank == best[$2] && act > when[$2])) {
+                    best[$2] = rank; when[$2] = act; pick[$2] = $1 " " $3 "|" $4
+                }
+            }
+            END { for (s in pick) print s, pick[s] }'
+}
+
 # push SOCKET: set that server's band (@plaude_mute) from its own options, and
 # @plaude_tick while the band marches, unset once it is still.
 push() {
@@ -154,44 +183,42 @@ push() {
     case "$width" in *[!0-9]*) width="" ;; esac
     style=$(option "$1" @plaude_linger_style)
     sel=$(option "$1" @plaude_sel_style)
-    out=""
-    if have_threads; then
-        out=$(python3 "$threads_py" band --width "$(room "$1")" --project "$project" \
-            ${width:+--label-width "$width"} ${style:+--style "$style"} \
-            ${sel:+--sel-style "$sel"} 2>/dev/null) || out=""
-    fi
-    session=""
-    if [ -n "$out" ]; then
-        value=$(printf '%s\n' "$out" | sed -n 1p)
-        moving=$(printf '%s\n' "$out" | sed -n 2p)
-        session=$(printf '%s\n' "$out" | sed -n 3p)
-    else
-        value=$(fallback "$(literal "$project")") moving=0
-    fi
-    # The tui pane of the session the band draws (its pane option @plaude_session,
-    # tui/src/plaude.js): @plaude_band_pane, where a click on a thread goes, and its
-    # tab, @plaude_band_sel, which the band highlights (the tui keeps it in step).
-    # None found: both unset, and the band reads the viewed pane's @plaude_sel.
-    sock=$1 bpane="" bsel=""
-    case "$session" in ''|*[!0-9A-Za-z_-]*) ;; *)
-        # Several panes may carry the session (a SIGKILLed tui leaves its options on a
-        # surviving shell): prefer a live pane running node (the tui), then the one
-        # whose window was active last -- all from the one tmux call.
-        found=$($run tmux -S "$sock" list-panes -a \
-            -F '#{pane_id}|#{@plaude_session}|#{@plaude_sel}|#{pane_dead}|#{window_activity}|#{pane_current_command}' \
-            2>/dev/null </dev/null \
-            | awk -F'|' -v s="$session" '$2 == s {
-                    rank = ($4 == 0) * 2 + ($6 == "node")
-                    act = $5 + 0
-                    if (!n++ || rank > best || (rank == best && act > when)) {
-                        best = rank; when = act; pick = $1 " " $3
-                    }
-                }
-                END { if (n) print pick }')
-        set -- $found
-        bpane=${1:-} bsel=${2:-} ;;
-    esac
-    case "$bpane" in %[0-9]*) ;; *) bpane="" ;; esac
+    room=$(room "$1")
+    sock=$1
+    # The band keeps the thread an interface shows, so it is drawn again when that changed
+    # meanwhile: of two syncs at once, neither leaves the band as it was before a click.
+    for try in 1 2 3; do
+        panes=$(tui_panes "$sock")
+        shown=$(printf '%s\n' "$panes" | awk '{ split($3, t, "|"); n = ""
+                for (i = 1; i <= 2; i++) if (t[i] ~ /^[1-9]$/) n = n (n ? "," : "") t[i]
+                if (n) printf "%s=%s ", $1, n }')
+        out=""
+        if have_threads; then
+            out=$(python3 "$threads_py" band --width "$room" --project "$project" \
+                ${width:+--label-width "$width"} ${style:+--style "$style"} \
+                ${sel:+--sel-style "$sel"} ${shown:+--shown "$shown"} 2>/dev/null) || out=""
+        fi
+        session=""
+        if [ -n "$out" ]; then
+            value=$(printf '%s\n' "$out" | sed -n 1p)
+            moving=$(printf '%s\n' "$out" | sed -n 2p)
+            session=$(printf '%s\n' "$out" | sed -n 3p)
+        else
+            value=$(fallback "$(literal "$project")") moving=0
+        fi
+        # The tui pane of the session the band draws: @plaude_band_pane, where a click on
+        # a thread goes, and its tab, @plaude_band_sel, which the band highlights (the tui
+        # keeps it in step). None found: both unset, and the band reads the viewed pane's
+        # @plaude_sel.
+        bpane="" bsel=""
+        [ -n "$session" ] || break
+        set -- $(printf '%s\n' "$panes" | awk -v s="$session" '$1 == s { print $2, $3 }')
+        [ "$#" -eq 2 ] || break
+        bpane=$1
+        now=$($run tmux -S "$sock" display-message -p -t "$bpane" "$shows" 2>/dev/null </dev/null)
+        bsel=${now%%|*}
+        [ "$now" = "$2" ] && break
+    done
     case "$bsel" in *[!0-9]*) bsel="" ;; esac
     # one tmux call: the band, its pane and its tick change together
     set -- set-option -g @plaude_mute "$value" ';' set-option -g @plaude_mute_bin "$self"
@@ -297,6 +324,16 @@ tick() {
     return 0
 }
 
+# seen SESSION N...: see the header.
+seen() {
+    session=$1
+    shift
+    if have_threads; then
+        for n in "$@"; do python3 "$threads_py" seen "$n" --session "$session" >/dev/null 2>&1; done
+    fi
+    sync
+}
+
 toggle() {
     if [ -e "$flag" ]; then rm -f "$flag"; state=unmuted
     else mkdir -p "$(dirname "$flag")" && : > "$flag"; state=muted; fi
@@ -310,33 +347,46 @@ click() {
         plaude_mute) toggle ;;
         plaude_t[1-9])
             n=${1#plaude_t}
-            # a pane that publishes @plaude_sel; compared with empty, as tmux takes the
-            # "0" of the main chat for false
-            shows='#{?#{!=:#{@plaude_sel},},#{pane_id},}'
+            # a pane that publishes @plaude_sel: "PANE WINDOW SEL"; compared with empty,
+            # as tmux takes the "0" of the main chat for false
+            tui='#{?#{!=:#{@plaude_sel},},#{pane_id} #{window_id} #{@plaude_sel},}'
+            back=""
             if tools && [ -S "$2" ]; then
                 pane=""
                 # the band's own tui pane (push), while it still runs the interface
                 bpane=$(option "$2" @plaude_band_pane)
                 case "$bpane" in %[0-9]*)
                     pane=$($run tmux -S "$2" display-message -p -t "$bpane" \
-                        "$shows" 2>/dev/null </dev/null) ;;
+                        "$tui" 2>/dev/null </dev/null) ;;
                 esac
                 if [ -n "$pane" ]; then
                     # show it: its window, in its session, to the client that clicked
                     if [ -n "$4" ]; then
-                        $run tmux -S "$2" switch-client -c "$4" -t "$pane" \
+                        $run tmux -S "$2" switch-client -c "$4" -t "${pane%% *}" \
                             >/dev/null 2>&1 </dev/null
                     else
-                        $run tmux -S "$2" select-window -t "$pane" >/dev/null 2>&1 </dev/null
+                        $run tmux -S "$2" select-window -t "${pane%% *}" >/dev/null 2>&1 </dev/null
                     fi
                 elif [ -n "$3" ]; then  # none known: the viewed window's interface
-                    pane=$($run tmux -S "$2" list-panes -t "$3" -F "$shows" \
+                    pane=$($run tmux -S "$2" list-panes -t "$3" -F "$tui" \
                         2>/dev/null </dev/null | sed -n '/./{p;q;}')
                 fi
-                [ -n "$pane" ] && $run tmux -S "$2" set-option -p -t "$pane" @plaude_req "$n" \
-                    >/dev/null 2>&1 </dev/null
+                if [ -n "$pane" ]; then
+                    [ "${pane##* }" = "$n" ] && back=1
+                    # On thread n's chat already, but in a window the client did not see:
+                    # the click shows it; asked, the interface would go back to main.
+                    case "$back $pane" in
+                        "1 "*" $3 "*|" "*)
+                            $run tmux -S "$2" set-option -p -t "${pane%% *}" @plaude_req "$n" \
+                                >/dev/null 2>&1 </dev/null ;;
+                        *) back="" ;;
+                    esac
+                fi
             fi
-            if have_threads && [ "$(python3 "$threads_py" seen "$n" 2>/dev/null)" = 1 ]; then
+            # Going back to main, the interface redraws the band once it has left the chat
+            # (seen, below): a sync here would only draw the thread it is leaving.
+            if have_threads && [ "$(python3 "$threads_py" seen "$n" 2>/dev/null)" = 1 ] \
+                    && [ -z "$back" ]; then
                 sync
             fi ;;
     esac
@@ -349,6 +399,7 @@ case "${1:-toggle}" in
     sync) sync ;;
     tick) tick "${2:-${TMUX%%,*}}" ;;
     click) click "$2" "$3" "$4" "$5" ;;
+    seen) shift; seen "$@" ;;
     toggle) toggle ;;
-    *) echo "usage: plaude-mute [status|--icon|sync|tick SOCKET|click RANGE SOCKET WINDOW [CLIENT]]" >&2; exit 2 ;;
+    *) echo "usage: plaude-mute [status|--icon|sync|tick SOCKET|seen SESSION N...|click RANGE SOCKET WINDOW [CLIENT]]" >&2; exit 2 ;;
 esac

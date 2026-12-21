@@ -20,9 +20,10 @@ import { stripTabHint } from './route.js';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // tui/ and hooks/ sit side by side in the repo and in ~/.claude/tools.
 export const threadviewScript = () => process.env.PLAUDE_THREADVIEW || path.resolve(HERE, '../../hooks/threadview.py');
-// A click on the same thread this soon after the last one is the same physical double
-// (or triple) click: up to 0.5s apart, plus the 0.4s between reads of @plaude_req.
-const CLICK_REPEAT = 1000;
+
+// tmux drops the repeats of a double click up to its 0.3s (plaude.tmux.conf). A slower
+// one arrives as two requests, read at most one poll of @plaude_req (0.4s) apart.
+const CLICK_REPEAT = 600;
 
 const statSig = f => { try { const s = fs.statSync(f); return `${s.size}:${s.mtimeMs}`; } catch { return '-'; } };
 
@@ -86,11 +87,9 @@ export class Tabs {
     if (Number.isInteger(r?.click)) return this.click(r.click);
     return Number.isInteger(r?.goto) ? this.select(r.goto) : false;
   }
-  // A click on thread n's band entry: show it, or go back to main when it is the one
-  // shown. The repeats of a double click do nothing.
+  // A click on thread n's band entry shows it, or goes back to main when it is shown.
   click(n, now = Date.now()) {
-    const c = this.clicked;
-    const repeat = c && c.n === n && now - c.at < CLICK_REPEAT;
+    const repeat = this.clicked?.n === n && now - this.clicked.at < CLICK_REPEAT;
     const changed = !repeat && this.select(n === this.sel ? 0 : n);
     this.clicked = { n, at: now };
     return changed;

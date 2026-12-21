@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { leftState, PaneSignal, LEFT_OPTION, SEL_OPTION, TAB_OPTION } from '../src/plaude.js';
+import { leftState, PaneSignal, ShownThread, LEFT_OPTION, SEL_OPTION, TAB_OPTION } from '../src/plaude.js';
 import { Editor } from '../src/editor.js';
 
 const app = (over = {}) => ({ prompt: null, search: null, transcriptMode: false, focus: 'input', editor: new Editor(), ...over });
@@ -68,6 +68,25 @@ test('PaneSignal: clear unsets; outside tmux nothing runs', () => {
   const s = new PaneSignal({ pane: '', run: none.run, runSync: none.runSync });
   s.publish('home'); s.clear();
   assert.deepEqual(none.calls, []);
+});
+
+test('ShownThread: a chat opened or left is seen, once the pane says what is shown', () => {
+  const r = recorder(), sel = new PaneSignal({ pane: '%7', run: r.run, option: SEL_OPTION });
+  const calls = [], done = [], detached = [];
+  const shown = new ShownThread({ pane: '%7', signals: [sel], run: (c, a, o, cb) => { calls.push(a.slice(1)); done.push(cb); },
+    detach: (c, a, o) => { detached.push([a.slice(1), o.detached]); return { on() { return this; }, unref() {} }; } });
+  const show = (sid, n) => { sel.publish(String(n)); shown.set(sid, n); };
+  show(null, 0); show('s', 0); r.pending.shift()();
+  assert.deepEqual(calls, [], 'main alone says nothing');
+  show('s', 3); assert.deepEqual(calls, [], '@plaude_sel is not on the pane yet');
+  r.pending.shift()(); assert.deepEqual(calls, [['seen', 's', '3']]);
+  show('s', 2); show('s', 0); r.pending.shift()(); r.pending.shift()();
+  assert.equal(calls.length, 1, 'one call at a time');
+  done.shift()(); assert.deepEqual(calls[1], ['seen', 's', '3', '2'], 'what changed meanwhile, in one call');
+  done.shift()(); assert.equal(calls.length, 2);
+  show('s', 0); shown.close(); assert.deepEqual(detached, [], 'exit from main');
+  show('s', 1); shown.close(); assert.deepEqual(detached, [[['seen', 's', '1'], true]], 'exit from a chat leaves it');
+  new ShownThread({ pane: '', run: () => assert.fail() }).set('s', 1);
 });
 
 test('PaneSignal.mark: the tab per message, stale marks dropped, all unset on clear', () => {

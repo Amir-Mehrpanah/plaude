@@ -49,20 +49,16 @@ test('SGR mouse reports parse; keys around them still parse', () => {
     [{ b: 0, x: 12, y: 30, up: false }, 'a', { b: 0, x: 12, y: 30, up: true }, { b: 65, x: 1, y: 1, up: false }]);
 });
 
-test('band clicks: another thread switches, the shown one goes back to main, a double click counts once', () => {
+test('band clicks: another thread switches, the shown one goes back to main', () => {
   const { view } = fixture();
   const t = new Tabs(); t.setView(view);
-  assert.equal(t.click(2, 0), false, 'unknown thread');
-  assert.ok(t.click(1, 1000)); assert.equal(t.sel, 1);
-  assert.equal(t.click(1, 1400), false); assert.equal(t.click(1, 1900), false);
-  assert.equal(t.sel, 1, 'a triple click ends on the thread');
-  assert.ok(t.click(3, 2000)); assert.equal(t.sel, 3, 'another thread at once');
-  assert.ok(t.click(3, 3500)); assert.equal(t.sel, 0, 'the shown thread: main');
-  assert.equal(t.click(3, 3800), false); assert.equal(t.sel, 0, 'its double click ends on main');
-  t.click(1, 9000); t.select(0);
-  assert.ok(t.click(1, 9200), 'after a key switch a click is a new one');
-  t.select(0); t.select(1);
-  assert.ok(t.click(1, 9300)); assert.equal(t.sel, 0, 'opened by a key, closed by a click');
+  let now = 0; const click = (n, after = 1000) => t.click(n, now += after);
+  assert.equal(click(2), false, 'unknown thread');
+  assert.ok(click(1)); assert.equal(t.sel, 1);
+  assert.equal(click(1, 420), false); assert.equal(click(1, 420), false); assert.equal(t.sel, 1, 'a slow triple click counts once');
+  assert.ok(click(3, 0)); assert.equal(t.sel, 3, 'another thread at once');
+  assert.ok(click(3)); assert.equal(t.sel, 0, 'the shown thread: main');
+  t.select(1); assert.ok(click(1, 0)); assert.equal(t.sel, 0, 'opened by a key, closed by a click');
 });
 
 test('tab requests: goto, last, unknown thread, thread that disappears', () => {
@@ -185,9 +181,8 @@ test('App: no tab row; Alt+N / Alt+` / band clicks switch, the hint row names th
   noRow(); assert.match(s[23], /^  thread 1 · scouting · Alt\+0 main · ⏸ manual mode on/);
   for (const k of parseKeys('\x1b`')) app.onKey(k);
   assert.equal(app.tabs.sel, 0);
-  app.onTabKey(parseRequest('3')); app.onTabKey(parseRequest('3'));
-  assert.equal(app.tabs.sel, 3, 'a double click on the band ends on the thread');
-  app.tabs.clicked.at -= 2000; app.onTabKey(parseRequest('3'));
+  app.onTabKey(parseRequest('3')); assert.equal(app.tabs.sel, 3);
+  app.tabs.clicked.at -= 1000; app.onTabKey(parseRequest('3'));
   assert.equal(app.tabs.sel, 0, 'a click on the shown thread: main');
   app.onTabKey({ goto: 3 });
   for (let y = 1; y <= 24; y++) for (const k of parseKeys(`\x1b[<0;4;${y}M\x1b[<0;4;${y}m`)) app.onKey(k);

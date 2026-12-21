@@ -1794,6 +1794,20 @@ class BandClick(Base):
         self.assertIs(record["threads"]["3"].get("blink"), True)  # only the clicked one
         self.assertFalse(threads.seen(record, 2))
 
+    def test_band_keeps_the_thread_shown(self):
+        record = self.record()
+        threads.seen(record)  # 2 rang and was seen: off the band, but for its chat
+        draw = lambda **kw: threads.band(record, project="demo", width=80, linger=True,
+                                         style="blink", sel_style=SEL, **kw)[0]
+        self.assertNotIn("plaude_t2", draw())
+        self.assertIn("#[range=user|plaude_t2]", draw(shown=[2]))
+        self.assertNotIn("#[blink]", draw(shown=[2]))
+        self.assertNotIn("plaude_t7", draw(shown=[7]))  # no such thread
+        self.assertEqual(draw(shown=[3]), draw())  # active: there once
+        threads.played(record, 2)  # it finishes while shown: it blinks as ever
+        self.assertIn("#[blink]", draw(shown=[2]))
+        self.assertEqual(threads.parse_shown("a=2,3 b=x c="), {"a": [2, 3], "b": [], "c": []})
+
     def test_seen_command_clears_the_clicked_threads_blink(self):
         threads.declare("s", 2, "beta")
         threads.declare("s", 3, "gamma", mark=threads.WAIT)  # waiting: blinks too
@@ -1831,7 +1845,7 @@ class BandClick(Base):
                      if line.startswith("bind-key -n " + key)]
             self.assertEqual(len(again), 1)
             self.assertIn("#{m:plaude_t*,#{mouse_status_range}}", again[0])
-            self.assertIn("@plaude_click_x", again[0])
+            self.assertIn("@plaude_click", again[0])
             self.assertIn("click", again[0])
 
 
@@ -1899,10 +1913,10 @@ class BandClickOnTmux(Base):
             click(x)
             self.assertTrue(self.wait(lambda: req() == "3", 5), (x, line, req()))
         self.assertEqual(threads.lingering(threads.load("s")), [2])  # 2 still blinks
-        # tmux's DoubleClick1Status and TripleClick1Status, at once after that click: at
-        # the same place (or a cell off) one physical double click, which asks nothing
+        # tmux's DoubleClick1Status and TripleClick1Status, at once after that click: on
+        # the same entry one physical double click, which asks nothing
         self.tmux(self.inner, "set-option", "-p", "-u", "-t", "demo", "@plaude_req")
-        for at in (x, x - 1):
+        for at in (x - 1, x + 2):
             click(at, 0)
         time.sleep(0.8)
         self.assertEqual(req(), "")
@@ -1997,6 +2011,64 @@ class BandClickOnTmux(Base):
         subprocess.run(["sh", MUTE, "sync"], env=self.env)
         self.assertEqual(self.option("@plaude_band_pane"), "")
         self.assertEqual(self.option("@plaude_band_sel"), "")
+
+    def test_a_finished_thread_stays_while_its_chat_is_shown(self):
+        conf = os.path.join(ROOT, "plaude.tmux.conf")
+        for name in ("demo", "tree"):
+            self.assertEqual(self.tmux(self.inner, "-f", conf, "new-session", "-d", "-s", name,
+                                       "-x", "80", "-y", "10", "sleep 600").returncode, 0)
+        self.addCleanup(self.tmux, self.inner, "kill-server")
+        self.tmux(self.inner, "set-option", "-g", "@plaude_project", "demo")
+        pane = lambda **kw: [self.tmux(self.inner, "set-option", "-p", "-t", "demo",
+                                       "@plaude_" + k, v) for k, v in kw.items()]
+        req = lambda: self.tmux(self.inner, "display", "-p", "-t", "demo",
+                                "#{@plaude_req}").stdout.strip()
+        mute = lambda *a: subprocess.run(["sh", MUTE] + list(a), env=self.env)
+        band = lambda: self.option("@plaude_mute")
+        pane(session="s", sel="0", req="")
+        threads.declare("s", 2, "beta")
+        threads.declare("s", 3, "gamma")
+        with threads.locked("s"):
+            record = threads.load("s")
+            threads.played(record, 2)
+            threads.save("s", record)
+        mute("sync")
+        _, row = self.attach("demo")
+        self.assertTrue(self.wait(lambda: "beta" in row(), 5), row())
+        # clicked: seen, and it stays from the click on, before the interface acts on it
+        self.click_at(row().index("beta"))
+        self.assertTrue(self.wait(lambda: req() == "2", 5), row())
+        self.assertTrue(self.wait(lambda: "#[blink]" not in band(), 5), band())
+        self.assertEqual(threads.lingering(threads.load("s")), [])
+        self.assertIn("plaude_t2", band())
+        pane(req="", sel="2")  # the interface shows it
+        mute("seen", "s", "2")
+        self.assertIn("plaude_t2", band())
+        # finishing (again) while shown it blinks, and the user's prompt leaves it there
+        with threads.locked("s"):
+            record = threads.load("s")
+            threads.played(record, 2)
+            threads.save("s", record)
+        mute("sync")
+        self.assertIn("#[blink]", band())
+        # its chat shown, but the client is elsewhere: a click shows it, no way back asked
+        self.tmux(self.inner, "switch-client", "-t", "tree")
+        client = lambda: self.tmux(self.inner, "list-clients", "-F",
+                                   "#{client_session}").stdout.strip()
+        self.assertTrue(self.wait(lambda: client() == "tree", 5))
+        self.click_at(row().index("beta"))
+        self.assertTrue(self.wait(lambda: client() == "demo", 5), client())
+        self.assertTrue(self.wait(lambda: "#[blink]" not in band(), 5), band())
+        self.assertEqual(req(), "")
+        self.assertIn("plaude_t2", band())
+        # clicked again: back to main; left, it goes
+        self.click_at(row().index("beta"))
+        self.assertTrue(self.wait(lambda: req() == "2", 5), row())
+        self.assertIn("plaude_t2", band())
+        pane(req="", sel="0")
+        mute("seen", "s", "2")
+        self.assertNotIn("plaude_t2", band())
+        self.assertIn("plaude_t3", band())
 
     def test_project_text_is_never_a_format(self):
         """A project name with '%' and '#(...)' draws as itself, from the band and from

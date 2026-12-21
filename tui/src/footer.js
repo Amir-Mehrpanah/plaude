@@ -88,8 +88,7 @@ export function hintLine(st) {
 }
 
 // Which thread's chat is shown (src/tabs.js), ahead of the mode on the hint row, so it
-// takes no row of its own: the band drops a finished thread once it was seen, even
-// while its chat is still open here.
+// takes no row of its own: without tmux there is no band to mark it.
 export function threadHint(st, cols) {
   if (!st.thread) return '';
   const label = truncate(st.thread.label, Math.max(8, Math.min(24, cols - 60)));

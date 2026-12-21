@@ -601,6 +601,7 @@ export class App {
     settle(this);
     this.opts.selSignal?.publish(String(this.tabs.sel));
     if (this.sessionId) this.opts.sessionSignal?.publish(this.sessionId);
+    this.opts.shown?.set(this.sessionId, this.tabs.sel);
     // Another conversation in place of the one drawn (/clear, /resume, a compacted
     // replay: any new this.lines) is not growth of it. It opens at its bottom.
     if (this._drawn && this._drawn.lines !== this.lines) { this._drawn = null; this.scroll = 0; this._revealed = false; }
