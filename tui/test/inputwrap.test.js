@@ -129,7 +129,7 @@ test('footer: the input leaves room for the rows below it, fullscreen and inline
   const full = footer(state(e, { ...st, fullscreen: true }), 40).map(strip);
   assert.equal(full.length, 7 + 2 + 2); assert.match(full.at(-1), /manual mode on/); assert.equal(full.at(-2), '  S');
   const inline = footer(state(e, { ...st, fullscreen: false }), 40).map(strip);
-  assert.equal(inline.length, 24 - 2); assert.match(inline.at(-1), /manual mode on/);
+  assert.equal(inline.length, 24 - 1); assert.match(inline.at(-1), /manual mode on/);
 });
 
 test('resize: the same cursor offset is drawn at the new width', () => {

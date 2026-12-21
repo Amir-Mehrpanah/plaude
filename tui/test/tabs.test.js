@@ -1,4 +1,4 @@
-// Thread tabs: tab row, keys, mouse, per-thread view, model polling, band contract.
+// Thread tabs: keys, band clicks, mouse, per-thread view, model polling, band contract.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +11,7 @@ process.env.CLAUDE_TUI_ENGINE = '/bin/true';
 
 const { strip, width, overlay } = await import('../src/ansi.js');
 const { parseKeys } = await import('../src/keys.js');
-const { Tabs, ThreadModel, threadBlocks, threadLines, measure, SEL_BG } = await import('../src/tabs.js');
+const { Tabs, ThreadModel, threadBlocks, threadLines } = await import('../src/tabs.js');
 const { PaneSignal, PaneRequests, parseRequest, SEL_OPTION, REQ_OPTION, SESSION_OPTION, BAND_SEL_OPTION } = await import('../src/plaude.js');
 const { loadTabKeys } = await import('../src/tabkeys.js');
 const { App } = await import('../src/app.js');
@@ -49,30 +49,20 @@ test('SGR mouse reports parse; keys around them still parse', () => {
     [{ b: 0, x: 12, y: 30, up: false }, 'a', { b: 0, x: 12, y: 30, up: true }, { b: 65, x: 1, y: 1, up: false }]);
 });
 
-test('tab row: hidden without threads; main + threads, selected colour, click regions', () => {
-  const t = new Tabs();
-  assert.equal(t.row(80), null);
+test('band clicks: another thread switches, the shown one goes back to main, a double click counts once', () => {
   const { view } = fixture();
-  t.setView(view);
-  const row = t.row(80);
-  assert.equal(strip(row), '  0 main   1 scouting   3 later  ');
-  assert.ok(row.includes(`\x1b[48;5;${SEL_BG}m`), 'selected tab has its own background');
-  assert.equal(t.hit(2), 0); assert.equal(t.hit(9), 0); assert.equal(t.hit(10), null); assert.equal(t.hit(11), 1); assert.equal(t.hit(25), 3);
-  assert.ok(t.select(1));
-  assert.ok(t.row(80).indexOf(`\x1b[48;5;${SEL_BG}m`) > t.row(80).indexOf('main'));
-});
-
-test('unseen marker: new activity in another thread, cleared when selected', () => {
-  const { view } = fixture();
-  const t = new Tabs();
-  t.setView(view, { 1: 10, 3: 0 });
-  assert.ok(!strip(t.row(80)).includes('●'), 'startup content counts as seen');
-  t.setView(view, { 1: 12, 3: 0 });
-  assert.match(strip(t.row(80)), /1 scouting ●/);
-  t.select(1);
-  assert.ok(!strip(t.row(80)).includes('●'));
-  t.setView(view, { 1: 15, 3: 0 }); // the selected thread grows: still seen
-  assert.ok(!strip(t.row(80)).includes('●'));
+  const t = new Tabs(); t.setView(view);
+  assert.equal(t.click(2, 0), false, 'unknown thread');
+  assert.ok(t.click(1, 1000)); assert.equal(t.sel, 1);
+  assert.equal(t.click(1, 1400), false); assert.equal(t.click(1, 1900), false);
+  assert.equal(t.sel, 1, 'a triple click ends on the thread');
+  assert.ok(t.click(3, 2000)); assert.equal(t.sel, 3, 'another thread at once');
+  assert.ok(t.click(3, 3500)); assert.equal(t.sel, 0, 'the shown thread: main');
+  assert.equal(t.click(3, 3800), false); assert.equal(t.sel, 0, 'its double click ends on main');
+  t.click(1, 9000); t.select(0);
+  assert.ok(t.click(1, 9200), 'after a key switch a click is a new one');
+  t.select(0); t.select(1);
+  assert.ok(t.click(1, 9300)); assert.equal(t.sel, 0, 'opened by a key, closed by a click');
 });
 
 test('tab requests: goto, last, unknown thread, thread that disappears', () => {
@@ -100,12 +90,6 @@ test('thread view: its turns and its agent, interleaved by time, agent labelled'
   assert.ok(!lines.some(l => l.includes('unrelated')));
   assert.equal(threadBlocks(view, 9).length, 0);
   assert.deepEqual(threadLines(view, 3, 80).map(strip).filter(Boolean), ['  Nothing in thread 3 yet']);
-});
-
-test('measure: turns plus agent transcript bytes', () => {
-  const { view, scout } = fixture();
-  assert.equal(measure(view)[1], 2 + fs.statSync(scout).size);
-  assert.equal(measure(view)[3], 0);
 });
 
 test('ThreadModel: runs threadview once per change, never two at a time', () => {
@@ -136,13 +120,13 @@ test('band contract: @plaude_sel published, @plaude_req read and cleared', () =>
   sel.clear(); assert.deepEqual(calls[1], ['set-option', '-p', '-u', '-t', '%3', '@plaude_sel']);
 
   assert.deepEqual([parseRequest('4'), parseRequest('last'), parseRequest('0'), parseRequest('x'), parseRequest('')],
-    [{ goto: 4 }, { last: true }, { goto: 0 }, null, null]);
+    [{ click: 4 }, { last: true }, { goto: 0 }, null, null]);
   const rc = [], got = [];
   let answer = '3\n';
   const req = new PaneRequests({ pane: '%3', onRequest: r => got.push(r), run: (c, a, o, cb) => { rc.push(a); cb(null, a[0] === 'display-message' ? answer : ''); } });
   req.poll();
   assert.deepEqual(rc, [['display-message', '-p', '-t', '%3', `#{${REQ_OPTION}}`], ['set-option', '-p', '-u', '-t', '%3', REQ_OPTION]]);
-  assert.deepEqual(got, [{ goto: 3 }]);
+  assert.deepEqual(got, [{ click: 3 }]);
   answer = ''; req.poll(); assert.equal(rc.length, 3); assert.equal(got.length, 1);
   new PaneRequests({ pane: null, run: () => assert.fail() }).poll();
 });
@@ -171,7 +155,7 @@ function screen(out) { // replay absolute-position draws into a row array
   return rows;
 }
 
-test('App: tab row above the input, Alt+N / Alt+` / click switch, wheel scrolls, @plaude_sel', async () => {
+test('App: no tab row; Alt+N / Alt+` / band clicks switch, the hint row names the thread, wheel scrolls, @plaude_sel', async () => {
   const { view } = fixture();
   const out = fakeOut(), published = [];
   const app = new App({ cwd: tmp(), fullscreen: true, stdout: out, tabKeys: loadTabKeys(path.join(tmp(), 'none.json')),
@@ -186,21 +170,28 @@ test('App: tab row above the input, Alt+N / Alt+` / click switch, wheel scrolls,
   app.draw();
   assert.equal(out.data.split('\x1b[?1000h').length, 2, 'turned on once');
   let s = screen(out);
-  const y = s.findIndex(l => l.startsWith('  0 main'));
-  assert.equal(y + 1, app.tabRowY);
-  assert.match(s[y + 1], /^─+$/, 'input box right under the tab row');
+  const noRow = () => { // the footer is the input box and the hint row, nothing above
+    const y = s.findIndex(l => /^─+$/.test(l));
+    assert.equal(y, 24 - 4, s.join('\n')); assert.equal(s[y - 1], '');
+    assert.ok(!s.some(l => /0 main .*scouting/.test(l)));
+  };
+  noRow(); assert.match(s[23], /^  ⏸ manual mode on/);
   assert.ok(s.some(l => l.includes('Claude Code')));
 
   for (const k of parseKeys('\x1b1')) app.onKey(k);
   assert.equal(app.tabs.sel, 1);
   app.draw(); await app._threadBuild; app.draw(); s = screen(out);
   assert.ok(s.some(l => l.includes('scout › scout found it')), s.join('\n'));
+  noRow(); assert.match(s[23], /^  thread 1 · scouting · Alt\+0 main · ⏸ manual mode on/);
   for (const k of parseKeys('\x1b`')) app.onKey(k);
   assert.equal(app.tabs.sel, 0);
-  for (const k of parseKeys(`\x1b[<0;26;${app.tabRowY}M\x1b[<0;26;${app.tabRowY}m`)) app.onKey(k);
-  assert.equal(app.tabs.sel, 3);
-  for (const k of parseKeys(`\x1b[<0;10;${app.tabRowY - 1}M`)) app.onKey(k);
-  assert.equal(app.tabs.sel, 3, 'a click off the tab row does nothing');
+  app.onTabKey(parseRequest('3')); app.onTabKey(parseRequest('3'));
+  assert.equal(app.tabs.sel, 3, 'a double click on the band ends on the thread');
+  app.tabs.clicked.at -= 2000; app.onTabKey(parseRequest('3'));
+  assert.equal(app.tabs.sel, 0, 'a click on the shown thread: main');
+  app.onTabKey({ goto: 3 });
+  for (let y = 1; y <= 24; y++) for (const k of parseKeys(`\x1b[<0;4;${y}M\x1b[<0;4;${y}m`)) app.onKey(k);
+  assert.equal(app.tabs.sel, 3, 'a click inside the interface switches nothing');
   for (const k of parseKeys('\x1b0')) app.onKey(k);
   assert.equal(app.tabs.sel, 0);
   for (const k of parseKeys('\x1b[<64;5;5M\x1b[<64;5;5M\x1b[<65;5;5M')) app.onKey(k);
@@ -225,9 +216,9 @@ function chat(opts = {}) { // 100 numbered lines, no threads
   return { app, out, add, rows, n, keys: s => { for (const k of parseKeys(s)) app.onKey(k); }, pill: () => rows().map(l => /(\S.*) \(ctrl\+end\) ↓/.exec(l)?.[1]).find(Boolean)?.replace(/^line \d+ +/, '') };
 }
 
-test('App: the wheel scrolls without thread tabs and in the transcript; new output keeps the place', () => {
+test('App: the wheel scrolls without threads and in the transcript; new output keeps the place', () => {
   const { app, out, add, keys, n, rows, pill } = chat();
-  assert.equal(app.tabs.visible(), false);
+  assert.equal(app.tabs.threads().length, 0);
   assert.ok(out.data.includes('\x1b[?1000h\x1b[?1006h'), 'reporting on');
   const bottom = n();
   assert.equal(pill(), undefined, 'nothing drawn over the chat at the bottom');
@@ -347,8 +338,8 @@ test('App: scrolled up, a prompt that wraps onto more rows, and shrinks again, l
   const { view } = fixture();
   const { app, out, keys, add, n, rows, pill } = chat();
   out.rows = 40; app.threadModel.onView(view); app.draw();
-  const footerAt = () => rows().findIndex(l => l.startsWith('  0 main'));
-  const spaced = why => { const y = footerAt(); assert.equal(y + 1, app.tabRowY, why); assert.equal(rows()[y - 1], '', why); assert.match(rows()[y + 1], /^─/, why); };
+  const footerAt = () => rows().findIndex(l => /^─+( ↑|$)/.test(l)); // the input box's top line
+  const spaced = why => { const y = footerAt(); assert.equal(y, app.avail + 1, why); assert.equal(rows()[y - 1], '', why); };
   spaced('at the bottom');
   const y0 = footerAt();
   keys('word '.repeat(40)); assert.ok(footerAt() < y0, 'the box grew');
@@ -369,7 +360,6 @@ test('App: scrolled up, a prompt that wraps onto more rows, and shrinks again, l
   const py = rows().findIndex(l => l.includes('(ctrl+end)')) + 1, px = rows()[py - 1].indexOf('message') + 1;
   keys(`\x1b[<0;${px};${py}M\x1b[<0;${px};${py}m`); assert.equal(app.scroll, 0, 'the pill is clicked where it now is');
   assert.equal(rows()[footerAt() - 2], 'line 102');
-  keys(UP.repeat(3) + `\x1b[<0;26;${app.tabRowY}M\x1b[<0;26;${app.tabRowY}m`); assert.equal(app.tabs.sel, 3, 'and so is the tab row');
 });
 
 test('App: markdown replies laid out anew at another width keep their place; replies are counted', () => {

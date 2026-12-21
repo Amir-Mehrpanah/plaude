@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The mouse wheel in a real tmux: claude-tui on the fake API, fullscreen, no thread
-# tabs. An outer tmux holds a client attached to the inner server, so a wheel report
+# The mouse wheel in a real tmux: claude-tui on the fake API, fullscreen, no
+# threads. An outer tmux holds a client attached to the inner server, so a wheel report
 # typed into the outer pane reaches the inner tmux as a terminal's would, and goes
 # through its WheelUpPane binding (copy-mode when the program has not asked for the
 # mouse). Both servers are private and killed at the end; no paid model call.
@@ -25,7 +25,7 @@ mode() { $I display -p -t s '#{pane_in_mode}#{mouse_any_flag}'; }
 check() { if eval "$2"; then echo "ok - $1"; else echo "not ok - $1"; fail=1; fi; }
 for n in $(seq 10 40); do $I send-keys -t s -l "!echo mark-$n"; $I send-keys -t s Enter; sleep 0.15; done; sleep 1
 b=$(top)
-check "no tab row, mouse reporting on" "! $I capture-pane -p -t s | grep -q '0 main' && [ \"\$(mode)\" = 01 ]"
+check "mouse reporting on" "[ \"\$(mode)\" = 01 ]"
 wheel 64 4; u=$(top); check "wheel up shows older lines ($b -> $u), no copy-mode" "[ $u -lt $b ] && [ \"\$(mode)\" = 01 ]"
 wheel 65 10; check "wheel down returns to the bottom" "[ \"\$(top)\" = $b ]"
 key PageUp; check "PageUp" "[ \"\$(top)\" -lt $b ]"; check "the way back is shown" "$I capture-pane -p -t s | grep -q 'Jump to bottom (ctrl+end) ↓'"; key PageDown; check "PageDown" "[ \"\$(top)\" = $b ]"

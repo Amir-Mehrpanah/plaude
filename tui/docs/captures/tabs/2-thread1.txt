@@ -1,6 +1,6 @@
- ▐▛███▛█   Claude Code v2.1.353
-▝▜██████▀  Opus 5.5 · API Usage Billing
- ▝▝   ▝▝   /tmp/tui-tabs-AM9G/proj
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /tmp/tui-tabs-pgAW/proj
 
 ❯ look into the flaky build
 
@@ -22,9 +22,9 @@
 
 
 
-  0 main   1 flaky build   2 docs pass   4 old topic
+
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ❯
 ────────────────────────────────────────────────────────────────────────────────────────────────────
   STATUS-LINE-OK
-  ⏸ manual mode on (shift+tab to cycle)
+  thread 1 · flaky build · Alt+0 main · ⏸ manual mode on (shift+tab to cycle)

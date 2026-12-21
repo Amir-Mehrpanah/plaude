@@ -84,3 +84,13 @@ test('main position: no row selected, hint as stock', () => {
   assert.equal(strip(hintLine(st)), 'main · ↓ agents · ↑ prompt · esc to prompt');
   assert.equal(strip(hintLine({ ...st, viewing: 'a2' })), 'main · enter to return · ↓ agents · ↑ prompt');
 });
+
+test('hint row names the thread shown, on every focus, and adds no row', () => {
+  const thread = { n: 2, label: 'a rather long label for a thread' };
+  const last = (over, cols = 100) => footer(state({ agents: new Map(), agentOrder: () => [], ...over }), cols, 0).map(strip);
+  const plain = last({}), named = last({ thread, mainKey: 'Alt+0' });
+  assert.equal(named.length, plain.length);
+  assert.equal(named.at(-1), '  thread 2 · a rather long label for… · Alt+0 main · ⏸ manual mode on (shift+tab to cycle)');
+  assert.match(last({ thread, mainKey: 'Alt+0', focus: 'agents', agentSel: -1 }).at(-1), /^  thread 2 · .* · Alt\+0 main · main · ↓ agents/);
+  assert.match(last({ thread: { n: 3, label: '' }, mainKey: '' }).at(-1), /^  thread 3 · ⏸/);
+});

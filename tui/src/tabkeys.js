@@ -40,6 +40,12 @@ export function parseSpec(spec) {
   return { ...m, name };
 }
 
+// The key that goes to main, for the footer: "Alt+0"; '' when tab.goto has none.
+export function mainKeyLabel(keys) {
+  const s = (keys['tab.goto'] || []).find(x => x.name === '{n}');
+  return s ? (s.ctrl ? 'Ctrl+' : '') + (s.meta ? 'Alt+' : '') + (s.shift ? 'Shift+' : '') + '0' : '';
+}
+
 const same = (k, s) => !!k.ctrl === s.ctrl && !!k.meta === s.meta && !!k.shift === s.shift;
 
 // Key event -> { last: true } | { goto: n } | null.

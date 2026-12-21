@@ -5,9 +5,9 @@
 // The model comes from hooks/threadview.py (one JSON object per session:
 // turns[{uuid,at,kind,thread}], threads{N:{label,state,free,opened,turns,agents}}).
 // ThreadModel runs it, off the render path, only when the thread record, the main
-// transcript or a subagent transcript changed. Tabs holds the selection, the
-// previous tab (Alt+`), what the user has seen of each thread (the unseen marker)
-// and the tab row's click regions.
+// transcript or a subagent transcript changed. Tabs holds the selection and the
+// previous tab (Alt+`). The tabs are not drawn here: the threads to click are on the
+// tmux band, and the footer names the thread shown (src/footer.js).
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -20,20 +20,11 @@ import { stripTabHint } from './route.js';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // tui/ and hooks/ sit side by side in the repo and in ~/.claude/tools.
 export const threadviewScript = () => process.env.PLAUDE_THREADVIEW || path.resolve(HERE, '../../hooks/threadview.py');
-export const SEL_BG = 238; // the selected tab: a slightly lighter grey than the input rows
+// A click on the same thread this soon after the last one is the same physical double
+// (or triple) click: up to 0.5s apart, plus the 0.4s between reads of @plaude_req.
+const CLICK_REPEAT = 1000;
 
 const statSig = f => { try { const s = fs.statSync(f); return `${s.size}:${s.mtimeMs}`; } catch { return '-'; } };
-const fileSize = f => { try { return fs.statSync(f).size; } catch { return 0; } };
-
-// How much there is to see in thread N: its turn count plus its agents'
-// transcript bytes. Grows when anything new lands in the thread.
-export function measure(view) {
-  const out = {};
-  for (const [n, t] of Object.entries(view?.threads || {})) {
-    out[n] = (t.turns?.length || 0) + (t.agents || []).reduce((s, a) => s + (a.transcript ? fileSize(a.transcript) : 0), 0);
-  }
-  return out;
-}
 
 export class ThreadModel {
   // `run` is execFile; tests pass a fake. onView(view) gets each fresh model.
@@ -73,49 +64,37 @@ export class ThreadModel {
 }
 
 export class Tabs {
-  constructor() { this.view = null; this.sel = 0; this.prev = 0; this.seen = {}; this.size = {}; this.loaded = false; this.regions = []; }
+  constructor() { this.view = null; this.sel = 0; this.prev = 0; this.clicked = null; }
   threads() { return Object.keys(this.view?.threads || {}).map(Number).filter(n => n >= 1 && n <= 9).sort((a, b) => a - b); }
-  visible() { return this.threads().length > 0; }
-  setView(view, size = measure(view)) {
-    this.view = view; this.size = size;
-    // What is there at startup counts as seen; a thread that shows up later is new.
-    if (!this.loaded) { this.seen = { ...size }; this.loaded = true; }
-    if (this.sel && !this.threads().includes(this.sel)) { this.prev = this.sel; this.sel = 0; }
-    this.seen[this.sel] = this.size[this.sel];
+  // The thread shown, { n, label }, or null on main.
+  current() {
+    if (!this.sel) return null;
+    return { n: this.sel, label: (this.view?.threads?.[String(this.sel)]?.label || '').replace(/\s+/g, ' ').trim() };
   }
-  unseen(n) { return n !== this.sel && (this.size[n] || 0) > (this.seen[n] || 0); }
+  setView(view) {
+    this.view = view;
+    if (this.sel && !this.threads().includes(this.sel)) { this.prev = this.sel; this.sel = 0; }
+  }
   select(n) {
     if (n === this.sel || (n !== 0 && !this.threads().includes(n))) return false;
-    this.prev = this.sel; this.sel = n; this.seen[n] = this.size[n];
+    this.prev = this.sel; this.sel = n; this.clicked = null;
     return true;
   }
-  // { last: true } | { goto: n } (tabkeys.js; the band's @plaude_req)
+  // { last: true } | { goto: n } (tabkeys.js) | { click: n } (the band's @plaude_req)
   request(r) {
     if (r?.last) return this.select(this.threads().includes(this.prev) ? this.prev : 0);
+    if (Number.isInteger(r?.click)) return this.click(r.click);
     return Number.isInteger(r?.goto) ? this.select(r.goto) : false;
   }
-  // The tab row, or null when the session has no threads. Records click regions
-  // (1-based columns) for hit().
-  row(cols) {
-    if (!this.visible()) return null;
-    const ns = [0, ...this.threads()];
-    const room = Math.max(4, Math.floor((cols - 2 - ns.length * 6) / Math.max(1, ns.length - 1)));
-    let s = ' ', x = 2; this.regions = [];
-    for (const n of ns) {
-      const t = this.view.threads[String(n)];
-      const label = n === 0 ? 'main' : truncate((t.label || '').replace(/\s+/g, ' ').trim() || `thread ${n}`, room);
-      const mark = this.unseen(n) ? ' ●' : '';
-      const plain = ` ${n} ${label}${mark} `;
-      const w = width(plain);
-      let cell;
-      if (n === this.sel) cell = bg(SEL_BG, fg(C.userFg, ` ${n} ${label}`) + (mark ? fg(C.yellow, mark) : '') + ' ');
-      else cell = fg(C.dim, ` ${n} `) + fg(n && t.free ? C.border : C.dim, label) + (mark ? fg(C.yellow, mark) : '') + ' ';
-      this.regions.push({ x0: x, x1: x + w - 1, n });
-      s += cell + ' '; x += w + 1;
-    }
-    return truncate(s, cols, '');
+  // A click on thread n's band entry: show it, or go back to main when it is the one
+  // shown. The repeats of a double click do nothing.
+  click(n, now = Date.now()) {
+    const c = this.clicked;
+    const repeat = c && c.n === n && now - c.at < CLICK_REPEAT;
+    const changed = !repeat && this.select(n === this.sel ? 0 : n);
+    this.clicked = { n, at: now };
+    return changed;
   }
-  hit(x) { return this.regions.find(r => x >= r.x0 && x <= r.x1)?.n ?? null; }
 }
 
 // ---- thread view: blocks { at, agent?, lines(cols) }, sorted by time

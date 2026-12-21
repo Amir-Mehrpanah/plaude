@@ -37,8 +37,8 @@
 #                        toggles as above; plaude_tN (thread N's entry) asks the
 #                        interface (tui/) of the session the band draws -- the pane
 #                        sync found by its @plaude_session, @plaude_band_pane; CLIENT
-#                        is switched to it -- for tab N (@plaude_req N, tui/src/
-#                        plaude.js); with no such pane, the one in WINDOW of server
+#                        is switched to it -- for thread N's chat, or main when it
+#                        shows N already (@plaude_req N, tui/src/plaude.js); with no such pane, the one in WINDOW of server
 #                        SOCKET that publishes @plaude_sel. It counts as seeing thread
 #                        N: its blink stops, as
 #                        on the user's next prompt (hooks/threads.py band_seen), and
@@ -310,13 +310,16 @@ click() {
         plaude_mute) toggle ;;
         plaude_t[1-9])
             n=${1#plaude_t}
+            # a pane that publishes @plaude_sel; compared with empty, as tmux takes the
+            # "0" of the main chat for false
+            shows='#{?#{!=:#{@plaude_sel},},#{pane_id},}'
             if tools && [ -S "$2" ]; then
                 pane=""
                 # the band's own tui pane (push), while it still runs the interface
                 bpane=$(option "$2" @plaude_band_pane)
                 case "$bpane" in %[0-9]*)
                     pane=$($run tmux -S "$2" display-message -p -t "$bpane" \
-                        '#{?@plaude_sel,#{pane_id},}' 2>/dev/null </dev/null) ;;
+                        "$shows" 2>/dev/null </dev/null) ;;
                 esac
                 if [ -n "$pane" ]; then
                     # show it: its window, in its session, to the client that clicked
@@ -327,7 +330,7 @@ click() {
                         $run tmux -S "$2" select-window -t "$pane" >/dev/null 2>&1 </dev/null
                     fi
                 elif [ -n "$3" ]; then  # none known: the viewed window's interface
-                    pane=$($run tmux -S "$2" list-panes -t "$3" -F '#{?@plaude_sel,#{pane_id},}' \
+                    pane=$($run tmux -S "$2" list-panes -t "$3" -F "$shows" \
                         2>/dev/null </dev/null | sed -n '/./{p;q;}')
                 fi
                 [ -n "$pane" ] && $run tmux -S "$2" set-option -p -t "$pane" @plaude_req "$n" \

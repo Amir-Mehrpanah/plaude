@@ -87,6 +87,16 @@ export function hintLine(st) {
   return s;
 }
 
+// Which thread's chat is shown (src/tabs.js), ahead of the mode on the hint row, so it
+// takes no row of its own: the band drops a finished thread once it was seen, even
+// while its chat is still open here.
+export function threadHint(st, cols) {
+  if (!st.thread) return '';
+  const label = truncate(st.thread.label, Math.max(8, Math.min(24, cols - 60)));
+  return fg(C.userFg, [`thread ${st.thread.n}`, label].filter(Boolean).join(' · '))
+    + fg(C.dim, (st.mainKey ? ` · ${st.mainKey} main` : '') + ' · ');
+}
+
 export function agentRows(st, cols, now = Date.now()) {
   const order = st.agentOrder();
   if (!order.length) return [];
@@ -124,7 +134,7 @@ export function agentRows(st, cols, now = Date.now()) {
 export function footer(st, cols, now, at = {}) {
   const lines = [];
   if (!st.prompt?.bare) for (const l of st.statusLine || []) lines.push('  ' + fg(C.dim, truncate(l, cols - 2)));
-  if (!st.prompt) lines.push('  ' + hintLine(st));
+  if (!st.prompt) lines.push('  ' + threadHint(st, cols) + hintLine(st));
   // No blank row here (the difference from Claude Code, issues #83402/#60850).
   const rows = agentRows(st, cols, now);
   if (rows.length) at.rows = { line: lines.length, order: st.agentOrder() };
@@ -136,9 +146,9 @@ export function footer(st, cols, now, at = {}) {
     });
   }
   if (st.prompt) return [...st.prompt.render(cols), ...lines];
-  // Inline, the input takes what the screen has left (less the borders, the tab row and
+  // Inline, the input takes what the screen has left (less the borders and
   // the row draw() keeps free): rows beyond it could not be redrawn.
-  const max = !st.screenRows ? Infinity : st.fullscreen ? viewportRows(st.screenRows) : Math.max(1, st.screenRows - 4 - lines.length);
+  const max = !st.screenRows ? Infinity : st.fullscreen ? viewportRows(st.screenRows) : Math.max(1, st.screenRows - 3 - lines.length);
   const box = inputBox(st, cols, max, at);
   if (at.rows) at.rows.line += box.length;
   return [...box, ...lines];

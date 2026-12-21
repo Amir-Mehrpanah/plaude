@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseKeys } from '../src/keys.js';
-import { loadTabKeys, matchTabKey, parseSpec } from '../src/tabkeys.js';
+import { loadTabKeys, mainKeyLabel, matchTabKey, parseSpec } from '../src/tabkeys.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tabkeys-'));
 const hit = (bytes, keys) => parseKeys(bytes).map(k => matchTabKey(k, keys));
@@ -51,4 +51,10 @@ test('key spec parsing', () => {
   assert.deepEqual(parseSpec('meta+ctrl+tab'), { ctrl: true, meta: true, shift: false, name: 'tab' });
   assert.equal(parseSpec('hyper+x'), null);
   assert.equal(parseSpec('alt+'), null);
+});
+
+test('mainKeyLabel: the configured key to main, for the footer', () => {
+  assert.equal(mainKeyLabel(loadTabKeys(path.join(tmp(), 'none.json'))), 'Alt+0');
+  assert.equal(mainKeyLabel({ 'tab.goto': [parseSpec('ctrl+shift+{n}')] }), 'Ctrl+Shift+0');
+  assert.equal(mainKeyLabel({ 'tab.goto': [] }), '');
 });

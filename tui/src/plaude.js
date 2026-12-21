@@ -23,8 +23,11 @@ export const LEFT_OPTION = '@plaude_left';
 // Thread tabs (src/tabs.js), the contract with the band (plan 06-ent-plaude-bandclick-band):
 //   @plaude_sel  set by this interface on its pane: the selected tab, "0" (main) or
 //                "1".."9" (thread N); unset when the interface exits.
-//   @plaude_req  set by anyone on this pane to switch tab: "0".."9" or "last". The
-//                interface polls it (every 0.4s), acts on it and unsets it.
+//   @plaude_req  set on this pane by a click on the band (`plaude-mute click`): "1".."9",
+//                the thread clicked. The interface polls it (every 0.4s), acts on it and
+//                unsets it: it shows that thread, or main when it already shows it; the
+//                repeats of a double click do nothing (Tabs.click). "0" (main) and "last"
+//                (the previous tab) are accepted too.
 //   @plaude_session  set by this interface on its pane: its Claude session id.
 //                `plaude-mute sync` finds the tui pane of the session the band draws by
 //                it and records it as the server option @plaude_band_pane (a click
@@ -108,11 +111,12 @@ export class PaneSignal {
 }
 
 // A tab-switch request on the pane (@plaude_req): poll() reads it, unsets it and
-// hands { goto: n } or { last: true } to onRequest. One tmux call in flight.
+// hands { click: n }, { goto: 0 } or { last: true } to onRequest. One tmux call in flight.
 export function parseRequest(v) {
   v = String(v ?? '').trim();
   if (v === 'last') return { last: true };
-  return /^[0-9]$/.test(v) ? { goto: Number(v) } : null;
+  if (v === '0') return { goto: 0 };
+  return /^[1-9]$/.test(v) ? { click: Number(v) } : null;
 }
 export class PaneRequests {
   constructor({ pane = process.env.TMUX_PANE, run = execFile, onRequest = () => {} } = {}) {

@@ -13,7 +13,7 @@ import { Editor } from './editor.js';
 import { inputWidth } from './inputwrap.js';
 import { Vim } from './vim.js';
 import { leftState } from './plaude.js';
-import { loadTabKeys, matchTabKey } from './tabkeys.js';
+import { loadTabKeys, matchTabKey, mainKeyLabel } from './tabkeys.js';
 import { Tabs, ThreadModel, threadLinesAsync } from './tabs.js';
 import { Route, promptHash } from './route.js';
 import { tail, chatEntry } from './jsonl.js';
@@ -77,7 +77,8 @@ export class App {
     return { input: this.editor.view(), focus: this.focus, agentSel: this.agentSel, viewing: this.viewing, agents: this.agents,
       permissionMode: this.permissionMode, busy: this.busy, statusLine: this.statusLine, prompt: this.prompt,
       bashMode: this.editor.text.startsWith('!'), suggestions: this.suggestions(), suggestionSel: this.sugSel || 0,
-      agentOrder: () => self.agentOrder(), vimMode: this.vim?.mode, screenRows: this.out?.rows || 24, fullscreen: this.fullscreen };
+      agentOrder: () => self.agentOrder(), vimMode: this.vim?.mode, screenRows: this.out?.rows || 24, fullscreen: this.fullscreen,
+      thread: this.viewing === 'main' ? this.tabs.current() : null, mainKey: mainKeyLabel(this.tabKeys) };
   }
   agentOrder() {
     const now = Date.now();
@@ -575,10 +576,8 @@ export class App {
       const foot = this.shortcuts ? TRANSCRIPT_SHORTCUTS.map(l => fg(C.dim, '  ' + l)) : [hint];
       return { body, foot: [fg(C.border, '─'.repeat(cols)), ...foot], marks, width: cols };
     }
-    const at = {};
-    let foot = footer(this.st, cols, now, at), laid = cols;
-    const tabRow = this.tabs.row(cols);
-    if (tabRow) foot = [tabRow, ...foot];
+    const at = {}, foot = footer(this.st, cols, now, at);
+    let laid = cols;
     if (this.viewing !== 'main' && this.agents.has(this.viewing)) body.push('', ...this.agentView(cols, now));
     else if (this.tabs.sel) {
       const t = this.threadBody(cols), top = body.length;
@@ -614,27 +613,22 @@ export class App {
     // Inline mode leaves the mouse and the scrollback to the terminal.
     const mouse = !!(this.fullscreen && !this.opts.noMouse);
     if (mouse !== !!this._mouse) { this.out.write(mouse ? '\x1b[?1000h\x1b[?1006h\x1b[?1003h' : '\x1b[?1000l\x1b[?1006l\x1b[?1003l'); this._mouse = mouse; }
-    this.tabRowY = null;
     if (this.fullscreen) {
       const main = !this.search && !this.transcriptMode;
-      const tabs = main && this.tabs.visible();
       const question = main && this.prompt && !this.prompt.onKey && !this.prompt.picker;
       if (question) {
-        // A question is part of what scrolls, at the end of the chat (only the tab row stays).
-        const ask = tabs ? foot.slice(1) : foot;
-        foot = tabs ? foot.slice(0, 1) : [];
-        while (body.length < rows - foot.length - ask.length) body.push('');
-        for (const l of ask) body.push(l);
+        // A question is part of what scrolls, at the end of the chat.
+        while (body.length < rows - foot.length) body.push('');
+        for (const l of foot) body.push(l);
+        foot = [];
       } else if (!this.prompt || !main) {
         // One blank row always stands between the scrolled rows and the footer.
         if (body.at(-1) === '') body.pop();
         foot = ['', ...foot];
       }
       const avail = Math.max(1, rows - foot.length);
-      if (tabs && avail < rows) this.tabRowY = avail + foot.length - rowsBelow.length + 1;
-      if (question && tabs) this.tabRowY = rows;
-      // Where the footer's own lines (rowsBelow, less the tab row) are, for the mouse.
-      const above = foot.length - rowsBelow.length + (main && this.tabs.visible() ? 1 : 0);
+      // Where the footer's own lines (rowsBelow) are, for the mouse.
+      const above = foot.length - rowsBelow.length;
       this.footAt = { at: question ? null : at, top: avail + above + 1, cols };
       hover(this, foot, above);
       const maxScroll = Math.max(0, body.length - avail);
@@ -910,19 +904,19 @@ export class App {
     } else if (k.seq && !k.ctrl && k.seq.length === 1 && k.seq >= ' ') { this.focus = 'input'; this.editor.key(k); }
     this.render();
   }
-  // Tab switch: a key ({ last: true } or { goto: n }, see tabkeys.js), a click on
-  // the tab row, or the band's @plaude_req (src/plaude.js).
+  // Tab switch: a key ({ last: true } or { goto: n }, see tabkeys.js) or the band's
+  // @plaude_req ({ click: n } for a click on a thread there, src/plaude.js).
   onTabKey(tab) {
-    this.tabRequest = tab;
     if (!this.tabs.request(tab)) return;
     this.view('main');
     if (this.focus === 'agents') this.focus = 'input';
     this.render();
   }
   // SGR mouse report (keys.js): the wheel scrolls wherever the pointer is
-  // (src/wheel.js: how far); src/agentrows.js has the agent rows and the input; a left click switches tab on the tab row, and on the rows
-  // drawn while scrolled up goes to that prompt or to the bottom. The wheel does
-  // nothing, as in Claude Code, on ctrl+r and over the /model, /config and /resume lists.
+  // (src/wheel.js: how far); src/agentrows.js has the agent rows and the input; a left
+  // click on the rows drawn while scrolled up goes to that prompt or to the bottom. The
+  // wheel does nothing, as in Claude Code, on ctrl+r and over the /model, /config and
+  // /resume lists.
   onMouse(m) {
     if (m.b & 64) {
       if (m.b & 2) return; // sideways wheel (66, 67)
@@ -935,11 +929,7 @@ export class App {
     if (m.b !== 0) return;
     const spot = this.clicks?.find(c => m.y === c.y && m.x >= c.x0 && m.x <= c.x1);
     if (!m.up) this.pressed = spot?.y; // these act on release
-    else if (spot && this.pressed === spot.y) { this.pressed = null; spot.go(); return this.render(); }
-    if (!m.up && this.tabRowY && m.y === this.tabRowY) {
-      const n = this.tabs.hit(m.x);
-      if (n !== null) this.onTabKey({ goto: n });
-    }
+    else if (spot && this.pressed === spot.y) { this.pressed = null; spot.go(); this.render(); }
   }
   exit() {
     this.exiting = true;

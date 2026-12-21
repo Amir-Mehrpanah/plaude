@@ -1830,7 +1830,8 @@ class BandClick(Base):
             again = [line for line in conf.splitlines()
                      if line.startswith("bind-key -n " + key)]
             self.assertEqual(len(again), 1)
-            self.assertIn('if-shell -F "#{m:plaude_t*,#{mouse_status_range}}"', again[0])
+            self.assertIn("#{m:plaude_t*,#{mouse_status_range}}", again[0])
+            self.assertIn("@plaude_click_x", again[0])
             self.assertIn("click", again[0])
 
 
@@ -1886,8 +1887,8 @@ class BandClickOnTmux(Base):
         req = lambda: self.tmux(self.inner, "display", "-p", "-t", "demo",
                                 "#{@plaude_req}").stdout.strip()
 
-        def click(x):  # x: 0-based column on the bottom row, as SGR's 1-based
-            time.sleep(0.6)  # past tmux's double-click time: a single click each
+        def click(x, wait=0.6):  # x: 0-based column on the bottom row, as SGR's 1-based
+            time.sleep(wait)  # past tmux's double-click time: a single click each
             self.tmux(self.outer, "send-keys", "-t", "o", "-l",
                       "\x1b[<0;%d;10M\x1b[<0;%d;10m" % (x + 1, x + 1))
 
@@ -1898,13 +1899,19 @@ class BandClickOnTmux(Base):
             click(x)
             self.assertTrue(self.wait(lambda: req() == "3", 5), (x, line, req()))
         self.assertEqual(threads.lingering(threads.load("s")), [2])  # 2 still blinks
-        # a second click at once is tmux's DoubleClick1Status: still a switch
+        # tmux's DoubleClick1Status and TripleClick1Status, at once after that click: at
+        # the same place (or a cell off) one physical double click, which asks nothing
         self.tmux(self.inner, "set-option", "-p", "-u", "-t", "demo", "@plaude_req")
-        self.tmux(self.outer, "send-keys", "-t", "o", "-l",
-                  "\x1b[<0;%d;10M\x1b[<0;%d;10m" % (x + 1, x + 1))
-        self.assertTrue(self.wait(lambda: req() == "3", 5), (x, line, req()))
-        # thread 2, which rang and blinks: tab 2, and seen
-        click(line.index("beta"))
+        for at in (x, x - 1):
+            click(at, 0)
+        time.sleep(0.8)
+        self.assertEqual(req(), "")
+        # elsewhere, on another entry: a switch there
+        click(line.index("gamma") + 3)
+        self.assertTrue(self.wait(lambda: req() == "3", 5), req())
+        # thread 2, which rang and blinks: tab 2, and seen; clicked at once after 3, it is
+        # tmux's double click, and still a switch
+        click(line.index("beta"), 0)
         self.assertTrue(self.wait(lambda: req() == "2", 5), (line, req()))
         # seen: no longer blinking, so (not active, not lingering) it leaves the band
         self.assertTrue(self.wait(lambda: "beta" not in self.option("@plaude_mute"), 5),
@@ -1976,6 +1983,8 @@ class BandClickOnTmux(Base):
         req = lambda p: self.tmux(self.inner, "display", "-p", "-t", p,
                                   "#{@plaude_req}").stdout.strip()
         line = row()
+        # on main ("0", which tmux takes for false) a click reaches it all the same
+        self.tmux(self.inner, "set-option", "-p", "-t", work, "@plaude_sel", "0")
         self.click_at(line.index("gamma"))
         self.assertTrue(self.wait(lambda: req(work) == "3", 5), (line, req(work)))
         self.assertEqual(req(demo), "")
