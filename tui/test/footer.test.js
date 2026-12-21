@@ -82,5 +82,6 @@ test('App: agentOrder has no main; enter on the viewed agent returns to main', a
 test('main position: no row selected, hint as stock', () => {
   const st = state({ focus: 'agents', agentSel: -1 });
   assert.ok(agentRows(st, 120, 9000).every(r => !strip(r).startsWith('❯')));
-  assert.equal(strip(hintLine(st)), '↑/↓ to select');
+  assert.equal(strip(hintLine(st)), 'main · ↓ agents · ↑ prompt · esc to prompt');
+  assert.equal(strip(hintLine({ ...st, viewing: 'a2' })), 'main · enter to return · ↓ agents · ↑ prompt');
 });

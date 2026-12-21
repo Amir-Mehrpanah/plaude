@@ -54,7 +54,10 @@ export function hintLine(st) {
   const agentCount = [...st.agents.values()].length;
   if (st.focus === 'agents') {
     const sel = st.agentOrder()[st.agentSel];
-    if (!sel) return fg(C.dim, '↑/↓ to select');
+    if (!sel) {
+      const inAgent = st.viewing && st.viewing !== 'main';
+      return fg(C.dim, inAgent ? 'main · enter to return · ↓ agents · ↑ prompt' : 'main · ↓ agents · ↑ prompt · esc to prompt');
+    }
     const a = st.agents.get(sel);
     if (st.viewing === sel) return fg(C.dim, 'enter for main · ctrl+x ctrl+k to stop all agents');
     if (a.status === 'running') return fg(C.dim, 'enter to view · x to stop · ctrl+x ctrl+k to stop all agents');

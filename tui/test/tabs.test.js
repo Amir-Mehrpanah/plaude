@@ -221,13 +221,30 @@ test('JsonlTail: reads only appended bytes, waits for a whole line, restarts on 
   const reads = []; const orig = fs.promises.open;
   fs.promises.open = async (...a) => { const h = await orig(...a); const r = h.read.bind(h); h.read = (b, o, len, pos) => { reads.push([pos, len]); return r(b, o, len, pos); }; return h; };
   try { assert.equal(await t.update(), true); } finally { fs.promises.open = orig; }
-  assert.deepEqual(reads, [[off, fs.statSync(f).size - off]], 'only the appended bytes are read');
+  assert.deepEqual(reads, [[off - 64, 64], [off, fs.statSync(f).size - off]], 'a 64-byte probe, then only the appended bytes');
   assert.deepEqual(t.entries.map(e => e.message.content[0].text), ['one', 'twé']);
   assert.equal(await t.update(), false, 'nothing new');
   fs.writeFileSync(f, JSON.stringify(say(1, 'fresh')) + '\n');
   assert.equal(await t.update(), true);
   assert.deepEqual(t.entries.map(e => e.message.content[0].text), ['fresh'], 'a shorter file starts over');
   const p1 = t.update(), p2 = t.update(); assert.equal(p1, p2, 'one read at a time'); await p1;
+});
+
+test('JsonlTail: an in-place rewrite that grows past the old offset starts over', async () => {
+  const d = tmp(); const f = path.join(d, 'r.jsonl');
+  const line = txt => JSON.stringify(say(0, txt)) + '\n';
+  fs.writeFileSync(f, line('first') + line('second'));
+  const t = new JsonlTail(f, { keep: chatEntry });
+  await t.update();
+  const ino = fs.statSync(f).ino;
+  fs.writeFileSync(f, line('other') + line('another') + line('and more') + line('plenty'));
+  assert.equal(fs.statSync(f).ino, ino, 'same inode');
+  assert.ok(fs.statSync(f).size > t.offset);
+  assert.equal(await t.update(), true);
+  assert.deepEqual(t.entries.map(e => e.message.content[0].text), ['other', 'another', 'and more', 'plenty']);
+  fs.appendFileSync(f, line('tail'));
+  await t.update();
+  assert.equal(t.entries.length, 5, 'plain appends still read incrementally');
 });
 
 test('App: thread tab renders without reading transcripts; appends show after a rebuild', async () => {
@@ -280,7 +297,7 @@ test('App: agent list keys never load prompt history; leaving it takes stock\'s 
   for (const [id, seq] of [['s1', 1], ['s2', 2]]) app.agents.set(id, { id, description: id, status: 'running', startTime: Date.now(), tokens: 0, seq });
   const press = (...names) => { for (const n of names) app.onKey({ name: n }); };
   const sent = []; app.submit = () => sent.push(app.editor.text);
-  // stock: Down lands on the row being viewed (main), Down again on the newest agent
+  // stock: Down lands on the row being viewed (main), Down again on the newest agent (s2), a third on the next older (s1)
   press('down'); assert.deepEqual([app.focus, app.agentSel], ['agents', -1]);
   press('down', 'down'); assert.equal(app.agentOrder()[app.agentSel], 's1');
   // every navigation key inside the list leaves the prompt alone

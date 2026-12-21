@@ -2,8 +2,9 @@
 // entries parsed so far and the byte offset it reached; update() reads only the
 // bytes appended since, asynchronously and in chunks (each chunk's await lets
 // keystrokes through, so even a first read of a 37 MB transcript does not block
-// input), and starts over when the file was replaced or truncated. Renders read
-// `entries` -- the last complete parse -- and never touch the disk.
+// input), and starts over when the file was replaced, truncated or rewritten in place (the
+// last bytes read are re-read and compared). Renders read `entries`, which fill
+// progressively while a read runs, and never touch the disk.
 import fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -16,7 +17,7 @@ export class JsonlTail {
     this.file = file; this.keep = keep;
     this.reset(); this.running = null; this.version = 0;
   }
-  reset() { this.entries = []; this.offset = 0; this.rest = ''; this.ino = null; this.decoder = new StringDecoder('utf8'); }
+  reset() { this.entries = []; this.offset = 0; this.rest = ''; this.ino = null; this.check = Buffer.alloc(0); this.decoder = new StringDecoder('utf8'); }
   // Resolves to true when entries changed. Calls made while one runs share it.
   update() {
     if (!this.running) this.running = this._update().finally(() => { this.running = null; });
@@ -28,13 +29,21 @@ export class JsonlTail {
     try {
       const st = await fh.stat();
       let changed = false;
-      if ((this.ino !== null && st.ino !== this.ino) || st.size < this.offset) { this.reset(); changed = true; }
+      let stale = (this.ino !== null && st.ino !== this.ino) || st.size < this.offset;
+      if (!stale && this.check.length) {
+        // Same inode, not shorter: still an in-place rewrite if the bytes just before our offset differ.
+        const probe = Buffer.allocUnsafe(this.check.length);
+        const { bytesRead } = await fh.read(probe, 0, probe.length, this.offset - probe.length);
+        stale = bytesRead !== probe.length || !probe.equals(this.check);
+      }
+      if (stale) { this.reset(); changed = true; }
       this.ino = st.ino;
       const buf = Buffer.allocUnsafe(CHUNK);
       while (this.offset < st.size) {
         const { bytesRead } = await fh.read(buf, 0, Math.min(CHUNK, st.size - this.offset), this.offset);
         if (!bytesRead) break;
         this.offset += bytesRead;
+        this.check = Buffer.concat([this.check, buf.subarray(0, bytesRead)]).subarray(-64);
         if (this.add(this.decoder.write(buf.subarray(0, bytesRead)))) changed = true;
       }
       if (changed) this.version++;

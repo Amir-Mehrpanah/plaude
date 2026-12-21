@@ -729,7 +729,7 @@ export class App {
   }
   // The agent list keeps stock Claude Code's positions: above the first agent is
   // the main position (agentSel -1, stock's "main" row; the tui draws no row for it,
-  // the hint reads "↑/↓ to select"). Up from the first agent goes there, Up from
+  // the hint reads "main · ↓ agents · ↑ prompt"). Up from the first agent goes there, Up from
   // there to the prompt, so the same presses that leave stock's list leave this one
   // and an extra press cannot reach the prompt history. Keys here never touch the
   // history; only typed text moves to the prompt.
