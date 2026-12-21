@@ -11,8 +11,8 @@ status/mode rows and the background-agent list** (upstream #83402, #60850).
     alias claude-tui='node /path/to/claude-tui/bin/claude-tui.js'
 
 Part of plaude (`tui/`): `install.sh` runs the npm install, and plaude starts its
-sessions here when `PLAUDE_UI=tui` or the tmux option `@plaude_ui tui` is set (see
-plaude's README).
+sessions here by default; `PLAUDE_UI=claude` or the tmux option `@plaude_ui claude`
+selects stock Claude Code instead (see plaude's README).
 
 Flags it acts on: `-r/--resume [id]`, `-c/--continue` (both draw the earlier
 conversation from the transcript), `--model`, `--permission-mode`,
