@@ -16,6 +16,7 @@ import { C, fg, bg, bold, width, truncate, wrap } from './ansi.js';
 import { md } from './md.js';
 import { configDir, readJsonl } from './settings.js';
 import { stripTabHint } from './route.js';
+import { readResult, resultRows, interruptedRow, oneLine } from './results.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // tui/ and hooks/ sit side by side in the repo and in ~/.claude/tools.
@@ -95,15 +96,15 @@ const textOf = c => stripTabHint(typeof c === 'string' ? c : Array.isArray(c) ? 
 export function toolTitle(b) {
   const i = b.input || {};
   const arg = i.file_path || i.command || i.pattern || i.description || i.url || i.query || i.skill || '';
-  return `${bold(b.name)}(${String(arg).split('\n')[0].slice(0, 100)})`;
+  return `${bold(b.name)}(${oneLine(arg)})`;
 }
 const dot = (text, col) => cols => ['', ...wrap(text, cols - 2).map((l, i) => (i ? '  ' : (col ? fg(col, '●') : '●') + ' ') + l)];
 const reply = (text, col, lead) => cols => ['', ...md(text, cols - 2, { lead }).map((l, i) => (i ? '  ' : (col ? fg(col, '●') : '●') + ' ') + l)];
-const userRow = text => cols => ['', ...wrap(text, cols - 2).slice(0, 8).map((l, i) => {
+const userRow = text => cols => ['', ...wrap(text, cols - 2).map((l, i) => {
   const s = (i === 0 ? fg(C.dim, '❯') + ' ' : '  ') + fg(C.userFg, l);
   return bg(C.userBg, s + ' '.repeat(Math.max(0, cols - width(s))));
 })];
-const result = (text, colour) => cols => wrap(text, cols - 6).slice(0, 3).map((l, i) => (i === 0 ? '  ⎿  ' : '     ') + fg(colour, l));
+const result = (text, colour) => cols => resultRows(text, cols, colour, true);
 
 function mainBlocks(e) {
   if (!e || e.isSidechain || !e.message) return [];
@@ -118,8 +119,8 @@ function mainBlocks(e) {
   if (e.type !== 'user') return [];
   if (Array.isArray(c) && c.some(b => b.type === 'tool_result')) {
     for (const b of c) if (b.type === 'tool_result') {
-      const t = Array.isArray(b.content) ? textOf(b.content) : String(b.content ?? '');
-      out.push({ at, lines: result(t.trim().split('\n')[0] || '(No content)', b.is_error ? C.red : C.dim) });
+      const r = readResult(b);
+      out.push({ at, lines: result(r.text.trim() || '(No content)', r.error ? C.red : C.dim) });
     }
     return out;
   }
@@ -133,6 +134,7 @@ function mainBlocks(e) {
     const from = /<agent-message from="?([^"\s>]+)/.exec(text)?.[1] || e.origin?.from || 'an agent';
     return [{ at, lines: cols => ['', fg(C.dim, truncate(`↩ hand-back from ${from}`, cols))] }];
   }
+  if (text === '[Request interrupted by user]') return [{ at, lines: () => ['', interruptedRow()] }];
   if (e.isMeta || HARNESS.some(h => text.startsWith(h))) return [];
   const cmd = /<command-name>([^<]*)<\/command-name>/.exec(text);
   if (cmd) return [{ at, lines: () => ['', bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, cmd[1].trim()) + ' ')] }];

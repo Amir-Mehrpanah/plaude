@@ -43,6 +43,7 @@ straight to the real `claude`.
                        id (@plaude_session, by which `plaude-mute sync` finds this pane) and, while this pane
                        is the band's, the server options @plaude_band_pane / @plaude_band_sel it mirrors the tab into
     src/statusjson.js  the statusLine command's JSON, from the engine's reports
+    src/results.js     tool results, `!` output, interruptions: wording and the "… +N lines" cut
     src/tabs.js        thread tabs: the selected thread and its chat (from hooks/threadview.py)
 
 The engine is Claude Code itself (`settingSources: user, project, local`, the

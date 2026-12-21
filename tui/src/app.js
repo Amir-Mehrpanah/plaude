@@ -19,6 +19,7 @@ import { Route, promptHash } from './route.js';
 import { tail, chatEntry } from './jsonl.js';
 import { Wheel } from './wheel.js';
 import { goesAt, settle, endLine, INTERRUPTED, hover, mouse as rowMouse } from './agentrows.js';
+import { readResult, resultRows, stoppedRows, interruptedRow, oneLine, shellOutput } from './results.js';
 import { StatusInfo, lastUsage } from './statusjson.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
@@ -68,7 +69,7 @@ export class App {
     this.seen = 0; // how many of this.lines were there when the view left the bottom
     this.wheel = new Wheel();
     this.liveHeight = 0; this.printed = 0;
-    this.streamText = new Map(); this.toolBlocks = new Map();
+    this.streamText = new Map(); this.toolBlocks = new Map(); this.toolItems = new Map(); this.drawn = new Set();
     this.model = opts.model || this.settings.model || '';
     this.version = engineVersion(resolveClaude());
   }
@@ -134,8 +135,23 @@ export class App {
     this.launchGroup.names.push(b.input.description || 'agent');
     this.render();
   }
-  pushResult(text, colour = C.dim) {
-    this.push({ render: cols => wrap(text, cols - 6).slice(0, 6).map((l, i) => (i === 0 ? '  ⎿  ' : '     ') + fg(colour, l)) });
+  // `full`: what ctrl+o shows; given, the row outside it is cut (src/results.js).
+  pushResult(text, colour = C.dim, full = null) {
+    let at = '', kept = null; // drawn every frame: laid out once per width
+    this.push({ render: (cols, verbose) => {
+      const key = cols + (verbose ? 'v' : '');
+      if (key !== at) { at = key; kept = resultRows(verbose ? full ?? text : text, cols, colour, full !== null && !verbose); }
+      return kept;
+    } });
+  }
+  pushTool(b) {
+    const item = { tool: true, render: (cols, verbose) => {
+      if (item.untitled) return [];
+      if (item.stopped && b.name === 'Bash' && !verbose) return stoppedRows(b.input?.command ?? '', item.stopped, cols);
+      return ['', ...wrap(toolTitle(b, verbose), cols - 2).map((l, i) => (i === 0 ? fg(C.green, '●') + ' ' : '  ') + l)];
+    } };
+    this.toolItems.set(b.id, item);
+    this.push(item);
   }
 
   // ---- engine
@@ -147,7 +163,7 @@ export class App {
       const last = S.listSessions(this.cwd, 1)[0];
       if (last) { this.sessionId = last.id; continueSession = false; }
     }
-    this._lastUsage = null;
+    this._lastUsage = null; this.drawn.clear();
     if (this.sessionId) this.replay(this.sessionId);
     this.engine = startEngine({
       cwd: this.cwd, resume: this.sessionId || undefined, continueSession,
@@ -197,11 +213,14 @@ export class App {
     if (m.session_id && !this.sessionId) this.sessionId = m.session_id;
     if (m.session_id) this.sessionId = m.session_id;
     if (!this._replaying) this.status.message(m);
+    // After a compaction the engine sends the messages it kept once more.
+    if (m.uuid && (m.type === 'assistant' || m.type === 'user')) { if (this.drawn.has(m.uuid)) return; this.drawn.add(m.uuid); }
     switch (m.type) {
       case 'system': return this.onSystem(m);
       case 'stream_event': {
         if (m.parent_tool_use_id) return;
         const ev = m.event;
+        if (ev.type === 'message_start' && !this.busy) this.beginTurn(this.waitStart); // a turn nobody typed (an agent finished)
         if (ev.type === 'message_delta' && ev.usage) this.turnTokens += ev.usage.output_tokens || 0;
         if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') this.turnTokens += Math.ceil(ev.delta.text.length / 4);
         return this.render();
@@ -214,7 +233,7 @@ export class App {
         for (const b of m.message.content || []) {
           if (b.type === 'text' && b.text.trim()) this.pushText(b.text.trim(), { md: true, reply: true });
           else if (b.type === 'tool_use' && (b.name === 'Agent' || b.name === 'Task') && b.input?.run_in_background) this.addLaunch(b);
-          else if (b.type === 'tool_use') { this.toolBlocks.set(b.id, b); this.pushText(toolTitle(b), { dotColour: C.green, tool: true }); }
+          else if (b.type === 'tool_use') { this.toolBlocks.set(b.id, b); this.pushTool(b); }
         }
         return;
       }
@@ -222,16 +241,20 @@ export class App {
         if (m.parent_tool_use_id) return;
         const c = m.message?.content;
         if (Array.isArray(c)) for (const b of c) if (b.type === 'tool_result' && !this.launchIds?.has(b.tool_use_id)) {
-          const txt = Array.isArray(b.content) ? b.content.filter(x => x.type === 'text').map(x => x.text).join('\n') : String(b.content ?? '');
-          this.pushResult(summarise(txt), b.is_error ? C.red : C.dim);
-        }
+          const res = readResult(b), item = this.toolItems.get(b.tool_use_id);
+          if (item) { item.stopped = res.stopped; item.untitled = res.untitled; }
+          this.pushResult(res.text, res.error ? C.red : C.dim, res.full);
+        } else if (b.type === 'text' && b.text === '[Request interrupted by user]') this.push({ render: () => ['', interruptedRow()] });
         return;
       }
       case 'result': {
-        const secs = Math.round((Date.now() - this.turnStart) / 1000);
+        const secs = Math.round((this.busy ? Date.now() - this.turnStart : m.duration_ms || 0) / 1000);
         this.busy = false;
-        if (m.subtype !== 'success' && m.errors?.length) this.pushText(m.errors.join('\n'), { dotColour: C.red });
+        const errors = (m.subtype !== 'success' && m.errors || []).filter(e => !e.startsWith('[ede_diagnostic]')); // the engine's own notes
+        if (errors.length) this.pushText(errors.join('\n'), { dotColour: C.red });
+        if (/^aborted/.test(m.terminal_reason || '')) { this.flushQueued(); return this.render(); } // "Interrupted" stands there already
         const waiting = [...this.agents.values()].filter(a => a.status === 'running').length;
+        this.waitStart = waiting ? this.turnStart : undefined;
         const done = new Date(); const hhmm = `${String(done.getHours()).padStart(2, '0')}:${String(done.getMinutes()).padStart(2, '0')}`;
         const summary = `✻ Crunched for ${fmtDuration(secs * 1000)} · done ${hhmm}`;
         if (waiting) this.push({ render: () => { const n = [...this.agents.values()].filter(a => a.status === 'running').length;
@@ -364,10 +387,12 @@ export class App {
   }
   send(content) {
     if (this.busy) { (this.queued ||= []).push(content); this.render(); return; }
-    this.busy = true; this.turnStart = Date.now(); this.turnTokens = 0; this.verb = VERBS[Math.floor(Math.random() * VERBS.length)];
+    this.beginTurn();
     this.engine.send(content);
     this.render();
   }
+  // `since`: the turn that ended waiting for its agents goes on, and its time with it.
+  beginTurn(since) { this.busy = true; this.waitStart = undefined; this.turnStart = since || Date.now(); this.turnTokens = 0; this.verb = VERBS[Math.floor(Math.random() * VERBS.length)]; }
   flushQueued() { const q = this.queued?.shift(); if (q) this.send(q); }
   runBash(cmd) {
     this.push({ render: cols => ['', bg(C.userBg, fg(204, '!') + ' ' + truncate(cmd, cols - 3))] });
@@ -375,7 +400,7 @@ export class App {
     let out = '', err = '';
     ch.stdout.on('data', d => out += d); ch.stderr.on('data', d => err += d);
     ch.on('close', () => {
-      this.pushResult((out + err).trim() || '(No content)');
+      this.pushResult(shellOutput((out + err).trim(), this.sessionId && path.join(S.projectDir(this.cwd), this.sessionId, 'tool-results')));
       // Same envelope Claude Code uses so the model sees the shell turn.
       this.engineContext = (this.engineContext || '') + `<bash-input>${cmd}</bash-input>\n<bash-stdout>${out}</bash-stdout><bash-stderr>${err}</bash-stderr>\n`;
       this.pendingBash = this.engineContext;
@@ -751,7 +776,8 @@ export class App {
     });
     while (left.length < listH) left.unshift(' '.repeat(listW));
     const pick = m[sr.sel];
-    const prev = pick ? wrap(pick.display, boxW - 4).slice(0, listH - 2) : [];
+    let prev = pick ? wrap(pick.display, boxW - 4) : [];
+    if (prev.length > listH - 2) prev = [...prev.slice(0, listH - 3), fg(C.dim, `… +${prev.length - listH + 3} lines`)];
     const box = [fg(C.dim, '╭' + '─'.repeat(boxW - 2) + '╮')];
     for (let i = 0; i < listH - 2; i++) box.push(fg(C.dim, '│') + ' ' + padEnd(prev[i] || '', boxW - 3) + fg(C.dim, '│'));
     box.push(fg(C.dim, '╰' + '─'.repeat(boxW - 2) + '╯'));
@@ -952,14 +978,10 @@ function ago(ts) {
   if (d < 365) return `${Math.floor(d / 30)}mo ago`; return `${Math.floor(d / 365)}y ago`;
 }
 const newMessages = n => `${n} new message${n === 1 ? '' : 's'}`;
-function toolTitle(b) {
+function toolTitle(b, whole) {
   const i = b.input || {};
   const arg = i.file_path || i.command || i.pattern || i.description || i.url || i.query || i.skill || '';
-  return `${bold(b.name)}(${String(arg).split('\n')[0].slice(0, 100)})`;
-}
-function summarise(t) {
-  const lines = String(t).split('\n');
-  return lines.length > 4 ? lines.slice(0, 3).join('\n') + `\n… +${lines.length - 3} lines` : t;
+  return `${bold(b.name)}(${whole ? arg : oneLine(arg)})`;
 }
 
 export function prettyModel(id = '') {
