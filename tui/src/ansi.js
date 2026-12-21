@@ -12,37 +12,68 @@ export const inverse = s => `\x1b[7m${s}\x1b[0m`;
 const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g;
 export const strip = s => String(s).replace(ANSI_RE, '');
 
-export function cpWidth(cp) {
-  if (cp === 0 || cp < 32 || (cp >= 0x7f && cp < 0xa0)) return 0;
-  if (cp >= 0x300 && cp <= 0x36f) return 0;
-  if (cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
-  if ((cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) ||
-      (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe4f) || (cp >= 0xff00 && cp <= 0xff60) ||
-      (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x1f300 && cp <= 0x1f64f) || (cp >= 0x1f900 && cp <= 0x1f9ff) ||
-      (cp >= 0x20000 && cp <= 0x3fffd)) return 2;
-  return 1;
+// Columns a character takes, as Claude Code counts them.
+const ZERO = /[\p{Mn}\p{Me}\p{Cf}\u1160-\u11ff\ud7b0-\ud7ff]/u;
+const WIDE = /[\p{Emoji_Presentation}\u1100-\u115f\u2329\u232a\u2630-\u2637\u268a-\u268f\u2e80-\u303e\u3041-\ua4c6\ua960-\ua97c\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff60\uffe0-\uffe6\u{16fe0}-\u{1b2ff}\u{1f200}-\u{1f265}\u{20000}-\u{3fffd}]/u;
+function cpWidth(ch) {
+  const cp = ch.codePointAt(0);
+  if (cp < 0x300) return cp < 32 || (cp >= 0x7f && cp < 0xa0) || cp === 0xad ? 0 : 1;
+  return ZERO.test(ch) ? 0 : WIDE.test(ch) && !/\p{RI}/u.test(ch) ? 2 : 1;
+}
+// The characters as they are seen: an emoji with its modifiers, a flag or a letter
+// with its marks is one.
+const JOINS = /[\p{M}\p{Cf}\p{Emoji_Modifier}\p{RI}\u1100-\u11ff\ud7b0-\ud7ff]/u;
+const seg = new Intl.Segmenter('en', { granularity: 'grapheme' });
+export const graphemes = s => (JOINS.test(s) ? Array.from(seg.segment(s), x => x.segment) : [...s]);
+const EMOJI = /^(?:\p{Emoji_Presentation}|\p{RI}\p{RI}|[\d#*]\ufe0f?\u20e3|(?![\d#*])\p{Emoji}(?:\ufe0f|\p{Emoji_Modifier}))/u;
+export function graphemeWidth(g) {
+  if (g.length === 1) return cpWidth(g);
+  if (EMOJI.test(g) && !/^\p{RI}$/u.test(g)) return 2;
+  let w = 0;
+  for (const ch of g) w += cpWidth(ch);
+  return w;
 }
 export function width(s) {
+  s = strip(s);
+  if (/^[\x20-\x7e]*$/.test(s)) return s.length;
   let w = 0;
-  for (const ch of strip(s)) w += cpWidth(ch.codePointAt(0));
+  for (const g of graphemes(s)) w += graphemeWidth(g);
   return w;
+}
+// Escape codes and characters of a styled string, in order: [text, columns or null].
+function* pieces(s) {
+  s = String(s);
+  let at = 0;
+  for (const m of s.matchAll(ANSI_RE)) {
+    for (const g of graphemes(s.slice(at, m.index))) yield [g, graphemeWidth(g)];
+    yield [m[0], null];
+    at = m.index + m[0].length;
+  }
+  for (const g of graphemes(s.slice(at))) yield [g, graphemeWidth(g)];
 }
 // Truncate a possibly-styled string to `max` columns (keeps escape codes).
 export function truncate(s, max, ell = '…') {
   if (width(s) <= max) return s;
-  let out = '', w = 0, i = 0;
-  const str = String(s);
-  while (i < str.length) {
-    ANSI_RE.lastIndex = i;
-    const m = ANSI_RE.exec(str);
-    if (m && m.index === i) { out += m[0]; i += m[0].length; continue; }
-    const ch = String.fromCodePoint(str.codePointAt(i));
-    const cw = cpWidth(ch.codePointAt(0));
-    if (w + cw > max - width(ell)) break;
-    out += ch; w += cw; i += ch.length;
+  let out = '', w = 0;
+  const room = max - width(ell);
+  for (const [t, cw] of pieces(s)) {
+    if (w + cw > room) break;
+    out += t; w += cw;
   }
   // Cut inside a hyperlink: close it, or it runs on over what is drawn next.
   return out + ell + '\x1b[0m' + (out.includes('\x1b]8;') ? '\x1b]8;;\x1b\\' : '');
+}
+// A whole screen line, with the cursor set to the right column after each character
+// that terminals disagree on (⚠️ is 1 or 2 wide), so that what follows stays in line.
+const UNSURE = /[\p{Extended_Pictographic}\p{RI}\p{M}\p{Cf}\u2630-\u2637\u268a-\u268f\u4dc0-\u4dff]/u;
+export function pinned(s) {
+  if (!UNSURE.test(s)) return s;
+  let out = '', w = 0;
+  for (const [t, cw] of pieces(s)) {
+    out += t; w += cw;
+    if (cw !== null && UNSURE.test(t)) out += `\x1b[${w + 1}G`;
+  }
+  return out;
 }
 export const padEnd = (s, n) => s + ' '.repeat(Math.max(0, n - width(s)));
 
@@ -57,7 +88,15 @@ export function wrap(text, w) {
       if (width(line + word) <= w) { line += word; continue; }
       if (line.trim() !== '') out.push(line.replace(/\s+$/, ''));
       line = /^\s+$/.test(word) ? '' : word;
-      while (width(line) > w) { out.push(line.slice(0, w)); line = line.slice(w); }
+      if (width(line) > w) {
+        let part = '', pw = 0;
+        for (const g of graphemes(line)) {
+          const gw = graphemeWidth(g);
+          if (part && pw + gw > w) { out.push(part); part = ''; pw = 0; }
+          part += g; pw += gw;
+        }
+        line = part;
+      }
     }
     out.push(line.replace(/\s+$/, ''));
   }

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import os from 'node:os';
-import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd } from './ansi.js';
+import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd, pinned } from './ansi.js';
 import { md, mdKept } from './md.js';
 import { footer, fmtDuration, fmtTokens, usageTotal } from './footer.js';
 import { startEngine, resolveClaude, engineVersion } from './engine.js';
@@ -558,7 +558,7 @@ export class App {
     this.opts.selSignal?.publish(String(this.tabs.sel));
     if (this.sessionId) this.opts.sessionSignal?.publish(this.sessionId);
     const { body, foot } = this.frame(cols, rows);
-    const clip = l => truncate(l, cols, '');
+    const clip = l => pinned(truncate(l, cols, ''));
     // Mouse reporting only while the tab row is up in fullscreen: a click on it
     // switches tab, the wheel scrolls. Off otherwise, so the terminal keeps its own.
     const mouse = !!(this.fullscreen && this.tabs.visible() && !this.search && !this.transcriptMode && !this.opts.noMouse);
