@@ -598,6 +598,23 @@ test('the turn that resumes a run says nothing at its end; the next message goes
   assert.match(app.chat().at(-1), /for 0s · done/, 'nothing was waiting any more');
 });
 
+test('another conversation does not go on counting the time of a turn that waits', () => {
+  for (const how of ['/clear', '/resume']) for (const waits of ['workflow', 'agent']) {
+    const app = makeApp(); app.engine.close = () => {}; app.start = () => { app.busy = false; };
+    if (waits === 'workflow') big(app); else app.agents.set('a', { id: 'a', status: 'running' });
+    app.beginTurn(); app.turnStart -= 600000;
+    app.onMessage({ type: 'result', subtype: 'success' });
+    assert.match(app.chat().at(-1), /Waiting for 1 /, waits);
+    if (how === '/clear') { app.type(how); app.key('return'); } else {
+      const dir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', app.cwd.replace(/[^a-zA-Z0-9]/g, '-')); fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, '11111111-1111-4111-8111-111111111111.jsonl'), JSON.stringify({ type: 'user', message: { role: 'user', content: 'old one' }, uuid: 'u', timestamp: new Date().toISOString() }) + '\n');
+      app.resumePicker(); app.key('return');
+    }
+    app.send('hello'); app.onMessage({ type: 'result', subtype: 'success' });
+    assert.match(app.chat().at(-1), /for 0s · done/, `${how} ${waits}`);
+  }
+});
+
 test('the same for what waited in the queue until the turn was over', () => {
   const read = (app, i = 0) => app.onMessage({ type: 'command_lifecycle', state: 'started', command_uuid: app.queue.items[i].uuid });
   const app = makeApp(); big(app); app.beginTurn(); app.turnStart -= 24000;
