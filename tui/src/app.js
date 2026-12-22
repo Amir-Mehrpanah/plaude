@@ -21,6 +21,7 @@ import { Wheel } from './wheel.js';
 import { goesAt, settle, endLine, INTERRUPTED, hover, mouse as rowMouse } from './agentrows.js';
 import { readResult, resultRows, stoppedRows, interruptedRow, oneLine, shellOutput } from './results.js';
 import { headRows, blockRows, textRows, optionRows } from './promptrows.js';
+import { LiveText } from './stream.js';
 import { StatusInfo, lastUsage } from './statusjson.js';
 import { Workflows, askWorkflow, waitingFor } from './workflows.js';
 import { askScreen, askKey, askClick, askHeld, askResult, askTyped, renderAsk, askLines, rememberAsk, isAsk, refusal } from './ask.js';
@@ -77,6 +78,7 @@ export class App {
     this.wheel = new Wheel();
     this.liveHeight = 0; this.printed = 0;
     this.streamText = new Map(); this.toolBlocks = new Map(); this.toolItems = new Map(); this.drawn = new Set();
+    this.live = null; this.said = []; // the reply being written; finished ones a thread's view lacks
     this.model = opts.model || this.settings.model || '';
     this.version = engineVersion(resolveClaude());
   }
@@ -123,7 +125,28 @@ export class App {
       const w = (opts.md ? md : wrap)(text, cols - 2);
       at = cols;
       return kept = ['', ...w.map((l, i) => (i === 0 ? (col ? fg(col, dot) : dot) + ' ' : '  ') + (opts.dim ? fg(C.dim, l) : l))];
-    }, reply: opts.reply, tool: opts.tool });
+    }, reply: opts.reply, tool: opts.tool, key: opts.key });
+  }
+  // The reply being written (src/stream.js), drawn under the committed items until the
+  // finished message takes its place.
+  liveText(s) {
+    if (!this.live) {
+      const text = new LiveText();
+      let at = null, kept = null;
+      this.live = { text, render: cols => {
+        const ls = text.lines(cols - 2);
+        if (ls !== at) { at = ls; kept = ['', ...(ls.length ? ls : ['']).map((l, i) => (i ? '  ' : l ? '● ' : '●') + l)]; }
+        return kept;
+      } };
+    }
+    this.live.text.add(s);
+    this._liveTimer ||= setTimeout(() => { this._liveTimer = null; this.live?.text.refresh(); this.render(); }, this.live.text.due());
+  }
+  // The engine sends what was written before an interruption as a message; were it
+  // not to, the text still stays.
+  keepLive() {
+    const l = this.live; this.live = null;
+    if (l?.text.text.trim()) this.pushText(l.text.text.trim(), { md: true, reply: true, key: l });
   }
   pushUser(text) {
     this.push({ render: cols => ['', ...wrap(text, cols - 2).map((l, i) => {
@@ -178,7 +201,7 @@ export class App {
       const last = S.listSessions(this.cwd, 1)[0];
       if (last) { this.sessionId = last.id; continueSession = false; }
     }
-    this._lastUsage = null; this.drawn.clear();
+    this._lastUsage = null; this.drawn.clear(); this.live = null; this.said = [];
     if (this.sessionId) this.replay(this.sessionId);
     this.engine = startEngine({
       cwd: this.cwd, resume: this.sessionId || undefined, continueSession,
@@ -235,9 +258,10 @@ export class App {
       case 'stream_event': {
         if (m.parent_tool_use_id) return;
         const ev = m.event;
+        if (ev.type === 'message_start' || ev.type === 'content_block_start') this.live = null; // also a request sent again
         if (ev.type === 'message_start' && !this.busy) this.beginTurn(this.waitStart); // a turn nobody typed (an agent finished)
         if (ev.type === 'message_delta' && ev.usage) this.turnTokens += ev.usage.output_tokens || 0;
-        if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') this.turnTokens += Math.ceil(ev.delta.text.length / 4);
+        if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') { this.turnTokens += Math.ceil(ev.delta.text.length / 4); return this.liveText(ev.delta.text); }
         return this.render();
       }
       case 'assistant': {
@@ -247,7 +271,11 @@ export class App {
         if (m.parent_tool_use_id) return;
         this.workflows.turn();
         for (const b of m.message.content || []) {
-          if (b.type === 'text' && b.text.trim()) this.pushText(b.text.trim(), { md: true, reply: true });
+          if (b.type === 'text' && b.text.trim()) {
+            const key = this.live; this.live = null;
+            this.pushText(b.text.trim(), { md: true, reply: true, key });
+            if (key && this.liveThread()) this.said.push({ uuid: m.uuid, at: Date.now(), item: this.lines.at(-1) });
+          }
           else if (b.type === 'tool_use' && (b.name === 'Agent' || b.name === 'Task') && b.input?.run_in_background) this.addLaunch(b);
           else if (b.type === 'tool_use' && b.name === 'Workflow') { this.toolBlocks.set(b.id, b); this.workflows.title(b); }
           else if (isAsk(b)) rememberAsk(b); // the prompt shows it, then its answers
@@ -262,12 +290,12 @@ export class App {
           const ask = askLines(b, m.tool_use_result);
           if (ask) { this.push({ render: ask, tool: true }); continue; }
           if (this.toolBlocks.get(b.tool_use_id)?.name !== 'Workflow' || !this.workflows.result(b)) this.pushOutcome(b);
-        } else if (b.type === 'text' && b.text === '[Request interrupted by user]') this.push({ render: () => ['', interruptedRow()] });
+        } else if (b.type === 'text' && b.text === '[Request interrupted by user]') { this.keepLive(); this.push({ render: () => ['', interruptedRow()] }); }
         return;
       }
       case 'result': {
         const secs = Math.round((this.busy ? Date.now() - this.turnStart : m.duration_ms || 0) / 1000);
-        this.busy = false;
+        this.busy = false; this.keepLive();
         const declined = !!this.declined && this.declined === this.turnStart;
         this.declined = null;
         const cancelled = this.workflows.wasCancelled(); // its line says so already
@@ -603,15 +631,30 @@ export class App {
       const sig = tails.map(x => `${x.file}:${x.version}`).join('|');
       const c = this._threadCache.get(n);
       if (c && c.cols === cols && c.view === v && c.sig === sig) return;
+      const had = new Set(v?.transcript ? tail(v.transcript, chatEntry).entries.slice(-50).map(e => e.uuid) : []);
       const marks = [];
       const lines = await threadLinesAsync(v, n, cols, f => tail(f, chatEntry).entries, 8, marks); // yields to input
       this._threadCache.set(n, { cols, view: v, sig, lines, marks });
+      this.said = this.said.filter(x => !had.has(x.uuid));
       if (this.tabs.sel === n) this.render();
     })().catch(() => {}).finally(() => {
       this._threadBuild = null;
       if (this._threadAgain) { this._threadAgain = false; this._threadChecked = 0; if (this.tabs.sel) this.render(); }
     });
     return this._threadBuild;
+  }
+  // Whether the turn under way is the shown thread's. Until the model has the turn, no.
+  liveThread() {
+    const t = this.tabs.sel && this.tabs.view?.turns?.at(-1);
+    return !!t && t.thread === this.tabs.sel && t.at * 1000 >= this.turnStart - 2000;
+  }
+  // What goes under a thread's rows, which come from the transcript: the reply being
+  // written, after the finished ones the transcript view does not have yet.
+  threadLive(cols) {
+    if (!this.liveThread()) return [];
+    const now = Date.now();
+    this.said = this.said.filter(x => now - x.at < 3000);
+    return [...this.said.map(x => x.item), ...(this.live ? [this.live] : [])].flatMap(x => x.render(cols));
   }
   // ---- rendering
   header(cols) {
@@ -620,6 +663,8 @@ export class App {
   spinnerLines(now) {
     if (!this.busy || this.prompt?.key) return []; // none over a workflow's prompt
     if (this.prompt?.ask) return ['']; // none while a question is open, only the blank row above it
+    // Growing text is sign enough of work: Claude Code leaves the rows empty.
+    if (this.live?.text.quiet && !this.transcriptMode && (!this.tabs.sel || this.liveThread())) return ['', ''];
     const f = SPIN[Math.floor(now / 120) % SPIN.length];
     const el = fmtDuration(now - this.turnStart);
     return ['', fg(C.spinner, `${f} ${this.verb}… `) + fg(C.dim, `(${el} · ↓ ${fmtTokens(this.turnTokens)} tokens)`), ''];
@@ -658,9 +703,14 @@ export class App {
         body.push('', fg(C.dim, '─'.repeat(Math.max(0, left)) + t + '─'.repeat(Math.max(0, cols - left - t.length))));
       }
       const ls = it.render(cols, verbose);
-      marks.push({ row: body.length, n: ls.length, key: it, prompt: it.prompt });
+      marks.push({ row: body.length, n: ls.length, key: it.key || it, prompt: it.prompt });
       for (const l of ls) body.push(l);
     });
+    if (this.live && !verbose) { // the detailed transcript has finished messages only
+      const ls = this.live.render(cols);
+      marks.push({ row: body.length, n: ls.length, key: this.live });
+      for (const l of ls) body.push(l);
+    }
   }
   // Messages since the view left the bottom, counted as Claude Code does: a run of
   // Claude's replies is one, tool calls alone are none, and anything at all is at least 1.
@@ -692,6 +742,7 @@ export class App {
       laid = t.cols;
       for (const l of t.lines) body.push(l);
       for (const m of t.marks) marks.push({ ...m, row: m.row + top });
+      for (const l of this.threadLive(cols)) body.push(l);
       body.push(...this.route.lines(this.tabs.sel).map(l => fg(C.yellow, l)), ...this.spinnerLines(now));
     } else { this.chatRows(cols, body, marks); body.push(...this.spinnerLines(now)); }
     if (!this.busy && this.viewing === 'main') body.push('');
@@ -762,7 +813,7 @@ export class App {
       this._prev = screen;
     } else {
       // Inline mode: committed transcript goes to scrollback once; live region redrawn.
-      const committedCount = this.viewing === 'main' && !this.tabs.sel ? body.length - this.spinnerLines(Date.now()).length - (this.busy ? 0 : 1) : 0;
+      const committedCount = this.viewing === 'main' && !this.tabs.sel ? body.length - this.spinnerLines(Date.now()).length - (this.live ? this.live.render(cols).length : 0) - (this.busy ? 0 : 1) : 0;
       // Narrowed since the last draw: the terminal has folded the old rows onto more.
       if (cols < this._liveCols) this.liveHeight = this._live.slice(0, -1).reduce((n, l) => n + Math.max(1, Math.ceil(width(l) / cols)), 0);
       let s = this.liveHeight ? `\x1b[${this.liveHeight}F\x1b[J` : '\x1b[1G\x1b[J';
@@ -780,8 +831,9 @@ export class App {
   // The first row shown. this.scroll counts rows from the bottom: at 0 the view follows
   // the output; above it, the text at the top stays where it is whatever changes below
   // or around it (more output, a taller footer, a new width), as in Claude Code: the
-  // item at the top is found again, and the row within it in proportion if its height
-  // changed. The top is the row under the prompt scrollMarks draws over the first one.
+  // item at the top is found again, and the row within it in proportion if a new width
+  // changed its height (a reply being written grows at its end). The top is the row under
+  // the prompt scrollMarks draws over the first one.
   place({ marks, maxScroll, laid, view }) {
     const was = this._drawn;
     if (this.scroll > 0 && was?.view === view) {
@@ -789,7 +841,7 @@ export class App {
       const m = was.marks.findLast(x => x.row <= held);
       const now = m && held < m.row + m.n ? marks.find(x => x.key === m.key) : null;
       let top = was.laid === laid ? was.start : null;
-      if (now) top = now.row - lead + (now.n === m.n ? held - m.row : Math.round((held - m.row) * now.n / m.n));
+      if (now) top = now.row - lead + (now.n === m.n || was.laid === laid ? Math.min(held - m.row, now.n) : Math.round((held - m.row) * now.n / m.n));
       if (top !== null) this.scroll = maxScroll - top + this.scroll - was.scroll;
     }
     this.scroll = Math.max(0, Math.min(this.scroll, maxScroll));

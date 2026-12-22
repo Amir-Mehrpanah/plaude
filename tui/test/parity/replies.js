@@ -1,6 +1,8 @@
 // Scripted replies of the fake API for the parity captures: a prompt `x:<name>` picks one.
 // `blocks` answers the prompt, `then` the first tool result after it, `slow` streams the
-// text over that many ms, `err` is an HTTP error status. FAKE_PROJ is the project directory.
+// text over that many ms, `err` is an HTTP error status. FAKE_PROJ is the project directory;
+// `x:feed` answers with the reply a scenario wrote to feed.json there.
+import fs from 'node:fs';
 const MD = ['# Heading one','','Some **bold text**, *italic*, `inline code`, ~~strike~~ and a [link](https://example.com/a).','','## Heading two','','- item one that is long enough to wrap around the edge of a normal terminal window because it has many many words in it indeed','- item two','  - nested item','','1. first','2. second','','> a quoted line','','| Name | Count |','|---|---:|','| alpha | 1 |','| beta **b** | 22 |','','```python','def f(x):','    # comment','    return "s" + str(x)','```','','---','','```diff','- old','+ new','```','','Wide: \u4f60\u597d\u4e16\u754c \ud83d\ude80 caf\u00e9. End.'].join('\n');
 const P = process.env.FAKE_PROJ;
 const T = (name,input)=>({type:'tool_use',id:'toolu_'+name+Date.now()+Math.random().toString(36).slice(2,6),name,input});
@@ -9,6 +11,7 @@ const REPLIES = {
  md:()=>({blocks:[{type:'text',text:MD}]}),
  long:()=>({blocks:[{type:'text',text:Array.from({length:120},(_,i)=>'Line '+(i+1)+' of the long reply.').join('\n\n')}]}),
  stream:()=>({slow:12000,blocks:[{type:'text',text:Array.from({length:60},(_,i)=>'Stream line '+(i+1)+' alpha beta.').join('\n\n')}]}),
+ feed:()=>JSON.parse(fs.readFileSync(P+'/feed.json','utf8')),
  think:()=>({blocks:[{type:'thinking',thinking:'Let me think about this carefully. First the inputs.',signature:'c2ln'},{type:'text',text:'Thought done.'}]}),
  bash:()=>({blocks:[T('Bash',{command:'seq 1 40',description:'Print numbers'})]}),
  bashfail:()=>({blocks:[T('Bash',{command:'ls /nonexistent-dir; exit 3',description:'List a missing directory'})]}),

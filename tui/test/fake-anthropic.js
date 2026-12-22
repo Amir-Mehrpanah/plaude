@@ -94,7 +94,7 @@ const server = http.createServer(async (req, res) => {
     const b = p.blocks[i];
     if (b.type === 'text') {
       sse(res, 'content_block_start', { type: 'content_block_start', index: i, content_block: { type: 'text', text: '' } });
-      const chunks = b.text.match(/.{1,16}/gs) || [''];
+      const chunks = b.chunks || b.text.match(/.{1,16}/gs) || [''];
       for (const c of chunks) {
         if (p.slow && (b.slow || !p.blocks.some(x => x.slow))) await sleep(p.slow / chunks.length);
         if (res.destroyed) return;

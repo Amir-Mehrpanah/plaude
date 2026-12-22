@@ -1,6 +1,6 @@
 """What driver.py can capture. Each is (rows, function of a driver.Screen); capture
 names are the audit's (/home/amir/temp/tuiparity-2.1.354/cap), so --ref can compare them."""
-
+import json
 import time
 
 
@@ -76,4 +76,36 @@ def ask(s):
     s.cap("62-click-option")
 
 
-SCENARIOS = {"start": (35, start), "edit-perm": (45, edit_perm), "workflow": (35, workflow), "ask": (45, ask)}
+def feed(s, text, slow):
+    """Send x:feed: `text` as the reply, streamed over `slow` seconds."""
+    with open(s.sandbox + "/proj/feed.json", "w") as f:
+        json.dump({"slow": slow * 1000, "blocks": [{"type": "text", "text": text}]}, f)
+    s.say("x:feed", 0)
+
+
+def stream(s):
+    """A reply while it is written: growing, scrolled up, interrupted; then one streamed and whole."""
+    s.k("Escape", w=1)
+    s.say("hello", 3)
+    s.say("x:stream", 4.5)
+    s.cap("15-streaming")
+    for _ in range(8):
+        s.mouse(64, 60, 10, w=.12)
+    s.cap("23-scrolled-stream0")
+    time.sleep(3)
+    s.cap("23-scrolled-stream1")
+    time.sleep(6)
+    s.cap("23-done")
+    s.say("x:stream", 3.3)
+    s.k("Escape", w=1.5)
+    s.cap("16-interrupt")
+    text = "Some **bold\nwords**.\n\n- one\n- two\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```\ncode\n```\n\nEnd."
+    for name, slow in (("stream-whole", 0), ("stream-grown", 3)):
+        s.say("/clear", 2)
+        feed(s, text, slow)
+        time.sleep(slow + 3)
+        s.cap(name)
+
+
+SCENARIOS = {"start": (35, start), "edit-perm": (45, edit_perm), "workflow": (35, workflow), "ask": (45, ask),
+             "stream": (35, stream)}

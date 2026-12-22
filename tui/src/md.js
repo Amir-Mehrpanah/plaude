@@ -287,8 +287,9 @@ function interrupts(l) {
   return !!(m && m[4] && (!/^\d/.test(m[2]) || parseInt(m[2], 10) === 1));
 }
 // Lines -> blocks { k: kind, gap: a blank line follows in the source, ... }.
+// `starts` receives the line each block begins at.
 const DEEP = 100;
-function parse(ls, depth = 0, inItem = false) {
+export function parse(ls, depth = 0, inItem = false, starts = null) {
   const out = [];
   if (depth > DEEP) return [{ k: 'para', text: ls.join('\n').trim() }];
   let i = 0;
@@ -296,6 +297,7 @@ function parse(ls, depth = 0, inItem = false) {
     const l = ls[i];
     let m;
     if (blank(l)) { if (out.length) out.at(-1).gap = true; i++; continue; }
+    starts?.push(i);
     if ((m = FENCE.exec(l))) {
       const close = new RegExp(`^ {0,3}\\${m[2][0]}{${m[2].length},} *$`), ind = new RegExp(`^ {0,${m[1].length}}`), body = [];
       for (i++; i < ls.length && !close.test(ls[i]); i++) body.push(ls[i].replace(ind, ''));
@@ -398,14 +400,18 @@ function ordinal(n, depth) {
 }
 // Blocks as lines. `ind`: the hanging indent of the list item they are in, `depth`: how many lists deep; as in
 // Claude Code, code, quotes and tables ignore it. `st`: style inherited from a quote.
-function draw(blocks, w, st = {}, ind = 0, lead = null, depth = 0) {
-  const out = [], pad = ' '.repeat(ind);
+// `hold`: leave out the last row, which is still being written (src/stream.js); the
+// marker of its list item stays. The lines are added to `out`.
+export function draw(blocks, w, st = {}, ind = 0, lead = null, depth = 0, hold = false, out = []) {
+  const pad = ' '.repeat(ind);
   const gap = () => { if (out.length && out.at(-1) !== '') out.push(''); };
   const flow = (nodes, base = st) => { for (const l of wrapNodes(nodes, w - ind)) out.push(l.length ? pad + softly(l) + paint(l, base) : ''); };
   if (lead && blocks[0]?.k !== 'para') flow(lead);
   blocks.forEach((b, n) => {
+    const held = hold && n === blocks.length - 1, from = out.length;
+    const drop = () => { if (held && out.length > from) out.pop(); };
     if (b.k === 'para') flow(lead && !n ? [...lead, ...inline(b.text)] : inline(b.text));
-    else if (b.k === 'head') { flow(inline(b.text), b.level === 1 ? { ...st, b: true, i: true, u: true } : { ...st, b: true }); gap(); }
+    else if (b.k === 'head') { flow(inline(b.text), b.level === 1 ? { ...st, b: true, i: true, u: true } : { ...st, b: true }); drop(); gap(); }
     else if (b.k === 'html') flow([{ t: b.text }]);
     else if (b.k === 'hr') out.push(pad + paint([{ t: '---' }], st));
     else if (b.k === 'code') {
@@ -416,17 +422,21 @@ function draw(blocks, w, st = {}, ind = 0, lead = null, depth = 0) {
       const bar = paint([{ t: '▎', d: true }], st);
       for (const l of trimEnd(draw(b.body, w - 2, { ...st, i: true }))) out.push(NOSEL(l ? bar + ' ' : bar) + l);
     } else if (b.k === 'list') for (const it of b.items) {
+      const open = held && it === b.items.at(-1);
+      if (open && !it.body.length) continue;
       // Lists nested deep in a narrow window stop moving right; their marker loses its space.
       let mk = it.num === null ? '- ' : ordinal(it.num, depth) + '. ', sub = ind + mk.length;
       const most = Math.max(2, w - 12);
       if (sub > most) { if (!mk.startsWith('-')) mk = mk.trimEnd(); sub = Math.max(mk.length, most); }
-      const ls = draw(it.body, w, st, sub, null, depth + 1), mark = ' '.repeat(sub - mk.length) + paint([{ t: mk }], st);
+      const ls = draw(it.body, w, st, sub, null, depth + 1, open), mark = ' '.repeat(sub - mk.length) + paint([{ t: mk }], st);
       if (it.body.at(-1)?.k !== 'table') trimEnd(ls);
       // The marker takes the place of the first line's indent, unless that line has none
       // (code, quotes, tables; lists nested past the width).
       if (!ls.length || ['code', 'quote', 'table'].includes(it.body[0]?.k) || (ls[0] && !ls[0].startsWith(' '.repeat(sub)))) out.push(mark.trimEnd(), ...ls);
       else out.push(mark + ls[0].slice(sub), ...ls.slice(1));
-    } else if (b.k === 'table') { gap(); out.push(...table(b, w, st)); gap(); }
+    } else if (b.k === 'table') { gap(); out.push(...table(held ? { ...b, rows: b.rows.slice(0, -1) } : b, w, st)); gap(); }
+    // A quote outside a list shows all that is written.
+    if (!['head', 'list', 'table'].includes(b.k) && (b.k !== 'quote' || depth)) drop();
     if (b.gap) gap();
   });
   return out;
@@ -478,9 +488,9 @@ function table(b, w, st) {
   return out;
 }
 
+export const clean = text => strip(text).replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 export function md(text, w, { lead = null } = {}) {
-  const src = strip(text).replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
-  return trimEnd(draw(parse(src.split('\n')), Math.max(1, w), {}, 0, lead));
+  return trimEnd(draw(parse(clean(text).split('\n')), Math.max(1, w), {}, 0, lead));
 }
 // The same, kept per `key` object (a transcript's content block) for the last width.
 const kept = new WeakMap();
