@@ -107,16 +107,18 @@ function* spans(sel, f) {
   }
 }
 // The selected text: rows without their gutter and the blanks at their end; a row that
-// was only wrapped is joined to the one above.
+// was only wrapped is joined to the one above, and as the last one keeps the blanks it was
+// wrapped at, as far as the selection goes.
 export function selectedText(app) {
   const f = app.selFrame, input = inputLine(app), all = [...spans(app.selection, f)], chat = all.filter(s => !s.foot);
   const guts = chat.length ? gutters(f.body, chat[0].row, chat.at(-1).row, f.starts) : [];
   let out = null;
   for (const [i, s] of all.entries()) {
-    const { cells: cs, soft } = cells(lineAt(f, s), s.foot ? 0 : guts[i]);
+    const { cells: cs, soft } = cells(lineAt(f, s), s.foot ? 0 : guts[i]), end = cs.findLast(c => c.g.trim());
     let t = cs.filter(c => c.x >= s.x0 && c.x <= s.x1).map(c => c.g).join('').trimEnd();
     if (s.foot && s.row === input && s.x0 < 2) t = t.replace(/^❯(?: |$)/, x => (x === '❯' ? x : '❯\u00a0')); // as Claude Code draws it
     out = out === null ? t : out + (soft === null ? '\n' : ' '.repeat(soft)) + t;
+    if (i === all.length - 1 && !s.foot && t) out += ' '.repeat(Math.max(0, Math.min(cells(f.body[s.row + 1], 0).soft ?? 0, s.x1 + 1 - end.x - end.w)));
   }
   return out ?? '';
 }
@@ -220,8 +222,9 @@ export function key(app, k) {
     return true;
   }
   if (k.shift && NAV.includes(k.name)) return !k.ctrl && !k.meta && extend(app, k.name);
-  if (app.transcriptMode || ['pageup', 'pagedown'].includes(k.name) || (k.ctrl && ['home', 'end'].includes(k.name))) return false;
-  if (k.name === 'escape' && app.busy && !app.prompt && !app.search) return false; // it interrupts
+  // Escape does what it does without a selection, which stays. In ctrl+o so do its scroll keys.
+  if (k.name === 'escape' || (app.transcriptMode && !app.shortcuts && app.scrollStep(k, true))) return false;
+  if (['pageup', 'pagedown'].includes(k.name) || (k.ctrl && ['home', 'end'].includes(k.name))) return false;
   const cut = (k.name === 'backspace' || k.name === 'delete' || (k.ctrl && k.name === 'w')) && inputRange(app);
   clear(app);
   if (!cut) return false;
@@ -266,12 +269,23 @@ function inputRange(app) {
 
 // ---- drawing: `screen` is changed in place; `frame` is kept for what is read later.
 export function draw(app, screen, frame) {
-  const f = app.selFrame = { ...frame, starts: new Set(frame.marks.map(m => m.row)) };
-  const sel = app.selection;
-  // Another screen, conversation or width: the rows are not those that were picked.
-  const same = app.selView && app.selView.lines === app.lines && app.selView.view === f.view;
-  app.selView = { lines: app.lines, view: f.view };
-  if (!same && (sel || app.selHeld)) { app.selection = app.selHeld = null; edge(app); return; }
+  const was = app.selFrame, f = app.selFrame = { ...frame, starts: new Set(frame.marks.map(m => m.row)) };
+  const sel = app.selection, old = app.selView;
+  app.selView = { lines: app.lines, view: f.view, chat: f.chat, prompt: app.prompt };
+  // Another conversation or width: the rows are not those that were picked. Nor are they
+  // once the prompt or panel they were in has closed.
+  const gone = p => p.foot || !was.marks.some(m => p.row >= m.row && p.row < m.row + m.n);
+  if ((sel || app.selHeld) && (old?.lines !== app.lines || old.chat !== f.chat || (sel && old.prompt && old.prompt !== app.prompt && (gone(sel.a) || gone(sel.b))))) {
+    app.selection = app.selHeld = null; edge(app); return;
+  }
+  // Out of ctrl+o or ctrl+r with Escape, the same cells of the screen stay highlighted.
+  if (sel && old.view !== f.view) {
+    for (const p of [sel.a, sel.b]) {
+      const y = p.foot ? was.avail + p.row : p.row - was.start;
+      Object.assign(p, posAt(app, p.x + 1, Math.max(0, Math.min(screen.length - 1, y)) + 1), { key: null });
+    }
+    app.selHeld = null; edge(app);
+  }
   if (!sel) return;
   for (const p of [sel.a, sel.b, ...(app.selHeld?.base || [])]) settle(p, f);
   follow(app); edge(app);

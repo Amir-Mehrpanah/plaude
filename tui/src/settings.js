@@ -80,8 +80,23 @@ export function writeUserSettings(patch) {
 const globalConfigFile = () => path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
 export function readGlobalConfig() { return readJson(globalConfigFile()); }
 // Claude Code keeps much more in it: written in one step, and never over a file that
-// cannot be read.
+// cannot be read. Its own lock (the directory .claude.json.lock) is held meanwhile, so that
+// neither loses what the other writes.
 export function writeGlobalConfig(patch) {
+  const unlock = lock(globalConfigFile() + '.lock');
+  try { patchGlobalConfig(patch); } finally { unlock(); }
+}
+// A lock not touched for 10 s was left behind; one held longer than half a second is not
+// waited for.
+function lock(dir) {
+  for (const t0 = Date.now(), nap = new Int32Array(new SharedArrayBuffer(4)); ;) {
+    try { fs.mkdirSync(dir); return () => { try { fs.rmdirSync(dir); } catch {} }; } catch (e) { if (e.code !== 'EEXIST') return () => {}; }
+    try { if (Date.now() - fs.statSync(dir).mtimeMs > 10000) { fs.rmdirSync(dir); continue; } } catch {}
+    if (Date.now() - t0 > 500) return () => {};
+    Atomics.wait(nap, 0, 0, 10);
+  }
+}
+function patchGlobalConfig(patch) {
   let f = globalConfigFile(), cur = {}, mode = 0o600;
   try { f = fs.realpathSync(f); mode = fs.statSync(f).mode & 0o777; cur = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   const tmp = `${f}.${process.pid}.tmp`;

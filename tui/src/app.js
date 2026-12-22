@@ -755,7 +755,7 @@ export class App {
       this.askTop = question && this.prompt.ask ? body.length - askRows - start : null;
       const screen = [...shown, ...foot].slice(0, rows);
       select.draw(this, screen, { body, foot, marks, start, avail, cols, stuck: this.stuck, scrolls: this.wheelScrolls(),
-        view: [this.tabs.sel, this.viewing, this.transcriptMode, !!this.search, cols].join() });
+        chat: [this.tabs.sel, this.viewing, cols].join(), view: [this.transcriptMode, !!this.search].join() });
       let s = '\x1b[?2026h\x1b[H';
       screen.forEach((l, i) => { if (this._prev?.[i] !== l) s += `\x1b[${i + 1};1H\x1b[2K` + clip(l); });
       this.out.write(s + '\x1b[?2026l');
@@ -995,16 +995,19 @@ export class App {
   // b/space, a line on the arrows, j/k and ctrl+n/p, the ends on g/G and home/end.
   // Any other modifier (ctrl+PageUp, ctrl+alt+Home, shift+Up, alt+k) scrolls nothing.
   scrollKey(k, transcript) {
-    if (!this.fullscreen) return false;
+    const by = this.scrollStep(k, transcript);
+    if (by) this.scrollBy(by);
+    return !!by;
+  }
+  scrollStep(k, transcript) {
+    if (!this.fullscreen) return 0;
     const page = Math.max(1, (this.avail || 1) - 1), half = Math.max(1, Math.floor(page / 2));
     const name = k.name === ' ' ? 'space' : !k.shift ? k.name : k.seq?.length === 1 ? k.seq : 'shift+' + k.name;
     const is = (...names) => names.includes((k.ctrl ? 'ctrl+' : '') + (k.meta ? 'alt+' : '') + name);
-    const by = is('pageup') ? half : is('pagedown') ? -half : is('ctrl+home') ? Infinity : is('ctrl+end') ? -Infinity
+    return is('pageup') ? half : is('pagedown') ? -half : is('ctrl+home') ? Infinity : is('ctrl+end') ? -Infinity
       : !transcript ? 0
       : is('up', 'k', 'ctrl+p') ? 1 : is('down', 'j', 'ctrl+n') ? -1 : is('ctrl+u') ? half : is('ctrl+d') ? -half
       : is('b', 'ctrl+b') ? page : is('space', 'ctrl+f') ? -page : is('g', 'home') ? Infinity : is('G', 'end') ? -Infinity : 0;
-    if (by) this.scrollBy(by);
-    return !!by;
   }
   scrollBy(n) {
     this.scroll = Math.max(0, this.scroll + n);

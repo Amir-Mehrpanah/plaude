@@ -5,12 +5,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { App } from '../src/app.js';
 import { strip, marking, unmark, wrap } from '../src/ansi.js';
 import { md } from '../src/md.js';
 import { gutters, highlight } from '../src/select.js';
 import { copyText } from '../src/clipboard.js';
 import { parseKeys } from '../src/keys.js';
+import { writeGlobalConfig } from '../src/settings.js';
 
 const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'tui-select-'));
 process.env.CLAUDE_CONFIG_DIR = cfg; // no settings or history of the user's
@@ -87,6 +89,9 @@ test('rows joined by a soft wrap are one line again, with the spaces that were t
   assert.equal(s.drag(3, s.y('quoted'), 100, s.y('done')), 'quoted words '.repeat(14) + 'done');
   assert.equal(s.drag(3, s.y('xxx'), 100, s.y('xxx') + 1), hard);
   assert.equal(s.click(20, s.y('tail'), 3), 'listed words '.repeat(5) + 'tail', 'one row, without its indent');
+  const row = 'aa '.repeat(38) + 'bbb'; assert.equal(s.click(20, y, 3), row + ' ', 'a wrapped row keeps the blanks it was wrapped at, up to the edge');
+  assert.equal(s.drag(3, y, 119, y), row); assert.equal(s.drag(3, y, 120, y), row + ' ');
+  s.app.lines = []; s.app.pushUser('wordy12  '.repeat(20) + 'tail'); s.app.draw(); assert.equal(s.click(20, s.y('❯ wordy12'), 3), '❯ ' + 'wordy12  '.repeat(13));
   s.app.lines = []; s.app.pushUser('user prompt with many words '.repeat(7) + 'end\n  indented'); s.app.draw();
   assert.equal(s.drag(1, s.y('❯ user'), 40, s.y('indented')), '❯ ' + 'user prompt with many words '.repeat(7) + 'end\n    indented');
   for (const w of [7, 20, 40]) assert.deepEqual([wrap, md].map(f => marking(() => f(long + '\n' + hard, w)).map(unmark)), [wrap, md].map(f => f(long + '\n' + hard, w)));
@@ -128,14 +133,39 @@ test('what clears the highlight and what keeps it', t => {
   sel(); s.keys('typed'); assert.ok(!on()); assert.equal(s.app.editor.text, 'typed');
   sel(); s.keys(BS); assert.ok(!on()); assert.equal(s.app.editor.text, 'type', 'a selection in the chat is not deleted');
   sel(); s.keys(CTRL_C); assert.ok(!on()); assert.equal(s.app.editor.text, 'type', 'ctrl+c only clears');
-  sel(); s.keys(ESC); assert.ok(!on());
+  sel(); s.keys(ESC); assert.ok(on(), 'Escape keeps it'); s.tick(3000); s.app.draw(); assert.ok(on()); assert.equal(s.app.editor.text, 'type');
   sel(); s.keys('\x1b[<64;20;10M'); assert.ok(on());
   sel(); s.keys('\x1b[6~'); assert.ok(on());
   sel(); s.keys('\x1b[200~p\x1b[201~'); assert.ok(on());
   sel(); s.m(1, 30, 5); s.m(1, 30, 5, true); assert.ok(on()); s.m(2, 30, 5); assert.ok(!on());
   sel(); s.app.busy = true; s.keys(ESC); assert.ok(on()); assert.deepEqual(s.calls, ['interrupt']); s.app.busy = false;
   sel(); s.keys('\x0f'); assert.ok(!on(), 'another screen');
-  s.keys('q'); sel(); s.out.columns = 100; s.app.draw(); assert.ok(!on());
+  sel(); s.keys('j'); assert.ok(on(), 'ctrl+o scrolls'); s.keys('?'); assert.ok(!on()); s.keys('?'); sel(); s.keys('q'); assert.ok(!on());
+  sel(); s.out.columns = 100; s.app.draw(); assert.ok(!on());
+});
+
+test('Escape keeps the selection, so ctrl+c after it does not empty the draft', t => {
+  const s = setup(t), y = s.y('Wide:'), e = s.app.editor;
+  s.keys('typed'); s.drag(3, y, 15, y); s.keys(ESC);
+  assert.deepEqual(s.hl(), ['  [Wide: 你好世界] 🚀 café. End.']);
+  s.keys(CTRL_C); assert.deepEqual([e.text, s.hl(), s.copied.length], ['typed', [], 1]);
+  s.keys(CTRL_C); assert.equal(e.text, '', 'with nothing selected it does');
+  e.set('hello brave one'); s.app.draw(); s.click(10, s.y('❯ '), 2); s.keys(ESC);
+  s.keys(BS); assert.equal(e.text, 'hello  one');
+});
+
+test('Escape out of ctrl+o or ctrl+r: the same cells stay lit; out of a prompt only the chat\'s', t => {
+  const s = setup(t, { text: 'line\n\n'.repeat(20) + MD }), cells = () => s.app._prev.flatMap((l, i) => (l.includes('\x1b[48;5;24m') ? [i + 1] : []));
+  s.keys('\x0f'); const y = s.y('Wide:'); s.drag(3, y - 1, 7, y); assert.deepEqual(cells(), [y - 1, y]);
+  s.keys(ESC); assert.ok(!s.app.transcriptMode); assert.notEqual(s.y('Wide:'), y); assert.deepEqual(cells(), [y - 1, y]);
+  s.keys('z'); assert.deepEqual(cells(), []); s.keys(BS);
+  s.keys('\x12'); s.drag(5, 20, 9, 20); assert.deepEqual(cells(), [20]); s.keys(ESC); assert.ok(!s.app.search); assert.deepEqual(cells(), [20]);
+  s.app.configPanel(); s.app.draw(); s.drag(5, s.y('Copy on select'), 8, s.y('Copy on select')); assert.equal(cells().length, 1);
+  for (let i = 0; i < 3 && s.app.prompt; i++) s.keys(ESC);
+  assert.ok(!s.app.prompt); assert.deepEqual(cells(), [], 'gone with the panel');
+  const ask = () => { s.app.prompt = { render: () => ['Sure?', '  Yes'], sel: 0, options: [{ label: 'Yes', r: () => 1 }], done: () => { s.app.prompt = null; } }; s.app.draw(); };
+  ask(); s.drag(3, s.y('Yes'), 6, s.y('Yes')); assert.equal(cells().length, 1); s.keys(ESC); assert.ok(!s.app.prompt); assert.deepEqual(cells(), []);
+  ask(); s.drag(3, s.y('Wide:'), 6, s.y('Wide:')); s.keys(ESC); assert.ok(!s.app.prompt); assert.match(s.hl()[0], /\[Wide\]:/);
 });
 
 test('shift with the arrows, home and end, and shift+click move the end', t => {
@@ -220,6 +250,16 @@ test('/config: "Copy on select" off leaves copying to ctrl+c', t => {
   s.keys(CTRL_C); assert.deepEqual([s.copied, s.hl()], [['Wide'], []]);
   fs.writeFileSync(G, '{broken'); s.app.configPanel(); s.keys('copy on\r ');
   assert.equal(fs.readFileSync(G, 'utf8'), '{broken', 'an unreadable file is left as it is');
+});
+
+test('.claude.json is written under Claude Code\'s lock; one left behind does not stop it', () => {
+  const lock = G + '.lock', read = () => JSON.parse(fs.readFileSync(G));
+  fs.writeFileSync(G, '{"a":1}'); fs.mkdirSync(lock);
+  // The other process changes the file, then lets go.
+  const other = spawn(process.execPath, ['-e', `setTimeout(() => { const fs = require('fs'); fs.writeFileSync(${JSON.stringify(G)}, '{"a":2}'); fs.rmdirSync(${JSON.stringify(lock)}); }, 50)`]);
+  writeGlobalConfig({ b: 1 }); assert.deepEqual(read(), { a: 2, b: 1 }); assert.ok(!fs.existsSync(lock)); other.unref();
+  fs.mkdirSync(lock); fs.utimesSync(lock, 1, 1); writeGlobalConfig({ b: 2 }); assert.equal(read().b, 2); assert.ok(!fs.existsSync(lock));
+  fs.mkdirSync(lock); writeGlobalConfig({ b: 3 }); assert.equal(read().b, 3); assert.ok(fs.existsSync(lock), 'a held one is not ours to remove'); fs.rmdirSync(lock);
 });
 
 test('where the text goes: OSC 52, twice in tmux with its buffer, xclip but not over ssh', () => {
