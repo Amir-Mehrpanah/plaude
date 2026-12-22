@@ -20,6 +20,7 @@ import { tail, chatEntry } from './jsonl.js';
 import { Wheel } from './wheel.js';
 import { goesAt, settle, endLine, INTERRUPTED, hover, mouse as rowMouse } from './agentrows.js';
 import { readResult, resultRows, stoppedRows, interruptedRow, oneLine, shellOutput } from './results.js';
+import { isEdit, editTitle, editDot, editPrompt, editResult, editBlocks } from './diff.js';
 import { headRows, blockRows, textRows, optionRows } from './promptrows.js';
 import { LiveText } from './stream.js';
 import { StatusInfo, lastUsage } from './statusjson.js';
@@ -180,10 +181,13 @@ export class App {
     } });
   }
   // What a tool_result says, under its title.
-  pushOutcome(b) {
+  pushOutcome(b, result) {
     const res = readResult(b), item = this.toolItems.get(b.tool_use_id);
+    const planned = item?.plan && !res.error && !res.stopped;
+    const edit = !planned && editResult(this.toolBlocks.get(b.tool_use_id), b, res, result, this.cwd);
+    if (edit) { if (item) item.state = edit.state; return this.push({ tool: true, render: edit.render }); }
     if (item) { item.stopped = res.stopped; item.untitled = res.untitled; }
-    if (item?.plan && !res.error && !res.stopped) return this.push({ tool: true, render: (cols, verbose) => (verbose ? resultRows(res.full, cols, C.dim) : planPreview()) });
+    if (planned) return this.push({ tool: true, render: (cols, verbose) => (verbose ? resultRows(res.full, cols, C.dim) : planPreview()) });
     this.pushResult(res.text, res.error ? C.red : C.dim, res.full);
   }
   pushTool(b) {
@@ -191,7 +195,8 @@ export class App {
       if (item.untitled) return [];
       if (item.plan) return planTitle();
       if (item.stopped && b.name === 'Bash' && !verbose) return stoppedRows(b.input?.command ?? '', item.stopped, cols);
-      return ['', ...wrap(toolTitle(b, verbose), cols - 2).map((l, i) => (i === 0 ? fg(C.green, '●') + ' ' : '  ') + l)];
+      const edit = isEdit(b);
+      return ['', ...wrap(edit ? editTitle(b, this.cwd, verbose, cols - 2) : toolTitle(b, verbose), cols - 2).map((l, i) => (i === 0 ? fg(edit ? editDot(item.state) : C.green, '●') + ' ' : '  ') + l)];
     } };
     this.toolItems.set(b.id, item);
     this.push(item);
@@ -309,7 +314,7 @@ export class App {
             if (said) this.pushUser(said);
             continue;
           }
-          if (this.toolBlocks.get(b.tool_use_id)?.name !== 'Workflow' || !this.workflows.result(b)) this.pushOutcome(b);
+          if (this.toolBlocks.get(b.tool_use_id)?.name !== 'Workflow' || !this.workflows.result(b)) this.pushOutcome(b, m.tool_use_result);
         } else if (b.type === 'text' && b.text === '[Request interrupted by user]') { this.keepLive(); this.push({ render: () => ['', interruptedRow()] }); }
         return;
       }
@@ -377,20 +382,19 @@ export class App {
       if (name === 'Workflow') return askWorkflow(this, input, o, resolve);
       if (name === 'ExitPlanMode') return askPlan(this, input, o, resolve);
       if (name === 'AskUserQuestion' && Array.isArray(input.questions)) return this.askQuestion(input, resolve, o.signal);
+      const edit = isEdit({ name }) ? editPrompt(name, input, this.cwd) : null;
       const opts = [{ label: 'Yes', r: () => ({ behavior: 'allow', updatedInput: input }) }];
       if (o.suggestions?.length && !o.suppressAlwaysAllowRule) {
         const what = name === 'Bash' ? `don't ask again for: ${input.command?.split(' ')[0] ?? ''} commands in ${this.cwd}`
           : ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(name) ? 'allow all edits during this session (shift+tab)'
           : `don't ask again for ${name}`;
-        opts.push({ label: `Yes, ${what}`, r: () => ({ behavior: 'allow', updatedInput: input, updatedPermissions: o.suggestions }) });
+        opts.push({ label: `Yes, ${what}`, off: edit?.partial, r: () => ({ behavior: 'allow', updatedInput: input, updatedPermissions: o.suggestions }) });
       }
       opts.push({ label: 'No', r: () => ({ behavior: 'deny', message: 'The user doesn\'t want to proceed with this tool use. The tool use was rejected.', interrupt: true }) });
-      const file = input.file_path ? path.relative(this.cwd, String(input.file_path)) || String(input.file_path) : '';
       const head = name === 'Bash' ? ['Bash command', '', cols => blockRows(input.command ?? '', cols), cols => blockRows(input.description ?? '', cols, l => fg(C.dim, l))]
-        : name === 'Write' ? ['Create file', file]
-        : name === 'Edit' || name === 'MultiEdit' ? ['Edit file', file]
+        : edit ? edit.head
         : [o.title || name, cols => textRows(truncate(JSON.stringify(input), 200), cols, l => fg(C.dim, l))];
-      const question = name === 'Write' ? `Do you want to create ${path.basename(file)}?` : name === 'Edit' ? `Do you want to make this edit to ${path.basename(file)}?` : 'Do you want to proceed?';
+      const question = edit?.question || 'Do you want to proceed?';
       this.openPrompt(head, question, opts, r => resolve(r ?? { behavior: 'deny', message: 'User cancelled', interrupt: true }), o.signal);
     });
   }
@@ -456,8 +460,10 @@ export class App {
     const p = { sel: 0, options, picker, done: v => { self.prompt = null; self._revealed = false; done(v); self.render(); },
       render(cols) {
         const l = [fg(C.border, '─'.repeat(cols)), ...headRows(head, cols), ...textRows(question, cols)];
-        options.forEach((op, i) => l.push(...optionRows(i + 1, op.label, i === p.sel, cols, picker)));
-        l.push('', ' ' + fg(C.dim, 'esc to cancel'));
+        options.forEach((op, i) => l.push(...optionRows(i + 1, op.label, i === p.sel, cols, picker).map(r => (op.off && i !== p.sel ? fg(C.dim, r) : r))));
+        // Taller than the screen: how much of it stands above.
+        const over = picker ? 0 : l.length + 2 - (self.out.rows || 24);
+        l.push(over > 0 ? fg(220, ` ↑ ${over} more line${over === 1 ? '' : 's'} `) : '', ' ' + (options.some(o => o.off) ? fg(220, 'One-time Yes only: places not shown') + fg(C.dim, ' · ') : '') + fg(C.dim, 'esc to cancel'));
         return l;
       } };
     this.ask(p, signal);
@@ -711,14 +717,15 @@ export class App {
     if (t && !t.running) t.update().then(changed => { if (changed && this.viewing === a.id) this.render(); });
     const out = [];
     for (const e of t ? t.entries : []) {
-      const c = e.message?.content;
+      const c = e.message?.content, edits = editBlocks(e, this.cwd);
+      for (const x of edits) if (!x.title) out.push(...x.lines(cols));
       if (e.type === 'user' && (typeof c === 'string' || c?.some?.(b => b.type === 'text'))) {
         const t = typeof c === 'string' ? c : c.filter(b => b.type === 'text').map(b => b.text).join('\n');
         if (t === '[Request interrupted by user]') { out.push('', INTERRUPTED); continue; }
         out.push('', fg(C.dim, '›') + ' ' + fg(C.dim, 'From main'), bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, truncate(t, cols - 2))));
       } else if (e.type === 'assistant') for (const b of c || []) {
         if (b.type === 'text' && b.text.trim()) out.push('', ...mdKept(b, b.text.trim(), cols - 2).map((l, i) => (i ? '  ' : '● ') + l));
-        if (b.type === 'tool_use') out.push('', fg(C.green, '●') + ' ' + toolTitle(b));
+        if (b.type === 'tool_use') out.push(...(edits.find(x => x.title === b)?.lines(cols) || ['', fg(C.green, '●') + ' ' + toolTitle(b)]));
       }
     }
     if (!out.length) out.push('', fg(C.dim, '›') + ' ' + fg(C.dim, 'From main'), bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, a.description)));
@@ -1009,9 +1016,11 @@ export class App {
       if (p.key) { p.key(k); return this.render(); }
       if (k.name === 'up') p.sel = (p.sel + p.options.length - 1) % p.options.length;
       else if (k.name === 'down' || k.name === 'tab') p.sel = (p.sel + 1) % p.options.length;
-      else if (k.name === 'return') p.done(p.options[p.sel].r());
       else if (k.name === 'escape' || (k.ctrl && k.name === 'c')) p.done(null);
-      else if (/^[1-9]$/.test(k.seq || '') && p.options[Number(k.seq) - 1]) p.done(p.options[Number(k.seq) - 1].r());
+      else if (k.name === 'return' || /^[1-9]$/.test(k.seq || '')) {
+        const op = p.options[k.name === 'return' ? p.sel : Number(k.seq) - 1];
+        if (op && !op.off) p.done(op.r());
+      }
       return this.render();
     }
     if (k.ctrl && k.name === 'c') {

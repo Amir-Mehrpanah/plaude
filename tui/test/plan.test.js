@@ -213,7 +213,7 @@ test('the chat, a thread tab and a resumed conversation show the same', () => {
   const use = (id, name, input) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
   const back = m => ({ type: 'user', message: m.message, toolUseResult: m.tool_use_result });
   const mid = { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', origin: { kind: 'human' }, prompt: 'ours' } };
-  const entries = [{ uuid: 'u', type: 'user', message: { content: 'x' } }, use('w', 'Write', { file_path: FILE, content: PLAN }), back(result('w', 'File created', {})),
+  const entries = [{ uuid: 'u', type: 'user', message: { content: 'x' } }, use('w', 'Write', { file_path: FILE, content: PLAN }), back(result('w', 'File created', { type: 'create', content: PLAN, structuredPatch: [] })),
     use('e1', 'ExitPlanMode', { plan: PLAN }), back(result('e1', 'The user doesn\'t want to proceed with this tool use.')),
     use('e2', 'ExitPlanMode', { plan: PLAN }), back(result('e2', 'approved', { plan: PLAN, filePath: FILE }, [{ type: 'text', text: 'stock\'s' }])), mid];
   const shown = ['● Updated plan', '  ⎿ \u00a0/plan to preview', '  ⎿ \u00a0Rejected Claude\'s plan:', '     ╭─────────────────────╮', '     │ The plan            │', '     │                     │',

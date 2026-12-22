@@ -31,6 +31,41 @@ def edit_perm(s):
     s.cap("53-edit-perm")
 
 
+def diff(s):
+    """An edit approved, a new file approved and refused; then a change in every place, and in two
+    far apart, of a longer file, and a file written over."""
+    s.k("Escape", w=1)
+    s.say("x:edit", 4)
+    s.k("Enter", w=3)
+    s.cap("53-edit")
+    s.say("x:write", 4)
+    s.cap("54-write-perm")
+    s.k("Escape", w=2)
+    s.cap("54-write-rejected")
+    path = s.sandbox + "/proj/long.txt"
+    lines = ["line {}{}\n".format(i, " has foo" if i % 40 == 5 else "") for i in range(1, 131)]
+    with open(path, "w") as f:
+        f.writelines(lines)
+    call(s, "Edit", {"file_path": path, "old_string": "foo", "new_string": "bar baz", "replace_all": True})
+    s.cap("diff-all-perm")
+    s.k("Enter", w=2)
+    s.cap("diff-all")
+    call(s, "Write", {"file_path": path, "content": "".join(lines).replace("line 5 ", "five ").replace("line 99\n", "")})
+    s.cap("diff-over-perm")
+    s.k("Enter", w=2)
+    s.cap("diff-over")
+
+
+def call(s, name, args):
+    """Send x:feed: a Read of the file, then the call `name` on it."""
+    n = time.time_ns()
+    blocks = [{"type": "tool_use", "id": "toolu_{}{}".format(i, n), "name": t, "input": a}
+              for i, (t, a) in enumerate((("Read", {"file_path": args["file_path"]}), (name, args)))]
+    with open(s.sandbox + "/proj/feed.json", "w") as f:
+        json.dump({"blocks": blocks[:1], "then": blocks[1:]}, f)
+    s.say("x:feed", 4)
+
+
 def workflow(s):
     """The prompt, the row while it runs, one 25 s and one 40 s after the end, /workflows."""
     s.k("Escape", w=1)
@@ -169,5 +204,5 @@ def plan(s):
     s.say("/exit", 3)
 
 
-SCENARIOS = {"start": (35, start), "edit-perm": (45, edit_perm), "workflow": (35, workflow), "ask": (45, ask),
+SCENARIOS = {"start": (35, start), "edit-perm": (45, edit_perm), "diff": (45, diff), "workflow": (35, workflow), "ask": (45, ask),
              "stream": (35, stream), "plan": (35, plan)}

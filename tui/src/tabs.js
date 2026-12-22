@@ -17,6 +17,7 @@ import { md } from './md.js';
 import { configDir, readJsonl } from './settings.js';
 import { stripTabHint } from './route.js';
 import { readResult, resultRows, interruptedRow, oneLine } from './results.js';
+import { editBlocks } from './diff.js';
 import { askLines, rememberAsk, isAsk } from './ask.js';
 import { planLines, planTitle, planPreview, isPlanExit, isPlanFile, rememberPlan, saidWith } from './plan.js';
 import { sentMidTurn } from './replay.js';
@@ -113,14 +114,14 @@ const planned = new Set(); // calls that wrote the plan's file
 function mainBlocks(e) {
   if (sentMidTurn(e)) return [{ at: ts(e), prompt: sentMidTurn(e), lines: userRow(sentMidTurn(e)) }];
   if (!e || e.isSidechain || !e.message) return [];
-  const at = ts(e), c = e.message.content, out = [];
+  const at = ts(e), c = e.message.content, out = [], edits = editBlocks(e);
   if (e.type === 'assistant') {
     for (const b of Array.isArray(c) ? c : []) {
       if (b.type === 'text' && b.text.trim()) out.push({ at, lines: reply(b.text.trim()) });
       else if (isAsk(b)) rememberAsk(b);
       else if (isPlanExit(b)) rememberPlan(b);
       else if (isPlanFile(b)) { planned.add(b.id); out.push({ at, lines: planTitle }); }
-      else if (b.type === 'tool_use') out.push({ at, lines: dot(toolTitle(b), C.green) });
+      else if (b.type === 'tool_use') out.push({ at, lines: dot(toolTitle(b), C.green), ...edits.find(x => x.title === b) });
     }
     return out;
   }
@@ -138,6 +139,8 @@ function mainBlocks(e) {
       }
       const r = readResult(b);
       if (planned.has(b.tool_use_id) && !r.error) { out.push({ at, lines: planPreview }); continue; }
+      const edit = edits.find(x => x.result === b);
+      if (edit) { out.push({ at, lines: edit.lines }); continue; }
       out.push({ at, lines: result(r.text.trim() || '(No content)', r.error ? C.red : C.dim) });
     }
     return out;
@@ -163,10 +166,12 @@ function agentBlocks(e, name) {
   if (!e?.message) return [];
   const at = ts(e), c = e.message.content, label = fg(C.agentBorder, name) + ' ' + fg(C.dim, '›') + ' ', out = [];
   const lead = [{ t: name, c: `38;5;${C.agentBorder}` }, { t: ' ' }, { t: '›', c: `38;5;${C.dim}` }, { t: ' ' }];
+  const edits = editBlocks(e, null, label);
+  for (const x of edits) if (!x.title) out.push({ at, agent: name, lines: x.lines });
   if (e.type === 'assistant') {
     for (const b of Array.isArray(c) ? c : []) {
       if (b.type === 'text' && b.text.trim()) out.push({ at, agent: name, lines: reply(b.text.trim(), C.agentBorder, lead) });
-      else if (b.type === 'tool_use') out.push({ at, agent: name, lines: dot(label + toolTitle(b), C.green) });
+      else if (b.type === 'tool_use') out.push({ at, agent: name, lines: dot(label + toolTitle(b), C.green), ...edits.find(x => x.title === b) });
     }
   } else if (e.type === 'user' && !(Array.isArray(c) && c.some(b => b.type === 'tool_result'))) {
     const t = textOf(c).trim();
@@ -187,7 +192,7 @@ function memo(e, name, make) {
   let m = built.get(e); if (!m) built.set(e, m = new Map());
   let bs = m.get(name);
   if (!bs) {
-    bs = make().map(b => { const f = b.lines; let w = null, ls = null; return { ...b, lines: cols => (cols === w ? ls : (w = cols, ls = f(cols))) }; });
+    bs = make().map(b => { const f = b.lines; let w = null, st, ls = null; return { ...b, lines: cols => (cols === w && st === b.state?.() ? ls : (w = cols, st = b.state?.(), ls = f(cols))) }; });
     m.set(name, bs);
   }
   return bs;
