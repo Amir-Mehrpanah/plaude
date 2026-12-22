@@ -216,6 +216,29 @@ test('a direction mark stays in a line with a right-to-left letter, but not insi
   keys('\r'); assert.deepEqual(sent, [real('a אבR! c')]);
 });
 
+// A stands for the Arabic letter mark, U+061C, which number formats for Arabic write.
+test('the Arabic letter mark stays in a line with an Arabic letter, but not inside a word or number', () => {
+  const real = t => t.replace(/A/g, '\u061c').replace(/R/g, '\u200f').replace(/L/g, '\u200e');
+  for (const t of ['اA1', 'ابAc', 'السعر A-٥ دولار', '٥٠٪A خصم', 'ا A(a)', 'Aا', 'اA', 'ا\u064eA c', 'ܐA c', 'ހA c', '\u{10d00}A c', '\u{1ee00}A c', 'אA ا', 'אA c ا', 'xA ٥ ا', 'ﺍA c',
+    'ا 1Ab', 'א\nاA1', 'אA1 L ا', `ا${' '.repeat(300)}A c`])
+    assert.deepEqual(visible(real(t)), { text: real(t), removed: 0, reorders: false }, escape(t));
+  for (const [t, to = t.replace(/A/, '')] of [['cAא'], ['אבAב'], ['bAc'], ['אA c'], ['A-5'], ['ابAج'], ['bAc ا'], ['ا\nbA-'], ['bA-\nا'], ['ا 1A2'], ['٥A٦ ا'], ['٥A-'], ['؟A b'], ['ـAb'], ['اA\u064e c'],
+    ['ا\u064eAب'], ['ߊA c'], ['ࠀA c'], ['\u{1e900}A c'], ['אAا c'], ['ا 中A中'], ['xA ٥'], ['اAA c', 'اA c'], ['اAR c', 'اR c'], ['اRA c', 'اA c'], ['اLA c', 'اA c'], ['cAR ا', 'cR ا']])
+    assert.deepEqual(visible(real(t)), { text: real(to), removed: 1, reorders: true }, escape(t));
+  const { app, keys, screen, sent } = mk(), price = `السعر ${new Intl.NumberFormat('ar-EG').format(-5)} دولار`;
+  assert.ok(price.includes('\u061c'));
+  keys(`\x1b[200~${price}\x1b[201~`); assert.ok(screen().some(l => l.includes('\ufffd')), 'marked in the input, as in Claude Code');
+  keys('\r'); assert.deepEqual(sent, [price]);
+});
+
+test('many direction marks in one long line do not hold the interface up', () => {
+  for (const [t, removed] of [['abcdef\u200e'.repeat(20000), 20000], ['a\u0301'.repeat(20000) + ' \u200e.'.repeat(20000), 20000], ['ab \u061c'.repeat(20000) + 'ا', 0]]) {
+    const at = Date.now();
+    assert.equal(visible(t).removed, removed);
+    assert.ok(Date.now() - at < 2000, `${Date.now() - at} ms`);
+  }
+});
+
 test('a right-to-left override is marked, and shown without it before it is sent', () => {
   const { app, keys, screen, sent } = mk();
   const paste = t => keys(`\x1b[200~${t}\x1b[201~`), says = t => screen().some(l => l.trim() === t);
