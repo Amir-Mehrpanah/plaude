@@ -1,11 +1,11 @@
 // The rows of a prompt (permission, question): all of its text, however long, broken as
 // Claude Code 2.1.354 breaks it. What is approved must be seen to its last character.
 import { C, fg, bold, truncate } from './ansi.js';
-import { wrapRows, rowHome } from './inputwrap.js';
+import { wrapRows, rowHome, softMark } from './inputwrap.js';
 
 const broken = (text, w, from = r => r.start) => {
   const t = String(text).replace(/\t/g, ' '.repeat(8));
-  return wrapRows(t, Math.max(1, w)).map(r => t.slice(from(r), r.end));
+  return wrapRows(t, Math.max(1, w)).map((r, i, all) => softMark(t, all, i, from(r)) + t.slice(from(r), r.end));
 };
 // A command or its description: with a bar in front when it takes more than one row.
 export function blockRows(text, cols, style = s => s) {

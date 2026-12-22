@@ -2,7 +2,7 @@
 // and the offset <-> (row, column) mapping the cursor keys use. Rows are ranges of
 // the text, never edited copies, so wrapping cannot put a newline into what is sent.
 // Behaviour follows pane captures of Claude Code 2.1.354 (test/inputwrap.test.js).
-import { graphemes, width } from './ansi.js';
+import { graphemes, width, SOFT } from './ansi.js';
 
 const TAB = '    ';
 export const shown = s => s.replace(/\t/g, TAB); // a tab is drawn as Claude Code pastes it
@@ -58,6 +58,10 @@ export function rowAt(rows, pos) {
   return lo;
 }
 export const rowHome = r => r.start + r.lead;
+// For src/select.js (ansi.js: SOFT): the mark in front of row `i`, drawn from offset
+// `from`, when it goes on from the row above.
+export const softMark = (text, rows, i, from) => (!i || rows[i - 1].last ? ''
+  : SOFT(from - rows[i - 1].start - text.slice(rows[i - 1].start, rows[i - 1].end).trimEnd().length));
 export const colAt = (text, r, pos) => pos <= rowHome(r) ? 0 : w(text.slice(rowHome(r), pos));
 // The offset in row `r` at display column `col`; stays on the row.
 export function offsetAt(text, r, col) {

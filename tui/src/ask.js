@@ -7,13 +7,13 @@
 // allowed) the button.
 import { C, fg, bg, bold, width, padEnd } from './ansi.js';
 import { TextField } from './textfield.js';
-import { wrapRows, rowHome, shown } from './inputwrap.js';
+import { wrapRows, rowHome, shown, softMark } from './inputwrap.js';
 import { readResult } from './results.js';
 
 const ANSWERED = 114;
 // Wrapped as Claude Code does: a row that is exactly full leaves its space to the next,
 // where it takes a column without being drawn.
-const wrap = (text, w) => wrapRows(String(text), Math.max(1, w)).map(r => shown(String(text).slice(rowHome(r), r.end)).trimEnd());
+const wrap = (text, w) => wrapRows(String(text), Math.max(1, w)).map((r, i, all) => softMark(String(text), all, i, rowHome(r)) + shown(String(text).slice(rowHome(r), r.end)).trimEnd());
 const REARM_MS = 800;  // how long "ctrl+c again to cancel" stands
 const HELD_MS = 700;   // from an emptied draft to the question taking the keys
 

@@ -10,6 +10,8 @@ import { App } from '../src/app.js';
 import { strip, marking, unmark, wrap } from '../src/ansi.js';
 import { md } from '../src/md.js';
 import { gutters, highlight } from '../src/select.js';
+import { blockRows, optionRows } from '../src/promptrows.js';
+import { askScreen, renderAsk } from '../src/ask.js';
 import { copyText } from '../src/clipboard.js';
 import { parseKeys } from '../src/keys.js';
 import { writeGlobalConfig } from '../src/settings.js';
@@ -95,6 +97,16 @@ test('rows joined by a soft wrap are one line again, with the spaces that were t
   s.app.lines = []; s.app.pushUser('user prompt with many words '.repeat(7) + 'end\n  indented'); s.app.draw();
   assert.equal(s.drag(1, s.y('❯ user'), 40, s.y('indented')), '❯ ' + 'user prompt with many words '.repeat(7) + 'end\n    indented');
   for (const w of [7, 20, 40]) assert.deepEqual([wrap, md].map(f => marking(() => f(long + '\n' + hard, w)).map(unmark)), [wrap, md].map(f => f(long + '\n' + hard, w)));
+});
+
+test('a prompt\'s wrapped rows are joined too, with the bar of the first only', t => {
+  const s = setup(t, { text: '' }), words = 'word '.repeat(40) + 'END';
+  const all = rows => { s.app.lines = []; s.app.push({ render: () => rows }); s.app.draw(); s.app.scroll = 0; const y = s.y('word'); return s.drag(1, y, 120, y + rows.length - 1); };
+  const rows = f => marking(f);
+  assert.equal(all(rows(() => blockRows(words + '\n\tnext', 120))), ` │ ${words}\n │         next`);
+  assert.equal(all(rows(() => optionRows(1, words, true, 120))), ` ❯ 1. ${words}`);
+  const ask = askScreen({ questions: [{ question: words, header: 'Pick', options: [{ label: words }, { label: 'Two' }] }] });
+  assert.equal(all(rows(() => renderAsk(ask, 120).slice(3, 7))), `  │ ${words}\n  ❯ 1. ${words}`);
 });
 
 test('gutters: replies, results, summary and logo have one, prompts and tool calls do not', () => {
@@ -238,6 +250,14 @@ test('the message: one char, the hint five times and once for all sessions, over
     delete process.env.TMUX; s.drag(3, y, 5, y); assert.match(s.note(), /^ {2}sent 3 chars via OSC 52 · .*…$/);
   } finally { delete process.env.SSH_CONNECTION; if (tmux === undefined) delete process.env.TMUX; else process.env.TMUX = tmux; }
   s.app.configPanel(); s.app.draw(); s.drag(3, 3, 8, 3); assert.match(s.note(), /^▔+ copied \d+ chars to clipboard ▔+$/);
+});
+
+test('the message takes the place of a notice about workflows', t => {
+  const s = setup(t), y = s.y('Wide:');
+  s.app.workflows.notice('Dynamic workflows dialog dismissed');
+  s.drag(3, y, 6, y);
+  assert.match(s.note(), /^ +copied 4 chars to clipboard/);
+  assert.ok(!s.screen().some(l => l.includes('dismissed')));
 });
 
 test('/config: "Copy on select" off leaves copying to ctrl+c', t => {

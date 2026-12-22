@@ -331,12 +331,12 @@ function configHint(app) {
   }
   return app.copyHints > 0 && app.copyHints-- > 0;
 }
-// On the blank row above the input, at the right; over the top border of a screen that
+// On the blank row above the input, at the right, in place of a notice about workflows; over the top border of a screen that
 // takes the input's place.
 export function notice(app, foot, cols) {
   if (!app.copied || Date.now() >= app.copied.until || app.search || app.transcriptMode) return;
   let t = app.copied.text;
   if (width(t) > cols - 4) t = graphemes(t).slice(0, cols - 5).join('') + '…';
-  if (foot[0] === '') foot[0] = ' '.repeat(cols - 2 - width(t)) + fg(C.select, t);
+  if (foot[0] === '' || (app.workflows?.said && !app.prompt)) foot[0] = ' '.repeat(cols - 2 - width(t)) + fg(C.select, t);
   else if (/^▔/.test(strip(foot[0] ?? ''))) foot[0] = overlay(foot[0], Math.max(0, cols - 3 - width(t)), ` ${fg(C.select, t)} `);
 }
