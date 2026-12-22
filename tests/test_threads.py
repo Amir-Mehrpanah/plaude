@@ -1318,13 +1318,18 @@ class Cue(Base):
         e = dict(os.environ, CLAUDE_CODE_SESSION_ID="s",
                  PATH=stubs + os.pathsep + os.environ["PATH"])
         subprocess.run([sys.executable, THREAD, "2", "x"], env=e, stdout=subprocess.PIPE)
-        deadline = time.time() + 5
-        while not os.path.exists(log) and time.time() < deadline:
+        # the sync is detached and takes the sockets in turn: those other tests left in the
+        # suite's dir come first, so wait for this one, not for the first line of the log
+        reached, deadline = [], time.time() + 20
+        while sockpath not in reached and time.time() < deadline:
             time.sleep(0.05)
-        time.sleep(0.3)  # the other sockets other tests left in the suite's dir
+            if os.path.exists(log):
+                with open(log) as h:
+                    reached = h.read().splitlines()
+        self.assertIn(sockpath, reached)
+        time.sleep(0.3)  # anything it would reach after this one
         with open(log) as h:
             reached = h.read().splitlines()
-        self.assertIn(sockpath, reached)
         self.assertTrue(all(r.startswith(sockdir + os.sep) for r in reached), reached)
 
     def sh(self, *cmd, **env):
@@ -1863,8 +1868,25 @@ class BandClickOnTmux(Base):
         tag = "%d-%d" % (os.getpid(), int(time.time() * 1000) % 100000)
         self.inner = "plaude-clicktest-" + tag   # a plaude server: sync reaches it
         self.outer = "clickouter-" + tag
-        self.env = dict(os.environ, TERM="xterm-256color")
+        # plaude-mute's clock, which freeze() can stop: its double-click times are shorter
+        # than the processes of a click can take to start
+        stubs = os.path.join(self.tmp, "clock")
+        os.makedirs(stubs)
+        self.clock = os.path.join(stubs, "now")
+        with open(os.path.join(stubs, "date"), "w") as h:
+            h.write('#!/bin/sh\ncat "%s" 2>/dev/null || exec "%s" "$@"\n'
+                    % (self.clock, shutil.which("date")))
+        os.chmod(os.path.join(stubs, "date"), stat.S_IRWXU)
+        self.env = dict(os.environ, TERM="xterm-256color",
+                        PATH=stubs + os.pathsep + os.environ["PATH"])
         self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+
+    def freeze(self, ahead=0):
+        """Stop plaude-mute's clock, `ahead` ms from now; returns its time in ms."""
+        now = int(time.time() * 1000) + ahead
+        with open(self.clock, "w") as h:
+            h.write("%d\n" % now)
+        return now
 
     def test_click_switches_tab_and_stops_the_blink(self):
         conf = os.path.join(ROOT, "plaude.tmux.conf")
@@ -1901,8 +1923,10 @@ class BandClickOnTmux(Base):
         req = lambda: self.tmux(self.inner, "display", "-p", "-t", "demo",
                                 "#{@plaude_req}").stdout.strip()
 
-        def click(x, wait=0.8):  # x: 0-based column on the bottom row, as SGR's 1-based
+        def click(x, wait=0.8, stop=False):  # x: 0-based column on the bottom row, as SGR's 1-based
             time.sleep(wait)  # past plaude-mute's double-click time: a single click each
+            if stop:
+                self.freeze(500)
             self.tmux(self.outer, "send-keys", "-t", "o", "-l",
                       "\x1b[<0;%d;10M\x1b[<0;%d;10m" % (x + 1, x + 1))
 
@@ -1910,7 +1934,8 @@ class BandClickOnTmux(Base):
         # thread 3 (active: it stays): its first glyph cell, then its label
         for x in (line.index("\u266b\u266agamma"), line.index("gamma") + 2):
             self.tmux(self.inner, "set-option", "-p", "-u", "-t", "demo", "@plaude_req")
-            click(x)
+            # the clicks below come at once after the second, whose time stands still
+            click(x, stop=x != line.index("\u266b\u266agamma"))
             self.assertTrue(self.wait(lambda: req() == "3", 5), (x, line, req()))
         self.assertEqual(threads.lingering(threads.load("s")), [2])  # 2 still blinks
         # tmux's DoubleClick1Status and TripleClick1Status, at once after that click: on
@@ -1920,6 +1945,7 @@ class BandClickOnTmux(Base):
             click(at, 0)
         time.sleep(0.8)
         self.assertEqual(req(), "")
+        os.remove(self.clock)
         # elsewhere, on another entry: a switch there
         click(line.index("gamma") + 3)
         self.assertTrue(self.wait(lambda: req() == "3", 5), req())
@@ -1951,11 +1977,12 @@ class BandClickOnTmux(Base):
         window = self.tmux(self.inner, "display", "-p", "-t", "demo", "#{window_id}").stdout.strip()
         flag = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "plaude-muted")
 
+        now = self.freeze()
+
         def click(entry, column, last=None):
             """What the click did: the tab asked for, "mute", or "". `last`: the click before
             it, as (entry, column, ms since its press, ms since it was handled)."""
             if last:
-                now = int(time.time() * 1000)
                 self.tmux(self.inner, "set-option", "-g", "@plaude_click", "%s %d %d %d" % (
                     last[0], last[1], now - last[2], now - last[3]))
             self.tmux(self.inner, "set-option", "-p", "-u", "-t", "demo", "@plaude_req")
