@@ -8,6 +8,7 @@
 import { C, fg, bg, bold, width, padEnd } from './ansi.js';
 import { TextField } from './textfield.js';
 import { wrapRows, rowHome, shown } from './inputwrap.js';
+import { readResult } from './results.js';
 
 const ANSWERED = 114;
 // Wrapped as Claude Code does: a row that is exactly full leaves its space to the next,
@@ -245,11 +246,12 @@ const asked = new Map();
 export const isAsk = b => b?.type === 'tool_use' && b.name === 'AskUserQuestion';
 export function rememberAsk(b) { asked.set(b.id, Array.isArray(b.input?.questions) ? b.input.questions : []); }
 // The rows for a tool result of AskUserQuestion, as a function of the width; null when the
-// result is another tool's. `result`: Claude Code's structured result { questions, answers }.
+// result is another tool's, or the call was refused as invalid and so never asked: that is
+// drawn as any tool's error (results.js). `result`: Claude Code's { questions, answers }.
 export function askLines(block, result) {
   const questions = asked.get(block.tool_use_id);
   if (!questions) return null;
-  if (block.is_error && /InputValidationError/.test(JSON.stringify(block.content ?? ''))) return () => [fg(C.dim, '  ⎿ \u00a0') + fg(C.red, 'Invalid tool parameters')];
+  if (block.is_error && readResult(block).untitled) return null;
   const answers = result?.answers || {}, notes = result?.annotations || {};
   const items = block.is_error ? questions.map(q => `${q.question} (${(q.options || []).map(o => o.label).join(' / ')})`)
     : questions.filter(q => q.question in answers).map(q => `${q.question} → ${answers[q.question]}` + (notes[q.question]?.notes ? ` · note: ${notes[q.question].notes}` : ''));

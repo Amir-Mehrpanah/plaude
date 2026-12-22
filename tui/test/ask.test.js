@@ -99,6 +99,13 @@ test('narrow review: an answer that would get less than 20 columns goes under it
   assert.deepEqual(a.show(38).slice(3, 7), ['  Third choice:', '  typed text of some length, typed', '  text', '  Fruits:        Not answered']);
 });
 
+test('narrow: "Type something else" goes on under itself', () => {
+  const rows = cols => { const l = open(COLOUR).show(cols); return l.slice(l.findIndex(x => x.includes('3. Type')), l.lastIndexOf('')); };
+  assert.deepEqual(rows(30), ['    3. Type something else']);
+  assert.deepEqual(rows(24), ['    3. Type something', '       else']);
+  assert.deepEqual(rows(20), ['    3. Type', '       something', '       else']);
+});
+
 const DONE = { questions: [COLOUR, FRUITS], answers: { [COLOUR.question]: 'Red', [FRUITS.question]: 'Apple, Pear' }, annotations: { [COLOUR.question]: { notes: 'n' } } };
 const ANSWERED = ['', '● Answered Claude\'s questions:', '  ⎿ \u00a0· Which colour do you like? → Red · note: n', '     · Which fruits? → Apple, Pear'];
 const DECLINED = ['', '● Declined to answer Claude\'s questions:', '  ⎿ \u00a0· Which colour do you like? (Red / Blue)', '     · Which fruits? (Apple / Pear / Plum)'];
@@ -158,7 +165,8 @@ test('App: no working spinner while a question is open, in ctrl+o and with a hel
   a.editor.set('draft'); ask(COLOUR); assert.ok(!spins(), 'held');
   keys('\x15'); a.prompt.free = 1; assert.ok(!spins());
   assert.deepEqual(plain(a.spinnerLines(Date.now())), [''], 'one blank row stays above the question');
-  a.transcriptMode = true; assert.ok(!spins(), 'ctrl+o'); a.transcriptMode = false;
+  a.transcriptMode = true; assert.ok(!spins(), 'ctrl+o');
+  assert.match(screen().at(-1), /^  dialog waiting · Showing detailed transcript .* \? for shortcuts$/, 'no room for "verbose": left out, not cut'); a.transcriptMode = false;
   keys('1'); assert.equal(a.prompt, null); assert.ok(spins(), 'back once it is answered');
 });
 

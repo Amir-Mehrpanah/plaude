@@ -668,7 +668,8 @@ export class App {
     if (this.transcriptMode) {
       this.chatRows(cols, body, marks, true); body.push(...this.spinnerLines(now));
       const wait = this.prompt?.ask ? '  dialog waiting' : '', left = (wait ? ' · ' : '  ') + 'Showing detailed transcript · ctrl+o to toggle · ↑/↓ to scroll · v to open in code · ? for shortcuts';
-      const hint = (wait && fg(C.select, wait)) + fg(C.dim, left) + ' '.repeat(Math.max(1, cols - width(wait + left) - 'verbose'.length - 1)) + fg(C.dim, 'verbose');
+      const gap = cols - width(wait + left) - 'verbose'.length - 1; // no room: left out, as in Claude Code
+      const hint = (wait && fg(C.select, wait)) + fg(C.dim, left) + (gap > 0 ? ' '.repeat(gap) + fg(C.dim, 'verbose') : '');
       const foot = this.shortcuts ? TRANSCRIPT_SHORTCUTS.map(l => fg(C.dim, '  ' + l)) : [hint];
       return { body, foot: [fg(C.border, '─'.repeat(cols)), ...foot], marks, width: cols };
     }

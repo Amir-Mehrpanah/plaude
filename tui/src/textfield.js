@@ -25,7 +25,10 @@ export class TextField {
   // The rows of the field, `w` columns wide, with the cursor when it has the focus.
   rows(w, focused) {
     const { text, pos } = this.editor;
-    if (!text) return [focused ? inv(this.placeholder[0]) + faint(this.placeholder.slice(1)) : fg(C.dim, this.placeholder)];
+    if (!text) return wrapRows(this.placeholder, Math.max(1, w)).map((r, i) => {
+      const l = this.placeholder.slice(rowHome(r), r.end).trimEnd();
+      return !focused ? fg(C.dim, l) : i ? faint(l) : inv(l[0]) + faint(l.slice(1));
+    });
     const rows = wrapRows(text, Math.max(1, w)), cur = rowAt(rows, pos);
     return rows.map((r, i) => {
       const home = rowHome(r);
