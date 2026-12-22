@@ -194,7 +194,9 @@ test('an agent: prompt, tool calls and result from the files of the run', async 
     user([{ type: 'tool_result', tool_use_id: 'u', content: '1\tdef f():\n2\t    # note\n3\n4\n5\n6\n7\n8' }])]);
   put('journal.jsonl', [{ type: 'started', agentId: 'a3' }, { type: 'result', agentId: 'a3', result: 'Done.' }]);
   app.key('down', 'return', 'return', 'down', 'down', 'return'); app.foot();
-  for (let i = 0; i < 50 && !/Read\(/.test(app.foot().join()); i++) await new Promise(ok => setTimeout(ok, 10));
+  // Two files, each read in its own time: the tool call is in one, the result in the other.
+  const read = () => { const b = plain(app.prompt.agentBody(app.prompt.current(), 95, T0)).join('\n'); return /Read\(/.test(b) && /Done\./.test(b); };
+  for (let i = 0; i < 500 && !read(); i++) await new Promise(ok => setTimeout(ok, 10));
   assert.deepEqual(app.foot(T0 + 7000), stock('panel-detail'));
   app.key('j', 'j', 'j', 'j'); assert.match(app.foot().join('\n'), /Done\.[\s\S]* ↑ 2–11 of 11 /);
   app.key('return');
@@ -209,7 +211,7 @@ test("an agent's own Workflow call shows the start of its script", async () => {
   const script = "export const meta = {name:'demo',description:'Demo flow',phases:[{title:'Look'}]}";
   fs.writeFileSync(path.join(r.dir, 'agent-a3.jsonl'), JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'u', name: 'Workflow', input: { script } }] } }) + '\n');
   app.key('down', 'return', 'return', 'down', 'down', 'return'); app.foot();
-  for (let i = 0; i < 50 && !/Workflow\(/.test(app.foot().join()); i++) await new Promise(ok => setTimeout(ok, 10));
+  for (let i = 0; i < 500 && !/Workflow\(/.test(app.foot().join()); i++) await new Promise(ok => setTimeout(ok, 10));
   assert.ok(app.foot().join('\n').includes("● Workflow(export const meta = {name:'demo',description:'Demo flow',ph…)"));
 });
 
