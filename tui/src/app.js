@@ -29,6 +29,8 @@ import { askScreen, askKey, askClick, askHeld, askResult, askTyped, renderAsk, a
 import { editorCommand, editText } from './extedit.js';
 import * as select from './select.js';
 import { askPlan, planLines, planBox, planTitle, planPreview, isPlanExit, isPlanFile, rememberPlan, saidWith } from './plan.js';
+import { Drafts } from './drafts.js';
+import { suspend } from './suspend.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
@@ -69,6 +71,8 @@ export class App {
     this.viewing = 'main';
     this.busy = false; this.turnStart = 0; this.turnTokens = 0; this.verb = VERBS[0];
     this.editor = new Editor(S.loadHistory(this.cwd));
+    this.editor.save = t => S.appendHistory(this.cwd, t, this.sessionId);
+    this.drafts = new Drafts(this); // src/drafts.js
     this.vim = this.settings.editorMode === 'vim' ? new Vim(this.editor) : null;
     this.transcriptMode = false; this.search = null;
     this.prompt = null; this.asks = []; this.statusLine = []; // asks: prompts waiting for this one
@@ -96,7 +100,8 @@ export class App {
       permissionMode: this.permissionMode, busy: this.busy, statusLine: this.statusLine, prompt: this.prompt,
       bashMode: this.editor.text.startsWith('!'), suggestions: this.suggestions(), suggestionSel: this.sugSel || 0,
       agentOrder: () => self.agentOrder(), vimMode: this.vim?.mode, screenRows: this.out?.rows || 24, fullscreen: this.fullscreen,
-      thread: this.viewing === 'main' ? this.tabs.current() : null, mainKey: mainKeyLabel(this.tabKeys) };
+      thread: this.viewing === 'main' ? this.tabs.current() : null, mainKey: mainKeyLabel(this.tabKeys),
+      exitHint: this.drafts.exitHint(), help: this.drafts.help && (cols => this.drafts.helpRows(cols)) };
   }
   agentOrder() {
     const now = Date.now();
@@ -549,7 +554,8 @@ export class App {
     });
   }
   // /model and /config: full-height screens from screens.js (layout from Claude Code 2.1.353 captures).
-  async modelPicker() {
+  // `quiet`: opened with alt+p, over a draft.
+  async modelPicker(quiet = false) {
     let models = [];
     try { models = await this.engine.q.supportedModels(); } catch {}
     if (!models.length) return this.pushResult('No models available');
@@ -560,16 +566,20 @@ export class App {
       const a = modelKey(p, k);
       if (!a) return;
       this.prompt = null;
-      this.pushCommand('/model');
+      if (quiet && a.type === 'cancel') return;
+      if (!quiet) this.pushCommand('/model');
       if (a.type === 'cancel') {
         const d = models.find(x => x.value === p.current);
         return this.pushNote(`Kept model as ${fg(C.select, shortName(d) + (p.current === 'default' ? ' (default)' : ''))}`);
       }
       const m = a.model, name = shortName(m);
+      const idOf = v => models.find(x => x.value === v)?.resolvedModel || v, same = idOf(p.current) === idOf(m.value) && (!a.effortSet || a.effort === this.effort);
       this.model = m.value === 'default' ? '' : m.value; this.modelName = name;
       this.engine.q.setModel(m.value === 'default' ? undefined : m.value).then(() => this.status.readContext()).catch(() => {});
       if (a.effortSet) { this.effort = a.effort; this.engine.q.applyFlagSettings?.({ effortLevel: a.effort }).catch(() => {}); }
-      if (a.type === 'session') return this.pushNote(`Set model to ${fg(C.select, name)} for this session only` + (a.effortSet ? ` with ${fg(C.select, a.effort)} effort` : ''));
+      const done = `Model set to ${m.value === 'default' ? 'Default' : m.value} (${idOf(m.value)}) ${a.type === 'session' ? 'for this session only' : 'and saved as your default for new sessions'}`;
+      const quietly = () => (same ? this.drafts.say(done, 3000) : this.push({ render: cols => ['', ...wrap(done, cols - 2).map((l, i) => (i ? '  ' : fg(C.dim, '∷') + ' ') + `\x1b[3m${fg(C.dim, l)}\x1b[23m`)] }));
+      if (a.type === 'session') return quiet ? quietly() : this.pushNote(`Set model to ${fg(C.select, name)} for this session only` + (a.effortSet ? ` with ${fg(C.select, a.effort)} effort` : ''));
       try {
         const patch = { model: m.value === 'default' ? null : m.value };
         if (a.effortSet && a.effort !== 'max' && m.resolvedModel) {
@@ -578,6 +588,7 @@ export class App {
         }
         S.writeUserSettings(patch);
       } catch {}
+      if (quiet) return quietly();
       this.pushNote(`Set model to ${fg(C.select, name)} and saved as your default for new sessions` + (a.effortSet ? ` with ${fg(C.select, a.effort)} effort` : ''));
     };
     p.render = cols => renderModel(p, cols);
@@ -835,6 +846,7 @@ export class App {
       this.footAt = { at: question ? null : at, top: avail + above + 1, cols };
       hover(this, foot, above);
       select.notice(this, foot, cols);
+      if (foot[0] === '' && main && !this.prompt) foot[0] = this.drafts.line(cols);
       const maxScroll = Math.max(0, body.length - avail);
       const start = this.place({ marks, maxScroll, laid, view: [this.tabs.sel, this.viewing, this.transcriptMode].join() });
       this.avail = avail;
@@ -861,6 +873,7 @@ export class App {
       if (this.printed > committedCount) this.printed = committedCount;
       for (const l of body.slice(this.printed, committedCount)) s += clip(l) + '\n';
       this.printed = committedCount;
+      if (!this.busy && !this.prompt && body.at(-1) === '') body[body.length - 1] = this.drafts?.line(cols) || '';
       const live = [...body.slice(committedCount), ...foot].slice(-(rows - 1));
       s += live.map(clip).join('\n');
       this.liveHeight = live.length - 1; this._live = live.map(clip); this._liveCols = cols;
@@ -990,6 +1003,7 @@ export class App {
   onKey(k) {
     if (k.mouse) return this.onMouse(k.mouse);
     if (select.key(this, k)) return;
+    if (k.ctrl && !k.meta && k.name === 'z') return suspend(this);
     if (this.search) return this.onSearchKey(k);
     this.nextAsk();
     settle(this);
@@ -1025,11 +1039,10 @@ export class App {
     }
     if (k.ctrl && k.name === 'c') {
       if (this.busy) { this.engine.q.interrupt().catch(() => {}); return; }
-      if (this.editor.text) { this.editor.clear(); return this.render(); }
-      if (this._ctrlC && Date.now() - this._ctrlC < 1500) return this.exit();
-      this._ctrlC = Date.now(); return;
+      this.drafts.help = false; this.sugSel = 0;
+      return this.drafts.ctrlC() ? this.exit() : this.render();
     }
-    if (k.ctrl && k.name === 'd' && !this.editor.text) return this.exit();
+    if (k.ctrl && k.name === 'd' && !this.editor.text) return this.drafts.again('ctrl+d') ? this.exit() : this.render();
     if (k.ctrl && k.name === 'o') { this.transcriptMode = true; this.scroll = 0; return this.render(); }
     if (k.ctrl && k.name === 'r' && !this.prompt) return this.openSearch();
     if (k.ctrl && k.name === 'x') { this._ctrlX = Date.now(); return; }
@@ -1046,12 +1059,13 @@ export class App {
       return this.render();
     }
     if (this.focus === 'agents') return this.onAgentKey(k);
+    if (this.drafts.key(k)) return this.render();
     const sugs = this.suggestions();
     if (sugs.length && (k.name === 'tab' || (k.name === 'return' && sugs[this.sugSel || 0]))) {
       const pick = sugs[Math.min(this.sugSel || 0, sugs.length - 1)];
       if (pick.name.startsWith('@')) this.editor.replaceToken(pick.name + ' ');
-      else if (k.name === 'tab' || this.editor.text !== pick.name) { this.editor.set(pick.name + ' '); this.sugSel = 0; return this.render(); }
-      else { this.sugSel = 0; this.submit(); return this.render(); }
+      else if (k.name === 'tab' || this.editor.text !== pick.name) { this.editor.put({ text: pick.name + ' ', pos: pick.name.length + 1, images: this.editor.images }); this.sugSel = 0; return this.render(); }
+      else { this.sugSel = 0; this.submit(); this.drafts.sent(); return this.render(); }
       this.sugSel = 0; return this.render();
     }
     if (sugs.length && (k.name === 'up' || k.name === 'down')) { this.sugSel = ((this.sugSel || 0) + (k.name === 'up' ? -1 : 1) + sugs.length) % sugs.length; return this.render(); }
@@ -1062,6 +1076,7 @@ export class App {
       if (a?.status === 'running') this.stopAgent(a);
       else if (this.viewing !== 'main') this.view('main');
       else if (this.busy) this.engine.q.interrupt().catch(() => {});
+      else if (!this.vim) this.drafts.escape();
       return this.render();
     }
     if (k.name === 'down' && this.editor.atLastRow() && !this.editor.browsingHistory() && this.agentOrder().length) {
@@ -1070,13 +1085,14 @@ export class App {
       this.focus = 'agents'; this.agentSel = Math.max(this.topRow(), this.agentOrder().indexOf(this.viewing)); return this.render();
     }
     if (k.name === 'return' && !k.shift && !k.meta) {
-      if (this.editor.text.endsWith('\\')) { this.editor.backspace(); this.editor.insert('\n'); return this.render(); }
+      if (this.editor.text.endsWith('\\')) { this.editor.backspace(); this.editor.insert('\n'); this.drafts.usedBackslash(); return this.render(); }
       if (this.viewing !== 'main') this.view('main');
-      this.sugSel = 0; this.submit(); return this.render();
+      this.sugSel = 0; this.submit(); this.drafts.sent(); return this.render();
     }
     if (k.ctrl && k.name === 'v') { this.editor.pasteImage(); return this.render(); }
     this.sugSel = 0;
-    this.editor.key(k);
+    const was = this.editor.text;
+    this.editor.key(k); this.drafts.after(k, was);
     this.render();
   }
   // Show the main chat or an agent's transcript, at the bottom.

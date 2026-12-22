@@ -33,6 +33,9 @@ straight to the real `claude`.
     src/plan.js        leaving plan mode: the plan and its options, the approved or rejected plan in the chat
     src/textfield.js   a text input inside a prompt
     src/extedit.js     ctrl+g: the external editor and its name
+    src/drafts.js      the draft's hints, stash, ctrl+c/Escape, the `?` list
+    src/undo.js        undo, kill ring, word steps
+    src/suspend.js     ctrl+z
     src/app.js         state, transcript rendering, spinner, permission prompts, agent view, keys
     src/md.js          assistant text: markdown -> styled lines (main chat, thread tabs, agent view, ctrl+o)
     src/workflows.js   dynamic workflows: prompt, row with its bar, /workflows panel, lines in the chat
@@ -98,7 +101,8 @@ TUI only renders SDK messages and answers `canUseTool` with its own prompt.
 | Resume / continue / compaction / transcript file | done | `--resume`, `--continue`, `/resume` picker, `/compact` passes to the CLI; transcript written by the CLI |
 | Prompt history, multiline (shift/alt+enter, ctrl+j, `\`+enter), `!` shell, @ files | done | unit tests; history in the CLI's `history.jsonl` |
 | Images | done | ctrl+v from clipboard (wl-paste/xclip), pasted image paths |
-| Key bindings: esc interrupt, ctrl+c x2 exit, ctrl+d, ctrl+a/e/u/k/w, PgUp/PgDn | done | |
+| Key bindings: esc interrupt, ctrl+c x2 exit, ctrl+d x2 exit, ctrl+a/e/u/k/w, PgUp/PgDn | done | |
+| Editing keys and drafts | done | as Claude Code 2.1.354 in a private tmux: alt+b/f/d, alt+backspace and ctrl/alt+arrows by word part, ctrl+y and alt+y paste what was deleted, ctrl+_ undoes; Escape twice or ctrl+c clears a draft (into the history; after ctrl+c Up brings it back), `History 3/4` in the border, ctrl+s stash (back after the next message), ctrl+g editor, alt+p model, ctrl+z suspend, `?` shortcuts. The `?` list is stock's and names keys the tui does not have yet: ctrl+t, ctrl+], /btw and /keybindings. Differs: a draft cleared with ctrl+c and sent later is twice in `history.jsonl`. src/drafts.js, src/undo.js, src/suspend.js, test/drafts.test.js |
 | Thread tabs: alt+1..9 tab N, alt+0 main, alt+\` last tab (`~/.claude/tui-keys.json` `tab.goto` / `tab.last` override); click on a thread on the tmux band | added | tab 0 = the full main chat; tab N = plaude thread N's main-chat turns and its agents' transcripts, by time, agent messages labelled `name ›`. There is no tab row: the threads to click are on plaude's tmux band, which also colours the one shown. A click there shows the thread, a click on the thread already shown goes back to main, and a double click counts once. A finished thread stays on the band until its chat is left. While a thread is shown the hint row starts with `thread N · <label> · Alt+0 main`. Model: hooks/threadview.py, rerun when the record or a transcript changes. Keys parsed as ESC+key, CSI-u and xterm modifyOtherKeys forms (test/tabkeys.test.js, test/tabs.test.js, test/tabs-capture.sh, test/band-tmux.sh). ctrl+tab / ctrl+digit are not defaults (VS Code keeps ctrl+digit, sends ctrl+tab as tab); probe: test/keyprobe.sh |
 | Messaging a running subagent from its view | missing | 2.1.353 queues the text on the viewed task in-process (`viewingAgentTaskId`); SDK 0.3.353 has no control request or user-message field that targets a task (control subtypes checked: none besides `stop_task`), so the input still goes to main |
 | ctrl+o transcript mode (scroll, `v` opens transcript in $EDITOR, `?` shortcuts panel) | partial | implemented; not checked against a 2.1.353 capture: the shortcuts panel text is our own, what `v` opens is unconfirmed, per-message timestamp/model headers and the fuller transcript detail are missing |

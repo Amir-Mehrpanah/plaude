@@ -41,12 +41,13 @@ export function inputBox(st, cols, max = Infinity, at = {}) {
   const rows = st.input.rows || wrapRows(text, inputWidth(cols), base);
   const cur = rowAt(rows, pos), { from, to } = viewport(rows.length, cur, max);
   at.input = { line: 1, from, to };
-  let top = border(cols, from ? `↑ ${from} more` : '');
+  let top = border(cols, from ? `↑ ${from} more` : st.input.history);
   if (viewing) {
     const title = ` ${viewing.description} ─`;
     top = truncate(top, Math.max(0, cols - width(title)), '') + title;
   }
-  const lines = [fg(colour, top)];
+  const label = !viewing && !from && st.input.history;
+  const lines = [label && top.includes(label) ? fg(colour, top.slice(0, top.indexOf(label))) + fg(C.dim, label) + fg(colour, top.slice(top.indexOf(label) + label.length)) : fg(colour, top)];
   if (text === '' && viewing) lines.push('❯ ' + faint(`Message @${viewing.subagent_type || 'agent'}…`));
   else for (let i = from; i < to; i++) {
     const r = rows[i], home = rowHome(r);
@@ -62,6 +63,7 @@ export function inputBox(st, cols, max = Infinity, at = {}) {
 }
 
 export function hintLine(st) {
+  if (st.exitHint) return fg(C.dim, st.exitHint);
   const rows = st.agentOrder(), agentCount = rows.filter(id => st.agents.has(id)).length; // workflows are not agents here
   if (st.focus === 'agents') {
     const sel = st.agentOrder()[st.agentSel];
@@ -136,6 +138,7 @@ export function agentRows(st, cols, now = Date.now()) {
 export function footer(st, cols, now, at = {}) {
   if (st.prompt?.whole) return st.prompt.render(cols, now); // nothing under it
   const lines = [];
+  if (st.help && !st.prompt) return [...inputBox(st, cols, st.screenRows ? viewportRows(st.screenRows) : Infinity, at), ...st.help(cols)];
   if (!st.prompt?.bare || st.prompt.held) for (const l of st.statusLine || []) lines.push('  ' + fg(C.dim, truncate(l, cols - 2)));
   const typing = !st.prompt || st.prompt.held; // held: a draft is being finished first
   if (typing) lines.push('  ' + threadHint(st, cols) + hintLine(st));

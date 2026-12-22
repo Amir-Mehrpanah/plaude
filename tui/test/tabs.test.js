@@ -338,6 +338,7 @@ test('App: scrolled up, a prompt that wraps onto more rows, and shrinks again, l
   keys('word '.repeat(40)); assert.ok(footerAt() < y0, 'the box grew');
   assert.equal(rows()[footerAt() - 2], 'line 99', 'at the bottom the view follows the box up'); spaced('grown');
   keys('\x15'.repeat(9)); assert.equal(app.editor.text, ''); assert.equal(footerAt(), y0);
+  app.drafts.note = null; // "ctrl+y to paste deleted text" stands on the blank row for 5 s
 
   keys(UP.repeat(5)); const at = n();
   keys('word '.repeat(40)); assert.ok(footerAt() < y0);

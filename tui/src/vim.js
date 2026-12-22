@@ -6,7 +6,11 @@ export class Vim {
   constructor(ed) { this.ed = ed; this.mode = 'INSERT'; this.pending = ''; this.reg = ''; this.undo = []; }
   snap() { this.undo.push([this.ed.text, this.ed.pos]); if (this.undo.length > 100) this.undo.shift(); }
   // returns true when the key was consumed
-  key(k) { const used = this.handle(k); this.ed.pos = Math.max(this.ed.base, this.ed.pos); return used; }
+  key(k) {
+    const was = this.ed.state(), used = this.handle(k);
+    if (used && k.seq !== 'u') this.ed.undo.record(was, this.ed.text, 'set'); // for ctrl+_
+    this.ed.pos = Math.max(this.ed.base, this.ed.pos); return used;
+  }
   // Up/Down go by screen row, j/k by whole line, both on into the history.
   vertical(d, logical) {
     const ed = this.ed;
@@ -63,6 +67,7 @@ export class Vim {
     }
     const to = this.motion(ch, false);
     if (to !== null) { ed.pos = to; this.clamp(); }
+    if (ch === '$') ed.goal = { col: Infinity, logical: true, pos: ed.pos, text: ed.text }; // j and k go to the end of each line
     return true;
   }
   clamp() { const ed = this.ed; const [ls, le] = ed.lineBounds(); if (ed.pos >= le && le > ls) ed.pos = ed.prev(le); if (ed.pos > ed.text.length) ed.pos = ed.text.length; }

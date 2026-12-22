@@ -80,6 +80,7 @@ function one(ch) {
   if (ch === '\n') return { name: 'j', ctrl: true, seq: ch };
   if (ch === '\t') return { name: 'tab', seq: ch };
   if (ch === '\x7f' || ch === '\b') return { name: 'backspace', seq: ch };
+  if (c === 31) return { name: '_', ctrl: true, seq: ch };
   if (c < 32) return { name: String.fromCharCode(c + 96), ctrl: true, seq: ch };
   return { name: ch.toLowerCase(), seq: ch, shift: ch !== ch.toLowerCase() };
 }

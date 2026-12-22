@@ -3,14 +3,19 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { graphemes } from './ansi.js';
 import { wrapRows, rowAt, rowHome, rowEnd, colAt, offsetAt } from './inputwrap.js';
+import { Undo, Kills, wordBefore, wordAfter } from './undo.js';
 
 export class Editor {
   constructor(history = []) { this.history = history; this.hIdx = -1; this.text = ''; this.pos = 0; this.images = []; this.draft = '';
+    this.undo = new Undo(); this.kills = new Kills(); // src/undo.js
+    this.cleared = new Set(); // drafts in the history that ctrl+c put there
+    this.aside = null; // a draft cleared with ctrl+c: Up on an empty input brings it back
+    this.save = () => {}; // a prompt goes into the history without being sent
     this.width = Infinity; // columns per row of text (inputWidth), set at each draw
     this.goal = null; }
   // A leading '!' is drawn as the shell-mode prompt sign: the cursor stays after it.
   get base() { return this.text[0] === '!' ? 1 : 0; }
-  view() { return { pos: Math.max(this.base, this.pos), text: this.text, base: this.base, rows: this.rows() }; }
+  view() { return { pos: Math.max(this.base, this.pos), text: this.text, base: this.base, rows: this.rows(), history: this.historyLabel() }; }
   // The soft-wrapped rows of the text (inputwrap.js), kept until text or width changes.
   rows() {
     const c = this._rows;
@@ -23,12 +28,36 @@ export class Editor {
   prev(p = this.pos) { return p <= 0 ? 0 : p - graphemes(this.text.slice(Math.max(0, p - 256), p)).at(-1).length; }
   set(t) { this.text = t; this.pos = t.length; }
   clear() { this.set(''); this.images = []; this.hIdx = -1; }
-  commit() { if (this.text.trim()) this.history.push(this.text); this.text = ''; this.pos = 0; this.hIdx = -1; }
-  insert(s) { this.text = this.text.slice(0, this.pos) + s + this.text.slice(this.pos); this.pos += s.length; this.hIdx = -1; }
-  backspace() { if (this.pos > 0) { const p = this.prev(); this.text = this.text.slice(0, p) + this.text.slice(this.pos); this.pos = p; } }
+  state() { return { text: this.text, pos: this.pos, images: [...this.images] }; }
+  // `f` changes the text, in a way that undo takes back. kind: src/undo.js.
+  change(kind, f) { const was = this.state(); f(); this.undo.record(was, this.text, kind); }
+  // Another text in place of this one.
+  put({ text, pos, images = [] }, kind = 'set') {
+    this.change(kind, () => { this.text = text; this.pos = pos; this.images = [...images]; this.hIdx = -1; });
+  }
+  undoLast() { const s = this.undo.back(this.text); if (s) Object.assign(this, s); }
+  remember(text) { this.keepAside(); if (text.trim() && text !== this.history.at(-1)) { this.history.push(text); this.save(text); } }
+  keepAside() { const a = this.aside; this.aside = null; if (a) { this.remember(a.text); this.cleared.add(a.text); } }
+  // ctrl+c: the draft is kept for Up; with the next one, or a message sent, it goes into the
+  // history. A prompt from the history that was not changed is there already.
+  setAside() {
+    const own = this.text.trim() && !this.historyLabel();
+    if (own) { this.keepAside(); this.aside = this.state(); }
+    this.put({ text: '', pos: 0 });
+  }
+  discard() { this.remember(this.text); this.put({ text: '', pos: 0 }); }
+  commit() {
+    this.keepAside();
+    if (this.cleared.delete(this.text)) this.history.splice(this.history.lastIndexOf(this.text), 1); // sent after all: once, at the end
+    if (this.text.trim()) this.history.push(this.text);
+    this.undo = new Undo();
+    this.text = ''; this.pos = 0; this.hIdx = -1;
+  }
+  insert(s, kind = 'type') { this.change(kind, () => { this.text = this.text.slice(0, this.pos) + s + this.text.slice(this.pos); this.pos += s.length; }); }
+  backspace() { if (this.pos > 0) this.cut(this.prev(), this.pos, 'delete'); }
   atLastRow() { const rows = this.rows(); return rowAt(rows, this.pos) === rows.length - 1; }
   browsingHistory() { return this.hIdx !== -1; }
-  replaceToken(rep) { const m = /@\S*$/.exec(this.text.slice(0, this.pos)); if (!m) return; this.text = this.text.slice(0, m.index) + rep + this.text.slice(this.pos); this.pos = m.index + rep.length; }
+  replaceToken(rep) { const m = /@\S*$/.exec(this.text.slice(0, this.pos)); if (!m) return; this.put({ text: this.text.slice(0, m.index) + rep + this.text.slice(this.pos), pos: m.index + rep.length, images: this.images }); }
   takeImages() { const i = this.images; this.images = []; return i; }
   pasteImage() {
     for (const [cmd, args] of [['wl-paste', ['--type', 'image/png']], ['xclip', ['-selection', 'clipboard', '-t', 'image/png', '-o']]]) {
@@ -47,7 +76,7 @@ export class Editor {
       this.images.push({ mime: `image/${ext === 'jpg' ? 'jpeg' : ext}`, data: fs.readFileSync(p).toString('base64') });
       return this.insert(`[Image #${this.images.length}] `);
     }
-    this.insert(s.replace(/\r\n?/g, '\n').replace(/\t/g, '    '));
+    this.insert(s.replace(/\r\n?/g, '\n').replace(/\t/g, '    '), 'paste');
   }
   lineBounds() {
     const s = this.pos > 0 ? Math.max(this.base, this.text.lastIndexOf('\n', this.pos - 1) + 1) : this.base;
@@ -70,16 +99,27 @@ export class Editor {
     const g = this.goal;
     return g && g.pos === this.pos && g.text === this.text && g.logical === logical ? g.col : colAt(this.text, r, this.pos);
   }
+  // The history: a prompt sent twice in a row is there once. What is typed into one stays
+  // while the history is walked, and so does the draft under it.
   historyUp() {
-    if (this.hIdx === -1) { if (!this.history.length) return; this.draft = this.text; this.hIdx = this.history.length; }
-    if (this.hIdx > 0) { this.hIdx--; this.text = this.history[this.hIdx]; this.pos = this.text.length; }
+    if (this.hIdx === -1) {
+      if (!this.text && this.aside) { const a = this.aside; this.aside = null; this.put(a); this.pos = this.text.length; return; }
+      const past = this.history.filter((t, i, all) => t !== all[i - 1]);
+      if (!past.length) return;
+      this.draft = this.text; this.past = past; this.edits = new Map(); this.hIdx = past.length;
+    }
+    if (this.hIdx > 0) { this.leave(); this.hIdx--; this.enter(); this.pos = this.text.length; }
   }
   historyDown() {
     if (this.hIdx === -1) return;
-    this.hIdx++;
-    if (this.hIdx >= this.history.length) { this.hIdx = -1; this.text = this.draft; } else this.text = this.history[this.hIdx];
+    this.leave(); this.hIdx++;
+    if (this.hIdx >= this.past.length) { this.hIdx = -1; this.text = this.draft; } else this.enter();
     this.pos = this.base; // the start, so that Down goes on through a wrapped entry
   }
+  leave() { if (this.past[this.hIdx] !== undefined && this.text !== this.past[this.hIdx]) this.edits.set(this.hIdx, this.text); }
+  enter() { this.text = this.shown = this.edits.get(this.hIdx) ?? this.past[this.hIdx]; }
+  // 'History 3/4' while a prompt from it is shown as it was found.
+  historyLabel() { return this.hIdx !== -1 && this.text === this.shown ? `History ${this.hIdx + 1}/${this.past.length}` : ''; }
   // Start of the row; from there, start of the row above.
   homePos() {
     const rows = this.rows(), i = rowAt(rows, this.pos);
@@ -90,15 +130,41 @@ export class Editor {
     const rows = this.rows(), i = rowAt(rows, this.pos), e = rowEnd(this.text, rows[i]);
     return e === this.pos && rows[i + 1] && this.column(rows[i]) === colAt(this.text, rows[i], e) ? rowEnd(this.text, rows[i + 1]) : e;
   }
-  cut(a, b) { this.text = this.text.slice(0, a) + this.text.slice(b); this.pos = a; }
-  key(k) { this.edit(k); this.pos = Math.max(this.base, this.pos); }
+  cut(a, b, kind = 'kill') { this.change(kind, () => { this.text = this.text.slice(0, a) + this.text.slice(b); this.pos = a; }); }
+  // A cut that ctrl+y pastes; `forward`: of what is behind the cursor.
+  kill(a, b, forward = false) { if (b <= a) return; this.kills.add(this.text.slice(a, b), forward); this.killed = true; this.cut(a, b); }
+  yank() {
+    const t = this.kills.ring[0];
+    if (!t) return;
+    this.insert(t); this.kills.yanked = { at: 0, len: t.length };
+  }
+  // alt+y after it: the entry before in its place.
+  yankPop(y) {
+    const n = this.kills.ring.length;
+    if (!y || n < 2) { this.kills.yanked = y; return; }
+    const at = (y.at + 1) % n, t = this.kills.ring[at], from = this.pos - y.len;
+    this.change('type', () => { this.text = this.text.slice(0, from) + t + this.text.slice(this.pos); this.pos = from + t.length; });
+    this.kills.yanked = { at, len: t.length };
+  }
+  key(k) {
+    const yanked = this.kills.yanked;
+    this.killed = false; this.kills.yanked = null;
+    if (k.meta && !k.ctrl && k.name === 'y') this.yankPop(yanked); else this.edit(k);
+    this.kills.run = this.killed;
+    this.pos = Math.max(this.base, this.pos);
+  }
   edit(k) {
     const [ls, le] = this.lineBounds();
     if (k.paste !== undefined) return this.paste(k.paste);
     if ((k.name === 'return' && (k.shift || k.meta)) || (k.ctrl && k.name === 'j')) return this.insert('\n');
-    if (k.name === 'backspace') { if (k.meta || (k.ctrl && k.name === 'w')) return this.delWord(); return this.backspace(); }
+    if (k.ctrl && k.name === '_') return this.undoLast();
+    if (k.ctrl && k.name === 'y') return this.yank();
+    if (k.name === 'backspace') { if (k.meta) return this.kill(this.wordLeft(), this.pos); return this.backspace(); }
+    if (k.meta && !k.ctrl && k.name === 'd') return this.kill(this.pos, wordAfter(this.text, this.pos), true);
+    if ((k.meta || k.ctrl) && k.name === 'left' || (k.meta && !k.ctrl && k.name === 'b')) { this.pos = this.wordLeft(); return; }
+    if ((k.meta || k.ctrl) && k.name === 'right' || (k.meta && !k.ctrl && k.name === 'f')) { this.pos = wordAfter(this.text, this.pos); return; }
     if (k.ctrl && k.name === 'w') return this.delWord();
-    if (k.name === 'delete' || (k.ctrl && k.name === 'd')) return this.cut(this.pos, this.next());
+    if (k.name === 'delete' || (k.ctrl && k.name === 'd')) return this.cut(this.pos, this.next(), 'delete');
     if (k.name === 'left' || (k.ctrl && k.name === 'b')) { this.pos = this.prev(); return; }
     if (k.name === 'right' || (k.ctrl && k.name === 'f')) { this.pos = this.next(); return; }
     // Home/End go by screen row, ctrl+a/e by whole line; ctrl+u/k delete within the row,
@@ -109,11 +175,12 @@ export class Editor {
     if (k.name === 'end') { this.pos = this.endPos(); this.goal = null; return; }
     if (k.ctrl && k.name === 'a') { this.pos = ls; return; }
     if (k.ctrl && k.name === 'e') { this.pos = le; return; }
-    if (k.ctrl && k.name === 'u') return this.cut(this.text[this.pos - 1] === '\n' ? this.pos - 1 : Math.min(this.pos, this.homePos()), this.pos);
-    if (k.ctrl && k.name === 'k') { const rows = this.rows(); return this.cut(this.pos, this.pos === le ? le + 1 : rows[rowAt(rows, this.pos)].end); }
+    if (k.ctrl && k.name === 'u') return this.kill(this.text[this.pos - 1] === '\n' ? this.pos - 1 : Math.min(this.pos, this.homePos()), this.pos);
+    if (k.ctrl && k.name === 'k') { const rows = this.rows(); return this.kill(this.pos, this.pos === le ? Math.min(this.text.length, le + 1) : rows[rowAt(rows, this.pos)].end, true); }
     if (k.name === 'up') { if (!this.moveRow(-1)) this.historyUp(); return; }
     if (k.name === 'down') { if (!this.moveRow(1)) this.historyDown(); return; }
     if (k.seq && !k.ctrl && !k.meta && k.seq >= ' ' && !k.name?.match?.(/^(up|down|left|right|tab|escape)$/)) this.insert(k.seq);
   }
-  delWord() { if (!this.pos) return; const m = /\S*\s*$/.exec(this.text.slice(this.pos > this.base ? this.base : 0, this.pos)); const n = m[0].length || 1; this.text = this.text.slice(0, this.pos - n) + this.text.slice(this.pos); this.pos -= n; }
+  wordLeft() { return Math.max(Math.min(this.base, this.pos), wordBefore(this.text, this.pos)); }
+  delWord() { if (!this.pos) return; const m = /\S*\s*$/.exec(this.text.slice(this.pos > this.base ? this.base : 0, this.pos)); this.kill(this.pos - (m[0].length || 1), this.pos); }
 }
