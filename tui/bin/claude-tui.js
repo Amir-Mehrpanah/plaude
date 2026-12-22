@@ -49,7 +49,7 @@ process.stdin.on('data', d => {
   for (const k of parseKeys(d, ks)) app.onKey(k);
   if (ks.pend) escTimer = setTimeout(() => { for (const k of flushKeys(ks)) app.onKey(k); }, ESC_WAIT);
 });
-out.on('resize', () => { app._prev = null; if (opts.fullscreen) out.write('\x1b[2J'); app.render(); });
+out.on('resize', () => { app._prev = null; if (opts.fullscreen) out.write('\x1b[2J'); app.render(); app.refreshStatusLine(); });
 setInterval(() => { if (app.busy || app.workflows.live().length || [...app.agents.values()].some(a => a.status === 'running')) app.render(); }, 250).unref?.();
 setInterval(() => app.pollAgentTokens(), 1000).unref?.();
 // Thread tabs: the thread model (hooks/threadview.py, only when its files changed)
@@ -57,7 +57,6 @@ setInterval(() => app.pollAgentTokens(), 1000).unref?.();
 setInterval(() => app.pollThreads(), 1500).unref?.();
 const requests = new PaneRequests({ onRequest: r => app.onTabKey(r) });
 setInterval(() => requests.poll(), 400).unref?.();
-setInterval(() => app.refreshStatusLine(), Number(app.settings.statusLine?.refreshInterval || 5) * 1000);
 trapSignals(process, () => app.exit()); // SIGTERM, SIGINT, SIGHUP: src/term.js
 process.on('uncaughtException', e => { restore(); console.error(e); process.exit(1); });
 if (opts.resumePicker) app.resumePicker();

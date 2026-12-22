@@ -57,6 +57,8 @@ straight to the real `claude`.
                        id (@plaude_session, by which `plaude-mute sync` finds this pane) and, while this pane
                        is the band's, the server options @plaude_band_pane / @plaude_band_sel it mirrors the tab into
     src/statusjson.js  the statusLine command's JSON, from the engine's reports
+    src/statusline.js  runs that command: when, for how long, which rows are kept
+    src/gitinfo.js     branch, linked worktree and origin for that JSON, read from git's files
     src/results.js     tool results, `!` output, interruptions: wording and the "… +N lines" cut
     src/diff.js        what an Edit or Write changes: its prompt, title and result, in every view
     src/patch.js       the difference of two texts, line by line and word by word

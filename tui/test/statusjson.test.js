@@ -4,13 +4,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'statusjson-'));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 process.env.CLAUDE_CONFIG_DIR = dir;
 process.env.CLAUDE_TUI_ENGINE = '/bin/true';
-const { promptHooks } = await import('../src/engine.js');
-const { StatusInfo, lastUsage, EMPTY } = await import('../src/statusjson.js');
+const { statusHooks } = await import('../src/engine.js');
+const { StatusInfo, lastUsage, lastTitle, EMPTY } = await import('../src/statusjson.js');
+const { StatusLine, DELAY } = await import('../src/statusline.js');
+const { repo, branch, worktreeName } = await import('../src/gitinfo.js');
 const { App } = await import('../src/app.js');
 
 const usage = { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 61234, cache_read_input_tokens: 150000 };
@@ -22,7 +25,7 @@ const engine = (over = {}) => ({
       rate_limits: { five_hour: { utilization: 42.5, resets_at: '2026-12-23T00:00:00.000Z' }, seven_day: { utilization: 23.7, resets_at: '2026-12-26T00:00:00.000Z' } } };
   },
   async getSettings() { return { applied: { model: 'claude-opus-5-6', effort: 'medium' } }; },
-  async getContextUsage() { return { percentage: 46, rawMaxTokens: 1000000 }; },
+  async getContextUsage() { return { percentage: 3, rawMaxTokens: 1000000 }; },
   ...over,
 });
 const json = s => s.json({ sessionId: 's1', cwd: '/w', model: '', version: '2.1.354', modelName: () => 'Opus 5.6' });
@@ -56,15 +59,16 @@ test('the rest of the JSON has stock\'s fields and values', async () => {
   assert.equal(json(s).context_window.used_percentage, null, 'no context figure before the first reply');
   s.message({ type: 'assistant', message: { model: 'claude-opus-5-6', usage, content: [] } });
   s.message({ type: 'assistant', parent_tool_use_id: 't', message: { usage: { input_tokens: 9 }, content: [] } });
+  s.message({ type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 25 } } }); // the whole reply's count
+  s.message({ type: 'stream_event', parent_tool_use_id: 't', event: { type: 'message_delta', usage: { output_tokens: 7 } } });
   s.message({ type: 'result', total_cost_usd: 0.6, duration_api_ms: 30, modelUsage: { 'claude-opus-5-6': { contextWindow: 1000000 } } });
-  assert.equal(json(s).context_window.current_usage, null, 'usage and percentage change together');
   await new Promise(r => setTimeout(r, 5));
   const j = json(s);
   assert.ok(j.cost.total_duration_ms >= 1000); delete j.cost.total_duration_ms; delete j.rate_limits; delete j.transcript_path;
   assert.deepEqual(j, { session_id: 's1', cwd: '/w', effort: { level: 'medium' }, model: { id: 'claude-opus-5-6', display_name: 'Opus 5.6' },
     workspace: { current_dir: '/w', project_dir: '/w', added_dirs: [] }, version: '2.1.354', output_style: { name: 'default' },
     cost: { total_cost_usd: 0.6, total_api_duration_ms: 30, total_lines_added: 2, total_lines_removed: 1 },
-    context_window: { total_input_tokens: 211334, total_output_tokens: 10, context_window_size: 1000000, current_usage: usage, used_percentage: 46, remaining_percentage: 54 },
+    context_window: { total_input_tokens: 211334, total_output_tokens: 25, context_window_size: 1000000, current_usage: { ...usage, output_tokens: 25 }, used_percentage: 21, remaining_percentage: 79 },
     exceeds_200k_tokens: true, fast_mode: false, thinking: { enabled: true } });
 });
 
@@ -97,35 +101,124 @@ test('after a compaction the context is empty, not unknown, until the next reply
   await s.start(engine());
   const reply = { type: 'assistant', uuid: 'k1', message: { model: 'claude-opus-5-6', usage, content: [] } };
   app.onMessage(reply); await settle();
-  assert.equal(json(s).context_window.used_percentage, 46);
+  assert.equal(json(s).context_window.used_percentage, 21);
   app.onMessage({ type: 'system', subtype: 'compact_boundary' });
   app.onMessage(reply); // kept, and sent again: not a new reply
   app.onMessage({ type: 'result', subtype: 'success' }); await settle();
   assert.deepEqual(json(s).context_window, none);
   app.onMessage({ ...reply, uuid: 'k2' }); await settle();
-  assert.equal(json(s).context_window.used_percentage, 46);
+  assert.equal(json(s).context_window.used_percentage, 21);
   const resumed = new StatusInfo();
   await resumed.start(engine(), lastUsage([reply, { type: 'system', subtype: 'compact_boundary' }]));
   assert.deepEqual(json(resumed).context_window, none);
 });
 
-test('prompt_id: the prompt being answered, from the engine\'s hooks; none before the first', async () => {
-  const s = new StatusInfo(), hooks = promptHooks(id => s.prompted(id));
-  const fire = (name, input) => hooks[name][0].hooks[0](input);
+test('prompt_id, folder and transcript come from the engine\'s hooks; no prompt_id before the first', async () => {
+  let changes = 0;
+  const s = new StatusInfo(() => changes++), hooks = statusHooks(i => s.hook(i));
+  const fire = (name, input) => hooks[name][0].hooks[0]({ hook_event_name: name, ...input });
   assert.ok(!('prompt_id' in json(s)));
-  assert.deepEqual(await fire('UserPromptSubmit', { prompt_id: 'p1' }), {}, 'the hook changes nothing');
+  assert.deepEqual(await fire('UserPromptSubmit', { prompt_id: 'p1', cwd: '/w' }), {}, 'the hook changes nothing');
   assert.equal(json(s).prompt_id, 'p1');
-  await fire('UserPromptSubmit', { prompt_id: 'p2' }); await fire('UserPromptSubmit', { prompt_id: 'p3', agent_id: 'a' });
-  assert.equal(json(s).prompt_id, 'p2');
-  assert.deepEqual(Object.keys(hooks), ['UserPromptSubmit'], 'one on PreCompact is written into the conversation');
+  await fire('PostToolBatch', { prompt_id: 'p1', cwd: '/w' });
+  assert.equal(changes, 1, 'no run for a tool that changed nothing');
+  await fire('PostToolBatch', { prompt_id: 'p1', cwd: '/w/sub', transcript_path: '/t.jsonl' });
+  await fire('PostToolBatch', { prompt_id: 'p3', cwd: '/agent', agent_id: 'a' });
+  const j = json(s);
+  assert.deepEqual([j.prompt_id, j.cwd, j.workspace.current_dir, j.workspace.project_dir, j.transcript_path], ['p1', '/w/sub', '/w/sub', '/w', '/t.jsonl']);
+  assert.deepEqual(Object.keys(hooks), ['UserPromptSubmit', 'PostToolBatch', 'ConfigChange'], 'one on PreCompact or Stop is written into the conversation');
+  s.message({ type: 'system', subtype: 'init', cwd: '/w/other' });
+  assert.equal(json(s).cwd, '/w/other');
+  await s.start(engine()); // /clear
+  assert.equal(json(s).cwd, '/w');
 });
+
+test('a settings file that changed, and /model, are read again', async () => {
+  let applied = { model: 'claude-opus-5-6' }, effective = { outputStyle: 'Explanatory' }, sizes = 0;
+  const s = new StatusInfo();
+  await s.start(engine({ async getSettings() { return { applied, effective }; }, async getContextUsage() { sizes++; return { rawMaxTokens: applied.model.includes('4-5') ? 200000 : 1000000 }; } }));
+  assert.equal(json(s).output_style.name, 'Explanatory');
+  effective = { alwaysThinkingEnabled: false, permissions: { additionalDirectories: ['/a'] } };
+  await s.hook({ hook_event_name: 'ConfigChange' });
+  assert.deepEqual([json(s).output_style.name, json(s).workspace.added_dirs, json(s).thinking.enabled, sizes], ['default', ['/a'], true, 1]);
+  applied = { model: 'claude-sonnet-4-5' };
+  s.message({ type: 'result' }); await new Promise(r => setTimeout(r, 5));
+  assert.deepEqual([json(s).model.id, json(s).context_window.context_window_size, json(s).thinking.enabled], ['claude-sonnet-4-5', 200000, false]);
+});
+
+test('session name, agent and vim mode are there only when set', async () => {
+  const s = new StatusInfo(), of = (pass = [], vim) => s.json({ cwd: '/w', model: 'm', modelName: x => x, pass, vim });
+  for (const k of ['session_name', 'agent', 'agent_type', 'vim', 'worktree']) assert.ok(!(k in of()), k);
+  const j = of(['-n', 'demo', '--agent=reader'], 'NORMAL');
+  assert.deepEqual([j.session_name, j.agent, j.agent_type, j.vim], ['demo', { name: 'reader' }, 'reader', { mode: 'NORMAL' }]);
+  s.message({ type: 'system', subtype: 'session_title_changed', title: 'mine' });
+  await s.start({}); // /clear keeps the name
+  assert.equal(of(['-n', 'demo']).session_name, 'mine');
+  await s.start({}, null, lastTitle([{ type: 'custom-title', customTitle: 'a' }, { type: 'custom-title', customTitle: 'b' }]));
+  assert.equal(of().session_name, 'b');
+  await s.start({}, null, lastTitle([])); // another conversation, without one
+  assert.ok(!('session_name' in of()));
+});
+
+test('git: branch, linked worktree and origin, read from the files; --worktree', () => {
+  const top = path.join(dir, 'repo'), wt = path.join(top, '.claude/worktrees/wt1'), git = (...a) => execFileSync('git', ['-C', top, ...a]);
+  fs.mkdirSync(path.join(top, 'sub'), { recursive: true });
+  git('init', '-q', '-b', 'main'); git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'x');
+  git('worktree', 'add', '-q', '-b', 'worktree-wt1', wt);
+  assert.deepEqual([branch(path.join(top, 'sub')), worktreeName(top), branch(wt), worktreeName(wt), repo(wt), repo(dir)], ['main', null, 'worktree-wt1', 'wt1', null, null]);
+  git('remote', 'add', 'origin', 'x');
+  for (const [url, want] of [['git@github.com:own/some.repo.git', ['github.com', 'own', 'some.repo']], ['https://github.com/own/r', ['github.com', 'own', 'r']],
+    ['ssh://git@git.example.com:2222/own/r', ['git.example.com', 'own', 'r']], ['https://gitlab.example.com/grp/sub/r', null], ['/srv/x/y.git', null]]) {
+    git('remote', 'set-url', 'origin', url);
+    assert.deepEqual(repo(wt), want && { host: want[0], owner: want[1], name: want[2] }, url);
+  }
+  const j = new StatusInfo().json({ cwd: top, sessionId: 's', model: 'm', modelName: x => x, pass: ['--worktree', 'wt1'] });
+  assert.deepEqual([j.cwd, j.workspace.project_dir, j.workspace.git_worktree], [wt, wt, 'wt1']);
+  assert.deepEqual(j.worktree, { name: 'wt1', path: wt, branch: 'worktree-wt1', original_cwd: top, original_branch: 'main' });
+});
+
+const wait = async f => { for (let i = 0; i < 150 && !f(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(f()); };
 
 test('a change while the command runs is shown by one more run', async () => {
   fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'cat; sleep .1' } }));
   const app = new App({ cwd: dir, stdout: { write() {}, columns: 80, rows: 24 }, stdin: {} });
+  assert.deepEqual(app.statusLine, [''], 'its row is kept from the start');
   const shown = () => JSON.parse(app.statusLine[0] || '{}').rate_limits?.five_hour.used_percentage;
   app.onMessage(event({ unifiedWindows: five(0.1) }));
   app.onMessage(event({ unifiedWindows: five(0.2) }));
-  for (let i = 0; i < 100 && shown() !== 20; i++) await new Promise(r => setTimeout(r, 30));
-  assert.equal(shown(), 20);
+  await wait(() => shown() === 20);
+});
+
+test('the command: size and folder, only its own rows, blank when it fails, none when unset', async () => {
+  let command = 'pwd; echo; echo "  $COLUMNS $LINES  "', rows = 0;
+  const l = new StatusLine({ setting: () => command && { command }, input: () => '{}', env: () => ({ cwd: os.tmpdir(), columns: 91, rows: 17 }), onRows: () => rows++ });
+  const next = async () => { const n = rows; l.refresh(); await wait(() => rows > n); return l.rows; };
+  assert.deepEqual(await next(), [fs.realpathSync(os.tmpdir()), '91 17']);
+  command = 'echo out; exit 3'; assert.deepEqual(await next(), ['']);
+  command = 'true'; assert.deepEqual(await next(), ['']);
+  command = ''; assert.deepEqual(await next(), []);
+  l.close();
+});
+
+test('a burst of changes is one run; a command that hangs is stopped by the next', async () => {
+  const log = path.join(dir, 'runs');
+  let command = `echo $$ >> ${log}; sleep 60; echo never`, rows = 0;
+  const l = new StatusLine({ setting: () => ({ command }), input: () => '{}', env: () => ({ cwd: dir, columns: 80, rows: 24 }), onRows: () => rows++ });
+  const pids = () => { try { return fs.readFileSync(log, 'utf8').trim().split('\n'); } catch { return []; } };
+  const alive = p => { try { process.kill(-p, 0); return true; } catch { return false; } };
+  l.refresh(); await wait(() => pids().length === 1);
+  for (let i = 0; i < 5; i++) l.refresh();
+  await wait(() => pids().length === 2); await wait(() => !alive(pids()[0]));
+  await new Promise(r => setTimeout(r, DELAY + 100));
+  assert.equal(pids().length, 2);
+  assert.equal(rows, 0, 'the stopped run draws nothing');
+  command = 'echo back'; l.refresh(); await wait(() => l.rows[0] === 'back');
+  assert.ok(!alive(pids()[1]));
+  command = 'sleep 60'; l.run(); const pid = l.child.pid; l.close(); await wait(() => !alive(pid));
+});
+
+test('it runs again by itself only with refreshInterval', async () => {
+  let rows = 0;
+  const l = new StatusLine({ setting: () => ({ command: 'true', refreshInterval: 1 }), input: () => '', env: () => ({ cwd: dir, columns: 80, rows: 24 }), onRows: () => rows++ });
+  l.refresh(); await wait(() => rows >= 2); l.close();
 });

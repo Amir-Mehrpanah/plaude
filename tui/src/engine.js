@@ -27,15 +27,15 @@ class Queue {
   }
 }
 
-// A hook of the tui's own, beside the user's: it only tells which prompt is being answered
-// (the status line's prompt_id), which no message of the engine does. Not on PreCompact as
-// well: the engine writes "PreCompact [callback] completed" into the conversation. So the id
-// of a /compact itself is not known.
-export const promptHooks = onPrompt => ({
-  UserPromptSubmit: [{ hooks: [async i => { if (i.prompt_id && !i.agent_id) onPrompt(i.prompt_id); return {}; }] }],
-});
+// Hooks of the tui's own, beside the user's: they only tell what no message of the engine
+// does, for the status line. Which prompt is being answered, the folder after a tool (a
+// callback on CwdChanged is not called) and that a settings file changed. Not on PreCompact
+// as well: the engine writes "PreCompact [callback] completed" into the conversation. So the
+// id of a /compact itself is not known. One on Stop is written into the transcript.
+export const statusHooks = onHook => Object.fromEntries(['UserPromptSubmit', 'PostToolBatch', 'ConfigChange'].map(name =>
+  [name, [{ hooks: [async i => { if (!i.agent_id) onHook(i); return {}; }] }]]));
 
-export function startEngine({ cwd, resume, continueSession, permissionMode, model, canUseTool, onMessage, onPrompt, onExit, extraArgs = {}, pass = [] }) {
+export function startEngine({ cwd, resume, continueSession, sessionId, title, permissionMode, model, canUseTool, onMessage, onHook, onExit, extraArgs = {}, pass = [] }) {
   const input = new Queue();
   const exe = resolveClaude();
   const env = { ...process.env };
@@ -59,10 +59,10 @@ export function startEngine({ cwd, resume, continueSession, permissionMode, mode
       forwardSubagentText: true, // subagent assistant messages carry agent_id + usage (agent row tokens)
       canUseTool,
       perTaskStopAffordance: true, // x stops one task; Esc only ends the turn, as in Claude Code
-      resume, continue: continueSession,
+      resume, continue: continueSession, ...(sessionId ? { sessionId } : {}), ...(title ? { title } : {}),
       permissionMode, model,
       env,
-      ...(onPrompt ? { hooks: promptHooks(onPrompt) } : {}),
+      ...(onHook ? { hooks: statusHooks(onHook) } : {}),
       extraArgs,
       // Every argument claude-tui does not consume goes on the engine's command line.
       spawnClaudeCodeProcess: engineSpawner(pass, process.env.CLAUDE_TUI_DEBUG),

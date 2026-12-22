@@ -4,6 +4,8 @@
 const isWord = c => /\w/.test(c);
 export class Vim {
   constructor(ed) { this.ed = ed; this.mode = 'INSERT'; this.pending = ''; this.reg = ''; this.undo = []; }
+  get mode() { return this._mode; }
+  set mode(m) { if (m === this._mode) return; this._mode = m; this.onMode?.(); }
   snap() { this.undo.push([this.ed.text, this.ed.pos]); if (this.undo.length > 100) this.undo.shift(); }
   // returns true when the key was consumed
   key(k) {

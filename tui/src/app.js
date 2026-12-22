@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd, overlay, pinned, fit, marking, unmark } from './ansi.js';
 import { md, mdKept } from './md.js';
 import { footer, fmtDuration, fmtTokens, usageTotal } from './footer.js';
@@ -23,7 +24,8 @@ import { readResult, resultRows, stoppedRows, interruptedRow, oneLine, shellOutp
 import { isEdit, editTitle, editDot, editPrompt, editResult, editBlocks } from './diff.js';
 import { headRows, blockRows, textRows, optionRows } from './promptrows.js';
 import { LiveText } from './stream.js';
-import { StatusInfo, lastUsage } from './statusjson.js';
+import { StatusInfo, lastUsage, lastTitle } from './statusjson.js';
+import { StatusLine } from './statusline.js';
 import { Workflows, askWorkflow, waitingFor } from './workflows.js';
 import { askScreen, askKey, askClick, askHeld, askResult, askTyped, renderAsk, askLines, rememberAsk, isAsk, refusal } from './ask.js';
 import { hold, holding, heldKey, heldRows, early, twice, armed, AGAIN } from './hold.js';
@@ -82,9 +84,15 @@ export class App {
     this.editor.save = t => S.appendHistory(this.cwd, t, this.sessionId);
     this.drafts = new Drafts(this); // src/drafts.js
     this.vim = this.settings.editorMode === 'vim' ? new Vim(this.editor) : null;
+    if (this.vim) this.vim.onMode = () => this.refreshStatusLine();
     this.transcriptMode = false; this.search = null;
-    this.prompt = null; this.asks = []; this.statusLine = []; // asks: prompts waiting for this one
+    this.prompt = null; this.asks = []; // asks: prompts waiting for this one
     this.status = new StatusInfo(() => this.refreshStatusLine());
+    this.statusRun = new StatusLine({ setting: () => (this.status.effective || this.settings).statusLine, onRows: () => { this.statusLine = this.statusRun.rows; this.render(); },
+      env: () => ({ cwd: this.status.cwd || this.cwd, columns: this.out?.columns || 80, rows: this.out?.rows || 24 }),
+      input: () => JSON.stringify(this.status.json({ sessionId: this.sessionId || this.newId || null, cwd: this.cwd, model: this.model, version: this.version,
+        modelName: prettyModel, settings: this.settings, pass: this.opts.pass, vim: this.vim?.mode })) });
+    this.statusLine = this.statusRun.rows;
     this.sessionId = opts.resume || null;
     this.menu = new Menu(this, LOCAL_CMDS); // src/menu.js; sets this.commands
     this.attached = new Attached(() => this.sessionId && S.transcriptPath(this.cwd, this.sessionId), (f, keep) => new JsonlTail(f, { keep }));
@@ -212,19 +220,22 @@ export class App {
       const last = S.listSessions(this.cwd, 1)[0];
       if (last) { this.sessionId = last.id; continueSession = false; }
     }
-    this._lastUsage = null; this.drawn.clear(); this.live = null; this.said = [];
+    this._lastUsage = null; this._lastTitle = undefined; this.drawn.clear(); this.live = null; this.said = [];
     if (this.sessionId) this.replay(this.sessionId);
     // One that was closed (/clear, a plan carried out afresh) may still have something to say.
     const current = f => x => { if (this.engine === engine) f(x); };
+    // A new conversation gets its id here: the status line has it before the first message.
+    this.newId = this.sessionId || continueSession || this.opts.pass?.some(a => a.startsWith('--session-id')) ? undefined : randomUUID();
     const engine = this.engine = startEngine({
-      cwd: this.cwd, resume: this.sessionId || undefined, continueSession,
+      cwd: this.cwd, resume: this.sessionId || undefined, continueSession, sessionId: this.newId,
+      title: this.newId && this.status.title, // /clear keeps the session's name
       permissionMode: this.permissionMode, model: this.opts.model,
       pass: this.opts.pass,
       canUseTool: (name, input, o) => this.askPermission(name, input, o),
-      onMessage: current(m => this.onMessage(m)), onPrompt: id => this.status.prompted(id),
+      onMessage: current(m => this.onMessage(m)), onHook: current(i => this.status.hook(i)),
       onExit: current(e => { if (e && !this.exiting) this.pushText(`Engine error: ${e.message}`, { dotColour: C.red }); this.busy = false; this.render(); }),
     });
-    this.status.start(this.engine.q, this._lastUsage);
+    this.status.start(this.engine.q, this._lastUsage, this._lastTitle);
     this.engine.q.initializationResult?.().then(r => {
       const m = r.models?.find(x => x.value === this.model || x.value === 'default') || r.models?.[0];
       this.modelName = shortName(m) || this.modelName; this.defaultModelId = r.models?.find(x => x.value === 'default')?.resolvedModel;
@@ -237,7 +248,7 @@ export class App {
   // The resumed conversation, drawn as Claude Code does on --resume / --continue.
   replay(id) {
     const entries = S.readJsonl(S.transcriptPath(this.cwd, id)), steps = replaySteps(entries);
-    this._lastUsage = lastUsage(entries);
+    this._lastUsage = lastUsage(entries); this._lastTitle = lastTitle(entries);
     const render = this.render;
     this.render = () => {}; this._replaying = true;
     try {
@@ -626,22 +637,8 @@ export class App {
     }, undefined, true);
   }
 
-  // ---- status line command from settings
-  refreshStatusLine() {
-    const sl = this.settings.statusLine;
-    if (!sl?.command) return;
-    if (this._slRunning) { this._slAgain = true; return; } // what changed meanwhile is shown next
-    this._slRunning = true; this._slAgain = false;
-    const payload = JSON.stringify(this.status.json({ sessionId: this.sessionId, cwd: this.cwd, model: this.model, version: this.version,
-      modelName: id => (id === this.model && this.modelName) || prettyModel(id), settings: this.settings, pass: this.opts.pass }));
-    const ch = spawn('sh', ['-c', sl.command], { cwd: this.cwd, stdio: ['pipe', 'pipe', 'ignore'] });
-    let out = '';
-    ch.stdout.on('data', d => out += d);
-    ch.on('close', () => { this._slRunning = false; this.statusLine = out.replace(/\n$/, '').split('\n').filter((l, i, a) => l !== '' || a.length > 1); this.render(); if (this._slAgain) this.refreshStatusLine(); });
-    ch.on('error', () => { this._slRunning = false; });
-    ch.stdin.on('error', () => {});
-    ch.stdin.end(payload);
-  }
+  // ---- status line command from settings (src/statusline.js)
+  refreshStatusLine() { this.statusRun.refresh(); }
 
   // Agent token counts from the subagent transcript the CLI writes: the last
   // assistant usage, same formula as task_progress total_tokens. Only the bytes
@@ -1169,7 +1166,7 @@ export class App {
     else if (hit && this.pressedHit === hit) { this.pressedHit = null; p.act(askClick(p, hit)); }
   }
   exit() {
-    this.exiting = true;
+    this.exiting = true; this.statusRun.close();
     try { this.engine?.close(); } catch {}
     this.opts.onExit?.();
   }
