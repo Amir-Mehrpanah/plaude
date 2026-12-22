@@ -323,6 +323,9 @@ class BandRoom(unittest.TestCase):
                                    "-y", "10").returncode, 0)
         self.addCleanup(self.tmux, "kill-server")
         self.assertEqual(self.tmux("source-file", os.path.join(TOOLS, "plaude.tmux.conf")).returncode, 0)
+        # no ticks: the band marches here, and one the status bar started before a change
+        # could write its older width over the sync that is measured
+        self.tmux("set-option", "-g", "status-right", "")
         self.tmux("set-option", "-g", "@plaude_project", "p")
         # labels long enough that nine of them outrun even the widest client here
         self.tmux("set-option", "-g", "@plaude_label_width", "40")
