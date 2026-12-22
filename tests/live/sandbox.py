@@ -21,7 +21,7 @@ OUTER = "terminal"
 
 
 class Sandbox:
-    def __init__(self, width=120, height=40, tmux_plaude_conf="", root=ROOT):
+    def __init__(self, width=120, height=40, tmux_plaude_conf="", root=ROOT, hooks=None):
         self.width, self.height = width, height
         self.dir = tempfile.mkdtemp(prefix="pl-")
         self.home, self.project = os.path.join(self.dir, "home"), os.path.join(self.dir, "proj")
@@ -61,7 +61,7 @@ class Sandbox:
                        "officialMarketplaceAutoInstallAttempted": True}, handle)
         # the user's own: kept by install.sh
         with open(os.path.join(self.config, "settings.json"), "w") as handle:
-            json.dump({"tui": "fullscreen", "permissions": {
+            json.dump({"tui": "fullscreen", "hooks": hooks or {}, "permissions": {
                 "allow": ["Bash(echo:*)"], "ask": ["Bash(touch:*)"]}}, handle)
         out = subprocess.run(["bash", os.path.join(root, "install.sh")], env=self.env,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
@@ -109,6 +109,11 @@ class Sandbox:
         self.type(words)
         time.sleep(0.4)
         self.keys("Enter")
+
+    def paste(self, words):
+        """A bracketed paste, as a terminal sends one."""
+        self.tmux(OUTER, "set-buffer", words)
+        self.tmux(OUTER, "paste-buffer", "-p", "-t", "t")
 
     def screen(self, styled=False):
         return self.tmux(OUTER, "capture-pane", "-p", "-t", "t", *(["-e"] if styled else [])).stdout

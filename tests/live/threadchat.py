@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """The band's thread chats, end to end in the installed `claude`: python3 tests/live/threadchat.py
 
-About six minutes; needs tmux and claude, no credential and no network. plaude is installed
+Under ten minutes; needs tmux and claude, no credential and no network. plaude is installed
 by install.sh in a throwaway home and started as a user starts it; every key and click goes in
 as a terminal sends it (sandbox.py), and the answers come from fake_api.py. Not part of
 tests/run.sh. Prints one line per check and exits 1 if one failed.
 PLAUDE_LIVE_CAPTURES=DIR keeps the screen after each check there."""
+import base64
 import json
 import os
 import re
@@ -344,6 +345,32 @@ def tree(run):
     run.main_chat()
 
 
+def restart(run):
+    """plaude quits (prefix x, y) and starts again; the claude session lives on."""
+    box = run.box
+    flag = os.path.join(box.config, "plaude-muted")
+    run.main_chat()
+    box.keys("Left")
+    run.sees("the tree", "demo (root)", "!manual mode")
+    time.sleep(0.5)
+    box.keys("C-b")
+    box.keys("x")
+    time.sleep(1)
+    box.keys("y")
+    run.check("plaude has quit", run.wait(lambda: not box.screen().strip()) is not None)
+    box.open("plaude")
+    run.sees("plaude again", "demo (root)")
+    time.sleep(0.5)
+    box.keys("Down")
+    time.sleep(0.6)
+    box.keys("Enter")
+    run.sees("the same claude", "manual mode")
+    run.click("alpha")
+    run.check("the first click opens the thread", run.wait(lambda: run.shown() == "1") is not None)
+    run.check("and does not mute", not os.path.exists(flag))
+    run.main_chat()
+
+
 def resume(run):
     """A new claude on the same session: the chats are back, typed messages included."""
     box = run.box
@@ -440,6 +467,59 @@ def commands(run):
     run.main_chat()
 
 
+def attachments(run):
+    """What Claude Code writes between a message and plaude's line about it (a named file, a
+    changed mode, a hook's output, an image) does not take the message out of its chat."""
+    start(run, height=200, hooks={"UserPromptSubmit": [{"hooks": [
+        {"type": "command", "command": "if grep -q withhook; then echo my own context; fi"}]}]})
+    box = run.box
+    with open(os.path.join(box.project, "notes.txt"), "w") as handle:
+        handle.write("a note\n")
+    image = os.path.join(box.project, "dot.png")
+    with open(image, "wb") as handle:
+        handle.write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
+                                      "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+    run.turn("x:thread 1 alpha", "Main reply for alpha")
+    run.turn("x:thread 2 beta", "Main reply for beta")
+    run.open_chat(1, "alpha")
+    run.turn("look at @notes.txt x:say named", "Said: named")
+    run.turn("x:say withhook", "Said: withhook")
+    box.paste(image)
+    run.sees("an image", "[Image #1]")
+    run.turn(" x:say pictured", "Said: pictured")
+    box.keys("BTab")
+    box.keys("BTab")
+    time.sleep(0.7)
+    run.turn("x:say planned", "Said: planned")
+    for _ in range(5):
+        if "manual mode" in box.screen():
+            break
+        box.keys("BTab")
+        time.sleep(0.5)
+    box.say("x:stream 6")
+    run.sees("busy", "esc to interrupt")
+    box.say("look at @notes.txt x:say waited")
+    time.sleep(0.5)
+    run.click("beta")
+    box.say("look at @notes.txt x:say other")
+    run.sees("both queued ones are answered", "!esc to interrupt", "Said: other", seconds=25)
+    time.sleep(1.5)
+    run.main_chat()
+    run.turn("x:launch 3 gamma 1", "Launched for gamma")
+    time.sleep(8)  # its agent ends: plaude's own hook then has a line on the open thread
+    run.open_chat(1, "alpha")
+    run.turn("x:say reminded", "Said: reminded")
+    run.check("plaude's own hook had a line", "empty queue" in json.dumps(box.api.bodies[-3:]))
+    run.main_chat()
+    run.turn("x:say later", "Said: later")
+    run.open_chat(1, "alpha")
+    for word in ("named", "withhook", "pictured", "planned", "reminded"):
+        run.sees(word + " is still in its chat", "x:say " + word, "Said: " + word, "!Said: later")
+    run.sees("so is a queued one", "x:say waited")
+    run.click("beta")
+    run.sees("each in its own chat alone", "x:say other", "Said: other", "!x:say named", "!x:say reminded")
+
+
 def broken(run):
     """The mod does not load: claude starts and works, and a click does no harm."""
     root = os.path.join(tempfile.mkdtemp(prefix="pl-"), "plaude")
@@ -467,7 +547,7 @@ def main(argv):
     names = [a for a in argv if not a.startswith("-")]
     try:
         start(run)
-        parts = (clicks, typing, band, dialogs, tree, resume)
+        parts = (clicks, typing, band, dialogs, tree, restart, resume)
         for part in parts:
             if not names or part.__name__ in names or part is clicks:
                 part(run)
@@ -476,7 +556,7 @@ def main(argv):
                 r"hook (failed|skipped)|model( failed)?:|threw", line)]
         run.check("no error of the mod in the debug log", not bad, "; ".join(bad[:3]))
         run.box.close(keep)
-        for part in (commands, override, broken):
+        for part in (commands, attachments, override, broken):
             if not names or part.__name__ in names:
                 part(run)
                 run.box.close(keep)

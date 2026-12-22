@@ -140,17 +140,18 @@ class MuteTmuxLabel(unittest.TestCase):
         self.assertEqual(self.option(), "[\u2801]")
 
     def test_startup_sets_label_from_the_flag(self):
-        # What install_tmux_conf does as plaude starts, so the label is right at once.
+        # As plaude starts the band is right at once, its threads clickable.
         self.assertEqual(self.option(), "")
         open(os.path.join(self.dir, "plaude-muted"), "w").close()
+        threads.declare("s1", 1, "alpha")
         old = plantui._SOCKET
         plantui._SOCKET = self.socket
         try:
-            plantui.tmux("set-option", "-g", "@plaude_mute", plantui.mute_label())
+            plantui.install_tmux_conf(os.path.join(self.dir, "demo"))
         finally:
             plantui._SOCKET = old
-        self.assertEqual(self.option(), "[\u2801]")
-        self.assertIn("[\u2801]", self.label())
+        self.assertIn("range=user|plaude_t1", self.option())
+        self.assertIn("\u2801alpha", self.label())
 
     def test_no_tmux_still_toggles(self):
         env = dict(os.environ, PATH=tempfile.mkdtemp())  # no tmux on it

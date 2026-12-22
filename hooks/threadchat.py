@@ -6,7 +6,9 @@
 prints one JSON object. The mod draws a thread's chat in Claude Code's own main view: it
 leaves out the rows of other threads and puts the agents' messages under the main row they
 came after. Which thread a turn and an agent belong to is hooks/threadview.py's answer; the
-ids Claude Code gives its rows are the transcript's (an entry's uuid, a tool call's id).
+ids Claude Code gives its rows are the transcript's (an entry's uuid, a tool call's id). A row
+id here is a uuid without its last group: from the first message of several blocks on (one with
+an image), Claude Code draws each block as a row and puts the block's number there.
 
 A message typed in a thread's chat keeps its turn in that chat, whatever thread Claude goes on
 to declare for it (the turn is then in both chats): the mod tells Claude so in a line of context
@@ -39,6 +41,7 @@ NOTE = re.compile(r"\[plaude\] The user typed this in the chat of thread ([1-9])
 MARK = "thread-chat.typed"  # and this row's name
 OUTPUT = ("<local-command-std", "<bash-std")
 FORK = re.compile(r'<forked-skill-launch>.*?"agentId":\s*"([^"]+)"')
+LAST_GROUP = re.compile(r"-[0-9a-f]{12}$")  # register.tsx rowId cuts it too
 RESULT_LINES = 3
 
 
@@ -83,16 +86,30 @@ def note_thread(entry):
     return None
 
 
+def message_of(entry, by_id):
+    """The uuid of the message a context line is about. What Claude Code adds to a message (a
+    file it names, other hooks' output, an image's source) is chained between the two."""
+    uid = entry.get("parentUuid")
+    while uid and uid in by_id:
+        above = by_id[uid]
+        kind = (above.get("attachment") or {}).get("type")
+        if not above.get("isMeta") and (above.get("type") != "attachment" or kind == "queued_command"):
+            break
+        uid = above.get("parentUuid")
+    return uid
+
+
 def marks(entries):
     """{entry uuid: the thread whose chat it was typed in}, from the context lines and the
     marks. A mark's own uuid is in it too: the output may hang on either."""
-    out = {}
+    out, by_id = {}, {}
     for entry in entries:
+        by_id[entry.get("uuid")] = entry  # a parent comes before its child: no loops
         row = entry.get("pluginRow")
         if isinstance(row, dict) and row.get("name") == MARK:
             out[row["data"]["row"]] = out[entry.get("uuid")] = row["data"]["thread"]
         elif note_thread(entry):
-            out[entry.get("parentUuid")] = note_thread(entry)
+            out[message_of(entry, by_id)] = note_thread(entry)
     return out
 
 
@@ -169,7 +186,8 @@ def model(session, transcript, typed=()):
             if n and n not in chats:
                 chats = chats + [n]
         calls = [b["id"] for b in parts if b.get("type") == "tool_use" and b.get("id")]
-        for row in [uid, "collapsed-" + uid] + calls:
+        row_id = LAST_GROUP.sub("", uid)
+        for row in [row_id, "collapsed-" + row_id] + calls:
             rows[row] = chats if not n or n in chats else [n]
         # A row that is drawn, so that an agent's message can stand under it. The Agent
         # launch is none: Claude Code redraws it as the agent works.
@@ -177,7 +195,7 @@ def model(session, transcript, typed=()):
         is_result = any(b.get("type") == "tool_result" for b in parts)
         anchor = None
         if said and not is_result and not entry.get("isMeta"):
-            anchor = uid
+            anchor = row_id
         elif calls and not any(b.get("name") == "Agent" for b in parts):
             anchor = calls[0]
         for n in chats if anchor else ():

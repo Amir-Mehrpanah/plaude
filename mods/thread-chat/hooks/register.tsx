@@ -43,6 +43,11 @@ export const typedNote = (n: number, label: string): string =>
   `[plaude] The user typed this in the chat of thread ${n} ("${label.replaceAll('"', "'")}"); ` +
   'treat it as a hint for the sort step, the sort decides.'
 
+/** A row's id as hooks/threadchat.py has it: a uuid without its last group, which may be the
+ * number of the block the row draws. */
+const rowId = (id: string): string => id.replace(/-[0-9a-f]{12}$/, '')
+const isLaterBlock = (id: string): boolean => /-0{9}(?!000)[0-9a-f]{3}$/.test(id)
+
 // ---------------------------------------------------------------- module state
 
 let pane = ''
@@ -393,10 +398,11 @@ export const register: Register = on => {
       // A message still waiting in the queue has no transcript row: it is where it was typed.
       const queued = e.component !== 'UserMessage' ? undefined
         : waiting.get(e.props.text.trim()) ?? typed.findLast(([t]) => t === e.props.text)?.[1]
-      const chats = model.rows[calls[0] ?? id] ?? (queued === undefined ? await read($, liveAtom) : [queued])
+      const chats = model.rows[calls[0] ?? rowId(id)] ?? (queued === undefined ? await read($, liveAtom) : [queued])
       if (e.component === 'Welcome' || !chats.includes(n)) return <Box />
       const own = await next(e)
-      const keys = e.component === 'ToolGroup' ? calls : e.component === 'ToolUse' && !e.props.isRunning ? [] : [id]
+      const isBare = isLaterBlock(id) || (e.component === 'ToolUse' && !e.props.isRunning)
+      const keys = e.component === 'ToolGroup' ? calls : isBare ? [] : [rowId(id)]
       const blocks = keys.flatMap(k => (k === undefined ? undefined : model.tail[k]) ?? []).filter(b => b.thread === n)
       if (keys.includes(model.foot[String(n)] ?? '')) {
         for (const [agent, text] of Object.entries(await read($, streamsAtom))) {

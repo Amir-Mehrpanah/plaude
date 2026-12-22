@@ -3653,10 +3653,9 @@ def install_tmux_conf(plans_dir):
     tmux("set-option", "-g", "@plaude_config_dir", config)
     tmux("set-option", "-g", "@plaude_tools_dir", tools)
     tmux("source-file", tmux_conf())
-    # After the source: the labels are cut to the conf's @plaude_label_width.
-    width = tmux("show-options", "-gqv", "@plaude_label_width")[1].strip()
-    tmux("set-option", "-g", "@plaude_mute",
-         mute_label(project_name(plans_dir), int(width) if width.isdigit() else None))
+    # After the source, whose options it reads: the band, its threads clickable.
+    subprocess.run(["sh", MUTE_SCRIPT, "sync"], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 # What `ask` puts after the question -- `kill_question` measures against it to know

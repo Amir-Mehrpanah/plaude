@@ -454,6 +454,25 @@ class Chats(Base):
         self.assertEqual((got["rows"]["p1"], got["rows"]["a1"], got["current"]),
                          ([2, 1], [2, 1], [2, 1]))
 
+    def test_what_claude_code_adds_to_a_message_does_not_hide_its_thread(self):
+        def added(uuid, parent, kind):
+            return {"type": "attachment", "uuid": uuid, "parentUuid": parent, "timestamp": stamp(T0),
+                    "attachment": {"type": kind}}
+        source = dict(prompt("i1", T0, "[Image: source: x]"), isMeta=True, parentUuid="p1")
+        got = self.model(prompt("p1", T0), source, added("f1", "i1", "file"),
+                         added("h1", "f1", "hook_success"), self.note("n1", T0, "h1", 1),
+                         reply("a1", T0 + 1), added("q1", "a1", "queued_command"),
+                         added("f2", "q1", "file"), self.note("n2", T0, "f2", 2), prompt("p2", T0 + 9))
+        self.assertEqual([got["rows"][r] for r in ("p1", "a1", "p2")], [[1], [1], []])
+        self.assertEqual(threadchat.marks(threadchat.read(self.main)), {"p1": 1, "q1": 2})
+
+    def test_a_row_id_leaves_out_the_block_number(self):
+        # after a message of several blocks Claude Code's row ids end in the block's number
+        self.declare(1, T0 + 1, "docs")
+        got = self.model(prompt("39f7b37f-3110-41ce-9f4a-021489ee586e", T0))
+        self.assertEqual((got["rows"]["39f7b37f-3110-41ce-9f4a"], got["foot"]),
+                         ([1], {"1": "39f7b37f-3110-41ce-9f4a"}))
+
     def test_the_mods_mark_counts_for_the_last_turn_alone(self):
         got = self.model(prompt("p1", T0, "go on"), prompt("p2", T0 + 10, "go on"),
                          typed=[["go on", 1]])
