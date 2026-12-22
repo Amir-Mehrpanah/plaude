@@ -1,0 +1,60 @@
+// What a prompt's @mentions brought along: "⎿ Read b.txt (1 line)" under the prompt, as in
+// Claude Code 2.1.354 (test/menu.test.js). The engine sends no message about it, but writes
+// it into the session's transcript behind the prompt.
+import fs from 'node:fs';
+import { C, fg, truncate } from './ansi.js';
+
+const KINDS = ['file', 'already_read_file', 'directory'];
+const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+function size(n) {
+  if (n < 1024) return `${n} bytes`;
+  const [v, u] = n < 1 << 20 ? [n / 1024, 'KB'] : [n / (1 << 20), 'MB'];
+  return v.toFixed(1).replace(/\.0$/, '') + u;
+}
+// { verb, name, note } of a transcript entry, kept with it in place of the file's content;
+// null if it is about something else.
+export function attached(e) {
+  const a = e?.type === 'attachment' && !e.isSidechain ? e.attachment : null;
+  if (!KINDS.includes(a?.type) || !a.displayPath) return null;
+  if (a.said) return a.said;
+  const { type, file = {} } = a.content || {};
+  const said = a.type === 'directory' ? { verb: 'Listed directory', name: a.displayPath.replace(/\/?$/, '/'), note: '' }
+    : { verb: 'Read', name: a.displayPath, note: type === 'text' ? count(Math.max(1, (file.numLines || 1) - (file.content?.endsWith('\n') ? 1 : 0)), 'line')
+      : type === 'image' ? size(file.originalSize || 0) : type === 'notebook' ? count(file.cells?.length || 0, 'cell') : '' };
+  e.attachment = { type: a.type, displayPath: a.displayPath, said };
+  return said;
+}
+export const attachedRow = ({ verb, name, note }) => cols => [truncate(fg(C.dim, `  ⎿ \u00a0${verb} \x1b[1m${name}\x1b[0m\x1b[38;5;${C.dim}m${note && ` (${note})`}`), cols)];
+
+// The rows of prompts sent from here: looked for each time the engine reports that their
+// turn goes on.
+export class Attached {
+  // `file`: where the transcript is, null while the session has none; `read`: a reader of
+  // it (JsonlTail) that keeps some entries.
+  constructor(file, read) { this.file = file; this.read = read; this.open = []; }
+  // `item`: the prompt's rows in the chat. Only what the transcript gets from now on is read.
+  watch(item, text) {
+    if (!text.includes('@')) return;
+    let from = 0; try { from = fs.statSync(this.file()).size; } catch {}
+    this.open.push({ item, text, from });
+  }
+  async check(redraw) {
+    const file = this.open.length && this.file();
+    if (file) for (const w of this.open.filter(x => !x.busy)) {
+      if (!w.t) { w.t = this.read(file, e => e.type === 'user' || e.type === 'assistant' || !!attached(e)); w.t.offset = w.from; }
+      w.busy = true;
+      await w.t.update();
+      w.busy = false;
+      const at = w.t.entries.findIndex(e => e.type === 'user' && !e.isMeta && textOf(e.message?.content).endsWith(w.text));
+      if (at < 0) continue;
+      const rows = [];
+      for (const e of w.t.entries.slice(at + 1)) { const a = attached(e); if (!a) break; rows.push(attachedRow(a)); }
+      this.open = this.open.filter(x => x !== w);
+      if (!rows.length) continue;
+      const { render } = w.item;
+      w.item.render = (cols, ...more) => [...render(cols, ...more), ...rows.flatMap(r => r(cols))];
+      redraw();
+    }
+  }
+}
+const textOf = c => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b?.type === 'text').map(b => b.text).join('\n') : '').trimEnd();

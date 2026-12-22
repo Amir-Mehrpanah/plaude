@@ -245,7 +245,7 @@ export function key(app, k) {
   clear(app);
   if (!cut) return false;
   app.editor.cut(...cut); app.editor.pos = Math.max(app.editor.base, app.editor.pos);
-  app.sugSel = 0; app.render();
+  app.render();
   return true;
 }
 function extend(app, name) {

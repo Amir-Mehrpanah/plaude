@@ -204,5 +204,72 @@ def plan(s):
     s.say("/exit", 3)
 
 
+def menus(s):
+    """The menus after "/" and "@", unknown commands, what an @file adds to the chat, ctrl+r."""
+    clear = lambda: s.k("C-u", "C-u", w=.3)
+
+    def typed(text, name, *keys, w=.6):
+        s.l(text, w)
+        if keys:
+            s.k(*keys, w=w)
+        s.cap(name)
+
+    def try_(text, name, *keys, w=.6):
+        typed(text, name, *keys, w=w)
+        clear()
+    s.k("Escape", w=1)
+    s.say("hello", 3)
+    typed("/", "70-slash")
+    typed("co", "70-slash-co")
+    x, y = s.find("/context")
+    s.mouse(35, x + 3, y, w=.6)
+    s.cap("70-menu-hover")
+    s.click(x + 3, y, w=.8)
+    s.cap("70-menu-click")
+    clear()
+    typed("/mode", "70-fuzzy-mode")
+    s.k("Tab", w=.6)
+    s.cap("70-tab")
+    clear()
+    try_("/pact", "70-fuzzy-pact")
+    try_("/", "70-dn2", "Down", "Down")
+    try_("/", "70-up", "Up")
+    try_("/co", "70-esc", "Escape")
+    try_("/set", "70-alias")
+    try_("fix /co", "70-mid", "Down")
+    try_("fix /comp", "70-mid-tab", "Tab")
+    try_("/zzqq", "70-nomatch")
+    try_("/effort ", "70-effort", *["Down"] * 5)
+    try_("/effort h", "70-effort-tab", "Tab")
+    try_("/config ", "70-config")
+    try_("/config editor=", "70-config-editor")
+    try_("/code-review --f", "70-flag")
+    try_("/ping x", "70-args")
+    try_("see @targ", "71-at")
+    try_("see @targ", "71-at-tab", "Tab")
+    try_("@sub/", "71-at-dir")
+    try_("@a", "71-at-a")
+    try_("@", "71-at-dn", "Down")
+    try_("@Pla", "71-at-agent", "Tab")
+    try_("@/usr/l", "71-at-abs", "Tab")
+    try_("@zzqq", "71-at-none")
+    s.say("/zzznope foo", 2)
+    s.say("/modle", 2)
+    s.cap("70-unknown")
+    s.say("look @b.txt#L1-1 and @sub and @a.py ok", 4)
+    s.cap("71-at-sent")
+    s.l("keep", .3)
+    s.k("C-r", w=.8)
+    s.cap("25-none")
+    s.k("C-u", w=.5)
+    s.cap("25-open")
+    s.k("C-s", "Up", w=.5)
+    s.cap("25-scope")
+    s.k("Tab", w=.5)
+    s.cap("25-tab")
+    clear()
+
+
 SCENARIOS = {"start": (35, start), "edit-perm": (45, edit_perm), "diff": (45, diff), "workflow": (35, workflow), "ask": (45, ask),
-             "stream": (35, stream), "plan": (35, plan)}
+             "stream": (35, stream), "plan": (35, plan),
+             "menus": (35, menus)}

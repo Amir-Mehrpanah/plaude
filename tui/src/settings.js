@@ -30,7 +30,7 @@ export function loadHistory(cwd) {
 export function loadHistoryEntries() {
   try {
     return fs.readFileSync(historyFile(), 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } })
-      .filter(e => e && typeof e.display === 'string').map(e => ({ display: e.display, timestamp: e.timestamp || 0, project: e.project }));
+      .filter(e => e && typeof e.display === 'string').map(e => ({ display: e.display, timestamp: e.timestamp || 0, project: e.project, sessionId: e.sessionId }));
   } catch { return []; }
 }
 export function appendHistory(cwd, display, sessionId) {

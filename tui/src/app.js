@@ -1,7 +1,7 @@
 // The TUI: state, rendering (fullscreen alt-screen or inline), key handling.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { C, fg, bg, bold, faint, width, truncate, wrap, strip, padEnd, overlay, pinned, fit, marking, unmark } from './ansi.js';
 import { md, mdKept } from './md.js';
@@ -16,7 +16,7 @@ import { leftState } from './plaude.js';
 import { loadTabKeys, matchTabKey, mainKeyLabel } from './tabkeys.js';
 import { Tabs, ThreadModel, threadLinesAsync } from './tabs.js';
 import { Route, promptHash } from './route.js';
-import { tail, chatEntry } from './jsonl.js';
+import { tail, chatEntry, JsonlTail } from './jsonl.js';
 import { Wheel } from './wheel.js';
 import { goesAt, settle, endLine, INTERRUPTED, hover, mouse as rowMouse } from './agentrows.js';
 import { readResult, resultRows, stoppedRows, interruptedRow, oneLine, shellOutput } from './results.js';
@@ -33,6 +33,9 @@ import * as select from './select.js';
 import { askPlan, planLines, planBox, planTitle, planPreview, isPlanExit, isPlanFile, rememberPlan, saidWith } from './plan.js';
 import { Drafts } from './drafts.js';
 import { suspend } from './suspend.js';
+import { Menu } from './menu.js';
+import { openSearch, searchMatches, searchFooter, searchKey } from './historysearch.js';
+import { Attached, attachedRow } from './attached.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
@@ -83,7 +86,8 @@ export class App {
     this.prompt = null; this.asks = []; this.statusLine = []; // asks: prompts waiting for this one
     this.status = new StatusInfo(() => this.refreshStatusLine());
     this.sessionId = opts.resume || null;
-    this.commands = [...LOCAL_CMDS];
+    this.menu = new Menu(this, LOCAL_CMDS); // src/menu.js; sets this.commands
+    this.attached = new Attached(() => this.sessionId && S.transcriptPath(this.cwd, this.sessionId), (f, keep) => new JsonlTail(f, { keep }));
     this.scroll = 0; // rows from the bottom
     this.seen = 0; // how many of this.lines were there when the view left the bottom
     this.wheel = new Wheel();
@@ -103,7 +107,7 @@ export class App {
     const self = this;
     return { input: this.editor.view(), focus: this.focus, agentSel: this.agentSel, viewing: this.viewing, agents: this.agents, workflows: this.workflows,
       permissionMode: this.permissionMode, busy: this.busy, statusLine: this.statusLine, prompt: this.prompt,
-      bashMode: this.editor.text.startsWith('!'), suggestions: this.suggestions(), suggestionSel: this.sugSel || 0,
+      bashMode: this.editor.text.startsWith('!'), menu: this.menu,
       agentOrder: () => self.agentOrder(), vimMode: this.vim?.mode, screenRows: this.out?.rows || 24, fullscreen: this.fullscreen,
       thread: this.viewing === 'main' ? this.tabs.current() : null, mainKey: mainKeyLabel(this.tabKeys),
       exitHint: this.drafts.exitHint(), help: this.drafts.help && (cols => this.drafts.helpRows(cols)) };
@@ -112,22 +116,6 @@ export class App {
     const now = Date.now();
     const ids = [...this.agents.values()].filter(a => goesAt(a, this.viewing) > now).sort((a, b) => b.seq - a.seq).map(a => a.id);
     return [...ids, ...(this.workflows?.rowIds(now) || [])];
-  }
-  suggestions() {
-    if (this.focus !== 'input' || this.prompt) return [];
-    const t = this.editor.text;
-    if (/^\/\S*$/.test(t)) return this.commands.filter(c => c.name.startsWith(t)).slice(0, 8);
-    const m = /(?:^|\s)@(\S*)$/.exec(t);
-    if (m) return this.fileMatches(m[1]).map(f => ({ name: '@' + f, description: '' }));
-    return [];
-  }
-  fileMatches(q) {
-    if (!this._files) {
-      try { this._files = execFileSync('git', ['ls-files'], { cwd: this.cwd, encoding: 'utf8', timeout: 3000 }).split('\n').filter(Boolean); }
-      catch { try { this._files = fs.readdirSync(this.cwd); } catch { this._files = []; } }
-    }
-    const ql = q.toLowerCase();
-    return this._files.filter(f => f.toLowerCase().includes(ql)).slice(0, 8);
   }
 
   // ---- transcript items
@@ -240,15 +228,11 @@ export class App {
     this.engine.q.initializationResult?.().then(r => {
       const m = r.models?.find(x => x.value === this.model || x.value === 'default') || r.models?.[0];
       this.modelName = shortName(m) || this.modelName; this.defaultModelId = r.models?.find(x => x.value === 'default')?.resolvedModel;
-      this.models = r.models;
+      this.models = r.models; this.agentTypes = r.agents;
       this.billing = r.account?.apiKeySource || r.account?.tokenSource ? (process.env.ANTHROPIC_API_KEY ? 'API Usage Billing' : (r.account?.subscriptionType || '')) : '';
       this.render();
     }).catch(() => {});
-    this.engine.q.supportedCommands?.().then(cmds => {
-      const seen = new Set(LOCAL_CMDS.map(c => c.name));
-      for (const c of cmds) if (!seen.has('/' + c.name)) this.commands.push({ name: '/' + c.name, description: c.description });
-      this.commands.sort((a, b) => a.name.localeCompare(b.name));
-    }).catch(() => {});
+    this.menu.load(this.engine.q); this.attached.open = [];
   }
   // The resumed conversation, drawn as Claude Code does on --resume / --continue.
   replay(id) {
@@ -261,6 +245,7 @@ export class App {
         if (st.kind === 'compact') { this.lines = []; this.pushText('Conversation compacted · ctrl+o for history', { dot: '✻', dim: true }); }
         else if (st.kind === 'user') this.pushUser(st.text);
         else if (st.kind === 'command') this.pushCommand(st.text);
+        else if (st.kind === 'attached') this.push({ render: attachedRow(st.what) });
         else if (st.kind === 'agentend') { const { text, ...opts } = endLine(st.end); this.pushText(text, opts); }
         else if (st.kind === 'turn') {
           const at = new Date(st.at || Date.now());
@@ -279,6 +264,7 @@ export class App {
     // After a compaction the engine sends the messages it kept once more.
     if (m.uuid && (m.type === 'assistant' || m.type === 'user')) { if (this.drawn.has(m.uuid)) return; this.drawn.add(m.uuid); }
     if (!this._replaying) this.status.message(m);
+    if (this.attached.open.length && (m.type !== 'stream_event' || m.event.type === 'message_start')) this.attached.check(() => this.render());
     switch (m.type) {
       case 'system': return this.onSystem(m);
       case 'stream_event': {
@@ -356,6 +342,7 @@ export class App {
         this.model = m.model; if (m.permissionMode) this.permissionMode = m.permissionMode;
         this.refreshStatusLine(); return this.render();
       case 'status': if (m.permissionMode) this.permissionMode = m.permissionMode; return this.render();
+      case 'commands_changed': return this.menu.changed(m.commands);
       case 'compact_boundary': return this.pushText('Conversation compacted · ctrl+o for history', { dot: '✻', dim: true });
       case 'local_command_output': return this.pushResult(m.content || '');
       case 'task_started': {
@@ -520,7 +507,7 @@ export class App {
       this.workflows.notice(removedNote(removed, review));
       if (review) return;
     }
-    if (!raw.trim()) return;
+    if (!raw.trim() || this.menu.refuse(raw)) return;
     this.editor.commit();
     this.scroll = 0; // show the message just sent and its reply
     const t = raw.trim();
@@ -532,7 +519,7 @@ export class App {
     if (t === '/config' || t === '/settings') return this.configPanel();
     if (t === '/help') { this.pushUser(t); this.pushResult(this.commands.map(c => `${c.name}  ${c.description || ''}`).join('\n')); return; }
     if (t.startsWith('!')) return this.runBash(t.slice(1).trim());
-    this.pushUser(t);
+    this.pushUser(t); this.attached.watch(this.lines.at(-1), t);
     const ctx = this.pendingBash; this.pendingBash = null; this.engineContext = '';
     const content = this.withImages(ctx ? ctx + '\n' + t : t, t);
     // The tab typed on, recorded for this exact message now: the send may wait in the
@@ -860,15 +847,15 @@ export class App {
       } else if (!this.prompt || !main) {
         // One blank row always stands between the scrolled rows and the footer.
         if (body.at(-1) === '') body.pop();
-        foot = [this.workflows?.noticeLine(cols) || '', ...foot];
+        foot = [(at?.menu === undefined && this.workflows?.noticeLine(cols)) || '', ...foot];
       }
       const avail = Math.max(1, rows - foot.length);
       // Where the footer's own lines (rowsBelow) are, for the mouse.
       const above = foot.length - rowsBelow.length;
       this.footAt = { at: question ? null : at, top: avail + above + 1, cols };
       hover(this, foot, above);
-      select.notice(this, foot, cols);
-      if (foot[0] === '' && main && !this.prompt) foot[0] = this.drafts.line(cols);
+      if (at?.menu === undefined) select.notice(this, foot, cols);
+      if (foot[0] === '' && main && !this.prompt && at?.menu === undefined) foot[0] = this.drafts.line(cols);
       const maxScroll = Math.max(0, body.length - avail);
       const start = this.place({ marks, maxScroll, laid, view: [this.tabs.sel, this.viewing, this.transcriptMode].join() });
       this.avail = avail;
@@ -973,53 +960,11 @@ export class App {
     this.render();
   }
 
-  // ---- ctrl+r history search (Claude Code's "Search prompts" screen)
-  openSearch() {
-    const all = S.loadHistoryEntries();
-    // Prompts submitted this session are in history.jsonl too; newest last.
-    this.search = { all, q: '', sel: 0, draft: this.editor.text, scope: 'everywhere' };
-    this.render();
-  }
-  searchMatches() {
-    const q = this.search.q.toLowerCase();
-    return this.search.all.filter(e => (this.search.scope === 'everywhere' || e.project === this.cwd) && e.display.toLowerCase().includes(q)).reverse(); // newest first
-  }
-  searchFooter(cols, rows) {
-    const m = this.searchMatches(); const sr = this.search;
-    const listH = 8, boxW = Math.max(20, cols - 28);
-    const shown = m.slice(0, listH).reverse(); // newest at the bottom
-    const selIdx = shown.length - 1 - sr.sel;
-    const listW = cols - boxW - 2;
-    const left = shown.map((e, i) => {
-      const lead = i === selIdx ? fg(C.select, '❯') + ' ' : '  ';
-      const age = padEnd(ago(e.timestamp), 7);
-      const t = truncate(e.display.replace(/\s+/g, ' '), Math.max(4, listW - 13));
-      return padEnd('  ' + lead + (i === selIdx ? fg(C.select, age + '  ' + t) : fg(C.dim, age) + '  ' + t), listW);
-    });
-    while (left.length < listH) left.unshift(' '.repeat(listW));
-    const pick = m[sr.sel];
-    let prev = pick ? wrap(pick.display, boxW - 4) : [];
-    if (prev.length > listH - 2) prev = [...prev.slice(0, listH - 3), fg(C.dim, `… +${prev.length - listH + 3} lines`)];
-    const box = [fg(C.dim, '╭' + '─'.repeat(boxW - 2) + '╮')];
-    for (let i = 0; i < listH - 2; i++) box.push(fg(C.dim, '│') + ' ' + padEnd(prev[i] || '', boxW - 3) + fg(C.dim, '│'));
-    box.push(fg(C.dim, '╰' + '─'.repeat(boxW - 2) + '╯'));
-    return [fg(C.border, '─'.repeat(cols)), '  ' + bold('Search prompts') + fg(C.dim, ' · ' + sr.scope),
-      ...left.map((l, i) => l + box[i]),
-      '  ' + fg(C.dim, '⌕ ') + (sr.q ? sr.q : fg(C.dim, 'Filter history…')),
-      '  ' + fg(C.dim, '↑/↓ to navigate · ctrl+s to change scope · enter to use · esc to cancel')];
-  }
-  onSearchKey(k) {
-    const sr = this.search, n = this.searchMatches().length;
-    if (k.name === 'escape' || (k.ctrl && k.name === 'c')) this.search = null;
-    else if (k.name === 'return') { const e = this.searchMatches()[sr.sel]; this.search = null; if (e) this.editor.set(e.display); }
-    else if (k.ctrl && k.name === 's') { sr.scope = sr.scope === 'everywhere' ? 'this project' : 'everywhere'; sr.sel = 0; }
-    else if (k.name === 'up' || (k.ctrl && k.name === 'r')) sr.sel = Math.min(Math.max(0, n - 1), sr.sel + 1);
-    else if (k.name === 'down') sr.sel = Math.max(0, sr.sel - 1);
-    else if (k.name === 'backspace') { sr.q = sr.q.slice(0, -1); sr.sel = 0; }
-    else if (k.paste !== undefined) { sr.q += k.paste; sr.sel = 0; }
-    else if (k.seq && !k.ctrl && !k.meta && k.seq >= ' ' && k.seq.length === 1) { sr.q += k.seq; sr.sel = 0; }
-    this.render();
-  }
+  // ---- ctrl+r history search (src/historysearch.js)
+  openSearch() { this.search = openSearch(this, S.loadHistoryEntries()); this.render(); }
+  searchMatches() { return searchMatches(this); }
+  searchFooter(cols, rows) { return searchFooter(this, cols, rows); }
+  onSearchKey(k) { searchKey(this, k); this.render(); }
 
   // ---- keys
   onKey(k) {
@@ -1070,7 +1015,7 @@ export class App {
     }
     if (k.ctrl && k.name === 'c') {
       if (this.busy) { this.engine.q.interrupt().catch(() => {}); return; }
-      this.drafts.help = false; this.sugSel = 0;
+      this.drafts.help = false;
       return this.drafts.ctrlC() ? this.exit() : this.render();
     }
     if (k.ctrl && k.name === 'd' && !this.editor.text) return this.drafts.again('ctrl+d') ? this.exit() : this.render();
@@ -1091,16 +1036,9 @@ export class App {
     }
     if (this.focus === 'agents') return this.onAgentKey(k);
     if (this.drafts.key(k)) return this.render();
-    const sugs = this.suggestions();
-    if (sugs.length && (k.name === 'tab' || (k.name === 'return' && sugs[this.sugSel || 0]))) {
-      const pick = sugs[Math.min(this.sugSel || 0, sugs.length - 1)];
-      if (pick.name.startsWith('@')) this.editor.replaceToken(pick.name + ' ');
-      else if (k.name === 'tab' || this.editor.text !== pick.name) { this.editor.put({ text: pick.name + ' ', pos: pick.name.length + 1, images: this.editor.images }); this.sugSel = 0; return this.render(); }
-      else { this.sugSel = 0; this.submit(); this.drafts.sent(); return this.render(); }
-      this.sugSel = 0; return this.render();
-    }
-    if (sugs.length && (k.name === 'up' || k.name === 'down')) { this.sugSel = ((this.sugSel || 0) + (k.name === 'up' ? -1 : 1) + sugs.length) % sugs.length; return this.render(); }
-    if (this.vim && this.focus === 'input' && !(k.name === 'escape' && this.vim.mode === 'NORMAL') && this.vim.key(k)) { this.sugSel = 0; return this.render(); }
+    if (this.menu.handles(k)) return this.render();
+    const was = this.editor.text;
+    if (this.vim && this.focus === 'input' && !(k.name === 'escape' && this.vim.mode === 'NORMAL') && this.vim.key(k)) { this.menu.after(was); return this.render(); }
     if (k.name === 'escape') {
       // In an agent's transcript Escape stops the agent; once it has ended, goes back.
       const a = this.agents.get(this.viewing);
@@ -1118,12 +1056,10 @@ export class App {
     if (k.name === 'return' && !k.shift && !k.meta) {
       if (this.editor.text.endsWith('\\')) { this.editor.backspace(); this.editor.insert('\n'); this.drafts.usedBackslash(); return this.render(); }
       if (this.viewing !== 'main') this.view('main');
-      this.sugSel = 0; this.submit(); this.drafts.sent(); return this.render();
+      this.submit(); this.drafts.sent(); return this.render();
     }
     if (k.ctrl && k.name === 'v') { this.editor.pasteImage(); return this.render(); }
-    this.sugSel = 0;
-    const was = this.editor.text;
-    this.editor.key(k); this.drafts.after(k, was);
+    this.editor.key(k); this.menu.after(was); this.drafts.after(k, was);
     this.render();
   }
   // Show the main chat or an agent's transcript, at the bottom.
@@ -1225,7 +1161,7 @@ export class App {
     const p = !this.transcriptMode && !this.search && this.prompt?.ask && this.askTop !== null ? this.prompt : null;
     const hit = p && !p.held ? p.hits.find(h => m.y === this.askTop + h.row + 1 && m.x >= h.x0 && m.x <= h.x1)?.id ?? null : null;
     if (p && m.b & 32) { if (p.hover !== hit) { p.hover = hit; this.render(); } return; }
-    if (rowMouse(this, m)) return;
+    if (this.menu.mouse(m) || rowMouse(this, m)) return;
     if (m.b !== 0) return;
     const spot = this.clicks?.find(c => m.y === c.y && m.x >= c.x0 && m.x <= c.x1);
     if (!m.up) { this.pressed = spot?.y; this.pressedHit = spot ? null : hit; } // these act on release
@@ -1239,12 +1175,6 @@ export class App {
   }
 }
 
-function ago(ts) {
-  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (s < 60) return `${s}s ago`; const m = Math.floor(s / 60); if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60); if (h < 24) return `${h}h ago`; const d = Math.floor(h / 24); if (d < 30) return `${d}d ago`;
-  if (d < 365) return `${Math.floor(d / 30)}mo ago`; return `${Math.floor(d / 365)}y ago`;
-}
 // What Claude reads when the user declines, as Claude Code words it.
 const REJECTED = 'The user doesn\'t want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.';
 const newMessages = n => `${n} new message${n === 1 ? '' : 's'}`;

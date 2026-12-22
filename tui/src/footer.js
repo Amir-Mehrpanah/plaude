@@ -146,20 +146,19 @@ export function footer(st, cols, now, at = {}) {
   const rows = agentRows(st, cols, now);
   if (rows.length) at.rows = { line: lines.length, order: st.agentOrder() };
   lines.push(...rows);
-  if (st.suggestions?.length) {
-    st.suggestions.forEach((s, i) => {
-      const t = padEnd(s.name, 26) + (s.description || '');
-      lines.push('  ' + (i === st.suggestionSel ? fg(C.select, truncate(t, cols - 2)) : fg(C.dim, truncate(t, cols - 2))));
-    });
-  }
   const prompt = st.prompt ? st.prompt.render(cols) : [];
   if (!typing) return [...prompt, ...lines];
   // Inline, the input takes what the screen has left (less the borders and
   // the row draw() keeps free): rows beyond it could not be redrawn.
   const max = !st.screenRows ? Infinity : st.fullscreen ? viewportRows(st.screenRows) : Math.max(1, st.screenRows - 3 - lines.length);
   const box = inputBox(st, cols, max, at);
-  if (at.rows) at.rows.line += box.length;
-  return [...prompt, ...box, ...lines];
+  // Over the input: the menu of commands or files (src/menu.js); behind it a command's arguments.
+  const menu = st.menu && !st.prompt ? st.menu.rows(cols) : [], hint = st.menu && !st.prompt && box.length === 3 && st.menu.hint();
+  if (hint) box[1] = truncate(box[1] + fg(C.dim, hint), cols - 1);
+  if (menu.length) at.menu = 0;
+  if (at.input) at.input.line += menu.length;
+  if (at.rows) at.rows.line += box.length + menu.length;
+  return [...prompt, ...menu, ...box, ...lines];
 }
 export { padEnd };
 // Claude Code's agent-row token count (task_progress usage.total_tokens): the

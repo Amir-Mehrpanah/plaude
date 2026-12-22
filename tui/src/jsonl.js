@@ -7,6 +7,7 @@
 // progressively while a read runs, and never touch the disk.
 import fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
+import { attached } from './attached.js';
 
 export const CHUNK = 1 << 20;
 
@@ -77,4 +78,4 @@ export function tail(file, keep, key = '') {
 export function forget() { tails.clear(); }
 
 // Transcript entries anything here draws: the conversation and turn openers.
-export const chatEntry = e => e.type === 'user' || e.type === 'assistant' || !!e.turnPosition || e.attachment?.type === 'queued_command';
+export const chatEntry = e => e.type === 'user' || e.type === 'assistant' || !!e.turnPosition || e.attachment?.type === 'queued_command' || !!attached(e);

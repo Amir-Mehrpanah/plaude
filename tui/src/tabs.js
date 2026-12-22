@@ -21,6 +21,7 @@ import { editBlocks } from './diff.js';
 import { askLines, rememberAsk, isAsk } from './ask.js';
 import { planLines, planTitle, planPreview, isPlanExit, isPlanFile, rememberPlan, saidWith } from './plan.js';
 import { sentMidTurn } from './replay.js';
+import { attached, attachedRow } from './attached.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // tui/ and hooks/ sit side by side in the repo and in ~/.claude/tools.
@@ -112,6 +113,8 @@ const result = (text, colour) => cols => resultRows(text, cols, colour, true);
 
 const planned = new Set(); // calls that wrote the plan's file
 function mainBlocks(e) {
+  const brought = attached(e);
+  if (brought) return [{ at: ts(e), lines: attachedRow(brought) }];
   if (sentMidTurn(e)) return [{ at: ts(e), prompt: sentMidTurn(e), lines: userRow(sentMidTurn(e)) }];
   if (!e || e.isSidechain || !e.message) return [];
   const at = ts(e), c = e.message.content, out = [], edits = editBlocks(e);

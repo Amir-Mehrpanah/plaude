@@ -5,6 +5,7 @@
 //   { kind: 'command', text }     a slash command ("/name args")    -> pushCommand
 //   { kind: 'message', message }  an assistant message or a user
 //                                 message carrying tool results      -> onMessage
+//   { kind: 'attached', what }    a file or folder the prompt named -> attachedRow
 //   { kind: 'turn', ms, at }      a finished turn (its "✻ ... for <dur> · done" line)
 //   { kind: 'agentend', end }     a background agent's end (parseEnd)   -> pushText
 //   { kind: 'compact' }           a compaction boundary: what came before is dropped
@@ -14,6 +15,7 @@
 import { stripTabHint } from './route.js';
 import { parseEnd } from './agentrows.js';
 import { isResumePrompt } from './workflows.js';
+import { attached } from './attached.js';
 
 const HARNESS = ['<system-reminder>', '<task-notification>', '<local-command-', '<command-message>', '<bash-', 'Caveat: ', '[Request interrupted'];
 
@@ -36,6 +38,7 @@ export function replaySteps(entries) {
     if (e.type === 'system' && e.subtype === 'compact_boundary') { steps = [{ kind: 'compact' }]; continue; }
     if (e.type === 'system' && e.subtype === 'turn_duration') { steps.push({ kind: 'turn', ms: e.durationMs || 0, at: e.timestamp }); continue; }
     if (sentMidTurn(e)) { steps.push({ kind: 'user', text: sentMidTurn(e) }); continue; }
+    if (attached(e)) { steps.push({ kind: 'attached', what: attached(e) }); continue; }
     if (e.isMeta || e.isCompactSummary || e.isVisibleInTranscriptOnly) continue;
     if (e.type === 'assistant' && e.message) { steps.push({ kind: 'message', message: { type: 'assistant', uuid: e.uuid, message: e.message } }); continue; }
     if (e.type !== 'user' || !e.message) continue;
