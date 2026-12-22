@@ -441,7 +441,7 @@ export class App {
       if (wait > 0 && wait < Infinity) setTimeout(() => this.render(), wait).unref?.();
       return renderAsk(p, cols, { rows: this.out.rows || 24, editor: editorCommand().name });
     };
-    p.note = cols => this.drafts.line(cols);
+    p.note = cols => this.drafts.line(cols); p.stashed = () => this.drafts.stash;
     p.opened = () => { p.held = !!this.editor.text; p.free = 0; };
     signal?.addEventListener?.('abort', () => close());
     this.ask(p, signal);

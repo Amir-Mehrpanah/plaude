@@ -2,7 +2,7 @@
 // message until it is sent, cleared or stashed, and 700 ms longer, as in Claude Code
 // 2.1.354. AskUserQuestion does the same with its own keys and drawing (ask.js).
 import { C, fg } from './ansi.js';
-import { askHeld } from './ask.js';
+import { askHeld, heldText } from './ask.js';
 
 // Hold `p` if the input has text now, and again when it is shown after waiting its turn.
 export function hold(app, p) {
@@ -38,4 +38,4 @@ export function twice(app, p) {
 export const AGAIN = 'ctrl+c again to cancel';
 export const armed = p => Date.now() < (p.armed || 0);
 // The rows in place of the prompt's own last ones; the last is the one above the draft.
-export const heldRows = (app, p, cols) => ['', '  ' + fg(C.dim, p.free ? 'You can answer in a moment' : 'Send or clear your message to answer · ctrl+s to stash'), app.drafts.line(cols) || ''];
+export const heldRows = (app, p, cols) => ['', '  ' + fg(C.dim, heldText(p, app.drafts.stash)), app.drafts.line(cols) || ''];

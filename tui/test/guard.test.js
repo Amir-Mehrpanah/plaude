@@ -78,6 +78,25 @@ test('ctrl+s puts the message away, and the answer does not bring it back', asyn
   }
 });
 
+test('a draft put away: ctrl+s is not named again, and its image is still sent', async () => {
+  for (const ask of [false, true]) {
+    const { app, keys, screen, sent, bash } = mk(), file = path.join(dir, 's.png'); fs.writeFileSync(file, 'x');
+    keys(`\x1b[200~${file}\x1b[201~`);
+    const stop = new AbortController(), o = { signal: stop.signal };
+    if (ask) app.askPermission('AskUserQuestion', { questions: [{ question: 'Q?', header: 'H', options: [{ label: 'a' }] }] }, o); else bash('ls', o);
+    assert.ok(screen().includes('  Send or clear your message to answer · ctrl+s to stash'));
+    keys(CTRL.s); keys('two'); assert.ok(screen().includes('  Send or clear your message to answer'));
+    keys(CTRL.u); stop.abort(); keys(CTRL.s); assert.equal(app.editor.text, '[Image #1] ');
+    keys('\r'); assert.deepEqual(sent.at(-1).map(b => b.type), ['image', 'text']);
+  }
+  // Nor is it lost when the draft comes back after ctrl+c, or by undo or ctrl+y.
+  for (const back of [CTRL.c + '\x1b[A', CTRL.u + '\x1f', CTRL.u + '\x19']) {
+    const { app, keys, sent } = mk();
+    keys(`\x1b[200~${path.join(dir, 's.png')}\x1b[201~`); keys(back); assert.equal(app.editor.text, '[Image #1] ');
+    keys('\r'); assert.deepEqual(sent.at(-1).map(b => b.type), ['image', 'text']);
+  }
+});
+
 test('a prompt that waited its turn is held by what is typed when it shows', async () => {
   const { app, keys, screen, bash } = mk();
   const first = bash('ls'), second = bash('rm x');
@@ -179,6 +198,22 @@ test('what cannot be seen is not sent; what an emoji or a word needs is', () => 
     assert.deepEqual(visible(t), { text: to, removed: n, reorders: false }, escape(t));
   assert.deepEqual(visible('a\u2028b\x85c\r\nd'), { text: 'a\nb\nc\nd', removed: 2, reorders: false });
   assert.ok(visible('b\u202ec').reorders && visible('b\u200fc').reorders);
+});
+
+// R and L stand for the right-to-left and left-to-right mark. Each case was sent by Claude Code.
+test('a direction mark stays in a line with a right-to-left letter, but not inside a word or number', () => {
+  const real = t => t.replace(/R/g, '\u200f').replace(/L/g, '\u200e');
+  for (const t of ['אבRc', 'cRא', 'א! Rc', 'ابR! c', 'اب (abc)L ج', 'אLc', 'a אבR! c', 'א1L c', 'abc\nRאב', 'RאbR', 'a אR', 'aR1 א', 'א 中R b', 'א éR 1', 'א 👍R c', 'ܐRc', 'ހRc', 'ߊRc', 'ࠀRc',
+    'ࡀRc', '\u{1e900}Rc', '\u{10d00}Rc', '\u{10e80}Rc', '\u{1ee00}Rc', 'cR☺\ufe0f א', 'אR L c', 'xR b א', 'א bR1', 'אR1', 'א\u05b0Rb', 'א \u0640Rb', 'c\nאbR', `א${' '.repeat(300)}R c`])
+    assert.deepEqual(visible(real(t)), { text: real(t), removed: 0, reorders: false }, escape(t));
+  for (const [t, to = t.replace(/[RL]/g, '')] of [['bRc'], ['abcL def'], ['اب xRy'], ['cR1'], ['אב\nRcd'], ['cR\nא'], ['a \u0663R b'], ['a ؟R b'], ['a ־R b'], ['\u0640Rc'], ['a\u05b0Rb'], ['\u{10900}Rc'],
+    ['אRR c', 'אR c'], ['אRcRd', 'אRcd'], ['cRL א', 'cL א'], ['א ☺\ufe0fR c'],
+    ['אRב'], ['אLב'], ['ا\u0640Rب'], ['א\u05b0Rב'], ['אR\u05b0ב'], ['א 1R1'], ['א éRé'], ['א 中Rb'], ['א \u0915\u093eRb'], ['א\nbR']])
+    assert.deepEqual(visible(real(t)), { text: real(to), removed: 1, reorders: true }, escape(t));
+  assert.equal(visible(real('אR\u200b c')).text, 'א c'); assert.equal(visible(real('א\u200bRc')).text, real('אRc'));
+  const { app, keys, screen, sent } = mk();
+  keys(real('\x1b[200~a אבR! c\x1b[201~')); assert.ok(!screen().some(l => l.includes('\ufffd')), 'not marked in the input');
+  keys('\r'); assert.deepEqual(sent, [real('a אבR! c')]);
 });
 
 test('a right-to-left override is marked, and shown without it before it is sent', () => {

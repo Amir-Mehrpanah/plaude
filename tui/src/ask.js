@@ -153,10 +153,13 @@ export function askHeld(p, text, now = Date.now()) {
   return p.free - now;
 }
 
+// ctrl+s is named unless a draft is put away already.
+export const heldText = (p, stashed) => p.free ? 'You can answer in a moment' : 'Send or clear your message to answer' + (stashed ? '' : ' · ctrl+s to stash');
+
 function hint(p, cols, editor) {
   const q = p.qs[p.tab], nav = '↑/↓ to navigate', sw = '←/→ to switch';
   let parts;
-  if (p.held) return [p.free ? 'You can answer in a moment' : 'Send or clear your message to answer · ctrl+s to stash'];
+  if (p.held) return [heldText(p, p.stashed?.())];
   if (p.again && Date.now() < p.armed) return ['ctrl+c again to cancel'];
   if (!q) parts = [nav, p.qs.length > 1 ? sw : '← to go back', 'enter to select', 'esc to cancel'];
   else if (typing(q)) parts = [nav, q.multi ? 'enter to confirm' : 'enter to submit', `ctrl+g to edit in ${editor}`, 'esc to cancel'];
