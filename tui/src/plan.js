@@ -77,7 +77,7 @@ export function askPlan(app, input, o, resolve) {
     else if (Date.now() >= (p.free ||= Date.now() + HELD_MS)) p.held = false;
     return p.held;
   }
-  const early = () => Date.now() - p.seen < EARLY_MS;
+  const early = () => !p.seen || Date.now() - p.seen < EARLY_MS;
   const close = answer => {
     if (p.closed) return;
     p.closed = true;
@@ -120,7 +120,15 @@ export function askPlan(app, input, o, resolve) {
     if (k.name === 'escape') return refuse();
     // Pasted before any other key it was meant for the input: a draft, and the prompt waits.
     if (k.paste !== undefined && !p.used && !bare) { app.editor.key(k); p.held = true; p.free = 0; return; }
+    // So was text of more than one word that is read at once; other such text is for Claude,
+    // and a number of several digits is nothing. None of it picks an option.
+    const run = typing() ? '' : k.burst?.text.trim() || '';
+    if (/\s/.test(run) && !p.used && !bare) { app.editor.key(k); p.held = true; p.free = 0; return; }
     p.used = true;
+    if (run) {
+      if (!bare && !/^\d+$/.test(run)) { p.sel = last; p.field.key(k); }
+      return;
+    }
     if (quit === 'c' || (quit && !text)) {
       if (armed) return refuse();
       p.armed = now + REARM_MS; p.again = quit; p.cleared = !!text;
@@ -232,7 +240,7 @@ export function askPlan(app, input, o, resolve) {
     p.offset = rows - out.length + 1;
     return out.map(l => sided(l || '  ', cols));
   };
-  p.opened = () => { p.held = !!app.editor.text; p.free = 0; };
+  p.opened = () => { p.held = !!app.editor.text; p.free = p.seen = 0; };
   o.signal?.addEventListener?.('abort', () => { p.closed = true; });
   app.ask(p, o.signal);
 }

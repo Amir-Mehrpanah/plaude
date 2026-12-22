@@ -107,7 +107,7 @@ test('text for Claude: with No it is the reason, with a Yes it is sent beside th
   t.keys('shorter\\\rplease\r');
   assert.deepEqual(await r, { behavior: 'deny', interrupt: false, message: 'The user doesn\'t want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\nshorter\nplease' });
   t = app(); r = t.ask();
-  t.keys('also test' + UP + '\r');
+  t.keys('a'); t.keys('lso test' + UP + '\r'); // typed: read at once it is a draft (guard.test.js)
   assert.equal((await r).updatedPermissions[0].mode, 'default'); assert.deepEqual(t.sent, ['also test']);
   t.a.onMessage(result(r.id, 'User has approved your plan.', { plan: PLAN, filePath: FILE }));
   assert.deepEqual(plain(t.a.lines.flatMap(l => l.render(120))), ['', '❯ x:plan2', '', '● Approved Claude\'s plan', '  ⎿ \u00a0Plan saved to: ~/cfg/plans/x-plan2-atomic-bee.md · /plan to edit',
@@ -198,7 +198,7 @@ test('clear context: the plan goes to a new conversation, and the old engine is 
   const { a, ask, keys, sent } = app({ settings: { showClearContextOnPlanAccept: true } });
   a.sessionId = 'old'; a.engine.close = () => sent.push('closed');
   a.start = () => { a.busy = false; a.engine = { send: t => sent.push(t), q: {} }; };
-  ask(); keys('and tests' + UP + UP + UP + '\r');
+  ask(); keys('a'); keys('nd tests' + UP + UP + UP + '\r');
   assert.equal(sent[0], 'closed'); assert.equal(a.permissionMode, 'auto');
   assert.ok(sent[1].startsWith(`Implement the following plan:\n\n${PLAN}\n\nUser feedback on this plan: and tests\n\nIf you need specific details`)); assert.ok(sent[1].endsWith('old.jsonl'));
   assert.deepEqual(plain(a.lines[0].render(80)).slice(2, 5), ['╭───────────────────╮', '│ Plan to implement │', '│                   │']);

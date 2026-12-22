@@ -60,9 +60,10 @@ export function parseKeys(buf, state) {
     }
     if (s[0] === '\x1b') { out.push({ name: 'escape', seq: '\x1b' }); s = s.slice(1); continue; }
     const ch = String.fromCodePoint(s.codePointAt(0));
-    // `burst`: read together with other characters, so it is text and answers no prompt.
+    // `burst`: read together with other characters, so it is text and answers no prompt:
+    // { text } of them all.
     const k = one(ch), last = out.at(-1); s = s.slice(ch.length);
-    if (ch >= ' ' && ch !== '\x7f') { k.plain = true; if (last?.plain) k.burst = last.burst = true; }
+    if (ch >= ' ' && ch !== '\x7f') { k.plain = true; if (last?.plain) { k.burst = last.burst ||= { text: last.seq }; k.burst.text += ch; } }
     out.push(k);
   }
   return out;

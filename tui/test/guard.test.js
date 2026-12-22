@@ -249,3 +249,49 @@ test('a right-to-left override is marked, and shown without it before it is sent
   let ran = null; app.runBash = c => ran = c;
   paste('!echo p\u200bq'); keys('\r'); assert.equal(ran, null, 'a command is always reviewed'); keys('\r'); assert.equal(ran, 'echo pq');
 });
+
+const mkPlan = () => {
+  const t = mk(), ask = () => t.app.askPermission('ExitPlanMode', { plan: '# P\n\n1. Do it', planFilePath: path.join(dir, 'p.md') }, { toolUseID: 'pl' });
+  // What was drawn long enough ago is answered; `shown` moves it there.
+  return { ...t, ask, shown: () => { t.screen(); t.app.prompt.seen -= 1000; }, says: x => t.screen().some(l => l.includes(x)) };
+};
+
+test('a half-typed message keeps its keys when a plan prompt comes, and Escape refuses the plan', async () => {
+  const { app, keys, ask, says } = mkPlan();
+  app.opts.settle = 150;
+  keys('version '); const r = ask();
+  keys('1'); keys('.'); keys('2'); keys(CTRL.s);
+  assert.equal(await settled(r), 'open'); assert.equal(app.editor.text, 'version 1.2'); assert.ok(says('Claude has a question for you.'));
+  keys(CTRL.u); assert.ok(says('Waiting for permission…')); keys('1'); assert.equal(app.editor.text, '1'); assert.equal(await settled(r), 'open');
+  keys('\x1b'); assert.equal(await settled(r), 'deny'); assert.equal(app.editor.text, '1');
+});
+
+test('Enter, a digit and shift+tab approve no plan before it was on the screen, nor in the moment after', async () => {
+  for (const k of ['\r', '1', '\x1b[Z']) {
+    const { app, keys, ask, shown, screen } = mkPlan(), r = ask();
+    app.prompt.seen = 0; keys(k); assert.equal(await settled(r), 'open', 'not drawn yet');
+    screen(); keys(k); assert.equal(await settled(r), 'open', 'just drawn');
+    shown(); keys(k); assert.equal(await settled(r), 'allow');
+  }
+});
+
+test('text that arrives in one read approves no plan', async () => {
+  for (const [first, text, draft, field, sel] of [['', '1.2 is', '1.2 is', '', 0], ['', '1 2', '1 2', '', 0], ['', '12', '', '', 0], ['', '1 ', '', '', 0], ['', '1a', '', '1a', 2], ['', 'ab', '', 'ab', 2],
+    ['\x1b[B', '1.2 is', '', '1.2 is', 2], ['\x1b[B', '12', '', '', 1], ['x', '1.2 is', '', 'x1.2 is', 2]]) {
+    const { app, keys, ask, shown } = mkPlan(), r = ask();
+    shown(); keys(first); keys(text);
+    assert.equal(await settled(r), 'open', text);
+    assert.deepEqual([app.editor.text, app.prompt.field.text, app.prompt.sel, app.prompt.held], [draft, field, sel, !!draft], text);
+  }
+});
+
+test('a plan prompt under a screen, in the queue and at /clear', async () => {
+  const { app, keys, ask, shown, says, bash } = mkPlan();
+  keys('dra'); const r = ask(), b = bash(), plan = app.prompt;
+  keys(CTRL.u); app.workflows.open(); app.draw(); assert.notEqual(app.prompt, plan);
+  app.prompt = null; app.draw(); assert.equal(app.prompt, plan, 'it comes back before the one that waits');
+  app.prompt.held = false; shown(); assert.ok(says('Ready to code?'));
+  keys('1'); assert.equal(await settled(r), 'allow'); assert.equal(await settled(b), 'open');
+  assert.ok(says('touch late.txt')); app.prompt.shown = 1; keys('1'); assert.equal(await settled(b), 'allow');
+  keys('more'); ask(); assert.ok(app.prompt.held); app.start(); assert.equal(app.prompt, null); assert.equal(app.editor.text, 'more');
+});
