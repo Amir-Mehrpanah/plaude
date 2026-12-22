@@ -272,10 +272,11 @@ test('a half-typed message keeps its keys when a plan prompt comes, and Escape r
   const { app, keys, ask, says } = mkPlan();
   app.opts.settle = 150;
   keys('version '); const r = ask();
-  keys('1'); keys('.'); keys('2'); keys(CTRL.s);
+  keys('1'); keys('.'); keys('2');
   assert.equal(await settled(r), 'open'); assert.equal(app.editor.text, 'version 1.2'); assert.ok(says('Claude has a question for you.'));
   keys(CTRL.u); assert.ok(says('Waiting for permission…')); keys('1'); assert.equal(app.editor.text, '1'); assert.equal(await settled(r), 'open');
-  keys('\x1b'); assert.equal(await settled(r), 'deny'); assert.equal(app.editor.text, '1');
+  keys(CTRL.s); assert.equal(app.editor.text, ''); assert.ok(says('draft stashed')); assert.ok(says('Waiting for permission…'));
+  keys('\x1b'); assert.equal(await settled(r), 'deny'); assert.equal(app.editor.text, ''); keys(CTRL.s); assert.equal(app.editor.text, '1');
 });
 
 test('Enter, a digit and shift+tab approve no plan before it was on the screen, nor in the moment after', async () => {
