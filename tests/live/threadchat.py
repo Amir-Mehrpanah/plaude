@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The band's thread chats, end to end in the installed `claude`: python3 tests/live/threadchat.py
 
-Under ten minutes; needs tmux and claude, no credential and no network. plaude is installed
+About ten minutes; needs tmux and claude, no credential and no network. plaude is installed
 by install.sh in a throwaway home and started as a user starts it; every key and click goes in
 as a terminal sends it (sandbox.py), and the answers come from fake_api.py. Not part of
 tests/run.sh. Prints one line per check and exits 1 if one failed.
@@ -458,12 +458,103 @@ def commands(run):
     time.sleep(0.5)
     box.keys("Up")
     run.sees("taken back from the queue", "/bar anew", "!Press up to edit")
-    run.click("beta")
+    run.open_chat(2, "beta")
     box.keys("Enter")
     run.sees("and sent in another chat, it is answered there", "Said: bar got anew", seconds=25)
     time.sleep(1.5)
     run.click("alpha")
     run.sees("and there alone", "Stream line 40.", "!Said: bar got anew")
+    run.main_chat()
+
+
+def same_words(run):
+    """The same words sent again: each is in the chat it was sent in, however it was queued."""
+    start(run, height=200)
+    box = run.box
+    said = "\u25cf Hello from the fake model."
+
+    def count(words):
+        return len(re.findall("^" + re.escape(words) + r"\s*$", box.screen(), re.M))
+
+    def shows(name, words, alpha, beta):
+        """How often `words` is a line of each chat."""
+        for n, label, want in ((1, "alpha", alpha), (2, "beta", beta)):
+            run.open_chat(n, label)
+            run.wait(lambda: count(words) == want, 4)
+            run.check("{}: {} in {}".format(name, want, label), count(words) == want, str(count(words)))
+
+    def counts(words):
+        out = []
+        for n, label in ((1, "alpha"), (2, "beta")):
+            run.open_chat(n, label)
+            time.sleep(1.5)
+            out.append(count(words))
+        return out
+
+    def send(n, label, *lines):
+        run.open_chat(n, label)
+        for line in lines:
+            box.say(line)
+            time.sleep(0.7)
+
+    def busy(seconds):
+        """From the main chat: its long answer would push the others off the screen."""
+        run.main_chat()
+        box.say("x:stream {}".format(seconds))
+        time.sleep(0.7)
+
+    def idle():
+        time.sleep(1)  # right after text was in the prompt box, a busy claude does not say so
+        run.sees("idle", "!esc to interrupt", seconds=30)
+        time.sleep(1.5)
+
+    run.turn("x:thread 1 alpha", "Main reply for alpha")
+    run.turn("x:thread 2 beta", "Main reply for beta")
+
+    busy(5)
+    send(1, "alpha", "go on")
+    idle()
+    send(2, "beta", "go on")
+    idle()
+    sent = json.dumps([b for b in box.api.bodies if b.get("tools")][-1]["messages"])
+    run.check("Claude is told the right thread of the same words sent later",
+              [sent.count("in the chat of thread %d" % n) for n in (1, 2)] == [1, 1])
+    shows("sent later while idle", "\u276f go on", 1, 1)
+    shows("its answer", said, 1, 1)
+    run.turn("x:say between", "Said: between")
+    shows("a turn later", "\u276f go on", 1, 1)
+
+    # Claude Code draws the row of a slash command or a ! line itself, in every chat: the answer
+    # tells whose it is.
+    for line, words in (("carry on", "\u276f carry on"), ("/foo twice", "\u25cf Said: foo got twice"),
+                        ("! echo both", said)):
+        alpha, beta = counts(words)
+        busy(8)
+        send(1, "alpha", line)
+        send(2, "beta", line)
+        if line == "carry on":
+            shows("queued in both chats, " + line, words, 1, 1)
+        idle()
+        shows("answered in both chats, " + line, words, alpha + 1, beta + 1)
+    busy(6)
+    send(1, "alpha", "once more", "once more")
+    idle()
+    shows("queued twice in one chat", "\u276f once more", 2, 0)
+
+    for line, words in (("taken back", "\u276f taken back"), ("/bar back", "\u25cf Said: bar got back"),
+                        ("! echo back", said)):
+        alpha, beta = counts(words)
+        busy(8)
+        send(1, "alpha", line)
+        box.keys("Up")
+        time.sleep(0.5)
+        send(2, "beta")
+        box.keys("Enter")
+        idle()
+        shows("taken back and sent in the other chat, " + line, words, alpha, beta + 1)
+        send(1, "alpha", line)
+        idle()
+        shows("and sent again later, " + line, words, alpha + 1, beta + 1)
     run.main_chat()
 
 
@@ -556,7 +647,7 @@ def main(argv):
                 r"hook (failed|skipped)|model( failed)?:|threw", line)]
         run.check("no error of the mod in the debug log", not bad, "; ".join(bad[:3]))
         run.box.close(keep)
-        for part in (commands, attachments, override, broken):
+        for part in (commands, same_words, attachments, override, broken):
             if not names or part.__name__ in names:
                 part(run)
                 run.box.close(keep)

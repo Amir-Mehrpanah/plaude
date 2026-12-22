@@ -432,7 +432,7 @@ class Missing(Base):
 class Chats(Base):
     """hooks/threadchat.py: which chats a row is in, and the agents' messages under it."""
 
-    def model(self, *entries, typed=()):
+    def model(self, *entries, typed=None):
         self.write(entries)
         return threadchat.model(SESSION, self.main, typed)
 
@@ -473,12 +473,10 @@ class Chats(Base):
         self.assertEqual((got["rows"]["39f7b37f-3110-41ce-9f4a"], got["foot"]),
                          ([1], {"1": "39f7b37f-3110-41ce-9f4a"}))
 
-    def test_the_mods_mark_counts_for_the_last_turn_alone(self):
+    def test_the_mods_mark_counts_for_its_own_row_alone(self):
         got = self.model(prompt("p1", T0, "go on"), prompt("p2", T0 + 10, "go on"),
-                         typed=[["go on", 1]])
-        self.assertEqual((got["rows"]["p1"], got["rows"]["p2"]), ([], [1]))
-        got = self.model(prompt("p1", T0, "go on"), typed=[["go on", 1], ["go on", 0]])
-        self.assertEqual(got["rows"]["p1"], [])
+                         prompt("p3", T0 + 20, "go on"), typed={"p1": 1, "p2": 2, "p3": 0})
+        self.assertEqual([got["rows"][r] for r in ("p1", "p2", "p3")], [[1], [2], []])
 
     def test_a_message_queued_in_a_busy_turn(self):
         self.declare(2, T0 + 1, "tests")

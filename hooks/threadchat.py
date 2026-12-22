@@ -12,9 +12,9 @@ an image), Claude Code draws each block as a row and puts the block's number the
 
 A message typed in a thread's chat keeps its turn in that chat, whatever thread Claude goes on
 to declare for it (the turn is then in both chats): the mod tells Claude so in a line of context
-(NOTE), which Claude Code keeps in the transcript, so it outlives a restart. TYPED, [[text,
-thread (0 main)], ...] as JSON, are the mod's own marks of this run, for a message of the last
-turn whose line is not in the transcript yet. A slash command or a `!` line has a mark in the
+(NOTE), which Claude Code keeps in the transcript, so it outlives a restart. TYPED, {row id:
+thread (0 main)} as JSON, are the mod's own marks of this run, for a message whose line is not
+in the transcript yet. A slash command or a `!` line has a mark in the
 transcript instead (MARK), which names its row; its output follows it.
 
     session, last (the last turn's opener), current (the threads whose chats show it)
@@ -154,14 +154,12 @@ def told(entries):
     return out
 
 
-def model(session, transcript, typed=()):
+def model(session, transcript, typed=None):
     """The module doc's object."""
     view = threadview.view(session, transcript)
     entries = read(view["transcript"]) if view["transcript"] else []
-    typed = {text.strip(): n for text, n in typed}
     marked = marks(entries)
     turns = {t["uuid"]: t["thread"] for t in view["turns"]}
-    newest = view["turns"][-1]["uuid"] if view["turns"] else ""
     rows, anchors, chats, last = {}, {}, [], ""
     forks = {}  # the agent of a skill run as a fork -> the thread it was typed in
     for entry in entries:
@@ -171,6 +169,7 @@ def model(session, transcript, typed=()):
             chats = [turns[uid]] if turns[uid] else []
         if not uid or entry.get("isSidechain"):
             continue
+        row_id = LAST_GROUP.sub("", uid)
         queued = entry.get("attachment")
         if isinstance(queued, dict) and queued.get("type") == "queued_command":
             prompt = queued.get("prompt")
@@ -182,11 +181,10 @@ def model(session, transcript, typed=()):
         if fork:
             forks[fork.group(1)] = n
         if isinstance(prompt, str):  # a message: it, and what follows it, stay where it was typed
-            n = n or forks.get(threadview.reported_task(entry, "notification")) or (typed.get(prompt.strip()) if last == newest else None)
+            n = n or forks.get(threadview.reported_task(entry, "notification")) or (typed or {}).get(row_id)
             if n and n not in chats:
                 chats = chats + [n]
         calls = [b["id"] for b in parts if b.get("type") == "tool_use" and b.get("id")]
-        row_id = LAST_GROUP.sub("", uid)
         for row in [row_id, "collapsed-" + row_id] + calls:
             rows[row] = chats if not n or n in chats else [n]
         # A row that is drawn, so that an agent's message can stand under it. The Agent
@@ -223,7 +221,7 @@ def main(argv):
     if len(argv) not in (2, 3):
         sys.stderr.write("usage: threadchat.py SESSION TRANSCRIPT [TYPED]\n")
         return 2
-    json.dump(model(argv[0], argv[1], json.loads(argv[2]) if len(argv) == 3 else ()), sys.stdout)
+    json.dump(model(argv[0], argv[1], json.loads(argv[2]) if len(argv) == 3 else None), sys.stdout)
     sys.stdout.write("\n")
     return 0
 

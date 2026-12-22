@@ -65,14 +65,23 @@ let signature = ''
 let ring = ''
 let isStarted = false
 let refreshing: Promise<void> | null = null
-const typed: [string, number][] = []
-/** Text waiting in the queue that Claude Code hands over only when its turn comes -> the chat it
- * was sent in, which may be left by then. */
-const waiting = new Map<string, number>()
-/** The last slash command, the chat it was sent in, and how many are running. */
+/** The messages typed in this run: their row -> the chat they were sent in. */
+let typed: Record<string, number> = {}
+/** What was sent and has no row in the transcript yet, oldest first. prompt.submit runs at Enter
+ * for a message sent during a turn (isSubmitted), and only when its turn comes for one sent
+ * while a command runs. A slash command has command.run then, a ! line its row. */
+type Sent = { text: string, chat: number, isSubmitted: boolean }
+let queue: Sent[] = []
+/** The last Enter (or other clearing of the prompt box), until an event tells what was sent. */
+let entered: { at: number, chat: number, item?: Sent } | null = null
+const ENTERED_MS = 1000
+/** The message rows drawn so far -> the chat of those that waited in the queue. */
+const drawn = new Map<string, number | undefined>()
+/** A text -> how many rows of it were drawn since the queue changed. */
+const nth = new Map<string, number>()
+/** The last slash command, and the chat it was sent in. */
 let commandLine = ''
 let commandChat = 0
-let commands = 0
 const streams: Record<string, string> = {}
 
 const run = ($: EngineInterface, argv: string[]) => $.process.run(argv, { timeoutMs: 20000 })
@@ -102,11 +111,49 @@ async function show($: EngineInterface, n: number): Promise<void> {
   $.clock.after(0, () => publish($, [was, n]))
 }
 
-/** The chat a text was sent in. */
-function sentIn(text: string): number {
-  const n = waiting.get(text.trim()) ?? sel
-  waiting.delete(text.trim())
-  return n
+const words = (text: string): string => text.trim().replace(/\s+/g, ' ')
+
+const isText = (text: string, isSubmitted: boolean) => (q: Sent): boolean =>
+  words(q.text) === words(text) && q.isSubmitted === isSubmitted
+
+function add(text: string, chat: number, isSubmitted = false): Sent {
+  const item = { text: text.trim(), chat, isSubmitted }
+  setQueue([...queue, item])
+  return item
+}
+
+function setQueue(items: Sent[]): void {
+  queue = items
+  nth.clear()
+}
+
+/** Takes the oldest such text out of the queue: the chat it was sent in, if it was there. */
+function take(isIt: (q: Sent) => boolean): number | undefined {
+  const item = queue.find(isIt)
+  setQueue(queue.filter(q => q !== item))
+  return item?.chat
+}
+
+/** The chat of a message row that is in no model yet. The queue's rows come in its order, all
+ * with new ids at every change of it, so of equal texts the nth row is the nth sent. */
+function chatOf(id: string, text: string): number | undefined {
+  const key = words(text)
+  if (id.startsWith('placeholder')) { // its turn starts: "placeholder", "placeholder-1", ...
+    return queue.filter(q => words(q.text) === key)[Number(id.slice('placeholder-'.length))]?.chat
+  }
+  if (!drawn.has(id)) {
+    // Neither a slash command nor a message sent while a command runs has an event at Enter: it
+    // is the last new row right after it.
+    if (entered !== null && Date.now() - entered.at < ENTERED_MS) {
+      entered.item ??= add(text, entered.chat)
+      entered.item.text = text.trim()
+    }
+    const same = queue.filter(q => words(q.text) === key)
+    const i = nth.get(key) ?? 0
+    nth.set(key, i + 1)
+    drawn.set(id, same[i % same.length]?.chat)
+  }
+  return typed[rowId(id)] ?? drawn.get(id)
 }
 
 /** A turn starts from a message sent in chat n. */
@@ -184,8 +231,9 @@ async function follow($: EngineInterface): Promise<void> {
   signature = ''
   ring = ''
   if (isNew) {
-    typed.length = 0
-    waiting.clear()
+    typed = {}
+    setQueue([])
+    entered = null
     labels = {}
     sel = 0
     await $.state.set(selRef, 0)
@@ -271,42 +319,58 @@ export const register: Register = on => {
 
   // A message typed in a thread's chat belongs to it, and Claude is told so.
   on('prompt.submit', async ($, e, next) => {
-    if (e.origin.kind !== 'composer' || view !== null) return next(e)
-    const n = e.command === undefined ? sentIn(e.text) : commandChat
-    if (e.turnId === undefined) await begin($, n)
-    if (e.command === undefined) typed.push([e.text, n])
-    if (n === 0) return next(e)
-    return next({ ...e, context: [...(e.context ?? []), typedNote(n, labels[String(n)] ?? '')] })
+    if (e.origin.kind !== 'composer') return next(e)
+    const isCommand = e.command !== undefined
+    const isMidTurn = e.turnId !== undefined
+    // Sent during a turn, it is the text just entered: one with an image had its row drawn first.
+    const waited = isCommand ? undefined : take(isMidTurn ? q => q === entered?.item : isText(e.text, false))
+    entered = null
+    if (view !== null && (isMidTurn || waited === undefined)) return next(e)
+    if (!isMidTurn && !isCommand && waited === undefined) setQueue([]) // sent while idle: nothing waits
+    const n = isCommand ? commandChat : waited ?? sel
+    const item = isCommand ? null : add(e.text, n, true)
+    if (!isMidTurn) await begin($, n)
+    const note = typedNote(n, labels[String(n)] ?? '')
+    const entry = await next(n === 0 ? e : { ...e, context: [...(e.context ?? []), note] })
+    if ('drop' in entry) setQueue(queue.filter(q => q !== item))
+    return entry
   })
 
   // Slash commands and ! lines: most raise no prompt.submit, so their row in the transcript gets
   // a mark, a row neither drawn nor sent to Claude; hooks/threadchat.py reads it.
   on('command.run', async ($, e, next) => {
     if (e.origin.kind !== 'composer') return next(e)
-    commandLine = `/${e.command} ${e.args}`.trim()
-    commandChat = sentIn(commandLine)
-    commands += 1
-    try {
-      return await next(e)
-    } finally {
-      commands -= 1
-    }
+    commandLine = words(`/${e.command} ${e.args}`)
+    commandChat = take(isText(commandLine, false)) ?? sel
+    entered = null
+    return next(e)
   })
-  on('session.append', { door: ['prompt', 'command', 'notice', 'queue'] }, async ($, e, next) => {
+  on('session.append', { door: ['prompt', 'command', 'notice', 'queue', 'delivery'] }, async ($, e, next) => {
     const block = e.message.content[0]
     const text = e.agentId === undefined && block?.type === 'text' ? String(block.text) : ''
     if (e.door === 'queue') {
-      if (text !== '' && !text.startsWith('<')) waiting.set(text.trim(), sel)
+      // A ! line: a message was submitted before, and one taken back follows no Enter.
+      if (entered !== null && text !== '' && !text.startsWith('<')) {
+        add(text, entered.chat)
+        entered = null
+      }
       return next(e)
     }
     const bash = /^<bash-input>([^]*)<\/bash-input>/.exec(text)
-    const isFork = text !== '' && text.trim() === commandLine // a skill run as a fork: no tags
+    const isFork = text !== '' && words(text) === commandLine // a skill run as a fork: no tags
+    // A message's row: of its own turn, or handed to the running one amid Claude Code's words.
+    const sent = e.origin.kind !== 'composer' ? undefined : take(e.door === 'delivery'
+      ? q => q.isSubmitted && text.includes(`\n${q.text}\n`) : isText(text, true))
+    if (sent !== undefined) typed[rowId(e.uuid)] = sent
     if (bash === null && !isFork && !/^<command-(name|message)>/.test(text)) return next(e)
-    const n = bash === null ? commandChat : sentIn(bash[1] ?? '')
-    if (bash !== null) await begin($, n)
+    const n = bash === null ? commandChat : take(isText(bash[1] ?? '', false)) ?? sel
+    if (bash !== null) {
+      entered = null
+      await begin($, n)
+    }
     if (isFork) {
       commandLine = ''
-      typed.push([text, n])
+      typed[rowId(e.uuid)] = n
     }
     const kept = await next(e)
     if (n !== 0) {
@@ -317,9 +381,10 @@ export const register: Register = on => {
     }
     return kept
   })
-  // Taken back from the queue into the prompt box, a text is sent anew.
   on('prompt.change', ($, e, next) => {
-    for (const text of waiting.keys()) if (e.text.includes(text)) waiting.delete(text)
+    if (e.origin.kind === 'clear') entered = view === null ? { at: Date.now(), chat: sel } : null
+    // Taken back from the queue into the prompt box, on lines of its own, a text is sent anew.
+    if (e.origin.kind === 'engine') setQueue(queue.filter(q => !`\n${e.text}\n`.includes(`\n${q.text}\n`)))
     return next(e)
   })
 
@@ -384,21 +449,15 @@ export const register: Register = on => {
       ],
     },
     async ($, e, next) => {
-      if (e.component === 'UserMessage' && e.requestId !== 'placeholder') {
-        const text = e.props.text.trim()
-        const isHeld = text.startsWith('/') || commands > 0
-        if (isHeld && !waiting.has(text) && !typed.some(([t]) => t.trim() === text)) waiting.set(text, sel)
-      }
+      const sent = e.component === 'UserMessage' && e.props.origin?.kind === 'composer' && view === null
+        ? chatOf(String(e.requestId), e.props.text) : undefined
       const n = await read($, selAtom)
       if (n === 0 || (await read($, viewAtom)) !== null) return next(e)
       const { Box, Text, Markdown } = $.ui.resolve(e)
       const model = await read($, modelAtom)
       const id = String(e.requestId)
       const calls = e.component === 'ToolGroup' ? e.props.calls.map(c => c.tool_use_id) : []
-      // A message still waiting in the queue has no transcript row: it is where it was typed.
-      const queued = e.component !== 'UserMessage' ? undefined
-        : waiting.get(e.props.text.trim()) ?? typed.findLast(([t]) => t === e.props.text)?.[1]
-      const chats = model.rows[calls[0] ?? rowId(id)] ?? (queued === undefined ? await read($, liveAtom) : [queued])
+      const chats = model.rows[calls[0] ?? rowId(id)] ?? (sent === undefined ? await read($, liveAtom) : [sent])
       if (e.component === 'Welcome' || !chats.includes(n)) return <Box />
       const own = await next(e)
       const isBare = isLaterBlock(id) || (e.component === 'ToolUse' && !e.props.isRunning)
