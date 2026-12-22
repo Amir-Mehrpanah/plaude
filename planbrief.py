@@ -331,11 +331,6 @@ def main(argv):
         # orchestrator: no role, no relay, no thread-sound rule
         return 0
     if args.hook:
-        try:  # the tui's daily drift check: a stamp read and, once a day, a detached fork
-            import tuidrift
-            tuidrift.kick()
-        except Exception:
-            pass
         try:
             event = json.load(sys.stdin)
         except ValueError:

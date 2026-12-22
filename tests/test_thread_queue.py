@@ -267,7 +267,7 @@ class LaunchRules(Base):
             self.assertEqual(p.returncode, 0, p.stderr)
         record = threads.load(S)
         self.assertEqual(record["current"], 3)
-        self.assertEqual([n for n, _ in record["trail"]], [3])  # queue edits are no declaration
+        self.assertEqual([n for n, _ in record["decls"]], [3])  # queue edits are no declaration
         self.assertEqual(threads.touched(record), [1, 3, 4])  # queue edits are still work
         self.assertEqual(record["threads"]["4"]["queue"], ["later x"])
         out = self.launch("implementer", "t1")
@@ -1339,8 +1339,7 @@ class BandShowsRunning(Base):
 
 
 class VerifierGaps(Base):
-    """The banner stays honest at the edges: the tui/ replica is held to the thread rules,
-    a busy lock refuses (never times the hook out), a reply with no id keeps its launch on
+    """The banner stays honest at the edges: a headless session is exempt, a busy lock refuses (never times the hook out), a reply with no id keeps its launch on
     the band, an idle band is a pure glyph swap, a resume keeps its launch name."""
 
     def mute(self, on=True):
@@ -1351,39 +1350,16 @@ class VerifierGaps(Base):
             os.remove(flag)
         self.assertEqual(threads.muted(), on)
 
-    def test_tui_session_launches_are_held_to_the_thread_rules(self):
-        # the replica's engine reports sdk-cli (and ATTENDED=0), as any SDK session; a
-        # `claude` whose parent is the pid in CLAUDE_TUI is that engine: attended
-        fake = os.path.join(tempfile.mkdtemp(), "claude")
-        self.addCleanup(shutil.rmtree, os.path.dirname(fake))
-        with open(fake, "w") as h:
-            h.write('#!/bin/sh\n"$@"\nexit $?\n')  # comm "claude"; no exec: it stays the parent
-        os.chmod(fake, 0o700)
-        tui = {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CLAUDE_CODE_SESSION_ATTENDED": "0",
-               "CLAUDE_TUI": str(os.getpid())}
+    def test_headless_sdk_session_is_exempt(self):
         payload = {"hook_event_name": "PreToolUse", "session_id": S, "tool_name": "Agent",
                    "tool_use_id": "t1", "tool_input": {"subagent_type": "implementer",
                                                        "prompt": "x"}}
-
-        def run(env, via):
-            p = subprocess.run(via + [sys.executable, NAMED], input=json.dumps(payload).encode(),
+        for env in ({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"},
+                    {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CLAUDE_CODE_SESSION_ATTENDED": "0"}):
+            p = subprocess.run([sys.executable, NAMED], input=json.dumps(payload).encode(),
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                env=dict(self.env, **env))
-            self.assertEqual(p.returncode, 0, p.stderr)
-            return json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else None
-
-        out = run(tui, [fake])  # undeclared and model-less: refused
-        self.assertEqual(out["permissionDecision"], "deny")
-        payload["tool_input"]["model"] = "sonnet"
-        out = run(tui, [fake])
-        self.assertEqual(out["permissionDecision"], "deny")
-        self.assertIn('plaude-thread N "<label>"', out["permissionDecisionReason"])
-        threads.declare(S, 2, "beta")
-        self.assertEqual(run(tui, [fake])["updatedInput"]["description"], "\u266b-implementer")
-        # a headless SDK session (no engine above the hook) stays exempt
-        payload["tool_use_id"] = "t2"
-        self.assertIsNone(run(tui, []))
-        self.assertIsNone(run({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, []))
+            self.assertEqual((p.returncode, p.stdout.strip()), (0, b""), p.stderr)
 
     def test_a_held_lock_refuses_within_the_timeout(self):
         import importlib

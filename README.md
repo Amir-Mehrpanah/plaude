@@ -165,58 +165,6 @@ your own lines stay. Re-running install changes nothing.
 The bindings call back through `#{@plaude_run}`, which plaude sets on each
 server as it starts.
 
-## The Claude Code interface replica (`tui/`)
-
-`tui/` is a reimplementation of Claude Code's interactive interface (as of 2.1.353)
-that plaude controls down to the byte; it currently differs from the stock one in
-having no blank row above the background-agent list. The engine is still the
-installed `claude`, driven over the Agent SDK, so hooks, settings, skills, agents,
-plugins, permissions and the transcript in `~/.claude/projects` are Claude Code's
-own. Its feature checklist, what is still partial, and its tests are in
-`tui/README.md`.
-
-The version it imitates is recorded in `tui/baseline.json`. Once a day the SessionStart
-hook starts `tuidrift.py` in the background: it compares that baseline with the
-installed `claude`, the npm releases of Claude Code and the Agent SDK and the installed
-SDK, and on a difference lists the UI-relevant changelog lines and reruns the capture
-harness. Drift shows as a desktop pop-up and a `plans doctor` line (`python3
-tuidrift.py status` / `check`); the tui is never changed by it. `PLAUDE_TUIDRIFT=0`
-turns it off.
-
-It is the default. To have plaude start its sessions in stock `claude` instead, either
-set the tmux option in `~/.tmux-plaude.conf` (after the `source-file` line) and restart plaude:
-
-    set -g @plaude_ui claude
-
-or start plaude with `PLAUDE_UI=claude plaude` (the environment variable wins over the
-option). Sessions otherwise run
-`node <tools>/tui/bin/claude-tui.js` with the same arguments `claude` would get
-(`--permission-mode`, `--model`, `--chrome`, `-n <name>`, the seed prompt), under
-the same `PLANS_DIR` fence. `install.sh` installs its one dependency, the Agent SDK,
-from `tui/package-lock.json` into `tui/node_modules` (`npm ci --ignore-scripts`);
-with no `node`, or without that install, plaude falls back to `claude`.
-
-Differences that reach plaude: the CLI reports `CLAUDE_CODE_ENTRYPOINT=sdk-cli` and
-`CLAUDE_CODE_SESSION_ATTENDED=0` to hooks and records `entrypoint: sdk-*` in
-transcripts, as for any SDK session. So the replica puts its pid in `CLAUDE_TUI`, and
-the hooks count a session as attended when its engine is that pid's direct
-child with no other Claude Code process in between (one test, `threads.unattended()`,
-shared by the notify hook and the agent-naming hook: the thread rules, the Stop's
-send-back and the agent naming are then enforced as in `claude`). A `claude -p` run from a tool shell inherits `CLAUDE_TUI`
-(the SDK has no per-tool environment) but stands between its hooks and the engine,
-so it stays headless. Headless runs (`plans` probes, autosync's planner) still use
-`claude -p`. `--resume <id>` and `-c` draw the earlier conversation from the
-transcript, and every flag the replica does not use itself is passed on to the
-engine, so flags plaude adds later work in both.
-
-`<Left>` is exact in the replica. With `claude`, plaude guesses whether `<Left>` on a
-plan session steps out to the tree: the binding only asks when the cursor is in the
-first ten columns, and plantui then reads the pane for text before the cursor. The
-replica keeps the answer in its pane's tmux option `@plaude_left` (`home`: steps
-out; `text`: a cursor move; `dialog`: a prompt or screen owns the keys), set as its
-state changes and unset when it exits; where that option is set, the binding and
-plantui use it and never read the cursor or the screen.
-
 ## Desktop notifications
 
 `hooks/notify.py`, registered by `install.sh` on `Stop`, `SubagentStop` and `Notification`,
@@ -459,8 +407,7 @@ named, with `plaude-thread <N> --done` / `--wait "<what>"`, in context Claude ge
 prompt and session start (`notify.py` on `UserPromptSubmit` and `SessionStart`,
 `additionalContext`). Subagents,
 `PLAUDE_NOTIFY_SOUND=0` and unattended sessions (headless `claude -p` / SDK:
-`CLAUDE_CODE_SESSION_ATTENDED=0` or `CLAUDE_CODE_ENTRYPOINT` `sdk-*`, but not the tui/
-replica's own engine) are never blocked. Task
+`CLAUDE_CODE_SESSION_ATTENDED=0` or `CLAUDE_CODE_ENTRYPOINT` `sdk-*`) are never blocked. Task
 notifications, system reminders and command output do not count as user prompts. A malformed
 record reads as no declaration and still notifies. Within a group each copy starts
 `PLAUDE_THREAD_STEP_MS` (default 130) after the previous one; the next group starts
@@ -484,7 +431,7 @@ whose background work still runs; a waiting thread (`--wait`) carries `?` after 
 (`[♫?beta]`). Numbering is separate: `plaude-thread list` still shows every live number,
 each with its glyph (`3  ♫♪ gamma`; `3  ⠇ gamma` muted) and its queue.
 A thread that rang (only an emptied queue rings) stays on the tmux band until your next
-message in that session, or until you have seen its chat, blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal
+message in that session, blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal
 that does not blink; VS Code's terminal blinks only with `"terminal.integrated.textBlinking": true`, off by default). Each id is drawn as notes joined to its topic: as many
 `♫` (2 each) as fit, plus a `♪` for an odd id (`♪` 1, `♫` 2, `♫♪` 3, `♫♫` 4, `♫♫♪` 5), e.g.
 `[♪alpha, ♫beta, ♫♪gamma]`; `[♪]` with no active thread. On the band topics are slugged and
@@ -529,8 +476,8 @@ band is still, which stops the ticks. Tick jobs are tmux's own short-lived jobs:
 background process, nothing runs while the band is still.
 
 Mute: press `u` in the plaude TUI (its bottom line shows `? for help` at the left and the 5h/7d
-quota figures at the right), click the project name at the head of the cue at the right of the
-tmux status bar (tmux 3.2+), or run `plaude-mute` (also `plaude-mute status`). Muted means the file `~/.claude/plaude-muted`
+quota figures at the right), click the cue at the right of the tmux status bar (tmux 3.2+), or
+run `plaude-mute` (also `plaude-mute status`). Muted means the file `~/.claude/plaude-muted`
 exists (under `$CLAUDE_CONFIG_DIR` if set). The tmux cue is the option `@plaude_mute`: plaude
 sets it as it starts, and every toggle (all three go through `plaude-mute`), declaration and
 thread change sets it on each plaude tmux server (`plaude-mute sync`), so the status bar changes
@@ -539,22 +486,6 @@ plaude marks each server it starts with `@plaude_config_dir` and `@plaude_tools_
 under another `CLAUDE_CONFIG_DIR` or from another checkout (a test, a sandbox) leaves the others
 alone. A server started before the marks existed is adopted only by a sync from the checkout its
 `@plaude_mute_bin` names and with the config dir it was started with.
-
-Clicking a thread on the band (`plaude-mute click`) switches plaude's own interface (tui/) of
-the session the band draws to the thread's chat (clicking the thread it already shows goes back to
-the main chat; a double click, up to 0.6 s between presses, counts once) and shows its window -- `plaude-mute sync` finds
-that pane by its `@plaude_session` and keeps it as `@plaude_band_pane`; with none found, the
-interface in the clicked window (the pane that publishes `@plaude_sel`) -- and counts as seeing
-the thread: a blinking or waiting entry stops blinking, as on your next prompt. So does opening or
-leaving its chat by a key. A finished thread keeps its entry while its chat is the one shown, so it
-can be clicked to go back to main, and leaves the band with the chat. The thread that
-interface shows (`@plaude_band_sel`, which it keeps in step) is drawn in `@plaude_sel_style`,
-the bright shade of the band's colour. This needs tmux's mouse, which `plaude.tmux.conf` turns on (`set -g
-mouse on`): programs that take the mouse (Claude Code, the tree, tui/) still get every click,
-drag and wheel; in a shell pane a drag selects in tmux copy-mode and letting go copies, also to
-the system clipboard through OSC 52 where the terminal accepts it; Shift+drag still uses the
-terminal's own selection. `set -g mouse off` in `~/.tmux-plaude.conf` turns it back off, and with
-it the band's clicks.
 
 ## Live paths
 
@@ -621,7 +552,7 @@ reason to pay for `subprocess`.
 
 ## Tests
 
-Run `tests/run.sh` from any cwd; it runs the unit suite with stdin from `/dev/null` and exits with the suite's status. One module alone runs from `tests/`: `cd tests && python3 -m unittest test_threads` (the path form from the root, `python3 -m unittest tests/test_threads.py`, fails: the modules import their helpers, such as `notifyguard`, from `tests/`). The pre-push gate runs the same suite. The round's behavioural tests need a JS engine (`PLAUDE_NODE`, or `node` on `PATH`); without one they are skipped and the skip prints its reason. Tests work under `tempfile.mkdtemp()` and never touch the real tree. It then runs the replica's unit tests (`node --test tui/test/*.test.js`). They need `node` and the Agent SDK: when `tui/node_modules` lacks it (a fresh worktree), `tui/test/sdk.sh` links the copy `install.sh` put in `~/.claude/tools`, or takes it from npm's cache, never from the network. If neither has the version `tui/package-lock.json` names, or there is no `node`, the run fails at once with the reason, so `plaude-land` refuses. The replica's side-by-side end-to-end check, `tui/test/e2e.sh`, is manual: it needs tmux and the real `claude` (against a local fake API, in private tmux servers, with a throwaway `CLAUDE_CONFIG_DIR`).
+Run `tests/run.sh` from any cwd; it runs the unit suite with stdin from `/dev/null` and exits with the suite's status. One module alone runs from `tests/`: `cd tests && python3 -m unittest test_threads` (the path form from the root, `python3 -m unittest tests/test_threads.py`, fails: the modules import their helpers, such as `notifyguard`, from `tests/`). The pre-push gate runs the same suite. The round's behavioural tests need a JS engine (`PLAUDE_NODE`, or `node` on `PATH`); without one they are skipped and the skip prints its reason. Tests work under `tempfile.mkdtemp()` and never touch the real tree.
 
 ## What's not here
 

@@ -13,8 +13,7 @@ PreToolUse, every session:
 
 PreToolUse, the main session (a payload with a session_id and no agent_id), unless
 unattended (threads.unattended(), the same test hooks/notify.py uses:
-CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*, except the tui/ replica's
-own engine, which reports sdk-cli but is attended: threads.tui_session()) or inside the
+CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*) or inside the
 plan autosync run, where `plaude-thread` cannot declare:
   * Every launch belongs to a thread: the turn's latest `plaude-thread` declaration
     (hooks/threads.py declared(), since the transcript's last user prompt). Without one
@@ -212,7 +211,7 @@ def threaded(data):
         return False
     if os.environ.get("PLAUDE_AUTOSYNC_CHILD", "").strip() not in ("", "0"):
         return False
-    return not threads.unattended()  # the test hooks/notify.py uses: the tui/ replica is attended
+    return not threads.unattended()  # the test hooks/notify.py uses
 
 
 def role_of(data):

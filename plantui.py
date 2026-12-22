@@ -3534,52 +3534,25 @@ def pane_status(pane):
     return claude_status(name.strip(), by_tmux, by_job)
 
 
-# The tui/ interface keeps what `<Left>` means on its own pane, in this pane option
-# (tui/src/plaude.js): `home` steps out, `text` and `dialog` are the session's.
-# Set only while that interface runs, so a pane without it is the stock one.
-TUI_LEFT_OPTION = "@plaude_left"
-TUI_LEFT_STATES = ("home", "text", "dialog")
-
-
-def tui_left_state(pane):
-    """The tui's own word for what `<Left>` means in `pane`, or None when the pane
-    is not running it (or the option holds something this does not know)."""
-    status, value = tmux("display-message", "-p", "-t", pane,
-                         "#{{{}}}".format(TUI_LEFT_OPTION))
-    value = value.strip() if status == 0 else ""
-    return value if value in TUI_LEFT_STATES else None
-
-
-def left_state(pane):
-    """`<Left>`'s state in `pane` and whether the session claims it. Exact where
-    the pane runs tui/ (`tui_left_state`, logged as `tui-<state>`); the stock
-    interface's guess only where it does not."""
-    exact = tui_left_state(pane)
-    if exact:
-        return "tui-" + exact, exact != "home"
-    # The stock interface: `<Left>` asks tmux one question and never reads what
-    # Claude has said: its whole state classification is a guess from pane text,
-    # and "Do you want" in a reply of Claude's own read as a dialog, claimed the key and
-    # handed it to Claude -- whose empty-prompt `<Left>` is the agents view,
-    # hardcoded, with no keybinding to unset. Text before the cursor is the
-    # one case Claude's `<Left>` is a cursor move, so that is the one case
-    # it is sent; anything else steps out, the only thing a wrong answer
-    # here costs being a trip to the tree with the session left as it was.
-    # The other case is a dialog, where `<Left>` walks back to the previous
-    # question -- and that one is Claude's record saying `waiting`, not text.
-    if pane_status(pane) == "needs":
-        state = "needs"
-    else:
-        state = "text" if text_left_of_cursor(pane) else "home"
-    claimed = state in ("needs", "text")
-    return state, claimed
-
-
 def dispatch_key(key, pane, client):
     """One of DETACH_KEYS, pressed in a plan session: step out, or pass it on."""
     started = time.time()
     if key == "Left":
-        state, claimed = left_state(pane)
+        # `<Left>` asks tmux one question and never reads what Claude has said:
+        # its whole state classification is a guess from pane text, and "Do you
+        # want" in a reply of Claude's own read as a dialog, claimed the key and
+        # handed it to Claude -- whose empty-prompt `<Left>` is the agents view,
+        # hardcoded, with no keybinding to unset. Text before the cursor is the
+        # one case Claude's `<Left>` is a cursor move, so that is the one case
+        # it is sent; anything else steps out, the only thing a wrong answer
+        # here costs being a trip to the tree with the session left as it was.
+        # The other case is a dialog, where `<Left>` walks back to the previous
+        # question -- and that one is Claude's record saying `waiting`, not text.
+        if pane_status(pane) == "needs":
+            state = "needs"
+        else:
+            state = "text" if text_left_of_cursor(pane) else "home"
+        claimed = state in ("needs", "text")
     else:
         text = capture_pane(pane)
         state = session_state(plain(text), pane_status(pane))
@@ -4970,34 +4943,6 @@ def held_by_session(node):
         session_name(node["plan"]))
 
 
-TUI_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tui", "bin", "claude-tui.js")
-TUI_SDK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tui", "node_modules",
-                       "@anthropic-ai", "claude-agent-sdk")
-
-
-def ui_choice():
-    """Which interface a session starts: `tui` (default), the Claude Code
-    replica in tui/, or `claude`, the stock interface. PLAUDE_UI in plaude's environment wins; else the tree's tmux
-    server option `@plaude_ui` (set it in ~/.tmux-plaude.conf); `claude` in either selects stock."""
-    choice = os.environ.get("PLAUDE_UI", "").strip()
-    if not choice:
-        choice = tmux("show-options", "-gqv", "@plaude_ui")[1].strip()
-    return "claude" if choice == "claude" else "tui"
-
-
-def claude_program():
-    """The argv prefix that runs a session's claude. The replica takes the same flags
-    and runs the installed `claude` as its engine, so everything after this prefix is
-    the same either way. Chosen (the default) but not runnable -- no node, or install.sh has not put
-    the SDK in tui/node_modules -- falls back to `claude`: a session that does not
-    start is worse than one in the stock interface."""
-    if ui_choice() == "tui":
-        node = shutil.which("node")
-        if node and os.path.isfile(TUI_SCRIPT) and os.path.isdir(TUI_SDK):
-            return [node, TUI_SCRIPT]
-    return ["claude"]
-
-
 # Claude Code mods plaude ships (`mods/<name>`, each a plugin folder), loaded into
 # every session started here by `--plugin-dir`. A mod written in a session lives in
 # that session's own `~/.claude/dev-mods/<session id>/` and loads there alone -- a
@@ -5022,7 +4967,7 @@ def mod_flags(mods_dir=None):
 
 
 def claude_base(model, flags=()):
-    argv = claude_program() + ["--permission-mode", PERMISSION_MODE] + mod_flags() + list(flags)
+    argv = ["claude", "--permission-mode", PERMISSION_MODE] + mod_flags() + list(flags)
     return argv + ["--model", model] if model else argv
 
 

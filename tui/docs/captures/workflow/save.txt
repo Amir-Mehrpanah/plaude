@@ -1,8 +1,0 @@
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  Save dynamic workflow
-  Project scope · .claude/workflows/big.js
-
-  Workflow name
-  > big
-
-  tab to switch scope · enter to save · esc to cancel

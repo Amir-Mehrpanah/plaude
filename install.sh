@@ -115,25 +115,22 @@ link "$TOOLS/statusline-command.sh" "$CONFIG/statusline-command.sh" || exit 1
 # none of its own (measured); one shared script serves every project.
 link "$TOOLS/workflows/plaude-step-loop.js" "$CONFIG/workflows/plaude-step-loop.js" || exit 1
 link "$TOOLS/workflows/plaude-round.js"     "$CONFIG/workflows/plaude-round.js"     || exit 1
-# The Claude Code interface replica (tui/, the default interface; PLAUDE_UI=claude or the tmux
-# option `@plaude_ui claude` selects stock claude) needs its one npm dependency, the Agent SDK, installed from its
-# lockfile into $TOOLS/tui/node_modules. `npm ci --ignore-scripts`: exact versions, no
-# install scripts. Skipped when node_modules is already newer than the lockfile, and
-# never fatal -- without npm the replica is unusable and sessions fall back to `claude`.
-# PLAUDE_INSTALL_NO_NPM=1 skips it (the test suite, which must not reach the network).
-if [ -f "$TOOLS/tui/package-lock.json" ]; then
-    if [ "${PLAUDE_INSTALL_NO_NPM:-}" = 1 ]; then
-        say "skipped" "tui npm dependencies (PLAUDE_INSTALL_NO_NPM=1)"
-    elif ! command -v npm >/dev/null 2>&1; then
-        say "skipped" "tui npm dependencies: no npm on PATH (sessions fall back to claude)"
-    elif [ "$TOOLS/tui/node_modules/.package-lock.json" -nt "$TOOLS/tui/package-lock.json" ]; then
-        say "already" "$TOOLS/tui/node_modules"
-    elif (cd "$TOOLS/tui" && npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1); then
-        say "installed" "$TOOLS/tui/node_modules (from tui/package-lock.json)"
-    else
-        say "failed" "npm ci in $TOOLS/tui -- sessions fall back to claude; rerun install.sh to retry"
+# Earlier versions shipped their own session interface in tui/. A pull removes its
+# tracked files; what git ignores -- its npm install and these scripts' bytecode --
+# stays behind, so it goes here. Only that: anything else found in tui/ is left and
+# named. Nothing is touched while tui/ still has its package.json (it was not pulled away).
+if [ ! -L "$TOOLS/tui" ] && [ ! -e "$TOOLS/tui/package.json" ]; then
+    if [ -L "$TOOLS/tui/node_modules" ] || [ -d "$TOOLS/tui/node_modules" ]; then
+        rm -rf "$TOOLS/tui/node_modules" && say "removed" "$TOOLS/tui/node_modules (no longer used)"
+    fi
+    if [ -d "$TOOLS/tui" ]; then
+        rmdir "$TOOLS/tui" 2>/dev/null || say "kept" "$TOOLS/tui: it holds files plaude did not put there"
     fi
 fi
+for name in tuidrift hooks/tabhint hooks/threadview; do
+    [ -e "$TOOLS/$name.py" ] && continue
+    rm -f "$TOOLS/$(dirname "$name")/__pycache__/$(basename "$name")".*.pyc
+done
 # ~/.tmux-plaude.conf is the user's, and plaude's settings are not: the file
 # `source-file`s this checkout's plaude.tmux.conf, so a `git pull` is the update,
 # and whatever the user writes after that line overrides it (a later set-option or
@@ -312,24 +309,21 @@ if [ -n "$GIT_DIR_HERE" ] && [ "$GIT_DIR_HERE" = "$GIT_COMMON" ] \
     fi
 fi
 
-# These entries, each only if it is not already what it should be: `statusLine`; the
-# planner hook on PreToolUse, PostToolUse and PostToolUseFailure -- the guard that
-# keeps plan-tree edits with the planner agent and holds a locked tree open for its
-# writes; a UserPromptSubmit hook that hands Claude any /kw keyword found in a prompt;
-# another, tabhint.py, that hands it the plaude tui's thread tab the prompt was typed
-# on (a hint for the sort); a second PreToolUse hook that keeps file edits out of the
-# main (orchestrating) session, so they go to agents; one SessionStart hook, `plans
+# These entries, each only if it is not already what it should be: `statusLine`;
+# the planner hook on PreToolUse, PostToolUse and PostToolUseFailure -- the guard
+# that keeps plan-tree edits with the planner agent and holds a locked tree open
+# for its writes; a UserPromptSubmit hook that hands Claude any /kw keyword found
+# in a prompt; a second PreToolUse hook that keeps file edits out of the main
+# (orchestrating) session, so they go to agents; one SessionStart hook, `plans
 # brief --hook`, that loads the orchestrator role and the relay into every session
-# and, in a plaude project's directory, the project's orchestrator briefing; notify.py
-# on UserPromptSubmit and SessionStart, which names idle threads to Claude as context
-# (never a Stop block); and the `permissions.allow` rules `Bash(plaude-land:*)` and
-# `Bash(plaude-ff:*)`, `Bash(plaude-thread:*)` (the per-turn thread declaration) (plus
-# `Workflow(plaude-step-loop)`, the one saved workflow plaude seeds, documented at
-# code.claude.com/docs/en/workflows.md), appended after whatever the user already
-# allows. Everything else in this file is the user's -- model, permissions, autoMode,
-# their own hooks -- and a rewrite that "helpfully" normalised any of it would be a
-# bug that ate settings. Each hook is recognised by its script's name, so an entry the
-# user has since edited (another interpreter, a timeout) is left
+# and, in a plaude project's directory, the project's orchestrator briefing;
+# notify.py on UserPromptSubmit and SessionStart, which names idle threads to Claude as
+# context (never a Stop block); and the
+# `permissions.allow` rules `Bash(plaude-land:*)` and
+# `Bash(plaude-ff:*)`, `Bash(plaude-thread:*)` (the per-turn thread declaration) (plus `Workflow(plaude-step-loop)`, the one saved workflow plaude seeds, documented at code.claude.com/docs/en/workflows.md), appended after whatever the user already allows. Everything else in this file is the user's -- model, permissions,
+# autoMode, their own hooks -- and a rewrite that "helpfully" normalised any of it
+# would be a bug that ate settings. Each hook is recognised by its script's name,
+# so an entry the user has since edited (another interpreter, a timeout) is left
 # as they wrote it rather than duplicated. One exception: plaude's earlier
 # SessionStart hook (orchestrator-session-start.sh, or an inline copy that runs
 # `relay.py resolve orchestrator`) is replaced by the briefing, which now does its
@@ -429,6 +423,29 @@ def drop_old_session_start():
                 starts.remove(group)
 
 
+def drop_tabhint():
+    """The hook of plaude's removed interface: its script is gone. Only the commands plaude
+    itself wrote go; one the user edited is named and left."""
+    global changed
+    script = "hooks/tabhint.py"
+    prompts = hooks.get("UserPromptSubmit", [])
+    for group in list(prompts):
+        found = group.get("hooks", [])
+        kept = [entry for entry in found
+                if entry.get("command") not in (plain_for(script), command_for(script))]
+        if len(kept) != len(found):
+            say("removed", "hook tabhint.py on UserPromptSubmit (no longer shipped)")
+            changed = True
+            if kept:
+                group["hooks"] = kept
+            else:
+                prompts.remove(group)
+    for entry in entries("UserPromptSubmit", script):
+        say("kept", "your edited hook {} (its script is no longer shipped: remove it)".format(
+            entry.get("command")))
+
+
+drop_tabhint()
 for hook in hooktable.HOOKS:
     if hook.event == "SessionStart":
         drop_old_session_start()

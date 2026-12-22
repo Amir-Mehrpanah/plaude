@@ -88,7 +88,6 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("added          hook plans-fence.py", out)
         self.assertIn("added          the orchestrator briefing on SessionStart", out)
         self.assertIn("added          hook kwmatch.py on UserPromptSubmit", out)
-        self.assertIn("added          hook tabhint.py on UserPromptSubmit", out)
         # notify.py on UserPromptSubmit and SessionStart: the idle-thread reminder
         self.assertIn("added          hook notify.py on UserPromptSubmit", out)
         self.assertIn("added          hook notify.py on SessionStart", out)
@@ -97,8 +96,7 @@ class InstallSettings(unittest.TestCase):
         want_subagent = [guarded("hooks/notify.py")]
         want = [guarded(os.path.join("hooks", s)) for s in HOOKS]
         want_starts = [guarded("plantree.py", " brief --hook"), guarded("hooks/notify.py")]
-        want_prompts = [guarded("hooks/kwmatch.py"), guarded("hooks/tabhint.py"),
-                        guarded("hooks/notify.py")]
+        want_prompts = [guarded("hooks/kwmatch.py"), guarded("hooks/notify.py")]
         self.assertEqual(self.commands(), want)
         self.assertEqual(self.starts(), want_starts)
         self.assertEqual(self.prompts(), want_prompts)
@@ -109,7 +107,6 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("already        hook agent-time-limit.py", out)
         self.assertIn("already        the orchestrator briefing on SessionStart", out)
         self.assertIn("already        hook kwmatch.py on UserPromptSubmit", out)
-        self.assertIn("already        hook tabhint.py on UserPromptSubmit", out)
         self.assertIn("already        hook notify.py on UserPromptSubmit", out)
         self.assertIn("already        hook notify.py on SessionStart", out)
         self.assertEqual(self.commands(), want)
@@ -182,7 +179,7 @@ class InstallSettings(unittest.TestCase):
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
         # notify.py on SubagentStop, UserPromptSubmit and SessionStart, agent-named.py on Post*
-        self.assertEqual(len(commands), 19)
+        self.assertEqual(len(commands), 18)
         logged = os.path.getsize(notifyguard.LOG) if os.path.exists(notifyguard.LOG) else 0
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,
@@ -271,6 +268,88 @@ class InstallSettings(unittest.TestCase):
         self.assertEqual(len(deny), len(set(deny)))
         self.install()
         self.assertEqual(json.loads(self.read())["permissions"]["deny"], deny)
+
+
+class RemovedInterface(unittest.TestCase):
+    """An install that had plaude's removed interface: install.sh, run from a throwaway
+    checkout in a throwaway HOME, drops its hook and leftovers and nothing else."""
+
+    def setUp(self):
+        self.home = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
+        self.config = os.path.join(self.home, ".claude")
+        self.tools = os.path.join(self.config, "tools")
+        shutil.copytree(TOOLS, self.tools, symlinks=True, ignore=shutil.ignore_patterns(
+            ".git", ".claude", "__pycache__", "node_modules"))
+        self.outside = os.path.join(self.home, "elsewhere")
+        self.put(self.outside, "sdk.js")
+        self.tui = os.path.join(self.tools, "tui")
+        self.put(self.tui, "node_modules/pkg/index.js")
+        os.symlink(self.outside, os.path.join(self.tui, "node_modules", "@linked"))
+
+    def put(self, base, name):
+        path = os.path.join(base, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("x\n")
+        return path
+
+    def install(self):
+        env = dict(os.environ, HOME=self.home, CLAUDE_CONFIG_DIR=self.config,
+                   PLAUDE_TOOLS=self.tools)
+        done = subprocess.run(["bash", os.path.join(self.tools, "install.sh")], env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, universal_newlines=True, cwd=self.home)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        return done.stdout
+
+    def settings(self, prompts=None):
+        path = os.path.join(self.config, "settings.json")
+        if prompts is not None:
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump({"hooks": {"UserPromptSubmit": prompts}}, handle)
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)["hooks"]["UserPromptSubmit"]
+
+    def test_hook_and_leftovers_go_and_nothing_else(self):
+        script = "~/.claude/tools/hooks/tabhint.py"
+        run = lambda command: {"type": "command", "command": command, "timeout": 10}
+        mine = run("echo tabhint.py")
+        edited = run("python3.11 " + script)
+        self.settings([{"hooks": [run("[ -f {0} ] || exit 0; python3 {0}".format(script))]},
+                       {"hooks": [mine, run("python3 " + script)]},
+                       {"hooks": [edited]}])
+        pyc = [self.put(self.tools, name) for name in (
+            "__pycache__/tuidrift.cpython-310.pyc", "hooks/__pycache__/tabhint.cpython-310.pyc",
+            "hooks/__pycache__/threadview.cpython-310.pyc")]
+        other = [self.put(self.tools, name) for name in (
+            "__pycache__/plantree.cpython-2.pyc", "hooks/__pycache__/threads.cpython-2.pyc",
+            "skills/kw/node_modules/a.js")]
+        out = self.install()
+        self.assertEqual(out.count("removed        hook tabhint.py on UserPromptSubmit"), 2)
+        self.assertIn("kept           your edited hook python3.11 " + script, out)
+        self.assertIn("removed        {}/node_modules".format(self.tui), out)
+        prompts = self.settings()
+        self.assertEqual(prompts[:2], [{"hooks": [mine]}, {"hooks": [edited]}])
+        self.assertEqual(len(prompts), 4)  # and kwmatch.py, notify.py
+        self.assertFalse(os.path.lexists(self.tui))
+        self.assertEqual([p for p in pyc if os.path.exists(p)], [])
+        for path in other + [os.path.join(self.outside, "sdk.js")]:
+            self.assertTrue(os.path.exists(path), path)
+        out = self.install()
+        self.assertNotIn("removed  ", out)
+        self.assertEqual(self.settings(), prompts)
+
+    def test_a_file_of_the_users_in_tui_stays(self):
+        note = self.put(self.tui, "notes.txt")
+        self.assertIn("kept           " + self.tui, self.install())
+        self.assertEqual(os.listdir(self.tui), ["notes.txt"])
+        self.assertTrue(os.path.exists(note))
+
+    def test_a_tui_not_pulled_away_is_left_alone(self):
+        self.put(self.tui, "package.json")
+        self.assertNotIn(self.tui, self.install())
+        self.assertTrue(os.path.exists(os.path.join(self.tui, "node_modules", "pkg")))
 
 
 if __name__ == "__main__":

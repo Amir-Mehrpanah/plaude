@@ -14,8 +14,7 @@ the ring; this step decides what goes where.
    `plaude-thread N --close "<text>"`; `--done` closes all of yours.
 4. One agent per thread at a time. Parallel work inside a thread is a Workflow. A piece sorted
    to a thread whose agent still runs goes to that agent with SendMessage; a finished one is
-   resumed or relaunched per the rules here. A `[plaude] The user typed this on thread tab N` context
-   line (the tui tab the user typed on) is a hint for step 1, not a decision; the tui notices a mismatch itself.
+   resumed or relaunched per the rules here.
 5. Agents: pass the role as `subagent_type`, a short task as `description` (never the agent's name: the list shows it already) and a deliberate
    `model` (fable for writing, haiku or sonnet for simple tasks, opus for complex work); the
    hook runs the thread's own type, `<glyph>-<role>` (`♫♫-implementer`). Never work around a

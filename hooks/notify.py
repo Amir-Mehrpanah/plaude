@@ -70,7 +70,7 @@ numbering; a blocked Stop rings nothing (the turn goes on). The Stop that follow
 (stop_hook_active) never blocks. Mute does not change it (mute silences sounds and
 pop-ups only). Subagents, PLAUDE_NOTIFY_SOUND=0 and unattended
 sessions (CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*, where a block
-would replace the final output; not the tui/ replica's own engine, see tui_session) are never blocked. A wrongly typed record reads as no
+would replace the final output) are never blocked. A wrongly typed record reads as no
 declaration.
 
 Not blocked: a turn that only replies or sends a message (no declaration, nothing
@@ -119,7 +119,7 @@ import threadsound  # noqa: E402  (audio)
 from threads import (HARNESS_PREFIXES, entry_text, epoch, is_prompt,  # noqa: E402,F401
                      launched_ids, scan_turn, tail_lines, turn_start)
 # Who is at the session: one test, shared with hooks/agent-named.py (threads.py).
-from threads import tui_session, unattended  # noqa: E402,F401
+from threads import unattended  # noqa: E402,F401
 
 DOT = "\u00b7"
 SOUND_DIR = threadsound.SOUND_DIR
