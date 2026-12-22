@@ -320,8 +320,7 @@ class RemovedInterface(unittest.TestCase):
                        {"hooks": [mine, run("python3 " + script)]},
                        {"hooks": [edited]}])
         pyc = [self.put(self.tools, name) for name in (
-            "__pycache__/tuidrift.cpython-310.pyc", "hooks/__pycache__/tabhint.cpython-310.pyc",
-            "hooks/__pycache__/threadview.cpython-310.pyc")]
+            "__pycache__/tuidrift.cpython-310.pyc", "hooks/__pycache__/tabhint.cpython-310.pyc")]
         other = [self.put(self.tools, name) for name in (
             "__pycache__/plantree.cpython-2.pyc", "hooks/__pycache__/threads.cpython-2.pyc",
             "skills/kw/node_modules/a.js")]

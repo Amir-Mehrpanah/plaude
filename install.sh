@@ -127,7 +127,7 @@ if [ ! -L "$TOOLS/tui" ] && [ ! -e "$TOOLS/tui/package.json" ]; then
         rmdir "$TOOLS/tui" 2>/dev/null || say "kept" "$TOOLS/tui: it holds files plaude did not put there"
     fi
 fi
-for name in tuidrift hooks/tabhint hooks/threadview; do
+for name in tuidrift hooks/tabhint; do
     [ -e "$TOOLS/$name.py" ] && continue
     rm -f "$TOOLS/$(dirname "$name")/__pycache__/$(basename "$name")".*.pyc
 done

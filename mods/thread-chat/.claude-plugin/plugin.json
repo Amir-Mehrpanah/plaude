@@ -1,0 +1,6 @@
+{
+  "name": "thread-chat",
+  "version": "0.1.0",
+  "description": "In a claude started by plaude in tmux: a click on a thread of plaude's band shows that thread's chat (its messages and its agents') in the main view; a second click shows the main chat again.",
+  "types": "./types/index.d.ts"
+}

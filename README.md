@@ -483,7 +483,8 @@ band is still, which stops the ticks. Tick jobs are tmux's own short-lived jobs:
 background process, nothing runs while the band is still.
 
 Mute: press `u` in the plaude TUI (its bottom line shows `? for help` at the left and the 5h/7d
-quota figures at the right), click the cue at the right of the tmux status bar (tmux 3.2+), or
+quota figures at the right), click the project name at the head of the cue at the right of the
+tmux status bar (tmux 3.2+), or
 run `plaude-mute` (also `plaude-mute status`). Muted means the file `~/.claude/plaude-muted`
 exists (under `$CLAUDE_CONFIG_DIR` if set). The tmux cue is the option `@plaude_mute`: plaude
 sets it as it starts, and every toggle (all three go through `plaude-mute`), declaration and
@@ -493,6 +494,22 @@ plaude marks each server it starts with `@plaude_config_dir` and `@plaude_tools_
 under another `CLAUDE_CONFIG_DIR` or from another checkout (a test, a sandbox) leaves the others
 alone. A server started before the marks existed is adopted only by a sync from the checkout its
 `@plaude_mute_bin` names and with the config dir it was started with.
+
+Thread chats: click a thread on the band and the running claude shows that thread's chat; click
+it again for the main chat. It is Claude Code's own view (`mods/thread-chat`) with the rows of
+other threads left out and the messages of the thread's agents put in, so the prompt box and a
+half-typed draft stay, also while claude is busy. A message sent there stays in that chat, even
+when Claude sorts it to another thread (it is then in both). The thread shown is drawn in the
+bright shade of the band's colour. A click sends claude no key, so it cannot answer a dialog or
+type into the draft; while a single agent's own transcript is open it changes nothing. A double
+click counts once. Rows that belong to several threads at once may show in each of them, and a
+reply being streamed may stay on screen until its block ends.
+This needs tmux's mouse, which `plaude.tmux.conf` turns on: claude and the tree still get every
+click, drag and wheel; in a shell pane a drag selects in tmux copy-mode and letting go copies,
+also to the system clipboard where the terminal accepts OSC 52; Shift+drag (Option+drag on
+macOS) keeps the terminal's own selection. `set -g mouse off` in `~/.tmux-plaude.conf` turns it
+off, and the band's clicks with it. `python3 tests/live/threadchat.py` tests all this in the
+installed claude, with a fake API and a throwaway home.
 
 ## Live paths
 
@@ -541,6 +558,8 @@ load, along with a `.gitignore` that ignores it.
   row an empty status line keeps. Check it with `claude plugin validate
   mods/footer-gap` and `claude plugin test mods/footer-gap` (its tests are in
   `mods/footer-gap/tests/`).
+- `thread-chat`: shows the chat of the thread clicked on the tmux band (Thread chats, above).
+  If it fails to load, claude runs as usual and a click on a thread shows nothing.
 
 ## Checking an install
 

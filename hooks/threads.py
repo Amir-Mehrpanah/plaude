@@ -42,6 +42,10 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             `current`).
   carry     [n, at] of the last declaration a Stop consumed. It serves a later turn that
             Claude Code opened itself, until the user's next message (turn_thread()).
+  trail     every declaration as [n, at], oldest first, kept across turns (the last
+            MAX_TRAIL): where in the main transcript each one was made, so its turns can
+            be tagged to threads after the fact (hooks/threadview.py). Older records
+            have none: their turns belong to no thread.
   touches   the turn's bare queue edits (`N --task`, `N --close`, no label) as [n, at] pairs:
             they count as work on n this turn (touched(), active()) but, unlike a
             declaration, never set `current` or own a later launch (consumed with it).
@@ -100,8 +104,10 @@ running work. `live` (not free) only decides numbering. One that rang (only a qu
 drained after the orchestrator's `--done` rings, drain()) stays, marked (blinking),
 until the user's own next prompt in that session (lingering(): `blink` in its entry; the
 UserPromptSubmit hook clears it, seen(), but not for a harness-submitted prompt such as
-a task notification); then it leaves the band. A thread waiting on the user blinks from
-its `--wait` until that prompt too (calling()), and stays, marked, until answered.
+a task notification) or until its chat was opened (mods/thread-chat, band_seen());
+then it leaves the band, with that chat while it is the one shown (`shown`). A thread
+waiting on the user blinks from its `--wait` until then too (calling()), and stays,
+marked, until answered.
 The cue fits its width by marching, never by cutting (band(), marquee()). The tmux band
 reads the most recently changed record of a session that still runs (latest_record(),
 session_live()): a session that ended shows nothing, so with no session running the band
@@ -109,7 +115,7 @@ is just [project].
 
     python3 threads.py cue [--session ID] [--width N] [--project NAME] [--label-width N]
                                             the status cue, e.g. [\u266adocs, \u266btests]
-    python3 threads.py band [same] [--style STYLE]
+    python3 threads.py band [same] [--style STYLE] [--shown "SESSION=N[,N] ..."]
                                             the tmux band (with the threads that rang
                                             and await the user's next prompt): the
                                             format, then 1 while it marches, else 0
@@ -134,6 +140,7 @@ import threadsound  # noqa: E402  (the glyph table: notes, braille while muted)
 MAX_THREADS = 9
 MAX_TASKS = 200
 MAX_DECLS = 20
+MAX_TRAIL = 400      # declarations `trail` keeps across turns
 MAX_DONE = 200
 MAX_WORK = 50        # task ids a thread's `work` keeps
 MAX_QUEUE = 20       # own tasks, and pending launches, a thread keeps
@@ -699,6 +706,19 @@ def clamp(n):
     return _thread_no(n) or 1
 
 
+def trail(items):
+    """The well-typed [n, at] pairs of a `trail` field, oldest first, the last
+    MAX_TRAIL; anything else (an older record without one) is []."""
+    out = []
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            n, at = _thread_no(item[0]), _number(item[1])
+            if n is not None and at is not None:
+                out.append([n, at])
+    out.sort(key=lambda pair: pair[1])
+    return out[-MAX_TRAIL:]
+
+
 def sanitize(data):
     """A record with every field well typed: a wrongly typed field degrades to absent
     (no declaration, no thread), never to an exception that would silence the Stop."""
@@ -766,6 +786,7 @@ def sanitize(data):
                 n, at = _thread_no(item[0]), _number(item[1])
                 if n is not None and at is not None:
                     data["decls"].append([n, at])
+    data["trail"] = trail(data.get("trail"))
     touches = data.get("touches")
     data["touches"] = []
     if isinstance(touches, list):
@@ -1427,6 +1448,9 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             data["current"] = n
             data["at"] = at
             decls = data.setdefault("decls", [])
+            # only a declaration enters the trail (hooks/threadview.py tags turns by it)
+            data["trail"] = trail(data.get("trail")) + [[n, at]]
+            del data["trail"][:-MAX_TRAIL]
         else:  # a queue edit: work on n, but the next launch still counts for `current`
             decls = data.setdefault("touches", [])
         decls.append([n, at])
@@ -1791,18 +1815,21 @@ def calling(data):
                   if not info.get("free") and info.get("state") == WAIT and info.get("blink"))
 
 
-def seen(data):
+def seen(data, n=None):
     """The user prompted (UserPromptSubmit): every finished thread stops blinking (leaves
-    the band). Returns whether anything changed."""
+    the band). With `n`, only thread n: the user clicked it on the band (`plaude-mute
+    click`). Returns whether anything changed."""
     changed = False
-    for info in (data.get("threads") or {}).values():
+    for key, info in (data.get("threads") or {}).items():
+        if n is not None and key != str(n):
+            continue
         if info.pop("blink", None) is not None:
             changed = True
     return changed
 
 
 def band(data, is_muted=False, width=None, project=None, label_width=None, linger=False,
-         style=None, now=None):
+         style=None, now=None, sel_style=None, shown=()):
     """(text, moving): the cue and whether it changes with time alone.
 
     The entries are the active threads (active()) and, with `linger` (the tmux band),
@@ -1823,36 +1850,49 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     CUE_WIDTH): longer, it marches (marquee()) by one cell per second of `now`. `moving`
     is True while the text marches: the band must be redrawn on a timer, not only on the
     next event (a lingering entry blinks by its style and leaves at an event, the next
-    prompt)."""
+    prompt).
+
+    `shown`: the threads whose chat the band's session shows (or was just asked to):
+    each keeps its entry, finished and seen or not, so it can be clicked to go back to
+    the main chat; it blinks only while it lingers.
+
+    As a tmux format (`style` given) every cell also says what a click on it does
+    (render_cells()): the project head is the range `plaude_mute`, thread n's entry the
+    range `plaude_t<n>` (`plaude-mute click`), and the separators, the closing bracket,
+    the `?` entry and the march's gap are no range (tmux selects the window). With
+    `sel_style` (a tmux style, formats allowed; the band passes @plaude_sel_style) the
+    entry of the thread the viewed pane's claude shows (its @plaude_sel) is drawn in
+    it; the status line expands the band with #{E:...} for that."""
     data = data or {}
     now = time.time() if now is None else now
     threads = data.get("threads") or {}
     width = max(1, int(CUE_WIDTH if width is None else width))
-    shown = set(active(data))
-    after = (set(lingering(data)) - shown) if linger else set()
+    listed = set(active(data))
+    after = (set(lingering(data)) - listed) if linger else set()
     flash = after | (set(calling(data)) if linger else set())
     entries = [(glyph(n, is_muted)
                 + (WAIT_MARK if (threads.get(str(n)) or {}).get("state") == WAIT else "")
                 + (slug((threads.get(str(n)) or {}).get("label", ""), label_width)
-                   or UNTITLED), n in flash)
-               for n in sorted(shown | after)]
+                   or UNTITLED), n in flash, n)
+               for n in sorted(listed | after | {n for n in shown if str(n) in threads})]
     if unowned(data):  # a running task with no thread still shows: never an empty band
-        entries.append((UNOWNED_MARK, False))
+        entries.append((UNOWNED_MARK, False, None))
     if project:  # idle: [demo], muted or not (mute swaps glyphs, and idle draws none)
         head = "[" + project + (": " if entries else "")
     else:
         head = "[" if entries else "[" + glyph(1, is_muted)
-    cells = [(c, False) for c in head]
-    for i, (text, marked) in enumerate(entries):
+    # (char, marked, owner): owner 0 the head (mute), n thread n, None no range
+    cells = [(c, False, 0 if entries else None) for c in head]
+    for i, (text, marked, n) in enumerate(entries):
         if i:
-            cells.extend((c, False) for c in ", ")
-        cells.extend((c, marked) for c in text)
-    cells.append(("]", False))
+            cells.extend((c, False, None) for c in ", ")
+        cells.extend((c, marked, n) for c in text)
+    cells.append(("]", False, None))
     moving = False
     if len(cells) > width:
         cells = marquee(cells, width, int(now))
         moving = True
-    return render_cells(cells, style), moving
+    return render_cells(cells, style, sel_style, ranges=bool(entries)), moving
 
 
 MARQUEE_GAP = 3  # blank cells between the end of the marching text and its start again
@@ -1862,25 +1902,83 @@ def marquee(cells, width, step):
     """The `width` cells of `cells` (followed by MARQUEE_GAP blanks, round and round)
     seen at `step`: one cell further left per step, back to the start every
     len(cells) + MARQUEE_GAP steps. Cells keep their marks, so a style never breaks."""
-    loop = list(cells) + [(" ", False)] * MARQUEE_GAP
+    loop = list(cells) + [(" ", False, None)] * MARQUEE_GAP
     start = step % len(loop)
     return [loop[(start + i) % len(loop)] for i in range(width)]
 
 
-def render_cells(cells, style):
-    """The text of (char, marked) cells: plain without `style`; else a tmux format, '#'
-    doubled and each run of marked cells as #[style]...#[default]."""
+def range_name(owner):
+    """The tmux user range of a band cell's owner: 0 the head, n thread n."""
+    return "plaude_mute" if owner == 0 else "plaude_t{}".format(owner)
+
+
+# The thread whose chat the band's session shows: @plaude_band_sel when `plaude-mute sync`
+# found that session's pane (@plaude_band_pane; mods/thread-chat keeps @plaude_band_sel in
+# step as its chat changes), else the viewed pane's own @plaude_sel.
+SEL_FORMAT = "#{?@plaude_band_pane,#{@plaude_band_sel},#{@plaude_sel}}"
+
+
+def tmux_text(text):
+    """User text (a project name, a label) as literal text in the band's format, which
+    the status line expands twice (#{E:@plaude_mute}, then format_draw): '#' as
+    '#{l:####}' (E: yields '##', which draws one '#': never a format, a style or a
+    #(command)), '%' as '%%' (E: runs strftime: never the hour). Not a bare '####': E:
+    keeps '##' before a '[' and the drawing then shows '##', and before a style tag
+    '####' turns the tag into text."""
+    return text.replace("#", "#{l:####}").replace("%", "%%")
+
+
+def render_cells(cells, style, sel_style=None, ranges=None):
+    """The text of (char, marked[, owner]) cells: plain without `style`; else a tmux
+    format for the status line to expand once more (#{E:@plaude_mute}): text through
+    tmux_text() ('#' as '#{l:####}', '%' as '%%'),
+    each run of marked cells as #[style]...#[default], each owner's run in its click
+    range (#[range=user|plaude_mute], #[range=user|plaude_t<n>], range_name()) and
+    #[norange] where no owner, and with `sel_style` each thread run opened by
+    #{?#{==:SEL_FORMAT,<n>},#[sel_style],}, closed by #[default]. `ranges` False
+    (None: whether any cell has an owner) draws no ranges at all: status-right's own
+    plaude_mute covers the band, as for the idle [demo].
+
+    tmux 3.4 counts the cell just past a range's end as the range's own, so a range
+    followed at once by another one is closed a cell early: that cell is still the
+    first range's, and the next range's first cell is its own."""
     style = re.sub(r"[\]\s]", "", style or "") if style is not None else None
     if style is None:
-        return "".join(c for c, _ in cells)
-    out, open_ = [], False
-    for c, marked in cells:
-        if style and marked != open_:
-            out.append("#[" + style + "]" if marked else "#[default]")
-            open_ = marked
-        out.append("##" if c == "#" else c)
-    if open_:
+        return "".join(c[0] for c in cells)
+    sel_style = re.sub(r"\s", "", sel_style or "")
+    owners = [c[2] if len(c) > 2 else None for c in cells]
+    if ranges is None:
+        ranges = any(owner is not None for owner in owners)
+    if not ranges:  # nothing to click but the band: status-right's mute range, whole
+        owners = [None] * len(cells)
+    ranged = object() if ranges else None
+    # the range each cell is drawn in: its owner's, but none for a range's last cell
+    # when another range follows at once
+    cell_ranges = [None if owner is not None and nxt is not None and nxt != owner else owner
+                   for owner, nxt in zip(owners, owners[1:] + [None])]
+    out, state, styled = [], None, False
+    for i, cell in enumerate(cells):
+        c, marked, owner = cell[0], cell[1], owners[i]
+        if (marked, owner) != state and styled:
+            out.append("#[default]")
+            styled = False
+        if cell_ranges[i] != ranged:
+            out.append("#[norange]" if cell_ranges[i] is None else
+                       "#[range=user|" + range_name(cell_ranges[i]) + "]")
+            ranged = cell_ranges[i]
+        if (marked, owner) != state:
+            if owner and sel_style:
+                out.append("#{?#{==:%s,%d},#[%s],}" % (SEL_FORMAT, owner, sel_style))
+                styled = True
+            if marked and style:
+                out.append("#[" + style + "]")
+                styled = True
+            state = (marked, owner)
+        out.append(tmux_text(c))
+    if styled:
         out.append("#[default]")
+    if ranged is not None:
+        out.append("#[norange]")
     return "".join(out)
 
 
@@ -1901,10 +1999,15 @@ def latest_record(max_age=CUE_FRESH_SECONDS):
     """The most recently changed record, not older than max_age, of a session that still
     runs (session_live()), else {}: an ended session's record (a thread it left waiting,
     a ring it left blinking) never reaches the band."""
+    return latest_session(max_age)[1]
+
+
+def latest_session(max_age=CUE_FRESH_SECONDS):
+    """(session id, record) of latest_record(); (None, {}) when there is none."""
     try:
         names = [n for n in os.listdir(records_dir()) if n.endswith(".json")]
     except OSError:
-        return {}
+        return None, {}
     stamped = []
     for name in names:
         try:
@@ -1918,18 +2021,59 @@ def latest_record(max_age=CUE_FRESH_SECONDS):
         session = name[:-len(".json")]
         data = load(session)
         if session_live(session, data):
-            return data
-    return {}
+            return session, data
+    return None, {}
 
 
 def session_band(session_id=None, width=None, project=None, label_width=None, linger=False,
-                 style=None):
+                 style=None, sel_style=None):
     """band() for a session (None: the most recently active one still running)."""
+    return session_band_of(session_id, width, project, label_width, linger, style,
+                           sel_style)[1:]
+
+
+def session_band_of(session_id=None, width=None, project=None, label_width=None,
+                    linger=False, style=None, sel_style=None, shown=None):
+    """(session id, text, moving): session_band() and the session it drew (None: none).
+    `shown`: {session id: the threads its claude shows} (band())."""
     try:
-        data = load(session_id) if session_id else latest_record()
+        if session_id:
+            data = load(session_id)
+        else:
+            session_id, data = latest_session()
     except Exception:
         data = {}
-    return band(data, muted(), width, project, label_width, linger, style)
+    text, moving = band(data, muted(), width, project, label_width, linger, style,
+                        sel_style=sel_style, shown=(shown or {}).get(session_id, ()))
+    return session_id or None, text, moving
+
+
+def parse_shown(text):
+    """{session id: [thread, ...]} of `band --shown`: "SESSION=N[,N] ..." (plaude-mute)."""
+    out = {}
+    for item in (text or "").split():
+        session, _, numbers = item.partition("=")
+        out[session] = [n for n in map(_thread_no, numbers.split(",")) if n]
+    return out
+
+
+def band_seen(n, session_id=None):
+    """The user clicked thread n on the band (`plaude-mute click`), or opened or left its
+    chat (`plaude-mute seen`): it counts as seeing it, as a prompt does (seen()), in the
+    session `session_id` (None: the one the band shows, latest_session()). Returns whether its blink stopped (the band needs a redraw)."""
+    n = _thread_no(n)
+    if n is None:
+        return False
+    if not session_id:
+        session_id = latest_session()[0]
+    if not session_id or not os.path.exists(state_path(session_id)):
+        return False
+    with locked(session_id):
+        record = load(session_id)
+        if not seen(record, n):
+            return False
+        save(session_id, record)
+    return True
 
 
 def session_cue(session_id=None, width=None, project=None, label_width=None):
@@ -1939,7 +2083,10 @@ def session_cue(session_id=None, width=None, project=None, label_width=None):
 
 
 USAGE = ("usage: threads.py cue [--session ID] [--width N] [--project NAME] [--label-width N]\n"
-         "       threads.py band [same] [--style STYLE]\n")
+         "       threads.py band [same] [--style STYLE] [--sel-style STYLE]\n"
+         "                       [--shown 'SESSION=N[,N] ...']\n"
+         "         (prints the format, 1/0 moving, and the session id it drew)\n"
+         "       threads.py seen N [--session ID]\n")
 
 
 def _int(text):
@@ -1950,9 +2097,16 @@ def _int(text):
 
 
 def main(argv):
+    if argv and argv[0] == "seen" and len(argv) in (2, 4):
+        if len(argv) == 4 and argv[2] != "--session":
+            sys.stderr.write(USAGE)
+            return 2
+        print("1" if band_seen(argv[1], argv[3] if len(argv) == 4 else None) else "0")
+        return 0
     if argv and argv[0] in ("cue", "band"):
         opts, rest = {}, argv[1:]
-        names = ("--session", "--width", "--project", "--label-width", "--style")
+        names = ("--session", "--width", "--project", "--label-width", "--style",
+                 "--sel-style", "--shown")
         while len(rest) >= 2 and rest[0] in names:
             opts[rest[0]] = rest[1]
             rest = rest[2:]
@@ -1961,11 +2115,15 @@ def main(argv):
                     opts.get("--project") or None, _int(opts.get("--label-width")))
             if argv[0] == "cue":
                 print(session_cue(*args))
-            else:  # the tmux band: the format on line 1, "1" on line 2 while it moves
-                text, moving = session_band(*args, linger=True,
-                                            style=opts.get("--style", "blink"))
+            else:  # the tmux band: the format on line 1, "1" on line 2 while it moves,
+                # line 3 the session it draws (empty: none; plaude-mute finds its pane)
+                session, text, moving = session_band_of(
+                    *args, linger=True, style=opts.get("--style", "blink"),
+                    sel_style=opts.get("--sel-style") or None,
+                    shown=parse_shown(opts.get("--shown")))
                 print(text)
                 print("1" if moving else "0")
+                print(session or "")
             return 0
     sys.stderr.write(USAGE)
     return 2

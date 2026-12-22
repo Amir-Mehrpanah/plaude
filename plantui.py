@@ -4951,7 +4951,7 @@ def held_by_session(node):
 # tools live, and a `git pull` here updates it. An interactive session watches the
 # folder and hot-reloads it on a save.
 MODS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mods")
-MODS = ("footer-gap",)
+MODS = ("footer-gap", "thread-chat")
 
 
 def mod_flags(mods_dir=None):
