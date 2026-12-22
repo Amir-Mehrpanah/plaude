@@ -473,7 +473,7 @@ export class App {
         p.gap = l.length;
         if (p.held) return [...l, ...heldRows(self, p, cols)];
         const over = picker ? 0 : l.length + 2 - (self.out.rows || 24);
-        l.push(over > 0 ? moreAbove(over) : '', ' ' + (options.some(o => o.off) ? fg(220, 'One-time Yes only: places not shown') + fg(C.dim, ' · ') : '') + fg(C.dim, armed(p) ? AGAIN : 'esc to cancel'));
+        l.push(over > 0 ? moreAbove(over) : '', ' ' + (!armed(p) && options.some(o => o.off) ? fg(220, 'One-time Yes only: places not shown') + fg(C.dim, ' · ') : '') + fg(C.dim, armed(p) ? AGAIN : 'esc to cancel'));
         return l;
       } };
     this.ask(p, signal);

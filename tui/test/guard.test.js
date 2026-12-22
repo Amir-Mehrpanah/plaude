@@ -140,6 +140,18 @@ test('ctrl+c on a prompt asks for a second one', async () => {
   }
 });
 
+test('an edit shown in part: ctrl+c and a half-typed message as on any other prompt', async () => {
+  const file = path.join(dir, 'many.txt'); fs.writeFileSync(file, Array.from({ length: 60 }, (_, i) => (i % 20 ? `l${i}\n` : `foo ${i}\n`)).join(''));
+  const edit = app => app.askPermission('Edit', { file_path: file, old_string: 'foo', new_string: 'bar', replace_all: true }, { suggestions: [{}] });
+  const { app, keys, screen } = mk(), r = edit(app);
+  assert.ok(screen().includes(' One-time Yes only: places not shown · esc to cancel'));
+  keys(CTRL.c); assert.ok(screen().includes(' ctrl+c again to cancel')); keys('2'); assert.equal(await settled(r), 'open');
+  keys(CTRL.c); assert.equal(await settled(r), 'deny');
+  const late = mk(20); late.keys('version '); const q = edit(late.app); late.keys('1');
+  const s = late.screen(); assert.ok(s.some(l => /^ ↑ \d+ more lines$/.test(l))); assert.ok(s.includes('  Send or clear your message to answer · ctrl+s to stash'));
+  assert.equal(await settled(q), 'open'); assert.equal(late.app.editor.text, 'version 1');
+});
+
 test('a command of 61 lines: all of it can be read, and nothing of it stays', () => {
   const { app, keys, screen, bash } = mk(35);
   const before = screen();
