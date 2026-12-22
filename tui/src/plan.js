@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { C, fg, bg, bold, width, truncate, padEnd, wrap } from './ansi.js';
+import { C, fg, bg, bold, width, truncate, padEnd, wrap, marking, NOSEL, FRAME } from './ansi.js';
 import { md } from './md.js';
 import { TextField } from './textfield.js';
 import { editorCommand } from './extedit.js';
@@ -52,6 +52,12 @@ export function planOptions(app) {
   if (settings(app).showClearContextOnPlanAccept) list.push([mode, `Yes, clear context (${contextUsed(app.status)}% used) and ${what}`, true]);
   list.push([mode, mode === 'acceptEdits' ? `Yes, ${what}` : `Yes, and ${what}`], ['default', 'Yes, manually approve edits']);
   return list;
+}
+
+// A row of the prompt whose two columns at either side cannot be selected (select.js).
+function sided(l, cols) {
+  const side = NOSEL('  ');
+  return side === '  ' || !l.startsWith('  ') ? l : side + padEnd(l.slice(2), cols - 4) + (width(l) > cols - 2 ? '' : side);
 }
 
 // ExitPlanMode's permission request. `resolve` takes the answer for the SDK.
@@ -191,7 +197,7 @@ export function askPlan(app, input, o, resolve) {
         : [...wrap('Claude has a question for you. It shows once you send or clear what you\'re typing.', cols).map(dim), ''];
     }
     if (!p.seen) { p.seen = Date.now(); app.scroll = 0; }
-    p.hits = [];
+    p.hits = []; p.inner = null;
     const bar = sel('▔'.repeat(cols)), title = t => '   ' + bold(sel(t));
     if (bare) {
       const head = [bar, title('Exit plan mode?'), '', '   Claude wants to exit plan mode', ''], opts = optionRows(cols, head.length, 0, count);
@@ -215,14 +221,16 @@ export function askPlan(app, input, o, resolve) {
     p.view = view; p.most = Math.max(0, text.length - view); scroll(0);
     const shown = text.slice(p.top, p.top + view);
     while (shown.length < view) shown.push('');
-    const mark = (i, c) => { shown[i] = padEnd(truncate(shown[i], cols - 1, ''), cols - 1) + dim(c); };
+    const mark = (i, c) => { shown[i] = padEnd(truncate(shown[i], cols - 2, ''), cols - 2) + NOSEL(' ' + dim(c)); };
     if (p.top > 0) mark(0, '↑');
     // On a low screen the edge and the blank row under the plan do not count as more.
     if (p.top + (roomy ? 0 : 2) < p.most) mark(view - 1, '↓');
     for (const h of p.hits) h.row += 1 + view + above;
+    const top = p.top;
+    p.inner = { from: 1, to: view, top, line: i => marking(() => sided(text[top + i - 1] || '  ', cols)), by: scroll }; // for select.js
     const out = [bar, ...shown, '  ' + sel('─'.repeat(Math.max(0, cols - 4))), '   Would you like to proceed?', ...(roomy ? [''] : []), ...opts, '', ...hint];
     p.offset = rows - out.length + 1;
-    return out;
+    return out.map(l => sided(l || '  ', cols));
   };
   p.opened = () => { p.held = !!app.editor.text; p.free = 0; };
   o.signal?.addEventListener?.('abort', () => { p.closed = true; });
@@ -256,7 +264,7 @@ export function planBox(plan, cols, title) {
   // A row broken at a space counts that space, when there is room for it.
   const max = cols - 4, whole = new Set(plan.trim() ? md(plan, 9999) : text);
   const w = Math.max(title ? 0 : 19, ...text.map((l, i) => Math.min(Math.max(max, width(l)), width(l) + (i < text.length - body.length || whole.has(l) ? 0 : 1)))), side = fg(MARK, '│');
-  return [fg(MARK, '╭' + '─'.repeat(w + 2) + '╮'), ...text.map(l => `${side} ${padEnd(l, w)} ${side}`), fg(MARK, '╰' + '─'.repeat(w + 2) + '╯')];
+  return [fg(MARK, '╭' + '─'.repeat(w + 2) + '╮'), ...text.map(l => `${side} ${l}${FRAME()}${' '.repeat(Math.max(0, w - width(l)))} ${side}`), fg(MARK, '╰' + '─'.repeat(w + 2) + '╯')];
 }
 // The rows for a result of ExitPlanMode, as a function of the width; null when it is another
 // tool's, or an error of the call itself. `result`: Claude Code's { plan, filePath }.

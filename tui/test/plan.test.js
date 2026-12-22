@@ -233,3 +233,52 @@ test('an error of the call itself is shown as one, without a title; other files 
   assert.equal(planLines({ tool_use_id: 'other', content: '' }), null);
   assert.ok(!isPlanFile({ name: 'Write', input: { file_path: path.join(HOME, 'plans', 'a.md') } })); assert.ok(!isPlanFile({ name: 'Read', input: { file_path: FILE } }));
 });
+
+// Selecting in the prompt and in the box, as stock answered the same mouse reports.
+const HL = l => l.includes('\x1b[48;5;24m');
+const selecting = (t, plan) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1e6 });
+  const s = app(), copied = [];
+  process.env.SSH_CONNECTION = ''; s.a.opts.clipboard = x => copied.push(x);
+  s.ask(plan);
+  return Object.assign(s, { copied, y: x => s.screen().findIndex(l => l.includes(x)) + 1,
+    m: (b, x, y, up) => { for (const k of parseKeys(`\x1b[<${b};${x};${y}${up ? 'm' : 'M'}`)) s.a.onKey(k); } });
+};
+const WIDE = '# Long\n\n' + 'many words '.repeat(20) + 'end.\n\n' + LONG.slice(8);
+
+test('a selection in the plan leaves the margins out and scrolls with it', t => {
+  const s = selecting(t, WIDE), y = s.y('many words');
+  s.m(0, 4, y); s.m(32, 9, y + 3); s.m(0, 9, y + 3, true);
+  assert.equal(s.copied.at(-1), 'many words '.repeat(20) + 'end.\n\n 1. Ste');
+  const lit = () => s.a._prev.map((l, i) => (HL(l) ? i + 1 : 0)).filter(Boolean);
+  assert.deepEqual(lit(), [y, y + 1, y + 2, y + 3]);
+  t.mock.timers.tick(1000); s.m(65, 20, 12); s.m(65, 20, 12);
+  const by = y - s.y('many words'), up = s.a.prompt.top;
+  assert.ok(by > 0 && by === up);
+  assert.deepEqual(lit(), [0, 1, 2, 3].map(i => y - by + i));
+  s.keys('\x1b[1;5F'); assert.deepEqual(lit(), []); // out of sight
+  s.keys('\x1b[1;5H'); assert.deepEqual(lit(), [y, y + 1, y + 2, y + 3]);
+});
+
+test('a drag held under the plan scrolls it and copies what went by; so does one held above', t => {
+  const s = selecting(t, LONG), y = s.y('1. Step 1');
+  s.m(0, 4, y); s.m(32, 20, s.y('Would you')); t.mock.timers.tick(5000);
+  assert.ok(s.y('50. Step 50'));
+  s.m(0, 20, s.y('Would you'), true);
+  const steps = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => ` ${a + i}. Step ${a + i}`);
+  assert.deepEqual(s.copied.at(-1).split('\n').slice(0, 50), steps(1, 50).map((l, i) => (i ? l : l.trim())));
+  t.mock.timers.tick(1000);
+  s.m(0, 12, s.y('50. Step 50')); s.m(32, 10, 2); t.mock.timers.tick(5000); s.m(0, 10, 2, true);
+  assert.equal(s.a.prompt.top, 0);
+  assert.ok(HL(s.a._prev[2]), 'the line above the prompt is highlighted too');
+  const got = s.copied.at(-1).split('\n');
+  assert.deepEqual(got.slice(-50), [...steps(1, 49), ' 50. Step']);
+});
+
+test('text wrapped in the plan\'s box is copied without the border between', t => {
+  const s = selecting(t, WIDE); s.keys('\x1b');
+  const a = s.a; a.push({ render: cols => planBox('many words '.repeat(20) + 'end.\n\nLast', cols, 'T') }); a.draw();
+  const y = s.y('many words');
+  t.mock.timers.tick(1000); s.m(0, 3, y); s.m(32, 6, y + 3); s.m(0, 6, y + 3, true);
+  assert.match(s.copied.at(-1), /^(many words ){20}end\. +│\n│ +│\n│ Last$/);
+});

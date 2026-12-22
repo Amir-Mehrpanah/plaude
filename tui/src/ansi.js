@@ -40,6 +40,9 @@ let marks = false;
 export function marking(f) { const was = marks; marks = true; try { return f(); } finally { marks = was; } }
 export const SOFT = n => (marks ? `\x1b]7770;${n}\x07` : '');
 export const NOSEL = s => (marks ? `\x1b]7771;1\x07${s}\x1b]7771;0\x07` : s);
+// Where a row's own text ends and the frame around it goes on: left out if the text goes on below.
+export const FRAME = () => (marks ? '\x1b]7771;2\x07' : '');
+export const FRAME_RE = /^\x1b\]7771;2\x07$/;
 export const SOFT_RE = /^\x1b\]7770;(\d+)\x07$/, NOSEL_RE = /^\x1b\]7771;([01])\x07$/;
 export const unmark = s => (s.includes('\x1b]777') ? s.replace(/\x1b\]777[01];\d+\x07/g, '') : s);
 export function width(s) {

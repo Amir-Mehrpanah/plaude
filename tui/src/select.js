@@ -6,7 +6,7 @@
 // it, and a 0-based column. Body rows keep their place in the chat while it scrolls.
 // app.selection = { a, b: the ends as picked, both inclusive; copied }, app.selHeld the
 // press being dragged, app.selFrame what draw() last put on screen.
-import { C, fg, strip, width, padEnd, overlay, pieces, graphemes, SOFT_RE, NOSEL_RE } from './ansi.js';
+import { C, fg, strip, width, padEnd, overlay, pieces, graphemes, SOFT_RE, NOSEL_RE, FRAME_RE } from './ansi.js';
 import { rowHome, offsetAt } from './inputwrap.js';
 import { SCREEN_HINT, remote } from './clipboard.js';
 import * as S from './settings.js';
@@ -44,20 +44,22 @@ export function gutters(rows, from, to, starts = new Set()) {
   return out;
 }
 // The characters of a row: { g, x, w }, without those that cannot be selected. `soft`:
-// the row goes on from the one above, `soft` spaces between them (ansi.js: SOFT).
+// the row goes on from the one above, `soft` spaces between them (ansi.js: SOFT). `own`:
+// where its text ends and only a frame follows.
 function cells(line, gutter) {
-  let x = 0, off = false, soft = null, out = [];
+  let x = 0, off = false, soft = null, out = [], own = null;
   for (const [t, w] of pieces(line ?? '')) {
     if (w === null) {
       const n = NOSEL_RE.exec(t), s = SOFT_RE.exec(t);
       if (n) off = n[1] === '1';
+      if (FRAME_RE.test(t)) own = x;
       if (s) { soft = Number(s[1]); out = []; }
       continue;
     }
     if (!off && x >= gutter) out.push({ g: t, x, w });
     x += w;
   }
-  return { cells: out, soft, end: x };
+  return { cells: out, soft, end: x, own: own ?? x };
 }
 // Columns that a highlight leaves out: the gutter and what NOSEL marks.
 function* open(line, gutter) {
@@ -95,7 +97,12 @@ function posAt(app, x, y) {
   const f = app.selFrame;
   return y - 1 < f.avail ? { foot: false, row: f.start + y - 1, x: x - 1 } : { foot: true, row: y - 1 - f.avail, x: x - 1 };
 }
-const lineAt = (f, p) => (p.foot ? f.foot : f.body)[p.row] ?? '';
+// A plan that scrolls inside its prompt (plan.js: p.inner), among the fixed rows. An end
+// picked in it goes with it (`inner`), also out of sight; its row is then one of the plan's.
+const inPlan = (f, p) => !!f.inner && p.foot && (!!p.inner || (p.row >= f.inner.from && p.row <= f.inner.to));
+const unseen = (f, p) => !!f.inner && !!p.inner && (p.row < f.inner.from || p.row > f.inner.to);
+const lineAt = (f, p) => (unseen(f, p) ? f.inner.line(p.row) : lineOn(f, p));
+const lineOn = (f, p) => (p.foot ? f.foot : f.body)[p.row] ?? '';
 const gutterAt = (f, p) => (p.foot ? 0 : gutters(f.body, p.row, p.row, f.starts)[0]);
 // The selected rows, top to bottom: { foot, row, x0, x1 }. One that goes on under the
 // chat takes the chat's rows on screen, not those scrolled out below.
@@ -103,7 +110,7 @@ function* spans(sel, f) {
   const [lo, hi] = ordered(sel.a, sel.b), last = f.cols - 1;
   const parts = lo.foot === hi.foot ? [[lo.foot, lo.row, hi.row]] : [[false, lo.row, f.start + f.avail - 1], [true, 0, hi.row]];
   for (const [foot, from, to] of parts) for (let row = from; row <= to; row++) {
-    yield { foot, row, x0: foot === lo.foot && row === lo.row ? lo.x : 0, x1: foot === hi.foot && row === hi.row ? hi.x : last };
+    yield { foot, row, inner: foot && ((lo.inner && row < f.inner?.from) || (hi.inner && row > f.inner?.to)), x0: foot === lo.foot && row === lo.row ? lo.x : 0, x1: foot === hi.foot && row === hi.row ? hi.x : last };
   }
 }
 // The selected text: rows without their gutter and the blanks at their end; a row that
@@ -114,8 +121,10 @@ export function selectedText(app) {
   const guts = chat.length ? gutters(f.body, chat[0].row, chat.at(-1).row, f.starts) : [];
   let out = null;
   for (const [i, s] of all.entries()) {
-    const { cells: cs, soft } = cells(lineAt(f, s), s.foot ? 0 : guts[i]), end = cs.findLast(c => c.g.trim());
-    let t = cs.filter(c => c.x >= s.x0 && c.x <= s.x1).map(c => c.g).join('').trimEnd();
+    const row = i => cells(lineAt(f, all[i]), all[i].foot ? 0 : guts[i]);
+    const { cells: cs, soft, own } = row(i), end = cs.findLast(c => c.g.trim());
+    const last = own < cs.at(-1)?.x && i + 1 < all.length && row(i + 1).soft !== null ? own - 1 : s.x1;
+    let t = cs.filter(c => c.x >= s.x0 && c.x <= Math.min(last, s.x1)).map(c => c.g).join('').trimEnd();
     if (s.foot && s.row === input && s.x0 < 2) t = t.replace(/^❯(?: |$)/, x => (x === '❯' ? x : '❯\u00a0')); // as Claude Code draws it
     out = out === null ? t : out + (soft === null ? '\n' : ' '.repeat(soft)) + t;
     if (i === all.length - 1 && !s.foot && t) out += ' '.repeat(Math.max(0, Math.min(cells(f.body[s.row + 1], 0).soft ?? 0, s.x1 + 1 - end.x - end.w)));
@@ -196,11 +205,18 @@ function follow(app) {
   const [lo, hi] = pick(app.selFrame, p, h.grain) || [p, p];
   app.selection = before(p, h.base[0]) ? { a: h.base[1], b: lo } : { a: h.base[0], b: before(hi, h.base[1]) ? h.base[1] : hi };
 }
-// Held on the first row, or under the chat with the start in it: the chat scrolls.
+// Held on the first row, or under the chat with the start in it: the chat scrolls; so does
+// a plan with the start in it, held above or under it.
 function edge(app) {
   const h = app.selHeld, f = app.selFrame;
-  const dir = !h?.moved || !app.selection || app.selection.a.foot || !f.scrolls ? 0 : h.y <= 1 ? 1 : h.y > f.avail ? -1 : 0;
-  if (dir && !app.selTimer) app.selTimer = setInterval(() => { app.scrollBy(EDGE_ROWS * app.selEdge); app.render(); }, EDGE_MS);
+  const inner = h?.moved && app.selection && inPlan(f, app.selection.a) ? f.inner : null, at = h && h.y - 1 - f?.avail;
+  const dir = inner ? (at < inner.from ? 1 : at > inner.to ? -1 : 0) : !h?.moved || !app.selection || app.selection.a.foot || !f.scrolls ? 0 : h.y <= 1 ? 1 : h.y > f.avail ? -1 : 0;
+  if (inner && dir && !app.selTimer) inner.by(-EDGE_ROWS * dir); // at once
+  if (dir && !app.selTimer) app.selTimer = setInterval(() => {
+    const plan = inPlan(app.selFrame, app.selection.a) && app.selFrame.inner;
+    if (plan) plan.by(-EDGE_ROWS * app.selEdge); else app.scrollBy(EDGE_ROWS * app.selEdge);
+    app.render();
+  }, EDGE_MS);
   else if (!dir) { clearInterval(app.selTimer); app.selTimer = null; }
   app.selEdge = dir;
 }
@@ -271,6 +287,7 @@ function inputRange(app) {
 export function draw(app, screen, frame) {
   const was = app.selFrame, f = app.selFrame = { ...frame, starts: new Set(frame.marks.map(m => m.row)) };
   const sel = app.selection, old = app.selView;
+  f.inner = !app.transcriptMode && !app.search && app.prompt?.inner || null;
   app.selView = { lines: app.lines, view: f.view, chat: f.chat, prompt: app.prompt };
   // Another conversation or width: the rows are not those that were picked. Nor are they
   // once the prompt or panel they were in has closed.
@@ -287,9 +304,18 @@ export function draw(app, screen, frame) {
     app.selHeld = null; edge(app);
   }
   if (!sel) return;
-  for (const p of [sel.a, sel.b, ...(app.selHeld?.base || [])]) settle(p, f);
+  const ends = new Set([sel.a, sel.b, ...(app.selHeld?.base || [])]);
+  for (const p of ends) settle(p, f);
+  const by = f.inner && was.inner ? f.inner.top - was.inner.top : 0;
+  if (by && inPlan(was, sel.a)) for (const p of ends) {
+    // An end outside the plan comes along too, no further than the plan's edge.
+    const { from, to } = f.inner, out = !inPlan(was, p), row = p.row - by;
+    if (out && !p.foot) continue;
+    p.row = row; p.inner = true;
+    if (out && row > to) { p.row = to; p.x = f.cols - 1; } else if (out && row < from) { p.row = from; p.x = 0; }
+  }
   follow(app); edge(app);
-  const top = f.start, shown = [...spans(app.selection, f)].filter(s => s.foot || (s.row >= top && s.row < top + f.avail));
+  const top = f.start, shown = [...spans(app.selection, f)].filter(s => (s.foot ? !unseen(f, s) : s.row >= top && s.row < top + f.avail));
   const first = shown.find(s => !s.foot), guts = first ? gutters(f.body, first.row, top + f.avail - 1, f.starts) : [];
   for (const s of shown) {
     const y = s.foot ? f.avail + s.row : s.row - top;
