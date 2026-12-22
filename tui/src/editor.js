@@ -65,12 +65,18 @@ export class Editor {
   atLastRow() { const rows = this.rows(); return rowAt(rows, this.pos) === rows.length - 1; }
   browsingHistory() { return this.hIdx !== -1; }
   replaceToken(rep) { const m = /@\S*$/.exec(this.text.slice(0, this.pos)); if (!m) return; this.put({ text: this.text.slice(0, m.index) + rep + this.text.slice(this.pos), pos: m.index + rep.length, images: this.images }); }
-  takeImages() { const i = this.images; this.images = []; return i; }
+  // The images whose [Image #n] is still in `text`; one that was deleted is not sent.
+  takeImages(text) { const i = this.images.filter(x => text.includes(x.chip)); this.images = []; return i; }
+  // Numbers are not used twice, so an old prompt's chip never means a new image.
+  addImage(mime, data) {
+    const chip = `[Image #${this.imageCount = (this.imageCount || 0) + 1}]`;
+    this.images.push({ mime, data, chip }); this.insert(chip + ' ');
+  }
   pasteImage() {
     for (const [cmd, args] of [['wl-paste', ['--type', 'image/png']], ['xclip', ['-selection', 'clipboard', '-t', 'image/png', '-o']]]) {
       try {
         const buf = execFileSync(cmd, args, { timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
-        if (buf.length > 8 && buf[0] === 0x89) { this.images.push({ mime: 'image/png', data: buf.toString('base64') }); this.insert(`[Image #${this.images.length}] `); return true; }
+        if (buf.length > 8 && buf[0] === 0x89) { this.addImage('image/png', buf.toString('base64')); return true; }
       } catch {}
     }
     return false;
@@ -80,8 +86,7 @@ export class Editor {
     const p = s.trim().replace(/^'(.*)'$/, '$1');
     if (/\.(png|jpe?g|gif|webp)$/i.test(p) && fs.existsSync(p)) {
       const ext = p.split('.').pop().toLowerCase();
-      this.images.push({ mime: `image/${ext === 'jpg' ? 'jpeg' : ext}`, data: fs.readFileSync(p).toString('base64') });
-      return this.insert(`[Image #${this.images.length}] `);
+      return this.addImage(`image/${ext === 'jpg' ? 'jpeg' : ext}`, fs.readFileSync(p).toString('base64'));
     }
     this.insert(s.replace(/\r\n?/g, '\n').replace(/\t/g, '    '), 'paste');
   }

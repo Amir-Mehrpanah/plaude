@@ -49,7 +49,7 @@ test('two questions: the captured pages, typed text, several answers, the review
 
 test('answers: one string per question, commas and quotes quoted, a note beside an option', () => {
   let a = open(COLOUR, FRUITS);
-  a.keys('3a note' + UP + '\r' + '14kiwi, "lime"\r\r');
+  for (const s of ['3', 'a note' + UP + '\r', '1', '4', 'kiwi, "lime"\r\r']) a.keys(s); // read as they are typed
   assert.deepEqual(a.show().slice(2, 5), ['  Colour:  Blue', '           Note: a note', '  Fruits:  Apple, "kiwi, \\"lime\\""']);
   assert.deepEqual(a.result().annotations, { 'Which colour do you like?': { notes: 'a note' } });
   a = open(COLOUR, FRUITS);

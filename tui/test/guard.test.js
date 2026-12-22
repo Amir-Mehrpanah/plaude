@@ -12,6 +12,7 @@ process.env.CLAUDE_CONFIG_DIR = dir;
 process.env.CLAUDE_TUI_ENGINE = '/bin/true';
 const { strip } = await import('../src/ansi.js');
 const { parseKeys } = await import('../src/keys.js');
+const { visible } = await import('../src/invisible.js');
 const { App } = await import('../src/app.js');
 
 const CTRL = { c: '\x03', d: '\x04', k: '\x0b', s: '\x13', u: '\x15', x: '\x18' };
@@ -90,4 +91,103 @@ test('a screen opened over a held prompt gives it back', async () => {
   keys('x'); const r = bash(); screen();
   app.editor.clear(); app.workflows.open(); screen(); assert.ok(app.prompt.onKey);
   app.prompt.shut(); screen(); keys('1'); assert.equal(await settled(r), 'allow');
+});
+
+test('text that arrives in one read, and a key in the first 150 ms, answer nothing', async () => {
+  const { app, keys, screen, bash } = mk(40, { settle: 150 });
+  const r = bash(), next = bash('ls');
+  keys('1'); assert.equal(await settled(r), 'open', 'not on the screen yet'); screen();
+  keys('1'); keys('\r'); assert.equal(await settled(r), 'open', 'only just there');
+  app.prompt.shown -= 200; keys('n1'); keys('21'); assert.equal(await settled(r), 'open');
+  keys('1\r'); assert.equal(await settled(r), 'allow'); assert.equal(await settled(next), 'open', 'Enter was not for the second');
+});
+
+test('Tab on No, a reason and Enter refuse', async () => {
+  const { app, keys, bash } = mk();
+  const r = bash('rm x', { suggestions: [{}] });
+  keys('\x1b[B'); keys('\x1b[B'); keys('\t'); assert.equal(app.prompt.sel, 2);
+  for (const ch of 'use 1 or 2') keys(ch);
+  assert.equal(await settled(r), 'open'); keys('\r'); assert.equal(await settled(r), 'deny');
+  const back = bash('ls'); keys('\t'); keys('\t'); keys('1'); assert.equal(await settled(back), 'allow', 'Tab again: digits answer');
+});
+
+test('ctrl+c on a prompt asks for a second one', async () => {
+  for (const flow of [false, true]) {
+    const { app, keys, screen, bash } = mk();
+    const r = flow ? app.askPermission('Workflow', WORKFLOW, {}) : bash();
+    keys(CTRL.c); assert.equal(await settled(r), 'open'); assert.ok(screen().some(l => /^ +ctrl\+c again to cancel$/.test(l)));
+    app.prompt.armed = Date.now() - 1; assert.ok(!screen().some(l => l.includes('ctrl+c again')), 'for 800 ms');
+    keys(CTRL.c); assert.equal(await settled(r), 'open'); keys(CTRL.c); assert.equal(await settled(r), 'deny');
+  }
+});
+
+test('a command of 61 lines: all of it can be read, and nothing of it stays', () => {
+  const { app, keys, screen, bash } = mk(35);
+  const before = screen();
+  bash(Array.from({ length: 60 }, (_, i) => `echo line-${i + 1}`).join('\n') + '\ntouch q1');
+  let s = screen();
+  const seen = new Set(), look = () => screen().forEach(l => { const m = /│ (echo line-\d+|touch q1)$/.exec(l); if (m) seen.add(m[1]); });
+  assert.ok(s.some(l => l === ' │ touch q1'), 'the end first');
+  const more = s.findIndex(l => /^ ↑ \d+ more lines$/.test(l)), n = Number(/\d+/.exec(s[more])[0]);
+  assert.match(s[more - 1], /No$/); assert.match(s[more + 1], /esc to cancel/);
+  look(); assert.ok(seen.size < 61);
+  app.scrollBy(n); s = screen(); assert.match(s[0], /^(❯|─)/); app.scroll = 0;
+  for (let i = 0; i < 6; i++) { look(); keys('\x1b[5~'); }
+  assert.equal(seen.size, 61);
+  keys('\x1b[1;5F'); screen(); keys('\x1b'); assert.deepEqual(screen(), before);
+  const one = mk(35); one.bash('ls'); assert.ok(!one.screen().some(l => l.includes('↑')));
+});
+
+test('ctrl+d on an empty input exits on the second press within 800 ms', () => {
+  const { app, keys, screen } = mk(); let out = 0; app.exit = () => out++;
+  keys(CTRL.d); assert.equal(out, 0); assert.equal(screen().at(-1), '  ctrl+d again to exit');
+  app.drafts.exitKey.until = Date.now() - 1; assert.match(screen().at(-1), /manual mode on/);
+  keys(CTRL.d); assert.equal(out, 0); keys(CTRL.d); assert.equal(out, 1);
+  keys('ab\x1b[H' + CTRL.d); assert.equal(app.editor.text, 'b'); assert.equal(out, 1);
+});
+
+test('ctrl+x ctrl+k stops the agents on the second press, and no shell', () => {
+  const { app, keys, screen, stopped } = mk(), both = CTRL.x + CTRL.k, says = t => screen().some(l => l.trim() === t);
+  const ask = 'ctrl+x ctrl+k again to stop background agents';
+  app.onSystem({ subtype: 'task_started', task_id: 'sh', task_type: 'local_bash', description: 'sleep', is_backgrounded: true });
+  keys(both + both); assert.deepEqual(stopped, []); assert.ok(says('No background agents running'));
+  app.onSystem({ subtype: 'task_started', task_id: 'ag', task_type: 'local_agent', description: 'A', subagent_type: 'x' });
+  keys(both); assert.deepEqual(stopped, []); assert.ok(says(ask));
+  keys(CTRL.k); assert.deepEqual(stopped, [], 'ctrl+k alone is the input\'s');
+  app._killArmed = Date.now() - 1; keys(both); assert.deepEqual(stopped, [], 'too late: asked again');
+  keys(both); assert.deepEqual(stopped, ['ag']); assert.ok(says('∷ Background agents stopped')); assert.ok(!says(ask));
+});
+
+test('an image whose chip was deleted is not sent', () => {
+  const { app, keys, sent } = mk();
+  const file = path.join(dir, 'p.png'); fs.writeFileSync(file, 'x');
+  const paste = () => keys(`\x1b[200~${file}\x1b[201~`), images = c => (Array.isArray(c) ? c.filter(b => b.type === 'image').length : 0);
+  const send = () => { keys('\r'); app.busy = false; return sent.at(-1); };
+  paste(); assert.equal(app.editor.text, '[Image #1] '); keys(CTRL.u + 'no image'); assert.equal(send(), 'no image');
+  keys('next'); assert.equal(send(), 'next');
+  paste(); paste(); assert.equal(app.editor.text, '[Image #2] [Image #3] ');
+  app.editor.set('[Image #3] only'); const c = send(); assert.equal(images(c), 1); assert.equal(c.at(-1).text, '[Image #3] only');
+  assert.equal(images(c) && c[0].chip, undefined);
+});
+
+test('what cannot be seen is not sent; what an emoji or a word needs is', () => {
+  const kept = ['\xa9\ufe0f', '\u263a\ufe0e', '\u0647\u200d', '\u0647\u200db', '\u0645\u200c\u062e', '\u0645\u064e\u200cb', '\u0915\u094d\u200c\u0937', '\u0915\u094d\u200d', '\u2800', 'a\xa0b',
+    'x\ue001y', '#\ufe0f\u20e3', '👍🏽', '👩\u200d💻', '👍🏽\u200d👩', '🏳\ufe0f\u200d🌈', '❤\u200d🔥', '🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}', 'x\ufffcy', 'x\u0600y', 'ก\u200bข', 'ᠠ\u180eᠠ'];
+  for (const t of kept) assert.deepEqual(visible(t), { text: t, removed: 0, reorders: false }, escape(t));
+  for (const [t, to, n = 1] of [['he\u200bllo\u200d wor\ufeffld\u2060!', 'hello world!', 4], ['a\ufe0f', 'a'], ['a\u200cb', 'ab'], ['葛\u{e0100}', '葛'], ['가\u1160', '가'], ['#\ufe0f', '#'],
+    ['👩\u200da', '👩a'], ['🏴\u{e0067}\u{e007f}', '🏴', 2], ['🇳\u200b🇱', '🇳🇱'], ['x\u200c\u200cم', 'x\u200cم'], ['א\u200cב', 'אב'], ['☺\ufe0f\ufe0f', '☺\ufe0f'], ['1\xad2\ufff93\x7f4\x9b', '1234', 4]])
+    assert.deepEqual(visible(t), { text: to, removed: n, reorders: false }, escape(t));
+  assert.deepEqual(visible('a\u2028b\x85c\r\nd'), { text: 'a\nb\nc\nd', removed: 2, reorders: false });
+  assert.ok(visible('b\u202ec').reorders && visible('b\u200fc').reorders);
+});
+
+test('a right-to-left override is marked, and shown without it before it is sent', () => {
+  const { app, keys, screen, sent } = mk();
+  const paste = t => keys(`\x1b[200~${t}\x1b[201~`), says = t => screen().some(l => l.trim() === t);
+  paste('he\u200bllo'); keys('\r'); app.busy = false; assert.deepEqual(sent, ['hello']); assert.ok(says('Removed 1 invisible character from your prompt'));
+  paste('a\u202eb'); assert.ok(says('❯ a\ufffdb')); keys('\r');
+  assert.equal(sent.length, 1); assert.equal(app.editor.text, 'ab'); assert.ok(says('Removed 1 invisible character · review your prompt · enter to send'));
+  keys('\r'); app.busy = false; assert.deepEqual(sent, ['hello', 'ab']);
+  let ran = null; app.runBash = c => ran = c;
+  paste('!echo p\u200bq'); keys('\r'); assert.equal(ran, null, 'a command is always reviewed'); keys('\r'); assert.equal(ran, 'echo pq');
 });

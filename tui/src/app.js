@@ -26,7 +26,8 @@ import { LiveText } from './stream.js';
 import { StatusInfo, lastUsage } from './statusjson.js';
 import { Workflows, askWorkflow, waitingFor } from './workflows.js';
 import { askScreen, askKey, askClick, askHeld, askResult, askTyped, renderAsk, askLines, rememberAsk, isAsk, refusal } from './ask.js';
-import { hold, holding, heldKey, heldRows } from './hold.js';
+import { hold, holding, heldKey, heldRows, early, twice, armed, AGAIN } from './hold.js';
+import { visible, removedNote } from './invisible.js';
 import { editorCommand, editText } from './extedit.js';
 import * as select from './select.js';
 import { askPlan, planLines, planBox, planTitle, planPreview, isPlanExit, isPlanFile, rememberPlan, saidWith } from './plan.js';
@@ -37,6 +38,9 @@ import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey,
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
 const TRANSCRIPT_SHORTCUTS = ['↑/↓/j/k to scroll · ctrl+u/d to move half a page · space/b to move a page · g/G to go to top/bottom', 'v to open in $EDITOR', 'ctrl+o, esc or q to exit transcript', 'any key to close this help'];
 const VERBS = ['Infusing', 'Churning', 'Pondering', 'Brewing', 'Cogitating', 'Musing', 'Simmering', 'Percolating', 'Mulling', 'Noodling', 'Conjuring', 'Crafting'];
+const KILL_MS = 3000; // how long the first ctrl+x ctrl+k counts
+// A prompt taller than the screen says how much of it stands above.
+const moreAbove = n => fg(C.yellow, ` ↑ ${n} more line${n === 1 ? '' : 's'} `);
 const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
 const LOCAL_CMDS = [
   { name: '/clear', description: 'Clear conversation history and free up context' },
@@ -466,10 +470,10 @@ export class App {
       render(cols) {
         const l = [fg(C.border, '─'.repeat(cols)), ...headRows(head, cols), ...textRows(question, cols)];
         options.forEach((op, i) => l.push(...optionRows(i + 1, op.label, !p.held && i === p.sel, cols, picker).map(r => (op.off && (p.held || i !== p.sel) ? fg(C.dim, r) : r))));
+        p.gap = l.length;
         if (p.held) return [...l, ...heldRows(self, p, cols)];
-        // Taller than the screen: how much of it stands above.
         const over = picker ? 0 : l.length + 2 - (self.out.rows || 24);
-        l.push(over > 0 ? fg(220, ` ↑ ${over} more line${over === 1 ? '' : 's'} `) : '', ' ' + (options.some(o => o.off) ? fg(220, 'One-time Yes only: places not shown') + fg(C.dim, ' · ') : '') + fg(C.dim, 'esc to cancel'));
+        l.push(over > 0 ? moreAbove(over) : '', ' ' + (options.some(o => o.off) ? fg(220, 'One-time Yes only: places not shown') + fg(C.dim, ' · ') : '') + fg(C.dim, armed(p) ? AGAIN : 'esc to cancel'));
         return l;
       } };
     this.ask(p, signal);
@@ -496,7 +500,7 @@ export class App {
     // workflows) can be opened over one: the prompt then waits for that too.
     const q = this.openAsk;
     if (q && this.prompt && this.prompt !== q && !q.closed) this.asks.unshift(q);
-    if (!this.prompt && this.asks?.length) { this.prompt = this.asks.shift(); this.prompt.opened?.(); }
+    if (!this.prompt && this.asks?.length) { this.prompt = this.asks.shift(); this.prompt.opened?.(); this.prompt.shown = null; }
     this.openAsk = this.prompt?.opened ? this.prompt : null;
   }
 
@@ -507,7 +511,15 @@ export class App {
 
   // ---- input submission
   submit() {
-    const raw = this.editor.text;
+    // What cannot be seen is taken out first; a command, or a text that read differently
+    // because of it, is shown once more before it is sent.
+    const { text: raw, removed, reorders } = visible(this.editor.text);
+    if (removed) {
+      this.editor.put({ text: raw, pos: raw.length, images: this.editor.images });
+      const review = reorders || /^\s*[!/]/.test(raw);
+      this.workflows.notice(removedNote(removed, review));
+      if (review) return;
+    }
     if (!raw.trim()) return;
     this.editor.commit();
     this.scroll = 0; // show the message just sent and its reply
@@ -522,7 +534,7 @@ export class App {
     if (t.startsWith('!')) return this.runBash(t.slice(1).trim());
     this.pushUser(t);
     const ctx = this.pendingBash; this.pendingBash = null; this.engineContext = '';
-    const content = this.withImages(ctx ? ctx + '\n' + t : t);
+    const content = this.withImages(ctx ? ctx + '\n' + t : t, t);
     // The tab typed on, recorded for this exact message now: the send may wait in the
     // queue while the user switches tabs (hooks/tabhint.py reads it at the turn's start).
     if (!t.startsWith('/') && this.tabs.sel) {
@@ -532,8 +544,8 @@ export class App {
     }
     this.send(content);
   }
-  withImages(t) {
-    const imgs = this.editor.takeImages();
+  withImages(t, typed) {
+    const imgs = this.editor.takeImages(typed);
     if (!imgs.length) return t;
     return [...imgs.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mime, data: i.data } })), { type: 'text', text: t }];
   }
@@ -815,6 +827,7 @@ export class App {
     this.nextAsk();
     if (this.prompt) this.prompt.rows = rows;
     if (!this.prompt?.ask && !this.prompt?.planMode) holding(this, this.prompt);
+    if (this.prompt?.opened && !this.prompt.held) this.prompt.shown ??= Date.now();
     this.editor.width = inputWidth(cols);
     settle(this);
     this.opts.selSignal?.publish(String(this.tabs.sel));
@@ -839,6 +852,8 @@ export class App {
       if (question) {
         // A question is part of what scrolls, at the end of the chat.
         while (body.length < rows - foot.length) body.push('');
+        const { gap } = this.prompt, over = foot.length - rows;
+        if (gap && over > 0) foot[gap] = moreAbove(over);
         for (const l of foot) body.push(l);
         askRows = foot.length;
         foot = [];
@@ -1025,7 +1040,9 @@ export class App {
       return this.render();
     }
     // While a draft is in the input the keys are its own (askHeld), but Escape declines.
+    // A plan prompt has its own first moment in which nothing approves.
     if (this.prompt?.onKey && (!this.prompt.held || k.name === 'escape')) { this.prompt.onKey(k); return this.render(); }
+    if (early(this, this.prompt, k)) return;
     if (this.prompt?.ask ? this.onAskKey(k) : false) return;
     const plan = this.prompt?.planMode; // held, or its onKey had the key: src/plan.js
     const held = !this.prompt?.ask && !plan && holding(this, this.prompt); // a message is half typed: src/hold.js
@@ -1039,9 +1056,13 @@ export class App {
       }
       if (p.key) { p.key(k); return this.render(); }
       if (k.name === 'up') p.sel = (p.sel + p.options.length - 1) % p.options.length;
-      else if (k.name === 'down' || k.name === 'tab') p.sel = (p.sel + 1) % p.options.length;
+      else if (k.name === 'down' || (k.name === 'tab' && p.picker)) p.sel = (p.sel + 1) % p.options.length;
+      // Tab is where the reason for a Yes or a No is typed in Claude Code. There is no field
+      // for it yet: a digit after it is part of the reason, not an answer.
+      else if (k.name === 'tab') p.reason = p.reason === p.sel ? null : p.sel;
+      else if (k.ctrl && k.name === 'c' && !p.picker) { if (twice(this, p)) p.done(null); }
       else if (k.name === 'escape' || (k.ctrl && k.name === 'c')) p.done(null);
-      else if (k.name === 'return' || /^[1-9]$/.test(k.seq || '')) {
+      else if (k.name === 'return' || (!k.burst && p.reason !== p.sel && /^[1-9]$/.test(k.seq || ''))) {
         const op = p.options[k.name === 'return' ? p.sel : Number(k.seq) - 1];
         if (op && !op.off) p.done(op.r());
       }
@@ -1057,8 +1078,8 @@ export class App {
     if (k.ctrl && k.name === 'r' && !this.prompt) return this.openSearch();
     if (k.ctrl && k.name === 'x') { this._ctrlX = Date.now(); return; }
     if (k.ctrl && k.name === 'k' && this._ctrlX && Date.now() - this._ctrlX < 1500) {
-      for (const a of this.agents.values()) if (a.status === 'running') this.engine.q.stopTask(a.id).catch(() => {});
-      return;
+      this._ctrlX = 0;
+      return this.stopAgents();
     }
     if (this.scrollKey(k)) return this.render();
     if (k.shift && k.name === 'tab') {
@@ -1110,6 +1131,17 @@ export class App {
     const left = id !== this.viewing && this.agents.get(this.viewing);
     if (left) left.leftAt = Date.now();
     this.viewing = id; this.scroll = 0;
+  }
+  // ctrl+x ctrl+k, twice within 3 s: every background agent, but no shell and no workflow.
+  stopAgents() {
+    const live = [...this.agents.values()].filter(a => a.status === 'running' && (a.task_type || 'local_agent') === 'local_agent');
+    const sure = Date.now() < (this._killArmed || 0);
+    this._killArmed = live.length && !sure ? Date.now() + KILL_MS : 0;
+    if (!live.length) return this.workflows.notice('No background agents running');
+    if (!sure) return this.workflows.notice('ctrl+x ctrl+k again to stop background agents', KILL_MS);
+    this.workflows.notice('');
+    for (const a of live) this.engine.q.stopTask(a.id).catch(() => {});
+    this.push({ tool: true, render: () => ['', `${fg(211, '∷')} \x1b[3m${fg(211, 'Background agents stopped')}\x1b[0m`] });
   }
   stopAgent(a) { this.engine.q.stopTask(a.id).catch(() => {}); a.status = 'stopped'; a.endTime = Date.now(); }
   // Claude Code's scroll keys: PageUp/PageDown half a page, ctrl+home/ctrl+end the top

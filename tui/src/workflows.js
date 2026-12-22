@@ -15,7 +15,7 @@ import { wrapKeep } from './screens.js';
 import { tail, chatEntry } from './jsonl.js';
 import { readResult } from './results.js';
 import { scriptMeta, scriptPhases } from './workflowscript.js';
-import { heldRows } from './hold.js';
+import { heldRows, twice, armed, AGAIN } from './hold.js';
 import * as S from './settings.js';
 
 const RED = 211, GREY = 239, BOX = C.userFg;
@@ -235,9 +235,9 @@ export class Workflows {
       { client_composed: true });
   }
   // A short note at the right, on the blank row above the input.
-  notice(text) {
+  notice(text, ms = NOTICE_MS) {
     const n = this.said = { text };
-    setTimeout(() => { if (this.said === n) { this.said = null; this.app.render(); } }, NOTICE_MS).unref?.();
+    setTimeout(() => { if (this.said === n) { this.said = null; this.app.render(); } }, ms).unref?.();
     this.app.render();
   }
   noticeLine(cols) { return this.said && !this.app.prompt ? dim(truncate(this.said.text, cols - 2).padStart(cols - 2)) : ''; }
@@ -631,7 +631,8 @@ export function askWorkflow(app, input, o, resolve) {
   };
   p.key = k => {
     const l = options(), op = l[p.sel], writing = op.ask && p.note[op.id] !== null;
-    if (k.name === 'escape' || (k.ctrl && k.name === 'c')) deny(REFUSED, true);
+    if (k.ctrl && k.name === 'c') { if (twice(app, p)) p.refuse(); }
+    else if (k.name === 'escape') p.refuse();
     else if (k.ctrl && k.name === 'g') {
       const s = app.editText(script, `workflow-script-${process.pid}.js`);
       if (s !== null && s !== script) { script = s; edited = true; p.sel = 0; }
@@ -641,7 +642,7 @@ export function askWorkflow(app, input, o, resolve) {
     else if (writing) {
       if (k.name === 'backspace') p.note[op.id] = graphemes(p.note[op.id]).slice(0, -1).join('');
       else p.note[op.id] += k.paste !== undefined ? k.paste.replace(/\s+/g, ' ') : k.seq && !k.ctrl && !k.meta && k.seq >= ' ' ? k.seq : '';
-    } else if (/^[1-9]$/.test(k.seq || '') && l[Number(k.seq) - 1]) { p.sel = Number(k.seq) - 1; choose(l[p.sel]); }
+    } else if (!k.burst && /^[1-9]$/.test(k.seq || '') && l[Number(k.seq) - 1]) { p.sel = Number(k.seq) - 1; choose(l[p.sel]); }
   };
   p.refuse = () => deny(REFUSED, true);
   p.render = cols => {
@@ -678,9 +679,10 @@ export function askWorkflow(app, input, o, resolve) {
         + (note === null || (!note && !on) ? '' : note ? note + (on ? inverse(' ') : '') : inverse(op.ask[0]) + faint(op.ask.slice(1)));
       l.push(line);
     });
-    if (p.held) return [...l, ...heldRows(app, p, cols)];
+    if (p.held) { p.gap = l.length; return [...l, ...heldRows(app, p, cols)]; }
     const op = ops[p.sel];
-    l.push('', '  ' + dim(op.ask && p.note[op.id] === null ? 'tab to amend · esc to cancel' : 'esc to cancel'), '  ' + dim('ctrl+g to edit script in $EDITOR'));
+    p.gap = l.length;
+    l.push('', '  ' + dim(armed(p) ? AGAIN : op.ask && p.note[op.id] === null ? 'tab to amend · esc to cancel' : 'esc to cancel'), '  ' + dim('ctrl+g to edit script in $EDITOR'));
     return l;
   };
   p.options = [];

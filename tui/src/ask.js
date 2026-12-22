@@ -119,7 +119,7 @@ export function askKey(p, k, now = Date.now()) {
     if (k.name === 'tab' && k.shift) { q.row--; return; }
     if (k.name === 'right' || k.name === 'tab' || /^[ 0-9]$/.test(k.seq || '')) return;
   }
-  const n = /^[1-9]$/.test(k.seq || '') ? Number(k.seq) - 1 : -1;
+  const n = !k.burst && /^[1-9]$/.test(k.seq || '') ? Number(k.seq) - 1 : -1;
   if (enter) return choose(p, q, q.row);
   if (k.name === 'left' || (k.name === 'tab' && k.shift)) return goTab(p, p.tab - 1);
   if (k.name === 'right' || k.name === 'tab') {

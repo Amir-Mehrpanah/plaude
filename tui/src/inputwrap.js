@@ -3,9 +3,10 @@
 // the text, never edited copies, so wrapping cannot put a newline into what is sent.
 // Behaviour follows pane captures of Claude Code 2.1.354 (test/inputwrap.test.js).
 import { graphemes, width, SOFT } from './ansi.js';
+import { marked } from './invisible.js';
 
 const TAB = '    ';
-export const shown = s => s.replace(/\t/g, TAB); // a tab is drawn as Claude Code pastes it
+export const shown = s => marked(s.replace(/\t/g, TAB)); // a tab is drawn as Claude Code pastes it
 const w = s => width(shown(s));
 // '❯ ' in front, the cursor's cell behind a full row, and one column kept free.
 export const inputWidth = cols => Math.max(1, cols - 4);

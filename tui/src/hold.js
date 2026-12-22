@@ -25,5 +25,17 @@ export function heldKey(app, p, k) {
   app.render();
   return true;
 }
+// An answer in the first moment a prompt is on the screen was meant for the input.
+export const early = (app, p, k) => !!p?.opened && !p.held && (k.name === 'return' || /^[1-9]$/.test(k.seq || ''))
+  && !!app.opts.settle && (!p.shown || Date.now() - p.shown < app.opts.settle);
+// ctrl+c: true when it is the second within 800 ms, which refuses.
+export function twice(app, p) {
+  if (Date.now() < (p.armed || 0)) return true;
+  p.armed = Date.now() + 800;
+  setTimeout(() => app.render(), 810).unref?.();
+  return false;
+}
+export const AGAIN = 'ctrl+c again to cancel';
+export const armed = p => Date.now() < (p.armed || 0);
 // The rows in place of the prompt's own last ones; the last is the one above the draft.
 export const heldRows = (app, p, cols) => ['', '  ' + fg(C.dim, p.free ? 'You can answer in a moment' : 'Send or clear your message to answer · ctrl+s to stash'), app.drafts.line(cols) || ''];

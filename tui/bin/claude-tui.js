@@ -18,7 +18,7 @@ if (!process.stdin.isTTY || argv.some((a, i) => passthrough.includes(a) && (a.st
 }
 // Everything not consumed here is passed through to the engine (src/args.js).
 const parsed = parseArgs(argv, () => { try { return execFileSync(resolveClaude() || 'claude', ['--help'], { encoding: 'utf8', timeout: 10000 }); } catch { return ''; } });
-const opts = { cwd: process.cwd(), fullscreen: process.env.CLAUDE_CODE_NO_FLICKER !== '0', ...parsed.opts, pass: parsed.pass,
+const opts = { cwd: process.cwd(), fullscreen: process.env.CLAUDE_CODE_NO_FLICKER !== '0', ...parsed.opts, pass: parsed.pass, settle: 150,
   clipboard: copyText,
   signal: new PaneSignal(), // plaude's <Left>: src/plaude.js
   selSignal: new PaneSignal({ option: SEL_OPTION, mirror: BAND_SEL_OPTION }), // the selected thread tab, for the band
