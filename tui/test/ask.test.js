@@ -207,3 +207,31 @@ test('App: a draft in the input keeps the keys until it is gone', () => {
   a.prompt.free = 1; a.draw();
   assert.ok(screen().includes('  ❯ 1. Red')); assert.ok(!screen().some(l => l.startsWith('❯ ')));
 });
+
+test('App: a question waits for the prompt before it, and for a screen opened over it', async () => {
+  const { a, ask, keys } = app();
+  const bash = a.askPermission('Bash', { command: 'ls' }, {}), r = ask(COLOUR);
+  assert.ok(!a.prompt.ask, 'the permission prompt stays');
+  a.editor.set('draft');
+  keys('1'); assert.equal((await bash).behavior, 'allow');
+  assert.ok(a.prompt.ask); assert.ok(a.prompt.held, 'the draft counts when the question is shown');
+  a.editor.clear(); a.workflows.open(); a.draw();
+  assert.ok(!a.prompt.ask, 'the screen is on top');
+  a.prompt.shut(); assert.ok(a.prompt.ask); assert.ok(!a.prompt.held);
+  keys('2'); assert.deepEqual((await r).updatedInput.answers, { [COLOUR.question]: 'Blue' });
+  assert.equal(a.prompt, null); assert.deepEqual(a.asks, []);
+});
+
+test('App: a question that is called off while it waits is not shown', () => {
+  const { a } = app(), stop = new AbortController();
+  a.askPermission('Bash', { command: 'ls' }, {});
+  a.askPermission('AskUserQuestion', { questions: [COLOUR] }, { signal: stop.signal });
+  assert.equal(a.asks.length, 1); stop.abort(); assert.deepEqual(a.asks, []);
+  a.prompt.done(null); assert.equal(a.prompt, null);
+});
+
+test('App: a turn that ends in an error before any question still says so', () => {
+  const { a } = app();
+  a.onMessage({ type: 'result', subtype: 'error_during_execution', errors: ['Real trouble'] });
+  assert.match(plain(a.lines.flatMap(l => l.render(80))).join('\n'), /● Real trouble/);
+});

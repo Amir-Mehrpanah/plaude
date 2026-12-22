@@ -168,7 +168,8 @@ export class App {
 
   // ---- engine
   start() {
-    this.asks = [];
+    this.asks = []; this.openAsk = null;
+    if (this.prompt?.ask) this.prompt = null; // of the engine before (/clear)
     // -c: the most recent conversation here, by id, so the engine resumes the one
     // whose transcript is drawn below.
     let continueSession = this.opts.continueSession;
@@ -348,6 +349,7 @@ export class App {
     if (refusal(input)) return resolve({ behavior: 'deny', message: refusal(input) });
     const p = askScreen(input, { held: !!this.editor.text });
     const close = r => {
+      p.closed = true;
       if (this.prompt !== p) return;
       this.prompt = null; this._revealed = false;
       if (p.stash) this.editor.set(p.stash + this.editor.text);
@@ -369,8 +371,9 @@ export class App {
       if (wait > 0 && wait < Infinity) setTimeout(() => this.render(), wait).unref?.();
       return renderAsk(p, cols, { rows: this.out.rows || 24, editor: editorCommand().name });
     };
+    p.opened = () => { p.held = !!this.editor.text; p.free = 0; };
     signal?.addEventListener?.('abort', () => close());
-    this.prompt = p; this.render();
+    this.ask(p, signal);
   }
   // False: the key is not the question's (a draft is still in the input, see askHeld).
   onAskKey(k) {
@@ -413,7 +416,14 @@ export class App {
     if (this.prompt) this.asks.push(p); else this.prompt = p;
     this.render();
   }
-  nextAsk() { if (!this.prompt && this.asks?.length) this.prompt = this.asks.shift(); }
+  nextAsk() {
+    // The input still works under a question with a draft in it, so a screen (/model, the
+    // workflows) can be opened over one: the question then waits for that too.
+    const q = this.openAsk;
+    if (q && this.prompt && this.prompt !== q && !q.closed) this.asks.unshift(q);
+    if (!this.prompt && this.asks?.length) { this.prompt = this.asks.shift(); this.prompt.opened?.(); }
+    this.openAsk = this.prompt?.ask ? this.prompt : null;
+  }
 
   // ---- input submission
   submit() {
