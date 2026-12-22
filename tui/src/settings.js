@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { truncate } from './ansi.js';
 
 export const configDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -23,18 +24,45 @@ const historyFile = () => path.join(configDir(), 'history.jsonl');
 export function loadHistory(cwd) {
   try {
     return fs.readFileSync(historyFile(), 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } })
-      .filter(e => e && e.project === cwd && typeof e.display === 'string').map(e => e.display);
+      .filter(e => e && e.project === cwd && typeof e.display === 'string').map(e => { const items = pastedItems(e); return items ? { display: e.display, items } : e.display; });
   } catch { return []; }
 }
 // All prompts (every project), oldest first, for ctrl+r search.
 export function loadHistoryEntries() {
   try {
     return fs.readFileSync(historyFile(), 'utf8').split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } })
-      .filter(e => e && typeof e.display === 'string').map(e => ({ display: e.display, timestamp: e.timestamp || 0, project: e.project, sessionId: e.sessionId }));
+      .filter(e => e && typeof e.display === 'string').map(e => ({ display: e.display, timestamp: e.timestamp || 0, project: e.project, sessionId: e.sessionId, items: pastedItems(e) }));
   } catch { return []; }
 }
-export function appendHistory(cwd, display, sessionId) {
-  try { fs.appendFileSync(historyFile(), JSON.stringify({ display, pastedContents: {}, timestamp: Date.now(), project: cwd, sessionId }) + '\n'); } catch {}
+// The texts behind the chips of a prompt (src/pastes.js): a short one stands in the line
+// itself, a long one in a file named by its hash. null when there are none.
+const INLINE_MAX = 1024;
+const pasteFile = hash => path.join(configDir(), 'paste-cache', `${hash}.txt`);
+function pastedItems(e) {
+  const out = {};
+  for (const [id, x] of Object.entries(e.pastedContents || {})) {
+    if (x?.type !== 'text') continue;
+    if (typeof x.content === 'string') out[id] = { type: 'text', content: x.content };
+    else if (/^[0-9a-f]+$/.test(x.contentHash || '')) Object.defineProperty(out, id, { enumerable: true, get: () => { try { return { type: 'text', content: fs.readFileSync(pasteFile(x.contentHash), 'utf8') }; } catch { return undefined; } } });
+  }
+  return Object.keys(out).length ? out : null;
+}
+function pastedContents(items) {
+  const out = {};
+  for (const [id, x] of Object.entries(items)) {
+    out[id] = { id: Number(id), type: 'text', content: x.content };
+    if (x.content.length <= INLINE_MAX) continue;
+    const contentHash = createHash('sha256').update(x.content, 'utf8').digest('hex').slice(0, 16);
+    try {
+      fs.mkdirSync(path.dirname(pasteFile(contentHash)), { recursive: true });
+      fs.writeFileSync(pasteFile(contentHash), x.content, { mode: 0o600 });
+      out[id] = { id: Number(id), type: 'text', contentHash };
+    } catch {}
+  }
+  return out;
+}
+export function appendHistory(cwd, display, sessionId, items = {}) {
+  try { fs.appendFileSync(historyFile(), JSON.stringify({ display, pastedContents: pastedContents(items), timestamp: Date.now(), project: cwd, sessionId }) + '\n'); } catch {}
 }
 export function listSessions(cwd, limit = 20) {
   const dir = projectDir(cwd);

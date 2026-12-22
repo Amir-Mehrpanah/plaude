@@ -5,7 +5,8 @@
 // streamed slowly (keeps a subagent running), "x:<name>" -> parity/replies.js,
 // otherwise a short text reply. Port 0 takes a free one; FAKE_READY=1 prints it.
 // FAKE_LIMITS="<5h fraction>,<7d fraction>" sends the plan's rate-limit headers, 1% more
-// of the 5h window with each reply; FAKE_USAGE is JSON over a reply's usage.
+// of the 5h window with each reply; FAKE_USAGE is JSON over a reply's usage. FAKE_BODIES is a
+// file every request is written to, one JSON object a line.
 import http from 'node:http';
 import fs from 'node:fs';
 
@@ -75,6 +76,7 @@ const server = http.createServer(async (req, res) => {
   if (log) fs.appendFileSync(log, `${req.method} ${req.url}\n`);
   if (!req.url.startsWith('/v1/messages')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{}'); }
   const body = raw ? JSON.parse(raw) : {};
+  if (process.env.FAKE_BODIES) fs.appendFileSync(process.env.FAKE_BODIES, JSON.stringify(body) + '\n');
   if (req.url.startsWith('/v1/messages/count_tokens')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"input_tokens":100}'); }
   // What the last message answers the model's tool calls with, to compare stock with the tui.
   const last = body.messages?.findLast(m => m.role === 'user')?.content;

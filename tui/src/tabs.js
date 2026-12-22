@@ -16,11 +16,12 @@ import { C, fg, bg, bold, width, truncate, wrap, marking } from './ansi.js';
 import { md } from './md.js';
 import { configDir, readJsonl } from './settings.js';
 import { stripTabHint } from './route.js';
-import { readResult, resultRows, interruptedRow, oneLine } from './results.js';
+import { untagged } from './pastes.js';
+import { readResult, resultRows, interruptedRow, oneLine, imageRows } from './results.js';
 import { editBlocks } from './diff.js';
 import { askLines, rememberAsk, isAsk } from './ask.js';
 import { planLines, planTitle, planPreview, isPlanExit, isPlanFile, rememberPlan, saidWith } from './plan.js';
-import { sentMidTurn } from './replay.js';
+import { sentMidTurn, imageChips } from './replay.js';
 import { attached, attachedRow } from './attached.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -97,7 +98,7 @@ export class Tabs {
 // ---- thread view: blocks { at, agent?, lines(cols) }, sorted by time
 const HARNESS = ['<system-reminder>', '<local-command-', '<command-message>', '<bash-', 'Caveat: ', '[Request interrupted'];
 const ts = e => { const t = Date.parse(e?.timestamp || ''); return Number.isFinite(t) ? t : null; };
-const textOf = c => stripTabHint(typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b?.type === 'text').map(b => b.text).join('\n') : '');
+const textOf = c => untagged(stripTabHint(typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b?.type === 'text').map(b => b.text).join('\n') : ''));
 export function toolTitle(b) {
   const i = b.input || {};
   const arg = i.file_path || i.command || i.pattern || i.description || i.url || i.query || i.skill || '';
@@ -105,10 +106,10 @@ export function toolTitle(b) {
 }
 const dot = (text, col) => cols => ['', ...wrap(text, cols - 2).map((l, i) => (i ? '  ' : (col ? fg(col, '●') : '●') + ' ') + l)];
 const reply = (text, col, lead) => cols => ['', ...md(text, cols - 2, { lead }).map((l, i) => (i ? '  ' : (col ? fg(col, '●') : '●') + ' ') + l)];
-const userRow = text => cols => ['', ...wrap(text, cols - 2).map((l, i) => {
+const userRow = (text, images) => cols => ['', ...wrap(text, cols - 2).map((l, i) => {
   const s = (i === 0 ? fg(C.dim, '❯') + ' ' : '  ') + fg(C.userFg, l);
   return bg(C.userBg, s + ' '.repeat(Math.max(0, cols - width(s))));
-})];
+}), ...imageRows(images)];
 const result = (text, colour) => cols => resultRows(text, cols, colour, true);
 
 const planned = new Set(); // calls that wrote the plan's file
@@ -148,7 +149,7 @@ function mainBlocks(e) {
     }
     return out;
   }
-  const text = textOf(c).trim();
+  const own = textOf(c).trimEnd(), text = own.trimStart();
   if (!text) return [];
   if (text.startsWith('<task-notification>')) {
     const sum = /<summary>([\s\S]*?)<\/summary>/.exec(text)?.[1]?.trim() || 'task notification';
@@ -162,7 +163,7 @@ function mainBlocks(e) {
   if (e.isMeta || HARNESS.some(h => text.startsWith(h))) return [];
   const cmd = /<command-name>([^<]*)<\/command-name>/.exec(text);
   if (cmd) return [{ at, lines: () => ['', bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, cmd[1].trim()) + ' ')] }];
-  return [{ at, prompt: text, lines: userRow(text) }];
+  return [{ at, prompt: own, lines: userRow(own, imageChips(c)) }];
 }
 
 function agentBlocks(e, name) {

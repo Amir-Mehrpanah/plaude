@@ -142,6 +142,34 @@ def stream(s):
         s.cap(name)
 
 
+def inputbox(s):
+    """Folded pastes, a tall draft, the queue taken back; api-*.jsonl has the requests."""
+    s.k("Escape", w=1)
+    s.say("hello", 3)
+    for name, text in (("03-paste30", "\n".join(f"line {i}" for i in range(30))), ("04-paste2", "one\ntwo"), ("05-paste1200", "z" * 1200)):
+        s.paste(text, .6)
+        s.cap(name)
+        for _ in range(3):
+            s.k("C-u", w=.1)
+    s.say("x:stream", 4)
+    s.say("queued msg one", .3)
+    s.say("queued msg two", .6)
+    s.cap("15-queued")
+    s.k("Up", w=1)
+    s.cap("15-queued-up")
+    s.k("Escape", w=1)
+    s.cap("15-queued-esc")
+    s.k("C-u")
+    s.k("BSpace")
+    s.k("C-u", w=.3)
+    s.l("!l")
+    for i in range(30):
+        s.k("C-j", w=0)
+        s.l(f"l{i}", 0)
+    time.sleep(.5)
+    s.cap("91-tall-shell")
+
+
 def plan(s):
     """Leaving plan mode: the plan, text typed under it, each Yes and the prompt after it."""
     def on():
@@ -271,5 +299,5 @@ def menus(s):
 
 
 SCENARIOS = {"start": (35, start), "edit-perm": (45, edit_perm), "diff": (45, diff), "workflow": (35, workflow), "ask": (45, ask),
-             "stream": (35, stream), "plan": (35, plan),
+             "stream": (35, stream), "plan": (35, plan), "inputbox": (35, inputbox),
              "menus": (35, menus)}

@@ -1,17 +1,19 @@
-// Prompt editor: multiline text, cursor, history, word ops, image attachments.
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
+// Prompt editor: multiline text, cursor, history, word ops; pasted text and images as chips.
 import { graphemes } from './ansi.js';
 import { wrapRows, rowAt, rowHome, rowEnd, colAt, offsetAt } from './inputwrap.js';
 import { Undo, Kills, wordBefore, wordAfter } from './undo.js';
+import { Pastes, AGAIN_MS, chips, clear, cleaned, folds, imagePaths, readImage, clipboardImage, clipboardText } from './pastes.js';
+
+// A prompt in the history is its text, or { display, items } when pastes stand behind it.
+const display = e => (typeof e === 'string' ? e : e.display);
 
 export class Editor {
-  constructor(history = []) { this.history = history; this.hIdx = -1; this.text = ''; this.pos = 0; this.images = []; this.draft = '';
+  constructor(history = []) { this.history = history; this.hIdx = -1; this.text = ''; this.pos = 0; this.pastes = new Pastes(); this.draft = '';
     this.undo = new Undo(); this.kills = new Kills(); // src/undo.js
     this.cleared = new Set(); // drafts in the history that ctrl+c put there, in memory only
     this.saved = null; // the last one this session wrote to the file
     this.aside = null; // a draft cleared with ctrl+c: Up on an empty input brings it back
-    this.save = () => {}; // writes a prompt to the history file
+    this.save = () => {}; // writes a prompt, and what is behind its chips, to the history file
     this.width = Infinity; // columns per row of text (inputWidth), set at each draw
     this.goal = null; }
   // A leading '!' is drawn as the shell-mode prompt sign: the cursor stays after it.
@@ -25,28 +27,30 @@ export class Editor {
     return this._rows.rows;
   }
   // Offsets of the next and previous whole character (emoji sequences are one).
-  next(p = this.pos) { return p >= this.text.length ? p : p + graphemes(this.text.slice(p, p + 64))[0].length; }
-  prev(p = this.pos) { return p <= 0 ? 0 : p - graphemes(this.text.slice(Math.max(0, p - 256), p)).at(-1).length; }
+  // So is the chip of a paste.
+  next(p = this.pos) { return p >= this.text.length ? p : clear(this.text, p + graphemes(this.text.slice(p, p + 64))[0].length, 1); }
+  prev(p = this.pos) { return p <= 0 ? 0 : clear(this.text, p - graphemes(this.text.slice(Math.max(0, p - 256), p)).at(-1).length, -1); }
   set(t) { this.text = t; this.pos = t.length; }
-  clear() { this.set(''); this.images = []; this.hIdx = -1; }
-  state() { return { text: this.text, pos: this.pos, images: [...this.images] }; }
+  clear() { this.set(''); this.hIdx = -1; }
+  state() { return { text: this.text, pos: this.pos }; }
   // `f` changes the text, in a way that undo takes back. kind: src/undo.js.
   change(kind, f) { const was = this.state(); f(); this.undo.record(was, this.text, kind); }
   // Another text in place of this one.
-  put({ text, pos, images = [] }, kind = 'set') {
-    this.change(kind, () => { this.text = text; this.pos = pos; this.images = [...images]; this.hIdx = -1; });
+  put({ text, pos }, kind = 'set') {
+    this.change(kind, () => { this.text = text; this.pos = pos; this.hIdx = -1; });
   }
   undoLast() { const s = this.undo.back(this.text); if (s) Object.assign(this, s); }
   // A prompt sent, or cleared with Escape: into the history and its file, unless this
   // session wrote it there last. A copy that ctrl+c left in the history goes.
-  remember(text) {
+  remember(text, items = this.pastes.of(text)) {
     this.keepAside();
     if (!text.trim() || text === this.saved) return;
-    if (this.cleared.delete(text)) this.history.splice(this.history.lastIndexOf(text), 1);
-    this.history.push(text); this.saved = text; this.save(text);
+    if (this.cleared.delete(text)) this.history.splice(this.history.findLastIndex(e => display(e) === text), 1);
+    const pasted = Object.fromEntries(Object.entries(items).filter(([, x]) => x.type === 'text')); // images are not kept
+    this.history.push(Object.keys(pasted).length ? { display: text, items: pasted } : text); this.saved = text; this.save(text, pasted);
   }
   // Never saved: what ctrl+c clears is not to turn up in a later session.
-  keepAside() { const a = this.aside; this.aside = null; if (a && a.text !== this.history.at(-1)) { this.history.push(a.text); this.cleared.add(a.text); } }
+  keepAside() { const a = this.aside; this.aside = null; if (a && a.text !== display(this.history.at(-1) ?? '')) { this.history.push(a.text); this.cleared.add(a.text); } }
   // ctrl+c: the draft is kept for Up; with the next one, or a message sent, it goes into the
   // history of this session. A prompt from the history that was not changed is there already.
   setAside() {
@@ -55,40 +59,40 @@ export class Editor {
     this.put({ text: '', pos: 0 });
   }
   discard() { this.remember(this.text); this.put({ text: '', pos: 0 }); }
-  commit() {
-    this.remember(this.text);
+  // `later`: it goes into the queue, and into the history when Claude reads it.
+  commit(later = false) {
+    this.pastes.latest = null;
+    if (!later) { this.remember(this.text.trimEnd()); this.pastes.dropImages(this.text); }
     this.undo = new Undo();
     this.text = ''; this.pos = 0; this.hIdx = -1;
   }
   insert(s, kind = 'type') { this.change(kind, () => { this.text = this.text.slice(0, this.pos) + s + this.text.slice(this.pos); this.pos += s.length; }); }
   backspace() { if (this.pos > 0) this.cut(this.prev(), this.pos, 'delete'); }
+  onFirstRow() { return rowAt(this.rows(), this.pos) === 0; }
   atLastRow() { const rows = this.rows(); return rowAt(rows, this.pos) === rows.length - 1; }
   browsingHistory() { return this.hIdx !== -1; }
-  replaceToken(rep) { const m = /@\S*$/.exec(this.text.slice(0, this.pos)); if (!m) return; this.put({ text: this.text.slice(0, m.index) + rep + this.text.slice(this.pos), pos: m.index + rep.length, images: this.images }); }
-  // The images whose [Image #n] is still in `text`; one that was deleted is not sent.
-  takeImages(text) { const i = this.images.filter(x => text.includes(x.chip)); this.images = []; return i; }
-  // Numbers are not used twice, so an old prompt's chip never means a new image.
-  addImage(mime, data) {
-    const chip = `[Image #${this.imageCount = (this.imageCount || 0) + 1}]`;
-    this.images.push({ mime, data, chip }); this.insert(chip + ' ');
+  // ctrl+v: the image on the clipboard, else its text. False when there is neither.
+  pasteClipboard() {
+    const image = clipboardImage();
+    if (image) { this.insert(this.pastes.add(image), 'paste'); return true; }
+    const text = clipboardText();
+    if (text) this.paste(text);
+    return !!text;
   }
-  pasteImage() {
-    for (const [cmd, args] of [['wl-paste', ['--type', 'image/png']], ['xclip', ['-selection', 'clipboard', '-t', 'image/png', '-o']]]) {
-      try {
-        const buf = execFileSync(cmd, args, { timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
-        if (buf.length > 8 && buf[0] === 0x89) { this.addImage('image/png', buf.toString('base64')); return true; }
-      } catch {}
-    }
-    return false;
-  }
+  // A long text becomes a chip, paths of images become the images. The same text pasted
+  // right after its chip is written out in place of it.
   paste(s) {
-    // Pasted path to an image file becomes an attachment, as in Claude Code.
-    const p = s.trim().replace(/^'(.*)'$/, '$1');
-    if (/\.(png|jpe?g|gif|webp)$/i.test(p) && fs.existsSync(p)) {
-      const ext = p.split('.').pop().toLowerCase();
-      return this.addImage(`image/${ext === 'jpg' ? 'jpeg' : ext}`, fs.readFileSync(p).toString('base64'));
+    const p = this.pastes, paths = imagePaths(s);
+    if (paths) return this.insert(paths.map(f => p.add(readImage(f))).join(' '), 'paste');
+    const text = cleaned(s), chip = p.again(this.text, text);
+    if (chip) {
+      p.latest = null;
+      return this.change('paste', () => { this.text = this.text.slice(0, chip[0]) + text + this.text.slice(chip[1]); this.pos = chip[0] + text.length; });
     }
-    this.insert(s.replace(/\r\n?/g, '\n').replace(/\t/g, '    '), 'paste');
+    p.latest = null;
+    if (!folds(text)) return this.insert(text, 'paste');
+    this.insert(p.add({ type: 'text', content: text }), 'paste');
+    p.latest = { id: p.last, content: text }; p.hint = Date.now() + AGAIN_MS;
   }
   lineBounds() {
     const s = this.pos > 0 ? Math.max(this.base, this.text.lastIndexOf('\n', this.pos - 1) + 1) : this.base;
@@ -128,8 +132,12 @@ export class Editor {
     if (this.hIdx >= this.past.length) { this.hIdx = -1; this.text = this.draft; } else this.enter();
     this.pos = this.base; // the start, so that Down goes on through a wrapped entry
   }
-  leave() { if (this.past[this.hIdx] !== undefined && this.text !== this.past[this.hIdx]) this.edits.set(this.hIdx, this.text); }
-  enter() { this.text = this.shown = this.edits.get(this.hIdx) ?? this.past[this.hIdx]; }
+  leave() { if (this.past[this.hIdx] !== undefined && this.text !== this.shown) this.edits.set(this.hIdx, this.text); }
+  enter() {
+    const e = this.past[this.hIdx];
+    if (e?.items && !this.edits.has(this.hIdx)) this.edits.set(this.hIdx, this.pastes.adopt(e.display, e.items, true));
+    this.text = this.shown = this.edits.get(this.hIdx) ?? e;
+  }
   // 'History 3/4' while a prompt from it is shown as it was found.
   historyLabel() { return this.hIdx !== -1 && this.text === this.shown ? `History ${this.hIdx + 1}/${this.past.length}` : ''; }
   // Start of the row; from there, start of the row above.
@@ -142,9 +150,10 @@ export class Editor {
     const rows = this.rows(), i = rowAt(rows, this.pos), e = rowEnd(this.text, rows[i]);
     return e === this.pos && rows[i + 1] && this.column(rows[i]) === colAt(this.text, rows[i], e) ? rowEnd(this.text, rows[i + 1]) : e;
   }
-  cut(a, b, kind = 'kill') { this.change(kind, () => { this.text = this.text.slice(0, a) + this.text.slice(b); this.pos = a; }); }
+  // A chip that is cut into goes whole, and undo brings it back by itself.
+  cut(a, b, kind = 'kill') { a = clear(this.text, a, -1); b = clear(this.text, b, 1); if (kind === 'delete' && chips(this.text.slice(a, b)).length) kind = 'set'; this.change(kind, () => { this.text = this.text.slice(0, a) + this.text.slice(b); this.pos = a; }); }
   // A cut that ctrl+y pastes; `forward`: of what is behind the cursor.
-  kill(a, b, forward = false) { if (b <= a) return; this.kills.add(this.text.slice(a, b), forward); this.killed = true; this.cut(a, b); }
+  kill(a, b, forward = false) { if (b <= a) return; a = clear(this.text, a, -1); b = clear(this.text, b, 1); this.kills.add(this.text.slice(a, b), forward); this.killed = true; this.cut(a, b); }
   yank() {
     const t = this.kills.ring[0];
     if (!t) return;
@@ -159,11 +168,13 @@ export class Editor {
     this.kills.yanked = { at, len: t.length };
   }
   key(k) {
-    const yanked = this.kills.yanked;
+    const yanked = this.kills.yanked, was = this.pos;
     this.killed = false; this.kills.yanked = null;
     if (k.meta && !k.ctrl && k.name === 'y') this.yankPop(yanked); else this.edit(k);
     this.kills.run = this.killed;
     this.pos = Math.max(this.base, this.pos);
+    if (!k.name?.match(/^(up|down)$/)) return void (this.pos = clear(this.text, this.pos, this.pos < was ? -1 : 1));
+    this.pos = clear(this.text, this.pos, -1);
   }
   edit(k) {
     const [ls, le] = this.lineBounds();
@@ -189,8 +200,10 @@ export class Editor {
     if (k.ctrl && k.name === 'e') { this.pos = le; return; }
     if (k.ctrl && k.name === 'u') return this.kill(this.text[this.pos - 1] === '\n' ? this.pos - 1 : Math.min(this.pos, this.homePos()), this.pos);
     if (k.ctrl && k.name === 'k') { const rows = this.rows(); return this.kill(this.pos, this.pos === le ? Math.min(this.text.length, le + 1) : rows[rowAt(rows, this.pos)].end, true); }
-    if (k.name === 'up') { if (!this.moveRow(-1)) this.historyUp(); return; }
-    if (k.name === 'down') { if (!this.moveRow(1)) this.historyDown(); return; }
+    // With shift, ctrl or alt they stay in the draft: no history.
+    const held = k.shift || k.ctrl || k.meta;
+    if (k.name === 'up') { if (!this.moveRow(-1) && !held) this.historyUp(); return; }
+    if (k.name === 'down') { if (!this.moveRow(1) && !held) this.historyDown(); return; }
     if (k.seq && !k.ctrl && !k.meta && k.seq >= ' ' && !k.name?.match?.(/^(up|down|left|right|tab|escape)$/)) this.insert(k.seq);
   }
   wordLeft() { return Math.max(Math.min(this.base, this.pos), wordBefore(this.text, this.pos)); }

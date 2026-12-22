@@ -9,7 +9,7 @@ import { inputBox, footer } from '../src/footer.js';
 import { parseKeys } from '../src/keys.js';
 import { width, strip } from '../src/ansi.js';
 
-const mk = (text = '', { cols = 40, history = [] } = {}) => { const e = new Editor(history); e.width = inputWidth(cols); if (text) e.key({ paste: text }); return e; };
+const mk = (text = '', { cols = 40, history = [] } = {}) => { const e = new Editor(history); e.width = inputWidth(cols); if (text) e.insert(text); return e; };
 const press = (e, ...names) => { for (const n of names) e.key(n.startsWith('c-') ? { ctrl: true, name: n.slice(2) } : { name: n }); return e; };
 const state = (e, over = {}) => ({ input: e.view(), focus: 'input', viewing: 'main', agents: new Map(), agentOrder: () => [], bashMode: e.text.startsWith('!'), ...over });
 // The box without its borders; '{' stands before the cursor cell.

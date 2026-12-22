@@ -3,6 +3,7 @@
 // The one deliberate difference from Claude Code: no blank row between the
 // mode/hint row and the agent list.
 import { C, fg, bold, faint, width, truncate, padEnd, graphemes } from './ansi.js';
+import { painted } from './keywords.js';
 import { wrapRows, rowAt, rowHome, inputWidth, viewportRows, viewport, shown } from './inputwrap.js';
 
 export const MODE_LABEL = {
@@ -37,7 +38,8 @@ export function inputBox(st, cols, max = Infinity, at = {}) {
   const viewing = st.viewing && st.viewing !== 'main' ? st.agents.get(st.viewing) : null;
   const colour = viewing ? C.agentBorder : C.border;
   const prefix = st.bashMode ? fg(204, '! ') : '❯ ';
-  const { text, pos = 0, base = 0 } = st.input;
+  const { text, pos = 0, base = 0, spans = [] } = st.input;
+  const part = (a, b) => painted(text, spans, a, b, shown);
   const rows = st.input.rows || wrapRows(text, inputWidth(cols), base);
   const cur = rowAt(rows, pos), { from, to } = viewport(rows.length, cur, max);
   at.input = { line: 1, from, to };
@@ -49,14 +51,15 @@ export function inputBox(st, cols, max = Infinity, at = {}) {
   const label = !viewing && !from && st.input.history;
   const lines = [label && top.includes(label) ? fg(colour, top.slice(0, top.indexOf(label))) + fg(C.dim, label) + fg(colour, top.slice(top.indexOf(label) + label.length)) : fg(colour, top)];
   if (text === '' && viewing) lines.push('❯ ' + faint(`Message @${viewing.subagent_type || 'agent'}…`));
+  else if (text === '' && st.input.ghost) lines.push('❯ ' + (st.focus === 'input' ? `\x1b[7m${st.input.ghost[0]}\x1b[0m` + faint(st.input.ghost.slice(1)) : faint(st.input.ghost)));
   else for (let i = from; i < to; i++) {
     const r = rows[i], home = rowHome(r);
-    let line = shown(text.slice(home, r.end));
+    let line = part(home, r.end);
     if (i === cur && st.focus === 'input') {
       const c = Math.max(home, pos), ch = c < r.end ? graphemes(text.slice(c, r.end))[0] : '';
-      line = shown(text.slice(home, c)) + '\x1b[7m' + (shown(ch) || ' ') + '\x1b[0m' + shown(text.slice(c + ch.length, r.end));
+      line = part(home, c) + '\x1b[7m' + (shown(ch) || ' ') + '\x1b[0m' + part(c + ch.length, r.end);
     }
-    lines.push((i === 0 ? prefix : '  ') + line);
+    lines.push((i === 0 || (i === from && st.bashMode) ? prefix : '  ') + line); // Claude Code keeps the '!' in view
   }
   lines.push(fg(C.border, border(cols, to < rows.length ? `↓ ${rows.length - to} more` : '')));
   return lines;
@@ -77,10 +80,11 @@ export function hintLine(st) {
     if (a.status === 'running') return fg(C.dim, 'enter to view · x to stop · ctrl+x ctrl+k to stop all agents');
     return fg(C.dim, 'enter to view · x to clear');
   }
+  if (st.input?.again) return fg(C.dim, 'paste again to expand');
   const [label, col] = MODE_LABEL[st.permissionMode] || MODE_LABEL.default;
   const parts = [];
   const viewed = st.agents.get(st.viewing); // Escape there is for the agent
-  if (viewed ? viewed.status === 'running' : st.busy) parts.push('esc to stop');
+  if (viewed ? viewed.status === 'running' : st.busy && !st.input?.text) parts.push(viewed ? 'esc to stop' : 'esc to interrupt'); // not over a draft
   if (agentCount > 0) parts.push('↓ to manage');
   else parts.push(null);
   let s = (st.vimMode === 'INSERT' ? fg(C.dim, '-- INSERT -- ') : '') + fg(col, label);

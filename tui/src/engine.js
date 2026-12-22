@@ -35,7 +35,7 @@ class Queue {
 export const statusHooks = onHook => Object.fromEntries(['UserPromptSubmit', 'PostToolBatch', 'ConfigChange'].map(name =>
   [name, [{ hooks: [async i => { if (!i.agent_id) onHook(i); return {}; }] }]]));
 
-export function startEngine({ cwd, resume, continueSession, sessionId, title, permissionMode, model, canUseTool, onMessage, onHook, onExit, extraArgs = {}, pass = [] }) {
+export function startEngine({ cwd, resume, continueSession, sessionId, title, permissionMode, model, canUseTool, onMessage, onHook, onExit, promptSuggestions, extraArgs = {}, pass = [] }) {
   const input = new Queue();
   const exe = resolveClaude();
   const env = { ...process.env };
@@ -60,7 +60,7 @@ export function startEngine({ cwd, resume, continueSession, sessionId, title, pe
       canUseTool,
       perTaskStopAffordance: true, // x stops one task; Esc only ends the turn, as in Claude Code
       resume, continue: continueSession, ...(sessionId ? { sessionId } : {}), ...(title ? { title } : {}),
-      permissionMode, model,
+      permissionMode, model, promptSuggestions,
       env,
       ...(onHook ? { hooks: statusHooks(onHook) } : {}),
       extraArgs,

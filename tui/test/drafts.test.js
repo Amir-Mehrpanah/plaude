@@ -179,9 +179,9 @@ test('App: ctrl+s stashes and brings back; sending a message brings it back too'
   keys('abc\x15'); assert.equal(area()[0], 'ctrl+y to paste deleted text · draft stashed');
   app.drafts.note = null;
   keys('\x13'); assert.deepEqual(area().slice(0, 3), ['', RULE, '❯ stash me']); assert.equal(app.editor.pos, 6);
-  app.editor.images = [{ mime: 'image/png', data: 'x' }];
+  app.editor.insert(app.editor.pastes.add({ type: 'image', mime: 'image/png', data: 'x' }));
   keys('\x13hello\r'); assert.deepEqual(app.sent, ['hello'], 'without the image of the stash');
-  assert.deepEqual([area()[0], area()[2], app.editor.images.length], ['draft restored', '❯ stash me', 1]);
+  assert.deepEqual([area()[0], area()[2], app.editor.pastes.images(app.editor.text).length], ['draft restored', '❯ stash [Image #1]me', 1]);
 });
 
 test('App: hints for ctrl+y, ctrl+r and ctrl+g', () => {

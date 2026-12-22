@@ -385,8 +385,7 @@ test('p on a stopped run opened from its row: a short note; a completed one has 
   app.workflows.open(w1); app.key('p');
   assert.equal(app.prompt, null); assert.equal(app.workflows.noticeLine(120).length > 0, true);
   assert.equal(strip(app.workflows.noticeLine(120)), 'workflow resume queued'.padStart(118));
-  assert.deepEqual(app.sent, [], 'the turn goes on first');
-  app.busy = false; app.flushQueued();
+  // The engine keeps it until the turn is over.
   assert.match(app.sent[0], /^Resume the stopped workflow by calling: Workflow\(\{scriptPath: '\/x\/s\.js', resumeFromRunId: 'wf_w1'\}\) —/);
 });
 

@@ -21,7 +21,8 @@ export class Drafts {
     if (multi && !this.multi) this.say(`ctrl+g to edit in ${editorCommand().name}`);
     else if (!multi && this.multi && this.note?.text.startsWith('ctrl+g')) this.note = null;
     this.multi = multi;
-    const note = this.note && Date.now() < this.note.until ? this.note.text : '';
+    const word = this.app.keywords?.note();
+    const note = word || (this.note && Date.now() < this.note.until ? this.note.text : '');
     const t = [note, this.stash ? 'draft stashed' : ''].filter(Boolean).join(' · ');
     return t && ' '.repeat(Math.max(0, cols - 2 - width(t))) + fg(C.dim, truncate(t, cols - 2));
   }
@@ -51,7 +52,7 @@ export class Drafts {
   // ---- the stash
   toggleStash() {
     const e = this.app.editor;
-    if (e.text.trim()) { this.stash = { text: e.text, pos: e.pos, images: e.images }; e.put({ text: '', pos: 0, images: [] }); }
+    if (e.text.trim()) { this.stash = { text: e.text, pos: e.pos }; e.put({ text: '', pos: 0 }); }
     else if (this.stash) { e.put(this.stash); this.stash = null; }
   }
   // After a message is sent the stashed draft is back in the input, and undo starts there.
@@ -70,11 +71,13 @@ export class Drafts {
     else if (ask) return this.help = true;
     if (k.ctrl && !k.meta && k.name === 's') { this.toggleStash(); return true; }
     if (k.ctrl && !k.meta && k.name === 'g') {
-      const text = editText(e.text, (cmd, args) => app.handOver(cmd, args));
-      if (text !== e.text) e.put({ text, pos: text.length, images: e.images });
+      const whole = e.pastes.written(e.text), edited = editText(whole, (cmd, args) => app.handOver(cmd, args));
+      const text = edited === whole ? e.text : e.pastes.folded(edited, e.text);
+      if (text !== e.text) e.put({ text, pos: text.length });
       this.multi = false; // back from it, a draft of several lines gets the note again
       return true;
     }
+    if (k.meta && !k.ctrl && k.name === 'w') return app.keywords.toggle();
     if (k.meta && !k.ctrl && k.name === 'p') { app.modelPicker(true); return true; }
     return false;
   }

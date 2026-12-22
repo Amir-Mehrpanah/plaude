@@ -20,7 +20,7 @@ import { Route, promptHash } from './route.js';
 import { tail, chatEntry, JsonlTail } from './jsonl.js';
 import { Wheel } from './wheel.js';
 import { goesAt, settle, endLine, INTERRUPTED, hover, mouse as rowMouse } from './agentrows.js';
-import { readResult, resultRows, stoppedRows, interruptedRow, oneLine, shellOutput } from './results.js';
+import { readResult, resultRows, imageRows, stoppedRows, interruptedRow, oneLine, shellOutput } from './results.js';
 import { isEdit, editTitle, editDot, editPrompt, editResult, editBlocks } from './diff.js';
 import { headRows, blockRows, textRows, optionRows } from './promptrows.js';
 import { LiveText } from './stream.js';
@@ -34,6 +34,9 @@ import { editorCommand, editText } from './extedit.js';
 import * as select from './select.js';
 import { askPlan, planLines, planBox, planTitle, planPreview, isPlanExit, isPlanFile, rememberPlan, saidWith } from './plan.js';
 import { Drafts } from './drafts.js';
+import { PromptQueue, prepare, content } from './queue.js';
+import { Keywords } from './keywords.js';
+import { clipboardText } from './pastes.js';
 import { suspend } from './suspend.js';
 import { Menu } from './menu.js';
 import { openSearch, searchMatches, searchFooter, searchKey } from './historysearch.js';
@@ -47,6 +50,7 @@ const KILL_MS = 3000; // how long the first ctrl+x ctrl+k counts
 // A prompt taller than the screen says how much of it stands above.
 const moreAbove = n => fg(C.yellow, ` ↑ ${n} more line${n === 1 ? '' : 's'} `);
 const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
+const SCREENS = ['/exit', '/quit', '/clear', '/resume', '/model', '/workflows', '/config', '/settings', '/help'];
 const LOCAL_CMDS = [
   { name: '/clear', description: 'Clear conversation history and free up context' },
   { name: '/exit', description: 'Exit the REPL' },
@@ -81,8 +85,12 @@ export class App {
     this.viewing = 'main';
     this.busy = false; this.turnStart = 0; this.turnTokens = 0; this.verb = VERBS[0];
     this.editor = new Editor(S.loadHistory(this.cwd));
-    this.editor.save = t => S.appendHistory(this.cwd, t, this.sessionId);
+    this.editor.save = (t, items) => S.appendHistory(this.cwd, t, this.sessionId, items);
     this.drafts = new Drafts(this); // src/drafts.js
+    this.queue = new PromptQueue(this); // src/queue.js
+    this.keywords = new Keywords(this); // src/keywords.js
+    this.suggested = ''; // what the engine thinks the user types next
+    this.early = null; // the prompt just sent, until something of the reply is there
     this.vim = this.settings.editorMode === 'vim' ? new Vim(this.editor) : null;
     if (this.vim) this.vim.onMode = () => this.refreshStatusLine();
     this.transcriptMode = false; this.search = null;
@@ -113,12 +121,16 @@ export class App {
   // ---- state facade used by footer.js
   get st() {
     const self = this;
-    return { input: this.editor.view(), focus: this.focus, agentSel: this.agentSel, viewing: this.viewing, agents: this.agents, workflows: this.workflows,
+    return { input: this.inputView(), focus: this.focus, agentSel: this.agentSel, viewing: this.viewing, agents: this.agents, workflows: this.workflows,
       permissionMode: this.permissionMode, busy: this.busy, statusLine: this.statusLine, prompt: this.prompt,
       bashMode: this.editor.text.startsWith('!'), menu: this.menu,
       agentOrder: () => self.agentOrder(), vimMode: this.vim?.mode, screenRows: this.out?.rows || 24, fullscreen: this.fullscreen,
       thread: this.viewing === 'main' ? this.tabs.current() : null, mainKey: mainKeyLabel(this.tabKeys),
       exitHint: this.drafts.exitHint(), help: this.drafts.help && (cols => this.drafts.helpRows(cols)) };
+  }
+  inputView() {
+    const e = this.editor;
+    return { ...e.view(), spans: this.keywords.spans(), again: e.pastes.hinted(e.text), ghost: this.queue.typed.length ? 'Press up to edit queued messages' : this.busy ? '' : this.suggested };
   }
   agentOrder() {
     const now = Date.now();
@@ -160,11 +172,11 @@ export class App {
     const l = this.live; this.live = null;
     if (l?.text.text.trim()) this.pushText(l.text.text.trim(), { md: true, reply: true, key: l });
   }
-  pushUser(text) {
+  pushUser(text, images = []) {
     this.push({ render: cols => ['', ...wrap(text, cols - 2).map((l, i) => {
       const s = (i === 0 ? fg(C.dim, '❯') + ' ' : '  ') + fg(C.userFg, l);
       return bg(C.userBg, s + ' '.repeat(Math.max(0, cols - width(s))));
-    })], prompt: text.startsWith('/') ? undefined : text });
+    }), ...imageRows(images)], prompt: text.startsWith('/') ? undefined : text });
   }
   addLaunch(b) {
     (this.launchIds ||= new Set()).add(b.id);
@@ -230,7 +242,7 @@ export class App {
       cwd: this.cwd, resume: this.sessionId || undefined, continueSession, sessionId: this.newId,
       title: this.newId && this.status.title, // /clear keeps the session's name
       permissionMode: this.permissionMode, model: this.opts.model,
-      pass: this.opts.pass,
+      pass: this.opts.pass, promptSuggestions: this.wantsSuggestions(),
       canUseTool: (name, input, o) => this.askPermission(name, input, o),
       onMessage: current(m => this.onMessage(m)), onHook: current(i => this.status.hook(i)),
       onExit: current(e => { if (e && !this.exiting) this.pushText(`Engine error: ${e.message}`, { dotColour: C.red }); this.busy = false; this.render(); }),
@@ -254,7 +266,7 @@ export class App {
     try {
       for (const st of steps) {
         if (st.kind === 'compact') { this.lines = []; this.pushText('Conversation compacted · ctrl+o for history', { dot: '✻', dim: true }); }
-        else if (st.kind === 'user') this.pushUser(st.text);
+        else if (st.kind === 'user') this.pushUser(st.text, st.images);
         else if (st.kind === 'command') this.pushCommand(st.text);
         else if (st.kind === 'attached') this.push({ render: attachedRow(st.what) });
         else if (st.kind === 'agentend') { const { text, ...opts } = endLine(st.end); this.pushText(text, opts); }
@@ -278,6 +290,8 @@ export class App {
     if (this.attached.open.length && (m.type !== 'stream_event' || m.event.type === 'message_start')) this.attached.check(() => this.render());
     switch (m.type) {
       case 'system': return this.onSystem(m);
+      case 'command_lifecycle': return this.queue.lifecycle(m);
+      case 'prompt_suggestion': if (!this.busy) this.suggested = m.suggestion.replace(/\s+/g, ' ').trim(); return this.render();
       case 'stream_event': {
         if (m.parent_tool_use_id) return;
         const ev = m.event;
@@ -322,18 +336,19 @@ export class App {
             continue;
           }
           if (this.toolBlocks.get(b.tool_use_id)?.name !== 'Workflow' || !this.workflows.result(b)) this.pushOutcome(b, m.tool_use_result);
-        } else if (b.type === 'text' && b.text === '[Request interrupted by user]') { this.keepLive(); this.push({ render: () => ['', interruptedRow()] }); }
+        } else if (b.type === 'text' && b.text === '[Request interrupted by user]' && !this.tookBack) { this.keepLive(); this.push({ render: () => ['', interruptedRow()] }); }
         return;
       }
       case 'result': {
         const secs = Math.round((this.busy ? Date.now() - this.turnStart : m.duration_ms || 0) / 1000);
         this.busy = false; this.keepLive();
         const declined = !!this.declined && this.declined === this.turnStart;
-        this.declined = null;
+        this.declined = null; this.early = null;
+        if (this.tookBack) { this.tookBack = false; this.queue.next(); return this.render(); }
         const cancelled = this.workflows.wasCancelled(); // its line says so already
         const errors = (m.subtype !== 'success' && m.errors || []).filter(e => !e.startsWith('[ede_diagnostic]')); // the engine's own notes
         if (errors.length && !cancelled && !declined) this.pushText(errors.join('\n'), { dotColour: C.red });
-        if (!declined && /^aborted/.test(m.terminal_reason || '')) { this.flushQueued(); return this.render(); } // "Interrupted" stands there already
+        if (!declined && /^aborted/.test(m.terminal_reason || '')) { this.queue.next(); return this.render(); } // "Interrupted" stands there already
         const waiting = [...this.agents.values()].filter(a => a.status === 'running').length;
         const done = new Date(); const hhmm = `${String(done.getHours()).padStart(2, '0')}:${String(done.getMinutes()).padStart(2, '0')}`;
         const summary = `✻ Crunched for ${fmtDuration(secs * 1000)} · done ${hhmm}`;
@@ -341,7 +356,7 @@ export class App {
         this.waitStart = wait ? this.turnStart : undefined;
         if (wait) this.push({ render: () => ['', wait] });
         else if (!cancelled && !declined && this.turnStart) this.push({ render: () => ['', fg(C.dim, summary)] });
-        this.flushQueued();
+        this.queue.next();
         return;
       }
     }
@@ -504,7 +519,7 @@ export class App {
 
   newSession(mode = this.permissionMode) {
     this.permissionMode = mode;
-    this.engine.close(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = null; this.opts.continueSession = false; this.start();
+    this.engine.close(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.queue.reset(); this.suggested = ''; this.sessionId = null; this.opts.continueSession = false; this.start();
   }
 
   // ---- input submission
@@ -513,15 +528,21 @@ export class App {
     // because of it, is shown once more before it is sent.
     const { text: raw, removed, reorders } = visible(this.editor.text);
     if (removed) {
-      this.editor.put({ text: raw, pos: raw.length, images: this.editor.images });
+      this.editor.put({ text: raw, pos: raw.length });
       const review = reorders || /^\s*[!/]/.test(raw);
       this.workflows.notice(removedNote(removed, review));
       if (review) return;
     }
-    if (!raw.trim() || this.menu.refuse(raw)) return;
-    this.editor.commit();
+    const p = prepare(this.editor, this.tabs.sel), t = p.shown.trim();
+    if (!t || this.menu.refuse(raw)) return;
     this.scroll = 0; // show the message just sent and its reply
-    const t = raw.trim();
+    // While Claude works a prompt waits, but the tui's own screens open at once.
+    if (this.busy && !SCREENS.includes(t)) {
+      this.keywords.sending(this.editor.text); this.editor.commit(true);
+      return this.queue.add({ ...p, since: this.attached.here() });
+    }
+    const quiet = this.keywords.sending(this.editor.text);
+    this.editor.commit();
     if (t === '/exit' || t === '/quit') return this.exit();
     if (t === '/clear') { this.newSession(); return this.render(); }
     if (t === '/resume') return this.resumePicker();
@@ -529,45 +550,63 @@ export class App {
     if (t === '/workflows') return this.workflows.open();
     if (t === '/config' || t === '/settings') return this.configPanel();
     if (t === '/help') { this.pushUser(t); this.pushResult(this.commands.map(c => `${c.name}  ${c.description || ''}`).join('\n')); return; }
-    if (t.startsWith('!')) return this.runBash(t.slice(1).trim());
-    this.pushUser(t); this.attached.watch(this.lines.at(-1), t);
-    const ctx = this.pendingBash; this.pendingBash = null; this.engineContext = '';
-    const content = this.withImages(ctx ? ctx + '\n' + t : t, t);
+    if (t.startsWith('!')) return void this.runBash(t.slice(1).trim());
+    this.pushUser(p.shown, p.images.map(i => `[Image #${i.id}]`)); this.attached.watch(this.lines.at(-1), p.text);
+    const message = content(p, this.shellContext());
     // The tab typed on, recorded for this exact message now: the send may wait in the
     // queue while the user switches tabs (hooks/tabhint.py reads it at the turn's start).
     if (!t.startsWith('/') && this.tabs.sel) {
-      const h = promptHash(content);
+      const h = promptHash(message);
       this.route.submitted(this.tabs.sel, h);
       this.opts.selSignal?.mark?.(h, this.tabs.sel);
     }
-    this.send(content);
+    this.send(message, undefined, quiet);
+    this.early = { item: this.lines.at(-1), p };
   }
-  withImages(t, typed) {
-    const imgs = this.editor.takeImages(typed);
-    if (!imgs.length) return t;
-    return [...imgs.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mime, data: i.data } })), { type: 'text', text: t }];
+  // A prompt that waited, now that Claude reads it.
+  typed(p) {
+    this.editor.remember(p.raw.trimEnd(), p.items); this.editor.pastes.dropImages(p.raw);
+    this.pushUser(p.shown, p.images.map(i => `[Image #${i.id}]`)); this.attached.watch(this.lines.at(-1), p.text, p.since);
   }
-  send(content, extra) {
-    if (this.busy) { (this.queued ||= []).push([content, extra]); this.render(); return; }
+  // What `!` commands left for the next prompt.
+  shellContext() { const c = this.pendingBash; this.pendingBash = null; this.engineContext = ''; return c || ''; }
+  // `quiet`: a promise to wait for first (src/keywords.js).
+  send(content, extra, quiet) {
+    if (this.busy) return this.queue.add({ kind: 'prompt', silent: true, content, extra, images: [] });
     this.workflows.turn();
     this.beginTurn();
-    this.engine.send(content, extra);
+    if (quiet) quiet.then(() => this.engine.send(content, extra)); else this.engine.send(content, extra);
     this.render();
   }
+  // Escape or ctrl+c while Claude works. When nothing of the reply is there yet and nothing
+  // else was typed, the prompt comes back into the input, as in Claude Code.
+  interrupt() {
+    const e = this.early, ed = this.editor;
+    this.engine.q.interrupt().catch(() => {});
+    if (!e || ed.text || this.live || this.queue.items.length || this.lines.at(-1) !== e.item) return;
+    this.early = null; this.tookBack = true;
+    this.lines.pop();
+    const text = ed.pastes.adopt(e.p.raw, e.p.items, true);
+    ed.put({ text, pos: text.length });
+  }
+  wantsSuggestions() {
+    const env = process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION;
+    return env ? !/^(0|false|no|off)$/i.test(env) : this.settings.promptSuggestionEnabled === true;
+  }
   // `since`: the turn that ended waiting for its agents goes on, and its time with it.
-  beginTurn(since) { this.busy = true; this.waitStart = undefined; this.turnStart = since || Date.now(); this.turnTokens = 0; this.verb = VERBS[Math.floor(Math.random() * VERBS.length)]; }
-  flushQueued() { const q = this.queued?.shift(); if (q) this.send(...q); }
+  beginTurn(since) { this.busy = true; this.suggested = ''; this.early = null; this.waitStart = undefined; this.turnStart = since || Date.now(); this.turnTokens = 0; this.verb = VERBS[Math.floor(Math.random() * VERBS.length)]; }
   runBash(cmd) {
     this.push({ render: cols => ['', bg(C.userBg, fg(204, '!') + ' ' + truncate(cmd, cols - 3))] });
     const ch = spawn(process.env.SHELL || 'bash', ['-c', cmd], { cwd: this.cwd });
     let out = '', err = '';
     ch.stdout.on('data', d => out += d); ch.stderr.on('data', d => err += d);
-    ch.on('close', () => {
+    return new Promise(done => ch.on('close', () => {
       this.pushResult(shellOutput((out + err).trim(), this.sessionId && path.join(S.projectDir(this.cwd), this.sessionId, 'tool-results')));
       // Same envelope Claude Code uses so the model sees the shell turn.
       this.engineContext = (this.engineContext || '') + `<bash-input>${cmd}</bash-input>\n<bash-stdout>${out}</bash-stdout><bash-stderr>${err}</bash-stderr>\n`;
       this.pendingBash = this.engineContext;
-    });
+      done();
+    }));
   }
   // /model and /config: full-height screens from screens.js (layout from Claude Code 2.1.353 captures).
   // `quiet`: opened with alt+p, over a draft.
@@ -780,13 +819,15 @@ export class App {
     const body = this.header(cols), marks = [];
     if (this.search) { this.chatRows(cols, body, marks); return { body, foot: this.searchFooter(cols, rows), marks, width: cols }; }
     if (this.transcriptMode) {
-      this.chatRows(cols, body, marks, true); body.push(...this.spinnerLines(now));
+      const spin = this.spinnerLines(now);
+      this.chatRows(cols, body, marks, true); body.push(...spin);
       const wait = this.prompt?.ask || this.prompt?.planMode ? '  dialog waiting' : '', left = (wait ? ' · ' : '  ') + 'Showing detailed transcript · ctrl+o to toggle · ↑/↓ to scroll · v to open in code · ? for shortcuts';
       const gap = cols - width(wait + left) - 'verbose'.length - 1; // no room: left out, as in Claude Code
       const hint = (wait && fg(C.select, wait)) + fg(C.dim, left) + (gap > 0 ? ' '.repeat(gap) + fg(C.dim, 'verbose') : '');
       const foot = this.shortcuts ? TRANSCRIPT_SHORTCUTS.map(l => fg(C.dim, '  ' + l)) : [hint];
-      return { body, foot: [fg(C.border, '─'.repeat(cols)), ...foot], marks, width: cols };
+      return { body, foot: [fg(C.border, '─'.repeat(cols)), ...foot], marks, width: cols, below: spin.length };
     }
+    const waiting = this.queue.rows(cols), spin = this.spinnerLines(now), below = waiting.length ? (spin.some(Boolean) ? ['', ...waiting, ...spin] : ['', '', ...waiting]) : spin;
     const at = {}, foot = footer(this.st, cols, now, at);
     let laid = cols;
     if (this.viewing !== 'main' && this.agents.has(this.viewing)) body.push('', ...this.agentView(cols, now));
@@ -796,10 +837,10 @@ export class App {
       for (const l of t.lines) body.push(l);
       for (const m of t.marks) marks.push({ ...m, row: m.row + top });
       for (const l of this.threadLive(cols)) body.push(l);
-      body.push(...this.route.lines(this.tabs.sel).map(l => fg(C.yellow, l)), ...this.spinnerLines(now));
-    } else { this.chatRows(cols, body, marks); body.push(...this.spinnerLines(now)); }
+      body.push(...this.route.lines(this.tabs.sel).map(l => fg(C.yellow, l)), ...below);
+    } else { this.chatRows(cols, body, marks); body.push(...below); }
     if (!this.busy && this.viewing === 'main') body.push('');
-    return { body, foot, marks, width: laid, at };
+    return { body, foot, marks, width: laid, at, below: below.length };
   }
   render() {
     if (this._rq) return;
@@ -820,7 +861,7 @@ export class App {
     // Another conversation in place of the one drawn (/clear, /resume, a compacted
     // replay: any new this.lines) is not growth of it. It opens at its bottom.
     if (this._drawn && this._drawn.lines !== this.lines) { this._drawn = null; this.scroll = 0; this._revealed = false; }
-    const { body, foot: rowsBelow, marks, width: laid, at } = marking(() => this.frame(cols, rows)); // select.js reads the marks
+    const { body, foot: rowsBelow, marks, width: laid, at, below = 0 } = marking(() => this.frame(cols, rows)); // select.js reads the marks
     let foot = rowsBelow;
     const clip = l => pinned(fit(unmark(l), cols));
     // Mouse reporting all through fullscreen: the alternate screen has no scrollback,
@@ -872,7 +913,7 @@ export class App {
       this._prev = screen;
     } else {
       // Inline mode: committed transcript goes to scrollback once; live region redrawn.
-      const committedCount = this.viewing === 'main' && !this.tabs.sel ? body.length - this.spinnerLines(Date.now()).length - (this.live ? this.live.render(cols).length : 0) - (this.busy ? 0 : 1) : 0;
+      const committedCount = this.viewing === 'main' && !this.tabs.sel ? body.length - below - (this.live ? this.live.render(cols).length : 0) - (this.busy ? 0 : 1) : 0;
       // Narrowed since the last draw: the terminal has folded the old rows onto more.
       if (cols < this._liveCols) this.liveHeight = this._live.slice(0, -1).reduce((n, l) => n + Math.max(1, Math.ceil(width(l) / cols)), 0);
       let s = this.liveHeight ? `\x1b[${this.liveHeight}F\x1b[J` : '\x1b[1G\x1b[J';
@@ -965,6 +1006,7 @@ export class App {
 
   // ---- keys
   onKey(k) {
+    if (this.queue.taking) return void this.queue.taking.push(k);
     if (k.mouse) return this.onMouse(k.mouse);
     if (select.key(this, k)) return;
     if (k.ctrl && !k.meta && k.name === 'z') return suspend(this);
@@ -1011,7 +1053,7 @@ export class App {
       return this.render();
     }
     if (k.ctrl && k.name === 'c') {
-      if (this.busy) { this.engine.q.interrupt().catch(() => {}); return; }
+      if (this.busy) { this.interrupt(); return this.render(); }
       this.drafts.help = false;
       return this.drafts.ctrlC() ? this.exit() : this.render();
     }
@@ -1019,10 +1061,10 @@ export class App {
     if (k.ctrl && k.name === 'o') { this.transcriptMode = true; this.scroll = 0; return this.render(); }
     if (k.ctrl && k.name === 'r' && !this.prompt) return this.openSearch();
     if (k.ctrl && k.name === 'x') { this._ctrlX = Date.now(); return; }
-    if (k.ctrl && k.name === 'k' && this._ctrlX && Date.now() - this._ctrlX < 1500) {
-      this._ctrlX = 0;
-      return this.stopAgents();
-    }
+    const chord = k.ctrl && this._ctrlX && Date.now() - this._ctrlX < 1500;
+    this._ctrlX = 0;
+    if (chord && k.name === 's') { this.submit(); if (this.busy) this.queue.sendNow(); return this.render(); }
+    if (chord && k.name === 'k') return this.stopAgents();
     if (this.scrollKey(k)) return this.render();
     if (k.shift && k.name === 'tab') {
       const i = MODES.indexOf(this.permissionMode);
@@ -1041,7 +1083,7 @@ export class App {
       const a = this.agents.get(this.viewing);
       if (a?.status === 'running') this.stopAgent(a);
       else if (this.viewing !== 'main') this.view('main');
-      else if (this.busy) this.engine.q.interrupt().catch(() => {});
+      else if (this.busy) this.interrupt();
       else if (!this.vim) this.drafts.escape();
       return this.render();
     }
@@ -1055,10 +1097,16 @@ export class App {
       if (this.viewing !== 'main') this.view('main');
       this.submit(); this.drafts.sent(); return this.render();
     }
-    if (k.ctrl && k.name === 'v') { this.editor.pasteImage(); return this.render(); }
+    if (k.ctrl && k.name === 'v') { if (!this.editor.pasteClipboard()) this.drafts.say('no image in clipboard · ctrl+v to paste images'); this.pasted(); return this.render(); }
+    if (this.suggested && !this.busy && !this.editor.text && (k.name === 'tab' || k.name === 'right') && !k.ctrl && !k.meta && !k.shift) { this.editor.insert(this.suggested, 'set'); return this.render(); }
+    // Up on the first row: what waits comes back into the input before the history does.
+    if (k.name === 'up' && !k.ctrl && !k.meta && !k.shift && !this.editor.browsingHistory() && this.editor.onFirstRow() && this.queue.recall()) return;
     this.editor.key(k); this.menu.after(was); this.drafts.after(k, was);
+    if (k.paste !== undefined) this.pasted();
     this.render();
   }
+  // Drawn once more when "paste again to expand" is over.
+  pasted() { const left = this.editor.pastes.hint - Date.now(); if (left > 0) setTimeout(() => this.render(), left + 5).unref?.(); }
   // Show the main chat or an agent's transcript, at the bottom.
   view(id) {
     const left = id !== this.viewing && this.agents.get(this.viewing);
@@ -1159,6 +1207,12 @@ export class App {
     const hit = p && !p.held ? p.hits.find(h => m.y === this.askTop + h.row + 1 && m.x >= h.x0 && m.x <= h.x1)?.id ?? null : null;
     if (p && m.b & 32) { if (p.hover !== hit) { p.hover = hit; this.render(); } return; }
     if (this.menu.mouse(m) || rowMouse(this, m)) return;
+    // The right button pastes the clipboard, the middle one the primary selection.
+    if ((m.b === 1 || m.b === 2) && !m.up && !this.transcriptMode && !this.search && (!this.prompt || this.prompt.held)) {
+      const text = clipboardText(m.b === 1);
+      if (text) { this.focus = 'input'; this.editor.key({ paste: text }); this.pasted(); this.render(); }
+      return;
+    }
     if (m.b !== 0) return;
     const spot = this.clicks?.find(c => m.y === c.y && m.x >= c.x0 && m.x <= c.x1);
     if (!m.up) { this.pressed = spot?.y; this.pressedHit = spot ? null : hit; } // these act on release

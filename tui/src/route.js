@@ -44,6 +44,8 @@ export class Route {
     // A little slack for the transcript's clock and the write delay.
     this.pending.push({ tab, h, since: now / 1000 - 2, until: now + TTL });
   }
+  // Prompts that were taken back, or will be read under another hash (src/queue.js).
+  forget(hashes) { if (hashes.size) this.pending = this.pending.filter(p => !hashes.has(p.h)); }
   // Call on each fresh view; returns { tab, thread } when a message typed on tab N
   // was sorted to another thread M (and keeps it as the notice), else null.
   check(view, now = Date.now()) {

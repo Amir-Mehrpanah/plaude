@@ -46,7 +46,8 @@ class Fake:
 
     def __init__(self, sandbox, port, log):
         env = dict(clean_env(), FAKE_READY="1", FAKE_PROJ=sandbox + "/proj",
-                   FAKE_WRITE_PATH=sandbox + "/proj/fake-out.txt", FAKE_LOG=log)
+                   FAKE_WRITE_PATH=sandbox + "/proj/fake-out.txt", FAKE_LOG=log,
+                   FAKE_BODIES=log[:-len(".log")] + ".jsonl")
         self.proc = subprocess.Popen(["node", TEST + "/fake-anthropic.js", str(port)], env=env,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, universal_newlines=True)
         ready = re.search(r"listening on (\d+)", self.proc.stdout.readline())

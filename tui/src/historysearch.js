@@ -54,7 +54,7 @@ export function searchFooter(app, cols, rows) {
 export function searchKey(app, k) {
   const sr = app.search, m = searchMatches(app), type = q => { sr.q = q; sr.sel = sr.from = 0; };
   if (k.name === 'escape' || (k.ctrl && k.name === 'c')) app.search = null;
-  else if (k.name === 'return' || (k.name === 'tab' && !k.shift)) { if (m[sr.sel]) { app.search = null; app.editor.put({ text: m[sr.sel].display, pos: m[sr.sel].display.length }); } }
+  else if (k.name === 'return' || (k.name === 'tab' && !k.shift)) { if (m[sr.sel]) { const e = m[sr.sel], text = app.editor.pastes.adopt(e.display, e.items || {}, true); app.search = null; app.editor.put({ text, pos: text.length }); } }
   else if (k.ctrl && k.name === 's') { sr.scope = SCOPES[(SCOPES.indexOf(sr.scope) + 1) % SCOPES.length]; sr.sel = sr.from = 0; }
   else if (k.name === 'up' || (k.ctrl && ['r', 'p'].includes(k.name))) sr.sel = Math.min(Math.max(0, m.length - 1), sr.sel + 1);
   else if (k.name === 'down' || (k.ctrl && k.name === 'n')) sr.sel = Math.max(0, sr.sel - 1);

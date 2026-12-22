@@ -32,11 +32,13 @@ export class Attached {
   // `file`: where the transcript is, null while the session has none; `read`: a reader of
   // it (JsonlTail) that keeps some entries.
   constructor(file, read) { this.file = file; this.read = read; this.open = []; }
-  // `item`: the prompt's rows in the chat. Only what the transcript gets from now on is read.
-  watch(item, text) {
+  // Where the transcript ends now.
+  here() { const file = this.file(); let size = 0; try { size = fs.statSync(file).size; } catch {} return { file, size }; }
+  // `item`: the prompt's rows in the chat. Only what the transcript got after `since` is read:
+  // a prompt that waited may be in it before its rows are in the chat.
+  watch(item, text, since = this.here()) {
     if (!text.includes('@')) return;
-    let from = 0; try { from = fs.statSync(this.file()).size; } catch {}
-    this.open.push({ item, text, from });
+    this.open.push({ item, text: text.trimEnd(), from: !since.file || since.file === this.file() ? since.size : 0 });
   }
   async check(redraw) {
     const file = this.open.length && this.file();

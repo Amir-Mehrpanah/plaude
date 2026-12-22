@@ -47,7 +47,10 @@ straight to the real `claude`.
     src/workflowscript.js  a workflow script's meta and agent() calls, read without running it
     src/footer.js      input box, status line, mode/hint row, agent list (pure, unit-tested)
     src/agentrows.js   when a finished agent's row goes, its line in the chat, clicks and hover on rows and input
-    src/editor.js      prompt editor: multiline, history, word ops, image attachments
+    src/editor.js      prompt editor: multiline, history, word ops
+    src/pastes.js      pasted text and images as chips in the input, and what the model reads for them
+    src/queue.js       prompts sent while Claude works: shown, taken back, sent now
+    src/keywords.js    ultracode, ultrathink and /commands coloured in the input
     src/inputwrap.js   soft wrap of the prompt input: rows, cursor mapping, viewport
     src/keys.js        raw input parser (CSI, kitty/xterm modified keys, paste)
     src/settings.js    reads the same settings/history/transcript files the CLI uses
@@ -111,7 +114,9 @@ TUI only renders SDK messages and answers `canUseTool` with its own prompt.
 | tmux | done | tested in private tmux servers; tmux config untouched |
 | Resume / continue / compaction / transcript file | done | `--resume`, `--continue`, `/resume` picker, `/compact` passes to the CLI; transcript written by the CLI |
 | Prompt history, multiline (shift/alt+enter, ctrl+j, `\`+enter), `!` shell, @ files | done | unit tests; history in the CLI's `history.jsonl` |
-| Images | done | ctrl+v from clipboard (wl-paste/xclip), pasted image paths; one whose `[Image #N]` was deleted is not sent |
+| Pasted text and images | done | as Claude Code 2.1.354 in a private tmux: more than 800 characters or two line ends fold into `[Pasted text #1 +29 lines]`, the same paste again writes it out; ctrl+v and right click from the clipboard, middle click from the selection (wl-paste/xclip); pasted absolute image paths; an image whose chip was deleted is not sent. src/pastes.js, test/inputbox.test.js |
+| Prompts sent while Claude works | done | they stand under the chat; Up takes them back, ctrl+x ctrl+s sends them now, Escape before any reply puts the prompt back. Missing: `/cost` at once, a reply to a queued `!` command; a prompt taken back stays in the engine's conversation. src/queue.js, test/inputbox.test.js |
+| ultracode, ultrathink, prompt suggestions | done | coloured, with the note above the input and alt+w; a suggestion is taken with Tab or Right. src/keywords.js |
 | Key bindings: esc interrupt, ctrl+c x2 exit, ctrl+d x2 exit, ctrl+x ctrl+k x2 stop the agents, ctrl+a/e/u/k/w, PgUp/PgDn | done | |
 | Editing keys and drafts | done | as Claude Code 2.1.354 in a private tmux: alt+b/f/d, alt+backspace and ctrl/alt+arrows by word part, ctrl+y and alt+y paste what was deleted, ctrl+_ undoes; Escape twice or ctrl+c clears a draft (into the history; after ctrl+c Up brings it back, and it stays out of `history.jsonl`), `History 3/4` in the border, ctrl+s stash (back after the next message), ctrl+g editor, alt+p model, ctrl+z suspend, `?` shortcuts. The `?` list is stock's and names keys the tui does not have yet: ctrl+t, ctrl+], /btw and /keybindings. src/drafts.js, src/undo.js, src/suspend.js, test/drafts.test.js |
 | Thread tabs: alt+1..9 tab N, alt+0 main, alt+\` last tab (`~/.claude/tui-keys.json` `tab.goto` / `tab.last` override); click on a thread on the tmux band | added | tab 0 = the full main chat; tab N = plaude thread N's main-chat turns and its agents' transcripts, by time, agent messages labelled `name ›`. There is no tab row: the threads to click are on plaude's tmux band, which also colours the one shown. A click there shows the thread, a click on the thread already shown goes back to main, and a double click counts once. A finished thread stays on the band until its chat is left. While a thread is shown the hint row starts with `thread N · <label> · Alt+0 main`. Model: hooks/threadview.py, rerun when the record or a transcript changes. Keys parsed as ESC+key, CSI-u and xterm modifyOtherKeys forms (test/tabkeys.test.js, test/tabs.test.js, test/tabs-capture.sh, test/band-tmux.sh). ctrl+tab / ctrl+digit are not defaults (VS Code keeps ctrl+digit, sends ctrl+tab as tab); probe: test/keyprobe.sh |

@@ -171,7 +171,7 @@ export class Menu {
   after(was) { const e = this.app.editor; if (e.browsingHistory() || (e.text === was && !this.open)) this.closed = this.state(); }
   take(it, enter = false) {
     const { app } = this, e = app.editor, rest = it.kind === 'command' && it.from === 0 ? '' : e.text.slice(e.pos), gap = /^\s/.test(rest) ? '' : ' ';
-    const put = t => { const text = e.text.slice(0, it.from) + t; e.put({ text: text + rest, pos: text.length, images: e.images }); };
+    const put = t => { const text = e.text.slice(0, it.from) + t; e.put({ text: text + rest, pos: text.length }); };
     if (it.kind === 'command') {
       const whole = it.from === 0;
       put(it.name + (whole && enter ? '' : gap));

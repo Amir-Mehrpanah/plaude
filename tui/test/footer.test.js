@@ -38,7 +38,7 @@ test('stopped agent shows status prefix and selection marker', () => {
 
 test('hint row text per state', () => {
   assert.equal(strip(hintLine(state())), '⏸ manual mode on · ↓ to manage');
-  assert.equal(strip(hintLine(state({ busy: true }))), '⏸ manual mode on · esc to stop · ↓ to manage');
+  assert.equal(strip(hintLine(state({ busy: true }))), '⏸ manual mode on · esc to interrupt · ↓ to manage');
   assert.equal(strip(hintLine(state({ agents: new Map(), agentOrder: () => [] }))), '⏸ manual mode on (shift+tab to cycle)');
   assert.equal(strip(hintLine(state({ focus: 'agents', agentSel: 1 }))), 'enter to view · x to stop · ctrl+x ctrl+k to stop all agents');
 });

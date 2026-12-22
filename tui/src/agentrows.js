@@ -1,6 +1,7 @@
 // The agent rows under the input: when a finished agent's row goes, what the transcript
 // says about its end, and the mouse on the rows and in the input. All as Claude Code
 // 2.1.354 was seen to do it in a private tmux (test/agentrows.test.js).
+import { clear } from './pastes.js';
 import { C, fg, bg, padEnd } from './ansi.js';
 import { fmtDuration } from './footer.js';
 import { clickOffset } from './inputwrap.js';
@@ -84,7 +85,7 @@ export function mouse(app, m) {
   else if (t.agent && t.agent === p.agent) { if (app.viewing !== t.agent) app.view(t.agent); selectRow(app, t.agent); app.render(); }
   else if (t.input !== undefined && p.x === m.x && p.y === m.y && m.x > 2) {
     const e = app.editor;
-    e.pos = clickOffset(e.text, e.rows()[t.input], m.x - 3); e.goal = null;
+    e.pos = clear(e.text, clickOffset(e.text, e.rows()[t.input], m.x - 3), -1); e.goal = null;
     app.focus = 'input'; app.render();
   }
   return true;

@@ -1,7 +1,7 @@
 // A resumed session's earlier conversation, read from the transcript the CLI wrote
 // (~/.claude/projects/<cwd>/<id>.jsonl), as the steps App replays through the same
 // code that draws live messages:
-//   { kind: 'user', text }        a prompt                          -> pushUser
+//   { kind: 'user', text, images } a prompt and the images in it    -> pushUser
 //   { kind: 'command', text }     a slash command ("/name args")    -> pushCommand
 //   { kind: 'message', message }  an assistant message or a user
 //                                 message carrying tool results      -> onMessage
@@ -13,6 +13,7 @@
 // harness-injected user text (reminders, notifications, command output) is skipped.
 
 import { stripTabHint } from './route.js';
+import { untagged } from './pastes.js';
 import { parseEnd } from './agentrows.js';
 import { isResumePrompt } from './workflows.js';
 import { attached } from './attached.js';
@@ -25,10 +26,13 @@ function userText(content) {
   return content.filter(b => b.type === 'text').map(b => b.text).join('\n');
 }
 
+// '[Image #3]' for each image of a prompt.
+export const imageChips = c => (Array.isArray(c) && c.some(b => b.type === 'image') ? (userText(c).match(/\[Image #\d+\]/g) || []).slice(0, c.filter(b => b.type === 'image').length) : []);
+
 // A message sent while Claude was working (the text typed with a plan's approval), or null.
 export function sentMidTurn(e) {
   const a = e?.type === 'attachment' && !e.isSidechain ? e.attachment : null;
-  return a?.type === 'queued_command' && a.commandMode === 'prompt' && a.origin?.kind === 'human' && typeof a.prompt === 'string' ? a.prompt : null;
+  return a?.type === 'queued_command' && a.commandMode === 'prompt' && a.origin?.kind === 'human' ? untagged(userText(a.prompt)) || null : null;
 }
 
 export function replaySteps(entries) {
@@ -44,7 +48,7 @@ export function replaySteps(entries) {
     if (e.type !== 'user' || !e.message) continue;
     const c = e.message.content;
     if (Array.isArray(c) && c.some(b => b.type === 'tool_result')) { steps.push({ kind: 'message', message: { type: 'user', uuid: e.uuid, message: e.message, tool_use_result: e.toolUseResult } }); continue; }
-    const text = stripTabHint(userText(c)).trim();
+    const own = untagged(stripTabHint(userText(c))).trimEnd(), text = own.trimStart();
     if (!text) continue;
     const cmd = /<command-name>([^<]*)<\/command-name>/.exec(text);
     if (cmd) {
@@ -57,7 +61,8 @@ export function replaySteps(entries) {
     if (end) { steps.push({ kind: 'agentend', end }); continue; }
     if (text === '[Request interrupted by user]') { steps.push({ kind: 'message', message: { type: 'user', uuid: e.uuid, message: { content: [{ type: 'text', text }] } } }); continue; }
     if (HARNESS.some(h => text.startsWith(h)) || isResumePrompt(text)) continue;
-    steps.push({ kind: 'user', text });
+    const images = imageChips(c);
+    steps.push({ kind: 'user', text: own, ...(images.length ? { images } : {}) });
   }
   return steps;
 }

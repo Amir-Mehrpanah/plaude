@@ -53,3 +53,5 @@ export function shellOutput(out, dir) {
   const start = out.slice(0, PREVIEW), nl = start.lastIndexOf('\n');
   return `Output too large (${(Buffer.byteLength(out) / 1024).toFixed(1)}KB). Full output saved to: ${file}\n\nPreview (first 2KB):\n${nl > PREVIEW / 2 ? start.slice(0, nl) : start}\n...`;
 }
+// Under a prompt, a row for each image that went with it.
+export const imageRows = (images = []) => images.map(t => fg(C.dim, '  ⎿  ') + t);

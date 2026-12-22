@@ -133,20 +133,18 @@ test('App: a prompt typed on tab 1 goes as typed, and a mismatch notice stays on
   assert.ok(body.includes('  → sorted to thread 3 · Alt+3'), body.join('\n'));
 });
 
-test('App: the tab is recorded at submit, even when the send waits and the user switches tab', () => {
+test('App: the tab is recorded at submit, even when the prompt waits and the user switches tab', () => {
   const { a, sent, marks } = app();
   a.threadModel.onView(VIEW);
   a.busy = true; // a turn is running: the send queues
   a.tabs.select(3);
   a.editor.set('tidy the build script');
   a.submit();
-  assert.deepEqual(sent, [], 'queued');
   a.tabs.select(0);
-  a.busy = false; a.flushQueued();
-  assert.equal(sent[0], 'tidy the build script');
+  assert.deepEqual(sent, [[{ type: 'text', text: 'tidy the build script' }]], 'the engine keeps it until the turn is over');
   assert.deepEqual(marks, [[H('tidy the build script'), 3]], 'the tab typed on, not the one shown at send');
-  a.tabs.select(0);
   a.editor.set('on main');
+  a.busy = false;
   a.submit();
   assert.equal(marks.length, 1, 'tab 0 records nothing');
 });
