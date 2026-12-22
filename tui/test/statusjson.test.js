@@ -80,6 +80,44 @@ test('the plan usage is asked for once at the start, and after a turn only when 
   s.message({ type: 'result' }); assert.equal(q.calls, 2);
 });
 
+test('a local command\'s result, with no API time, leaves the total; a compaction\'s is read', async () => {
+  let ms = 11;
+  const q = engine(), get = q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET, s = new StatusInfo();
+  q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async function () { const u = await get.call(this); u.session.total_api_duration_ms = ms; return u; };
+  await s.start(q);
+  const api = () => json(s).cost.total_api_duration_ms;
+  s.message({ type: 'result', duration_api_ms: 35 }); assert.equal(api(), 35);
+  s.message({ type: 'result', duration_api_ms: 0 }); assert.equal(api(), 35, '/rename, /model');
+  assert.equal(q.calls, 1);
+  ms = 61;
+  s.message({ type: 'system', subtype: 'compact_boundary' });
+  s.message({ type: 'result', duration_api_ms: 0 }); assert.equal(api(), 35);
+  await new Promise(r => setTimeout(r, 5));
+  assert.deepEqual([api(), q.calls], [61, 2]);
+  s.message({ type: 'result', duration_api_ms: 80 }); assert.equal(api(), 80);
+  s.reset(); assert.equal(api(), 0, '/clear starts again');
+});
+
+test('at /clear a reply\'s limits stay; get_usage fills only a window no reply has told of', async () => {
+  const s = new StatusInfo(), used = () => Object.values(json(s).rate_limits).map(w => w.used_percentage);
+  await s.start(engine());
+  assert.deepEqual(used(), [42.5, 23.7]);
+  s.message(event({ rateLimitType: 'five_hour', utilization: 0.5, resetsAt: 1797984000 }));
+  await s.start(engine({ async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET() {
+    return { rate_limits: { five_hour: { utilization: 42, resets_at: '2026-12-23T00:00:00.000Z' }, seven_day: { utilization: 24, resets_at: '2026-12-26T00:00:00.000Z' } } }; } }));
+  assert.deepEqual(used(), [50, 24]);
+});
+
+test('scratchpad_dir only when the engine has one', async () => {
+  const s = new StatusInfo();
+  s.message({ type: 'system', subtype: 'init', cwd: '/w' });
+  assert.ok(!('scratchpad_dir' in json(s)));
+  s.message({ type: 'system', subtype: 'init', cwd: '/w', scratchpad_dir: '/tmp/x/scratchpad' });
+  assert.equal(json(s).scratchpad_dir, '/tmp/x/scratchpad');
+  s.reset(); // /clear: another session, another folder
+  assert.ok(!('scratchpad_dir' in json(s)));
+});
+
 test('--add-dir and the settings\' directories are listed; an engine without the calls is no error', async () => {
   const s = new StatusInfo();
   await s.start({});

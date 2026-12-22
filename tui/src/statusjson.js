@@ -2,7 +2,8 @@
 // engine reports: the plan's 5h/7d windows from `rate_limit_event`, cost from `result`,
 // the rest asked for at the start and after a turn. Field for field as Claude Code
 // 2.1.354 sends it (compared on the fake API), except `prompt_cache`,
-// which the engine does not report, and `pr`.
+// which the engine does not report, and `pr`. `scratchpad_dir` is there when the engine says
+// it has one; stock's own sessions can have one where an engine under the SDK has none.
 import path from 'node:path';
 import { transcriptPath } from './settings.js';
 import { branch, repo, worktreeName } from './gitinfo.js';
@@ -36,11 +37,11 @@ const THINKS = /^claude-(fable-|[a-z]+-5-[5-9](?!\d))/;
 export const EMPTY = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
 
 export class StatusInfo {
-  constructor(onChange = () => {}) { this.onChange = onChange; this.limits = {}; this.reset(); }
+  constructor(onChange = () => {}) { this.onChange = onChange; this.limits = {}; this.told = new Set(); this.reset(); }
   // Another conversation; the plan's windows are the account's and stay.
   reset() {
     this.cost = { usd: 0, api: 0, added: 0, removed: 0 }; this.started = Date.now();
-    this.usage = null; this.sizes = {}; this.applied = {}; this.cwd = this.transcript = this.agent = null; this.fast = false; this.edited = false; this.promptId = null;
+    this.usage = null; this.sizes = {}; this.applied = {}; this.cwd = this.transcript = this.agent = this.scratchpad = null; this.fast = false; this.edited = false; this.promptId = null;
   }
   // At a start: the figures so far (a resumed session has cost and context already).
   // One get_usage is one read of the plan's usage, as Claude Code itself does at a start.
@@ -69,9 +70,10 @@ export class StatusInfo {
       this.cost = { usd: s.total_cost_usd, api: s.total_api_duration_ms, added: s.total_lines_added, removed: s.total_lines_removed };
       this.started = Date.now() - s.total_duration_ms;
     }
+    // A window a reply has told of stays: get_usage can be older, and stock keeps the reply's.
     for (const k of ['five_hour', 'seven_day']) {
       const w = u.rate_limits?.[k];
-      if (typeof w?.utilization === 'number' && w.resets_at) this.limits[k] = { used_percentage: w.utilization_precise ?? w.utilization, resets_at: seconds(w.resets_at) };
+      if (!this.told.has(k) && typeof w?.utilization === 'number' && w.resets_at) this.limits[k] = { used_percentage: w.utilization_precise ?? w.utilization, resets_at: seconds(w.resets_at) };
     }
     this.onChange();
   }
@@ -96,7 +98,7 @@ export class StatusInfo {
       const all = i.unifiedWindows || (i.rateLimitType ? { [i.rateLimitType]: i } : {});
       for (const k of ['five_hour', 'seven_day']) {
         const w = all[k];
-        if (typeof w?.utilization === 'number' && w.resetsAt) this.limits[k] = { used_percentage: percent(w.utilization), resets_at: w.resetsAt };
+        if (typeof w?.utilization === 'number' && w.resetsAt) { this.limits[k] = { used_percentage: percent(w.utilization), resets_at: w.resetsAt }; this.told.add(k); }
       }
       this.onChange();
     } else if (m.type === 'assistant' && !m.parent_tool_use_id && m.message?.usage && m.message.model !== '<synthetic>') {
@@ -106,18 +108,20 @@ export class StatusInfo {
       // The message came with the count of its beginning; this is the whole reply's.
       this.usage = { ...this.usage, output_tokens: m.event.usage.output_tokens }; this.onChange();
     } else if (m.type === 'system' && m.subtype === 'compact_boundary') {
-      this.usage = EMPTY; this.onChange();
+      this.usage = EMPTY; this.edited = true; this.onChange(); // its request's time is only in get_usage
     } else if (m.type === 'system' && m.subtype === 'session_title_changed') {
       this.title = m.title || null; this.onChange();
     } else if (m.type === 'system' && m.subtype === 'init') {
       if (m.cwd) this.cwd = m.cwd;
+      if (m.scratchpad_dir) this.scratchpad = m.scratchpad_dir;
     } else if (m.type === 'result') {
       if (typeof m.total_cost_usd === 'number') this.cost.usd = m.total_cost_usd;
-      if (typeof m.duration_api_ms === 'number') this.cost.api = m.duration_api_ms;
+      // The session's total, but 0 when a local command (/model, /rename, /compact) ends.
+      if (m.duration_api_ms > this.cost.api) this.cost.api = m.duration_api_ms;
       if (m.fast_mode_state) this.fast = m.fast_mode_state === 'on';
       for (const [id, u] of Object.entries(m.modelUsage || {})) if (u.contextWindow) this.sizes[id] = u.contextWindow;
       this.readContext(); // a /model, or the window's size, may have come with this result
-      // Lines added and removed are only in get_usage.
+      // Lines added and removed, and a compaction's time, are only in get_usage.
       if (this.edited) { this.edited = false; this.readUsage(); }
     }
   }
@@ -138,6 +142,7 @@ export class StatusInfo {
     const linked = worktreeName(cwd), origin = repo(cwd);
     return {
       session_id: sessionId, transcript_path: this.transcript || (sessionId ? transcriptPath(project, sessionId) : null), cwd,
+      ...(this.scratchpad ? { scratchpad_dir: this.scratchpad } : {}),
       ...(this.promptId ? { prompt_id: this.promptId } : {}),
       ...(agent ? { agent_type: agent } : {}),
       ...(this.applied.effort ? { effort: { level: this.applied.effort } } : {}),
