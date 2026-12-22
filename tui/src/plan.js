@@ -194,7 +194,7 @@ export function askPlan(app, input, o, resolve) {
     if (waiting()) {
       if (p.free) later(p.free - Date.now());
       return p.free ? ['', '  ' + dim('Waiting for permission…')]
-        : [...wrap('Claude has a question for you. It shows once you send or clear what you\'re typing.', cols).map(dim), ''];
+        : [...wrap('Claude has a question for you. It shows once you send or clear what you\'re typing.', cols).map(dim), app.drafts?.line(cols) || ''];
     }
     if (!p.seen) { p.seen = Date.now(); app.scroll = 0; }
     p.hits = []; p.inner = null;

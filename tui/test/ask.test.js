@@ -16,6 +16,7 @@ const { threadLines } = await import('../src/tabs.js');
 const { replaySteps } = await import('../src/replay.js');
 const { App } = await import('../src/app.js');
 const { editText, editorCommand } = await import('../src/extedit.js');
+const { TextField } = await import('../src/textfield.js');
 
 const COLOUR = { question: 'Which colour do you like?', header: 'Colour', multiSelect: false, options: [{ label: 'Red', description: 'A warm colour' }, { label: 'Blue', description: 'A cool colour' }] };
 const FRUITS = { question: 'Which fruits?', header: 'Fruits', multiSelect: true, options: [{ label: 'Apple', description: 'Crisp' }, { label: 'Pear', description: 'Soft' }, { label: 'Plum', description: 'Tart' }] };
@@ -206,6 +207,20 @@ test('App: a draft in the input keeps the keys until it is gone', () => {
   keys('\x15'); assert.ok(screen().includes('  You can answer in a moment'));
   a.prompt.free = 1; a.draw();
   assert.ok(screen().includes('  ❯ 1. Red')); assert.ok(!screen().some(l => l.startsWith('❯ ')));
+});
+
+test('App: ctrl+s at a waiting question is the input\'s own stash, which stays when it closes', () => {
+  const { a, ask, keys, screen } = app(), noted = t => screen().some(l => l.trim() === t);
+  a.editor.set('draft'); ask(COLOUR);
+  keys('\x13'); assert.equal(a.editor.text, ''); assert.ok(noted('draft stashed'));
+  a.prompt.free = 1; a.draw(); keys('\x1b'); assert.equal(a.prompt, null);
+  assert.equal(a.editor.text, ''); assert.ok(noted('draft stashed'));
+  keys('\x13'); assert.equal(a.editor.text, 'draft');
+});
+
+test('ctrl+_ does not undo in a field of a prompt', () => {
+  const f = new TextField(); for (const k of parseKeys('foo bar\x17\x1f')) f.key(k);
+  assert.equal(f.text, 'foo '); f.key(parseKeys('\x19')[0]); assert.equal(f.text, 'foo bar');
 });
 
 test('App: a question waits for the prompt before it, and for a screen opened over it', async () => {

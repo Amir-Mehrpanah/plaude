@@ -418,7 +418,6 @@ export class App {
       p.closed = true;
       if (this.prompt !== p) return;
       this.prompt = null; this._revealed = false;
-      if (p.stash) this.editor.set(p.stash + this.editor.text);
       if (r) resolve(r);
       this.render();
     };
@@ -437,6 +436,7 @@ export class App {
       if (wait > 0 && wait < Infinity) setTimeout(() => this.render(), wait).unref?.();
       return renderAsk(p, cols, { rows: this.out.rows || 24, editor: editorCommand().name });
     };
+    p.note = cols => this.drafts.line(cols);
     p.opened = () => { p.held = !!this.editor.text; p.free = 0; };
     signal?.addEventListener?.('abort', () => close());
     this.ask(p, signal);
@@ -451,7 +451,6 @@ export class App {
       if (this.scroll > 0 && (k.name === 'return' || /^[1-9]$/.test(k.seq || ''))) { this.scroll = 0; this._revealed = true; this.render(); return true; }
     }
     if (p.held && k.name !== 'escape' && !(k.ctrl && k.name === 'c')) {
-      if (k.ctrl && k.name === 's' && this.editor.text) { p.stash = this.editor.text; this.editor.clear(); this.render(); return true; }
       return false;
     }
     if (p.held) p.act({ type: 'cancel' });

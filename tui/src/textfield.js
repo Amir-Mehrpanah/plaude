@@ -19,7 +19,8 @@ export class TextField {
     e.backspace(); e.insert('\n');
     return true;
   }
-  key(k) { this.editor.key(k); }
+  // ctrl+_ undoes in the main input only.
+  key(k) { if (!(k.ctrl && k.name === '_')) this.editor.key(k); }
   // Does this key type something, wherever in the prompt the focus is?
   static types(k) { return k.paste !== undefined || (!!k.seq && !k.ctrl && !k.meta && k.seq >= ' ' && k.name !== 'backspace' && !k.seq.startsWith('\x1b')); }
   // The rows of the field, `w` columns wide, with the cursor when it has the focus.

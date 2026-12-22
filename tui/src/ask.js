@@ -226,7 +226,7 @@ export function renderAsk(p, cols, { rows = Infinity, editor = 'VS Code' } = {})
     out.push('');
     ['Submit answers', 'Cancel'].forEach((t, i) => option('r' + i, [fg(C.dim, `${i + 1}. `) + paint(t, p.review === i)], p.review === i));
   }
-  out.push('', ...(p.held ? [''] : []), ...hint(p, cols, editor).map(l => '  ' + fg(C.dim, l)), ...(p.held ? [''] : []));
+  out.push('', ...(p.held ? [''] : []), ...hint(p, cols, editor).map(l => '  ' + fg(C.dim, l)), ...(p.held ? [p.note?.(cols) || ''] : [])); // the row above the draft
   // It never gets shorter while it is open (at one width), so that its top stays in place.
   if (p.cols !== cols) { p.cols = cols; p.tall = 0; }
   p.tall = p.held ? 0 : Math.max(p.tall, Math.min(out.length, rows - 3));
