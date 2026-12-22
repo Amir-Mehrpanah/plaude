@@ -50,7 +50,7 @@ const KILL_MS = 3000; // how long the first ctrl+x ctrl+k counts
 // A prompt taller than the screen says how much of it stands above.
 const moreAbove = n => fg(C.yellow, ` ↑ ${n} more line${n === 1 ? '' : 's'} `);
 const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
-const SCREENS = ['/exit', '/quit', '/clear', '/resume', '/model', '/workflows', '/config', '/settings', '/help'];
+const SCREENS = ['/exit', '/quit', '/model', '/workflows', '/config', '/settings', '/help'];
 const LOCAL_CMDS = [
   { name: '/clear', description: 'Clear conversation history and free up context' },
   { name: '/exit', description: 'Exit the REPL' },
@@ -245,7 +245,7 @@ export class App {
       pass: this.opts.pass, promptSuggestions: this.wantsSuggestions(),
       canUseTool: (name, input, o) => this.askPermission(name, input, o),
       onMessage: current(m => this.onMessage(m)), onHook: current(i => this.status.hook(i)),
-      onExit: current(e => { if (e && !this.exiting) this.pushText(`Engine error: ${e.message}`, { dotColour: C.red }); this.busy = false; this.render(); }),
+      onExit: current(e => { if (e && !this.exiting) this.pushText(`Engine error: ${e.message}`, { dotColour: C.red }); this.busy = false; engine.ended = true; this.queue.stranded(); this.render(); }),
     });
     this.status.start(this.engine.q, this._lastUsage, this._lastTitle);
     this.engine.q.initializationResult?.().then(r => {
@@ -519,7 +519,7 @@ export class App {
 
   newSession(mode = this.permissionMode) {
     this.permissionMode = mode;
-    this.engine.close(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.queue.reset(); this.suggested = ''; this.sessionId = null; this.opts.continueSession = false; this.start();
+    this.engine.close(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.suggested = ''; this.sessionId = null; this.opts.continueSession = false; this.start(); this.queue.moved();
   }
 
   // ---- input submission
@@ -552,7 +552,7 @@ export class App {
     if (t === '/help') { this.pushUser(t); this.pushResult(this.commands.map(c => `${c.name}  ${c.description || ''}`).join('\n')); return; }
     if (t.startsWith('!')) return void this.runBash(t.slice(1).trim());
     this.pushUser(p.shown, p.images.map(i => `[Image #${i.id}]`)); this.attached.watch(this.lines.at(-1), p.text);
-    const message = content(p, this.shellContext());
+    const context = this.shellContext(), message = content(p, context), uuid = randomUUID();
     // The tab typed on, recorded for this exact message now: the send may wait in the
     // queue while the user switches tabs (hooks/tabhint.py reads it at the turn's start).
     if (!t.startsWith('/') && this.tabs.sel) {
@@ -560,8 +560,8 @@ export class App {
       this.route.submitted(this.tabs.sel, h);
       this.opts.selSignal?.mark?.(h, this.tabs.sel);
     }
-    this.send(message, undefined, quiet);
-    this.early = { item: this.lines.at(-1), p };
+    this.send(message, { uuid }, quiet);
+    this.early = { item: this.lines.at(-1), p, uuid, context };
   }
   // A prompt that waited, now that Claude reads it.
   typed(p) {
@@ -579,13 +579,18 @@ export class App {
     this.render();
   }
   // Escape or ctrl+c while Claude works. When nothing of the reply is there yet and nothing
-  // else was typed, the prompt comes back into the input, as in Claude Code.
+  // else was typed, the prompt comes back into the input, as in Claude Code, and leaves the
+  // conversation: a control request the SDK documents but has no method for.
   interrupt() {
     const e = this.early, ed = this.editor;
     this.engine.q.interrupt().catch(() => {});
     if (!e || ed.text || this.live || this.queue.items.length || this.lines.at(-1) !== e.item) return;
     this.early = null; this.tookBack = true;
     this.lines.pop();
+    if (this.engine.q.request) {
+      this.engine.q.request({ subtype: 'rewind_conversation', target_message_uuid: e.uuid, if_unanswered: true }).catch(() => {});
+      if (e.context) this.pendingBash = this.engineContext = e.context; // for the next one
+    }
     const text = ed.pastes.adopt(e.p.raw, e.p.items, true);
     ed.put({ text, pos: text.length });
   }
@@ -666,13 +671,15 @@ export class App {
   pushCommand(t) { this.push({ render: () => ['', bg(C.userBg, fg(C.dim, '❯') + ' ' + fg(C.userFg, t) + ' ')] }); }
   // Result line: dim "⎿" gutter, text in the default colour (styled spans allowed).
   pushNote(text) { this.push({ render: () => [fg(C.dim, '  ⎿ \u00a0') + text] }); }
-  resumePicker() {
+  // `kept`: called when it closes with the conversation still the same.
+  resumePicker(kept = () => {}) {
     const sessions = S.listSessions(this.cwd);
-    if (!sessions.length) return this.pushResult('No conversations found to resume');
+    if (!sessions.length) { this.pushResult('No conversations found to resume'); return kept(); }
     this.openPrompt(['Resume Session'], 'Pick a conversation:', sessions.map(s => ({ label: `${new Date(s.mtime).toLocaleString()}  ${s.first}`, r: () => s.id })), id => {
-      if (!id) return;
+      if (!id) return kept();
       this.engine.close(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = id; this.start();
       this.pushText(`Resumed ${id}`, { dim: true });
+      this.queue.moved();
     }, undefined, true);
   }
 

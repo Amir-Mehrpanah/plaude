@@ -25,6 +25,10 @@ export function clear(text, pos, d) {
   return !c ? pos : d < 0 ? c[0] : c[1];
 }
 
+// Whether a blank goes in before `s`, typed or pasted at `pos`: right behind an image, unless
+// it begins with a blank or one of , . ; : ! ? ) ] itself.
+export const afterImage = (text, pos, s, items) => !/^[\s,.;:!?)\]]/.test(s) && chips(text).some(([, b, id]) => b === pos && items.get(id)?.type === 'image');
+
 export class Pastes {
   constructor() { this.items = new Map(); this.last = 0; this.latest = null; this.hint = 0; }
   // Keeps `x`, { type: 'text', content } or { type: 'image', mime, data }; returns its chip.
@@ -37,6 +41,7 @@ export class Pastes {
     let out = '', at = 0;
     for (const [a, b, id] of chips(text)) {
       const x = items[id];
+      if (x?.type === 'image' && !this.items.has(id)) { this.items.set(id, x); continue; } // dropped when it was sent
       if (!x || (!fresh && this.items.get(id) === x)) continue;
       out += text.slice(at, a) + this.add(x); at = b;
     }

@@ -33,11 +33,11 @@ function makeApp() {
   const cwd = fs.mkdtempSync(path.join(home, 'p-'));
   const app = new App({ cwd, fullscreen: true, stdout: { columns: 120, rows: 35, write() {} }, stdin: {}, threadModel: { poll() {} } });
   app.render = () => {}; app.statusLine = ['STATUS'];
-  app.sent = []; app.waiting = new Set(); app.flags = []; app.interrupts = 0;
+  app.sent = []; app.waiting = new Set(); app.flags = []; app.interrupts = 0; app.asked = [];
   const life = (uuid, state) => app.onMessage({ type: 'command_lifecycle', command_uuid: uuid, state });
   app.engine = {
-    send: (c, extra = {}) => { app.sent.push({ text: flat(c), ...extra }); if (extra.uuid) { app.waiting.add(extra.uuid); life(extra.uuid, 'queued'); } },
-    q: { interrupt: async () => { app.interrupts++; }, cancelAsyncMessage: async u => app.waiting.delete(u), applyFlagSettings: async f => { app.flags.push(f); } },
+    send: (c, extra = {}) => { app.sent.push({ text: flat(c), ...extra }); if (app.queue.items.some(x => x.uuid && x.uuid === extra.uuid)) { app.waiting.add(extra.uuid); life(extra.uuid, 'queued'); } },
+    q: { interrupt: async () => { app.interrupts++; }, request: async r => { app.asked.push(r); }, cancelAsyncMessage: async u => app.waiting.delete(u), applyFlagSettings: async f => { app.flags.push(f); } },
   };
   app.reads = () => { for (const u of [...app.waiting]) { app.waiting.delete(u); life(u, 'started'); } };
   app.keys = s => { for (const k of parseKeys(s)) app.onKey(k); };
@@ -109,6 +109,20 @@ test('images: paths alone in a paste, and the clipboard', () => {
   assert.deepEqual(calls.slice(0, 2), ['wl-paste --no-newline', 'wl-paste --primary --no-newline']);
 });
 
+test('a blank parts an image from what is typed or pasted behind it', () => {
+  const b = path.join(home, 'c.png'); fs.writeFileSync(b, PNG);
+  const after = f => { const e = new Editor(); e.paste(b); f(e); return e.text.replace('[Image #1]', 'I'); };
+  for (const [s, want] of [['abc', 'I abc'], [' x', 'I x'], ['(', 'I ('], ['}', 'I }'], ['é', 'I é'], [',', 'I,'], ['?', 'I?'], [')', 'I)'], [']', 'I]'], [';', 'I;']]) {
+    assert.equal(after(e => press(e, s)), want, 'typed ' + s); assert.equal(after(e => e.paste(s)), want, 'pasted ' + s);
+  }
+  assert.equal(after(() => {}), 'I', 'none while it is the last');
+  assert.equal(after(e => press(e, LEFT + RIGHT + 'a')), 'I a'); assert.equal(after(e => press(e, LEFT + 'a')), 'aI'); assert.equal(after(e => press(e, 'a' + UNDO)), 'I');
+  assert.equal(after(e => press(e, '\n')), 'I\n'); assert.equal(after(e => e.paste(b)), 'I [Image #2]'); assert.equal(after(e => e.paste(lines(5))), 'I [Pasted text #2 +4 lines]');
+  const mid = new Editor(); press(mid, 'this'); mid.paste(b); assert.equal(mid.text, 'this[Image #1]');
+  const long = new Editor(); long.paste(lines(5)); press(long, 'z'); assert.equal(long.text, '[Pasted text #1 +4 lines]z');
+  const typed = new Editor(); press(typed, '[Image #9]a'); assert.equal(typed.text, '[Image #9]a', 'no image behind it');
+});
+
 test('a queued prompt goes to the engine once and into the chat when it is read', () => {
   const app = makeApp(); app.say('first'); app.say('second'); app.say('third');
   assert.deepEqual(app.sent.map(x => x.text), ['first', 'second', 'third']);
@@ -164,6 +178,53 @@ test('Escape before any reply puts the prompt back, unless something else was ty
   assert.equal(app.editor.pastes.written(app.editor.text), 'look ' + lines(5));
   const other = makeApp(); other.say('first'); other.say('second'); other.keys(ESC);
   assert.equal(other.editor.text, ''); assert.ok(other.chat().includes('❯ first'));
+});
+
+test('the prompt Escape puts back leaves the conversation, and keeps its image number', () => {
+  const b = path.join(home, 'd.png'); fs.writeFileSync(b, PNG);
+  const app = makeApp(); app.pendingBash = app.engineContext = '<bash-input>ls</bash-input>';
+  app.keys(`\x1b[200~${b}\x1b[201~`); app.keys('see\r'); app.keys(ESC);
+  assert.equal(app.editor.text, '[Image #1] see'); assert.equal(prepare(app.editor).images.length, 1);
+  assert.deepEqual(app.asked, [{ subtype: 'rewind_conversation', target_message_uuid: app.sent[0].uuid, if_unanswered: true }]);
+  app.onMessage({ type: 'result', subtype: 'error_during_execution', terminal_reason: 'aborted_streaming' });
+  app.keys('\r'); assert.match(app.sent.at(-1).text, /^<bash-input>ls<\/bash-input>\n\[Image #1\] see\|IMAGE$/, 'what the ! command left goes along again');
+});
+
+// Another engine in place of this one, as start() makes it.
+const restartable = app => {
+  const { engine } = app; engine.close = () => { engine.ended = true; app.waiting.clear(); };
+  app.start = () => { app.busy = false; app.engine = { ...engine, ended: false }; app.started = (app.started || 0) + 1; };
+  app.ends = () => { app.onMessage({ type: 'result', subtype: 'success' }); };
+  return app;
+};
+
+test('/clear and /resume wait until what was sent before them is read', async () => {
+  for (const cmd of ['/clear', '/resume']) {
+    const app = restartable(makeApp()), pickers = []; app.resumePicker = kept => pickers.push(kept);
+    app.say('first'); app.say('stuck'); app.say(cmd); app.say('after');
+    assert.deepEqual(app.sent.map(x => x.text), ['first', 'stuck'], cmd); assert.equal(app.started, undefined);
+    assert.ok(app.rows().includes('❯ ' + cmd));
+    app.reads(); app.ends();
+    if (cmd === '/resume') { assert.equal(app.sent.length, 2, 'the picker is open'); assert.equal(pickers.length, 1); pickers[0](); } else assert.equal(app.started, 1);
+    assert.equal(app.sent.at(-1).text, 'after'); app.reads(); assert.equal(app.queue.items.length, 0);
+  }
+});
+
+test('a prompt the closed engine had not read goes to the next one', async () => {
+  const app = restartable(makeApp()); app.say('first'); app.say('stuck'); app.send('own', {});
+  const dir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', app.cwd.replace(/[^a-zA-Z0-9]/g, '-')); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '11111111-1111-4111-8111-111111111111.jsonl'), JSON.stringify({ type: 'user', message: { role: 'user', content: 'old one' }, uuid: 'u', timestamp: new Date().toISOString() }) + '\n');
+  app.resumePicker(); app.keys('\r');
+  assert.equal(app.started, 1); assert.deepEqual(app.sent.map(x => x.text), ['first', 'stuck', 'own', 'stuck']);
+  assert.equal(app.waiting.size, 1); app.reads(); assert.equal(app.queue.items.length, 0); assert.ok(app.chat().includes('❯ stuck'));
+});
+
+test('when the engine ends, Up still takes the queue back', async () => {
+  const app = makeApp(); app.start(); app.say('first'); app.say('stuck'); // /bin/true: it ends at once
+  for (let i = 0; i < 100 && !app.engine.ended; i++) await new Promise(r => setTimeout(r, 50));
+  assert.ok(app.engine.ended); assert.equal(app.busy, false);
+  app.keys(UP); await settled(app);
+  assert.equal(app.editor.text, 'stuck'); assert.equal(app.queue.items.length, 0);
 });
 
 test('shift, ctrl or alt with Up do nothing on an empty input', () => {

@@ -157,6 +157,7 @@ test('App: /clear forgets the pending submit', () => {
   a.editor.set('tidy the build script');
   a.submit();
   assert.equal(a.route.pending.length, 1);
+  a.busy = false; // while a turn runs it waits
   a.editor.set('/clear');
   a.submit();
   assert.equal(a.route.pending.length, 0);

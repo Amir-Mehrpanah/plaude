@@ -2,7 +2,7 @@
 import { graphemes } from './ansi.js';
 import { wrapRows, rowAt, rowHome, rowEnd, colAt, offsetAt } from './inputwrap.js';
 import { Undo, Kills, wordBefore, wordAfter } from './undo.js';
-import { Pastes, AGAIN_MS, chips, clear, cleaned, folds, imagePaths, readImage, clipboardImage, clipboardText } from './pastes.js';
+import { Pastes, AGAIN_MS, chips, afterImage, clear, cleaned, folds, imagePaths, readImage, clipboardImage, clipboardText } from './pastes.js';
 
 // A prompt in the history is its text, or { display, items } when pastes stand behind it.
 const display = e => (typeof e === 'string' ? e : e.display);
@@ -67,6 +67,8 @@ export class Editor {
     this.text = ''; this.pos = 0; this.hIdx = -1;
   }
   insert(s, kind = 'type') { this.change(kind, () => { this.text = this.text.slice(0, this.pos) + s + this.text.slice(this.pos); this.pos += s.length; }); }
+  // Typed or pasted: parted by a blank from an image right in front of it.
+  add(s, kind) { this.insert((afterImage(this.text, this.pos, s, this.pastes.items) ? ' ' : '') + s, kind); }
   backspace() { if (this.pos > 0) this.cut(this.prev(), this.pos, 'delete'); }
   onFirstRow() { return rowAt(this.rows(), this.pos) === 0; }
   atLastRow() { const rows = this.rows(); return rowAt(rows, this.pos) === rows.length - 1; }
@@ -74,7 +76,7 @@ export class Editor {
   // ctrl+v: the image on the clipboard, else its text. False when there is neither.
   pasteClipboard() {
     const image = clipboardImage();
-    if (image) { this.insert(this.pastes.add(image), 'paste'); return true; }
+    if (image) { this.add(this.pastes.add(image), 'paste'); return true; }
     const text = clipboardText();
     if (text) this.paste(text);
     return !!text;
@@ -83,15 +85,15 @@ export class Editor {
   // right after its chip is written out in place of it.
   paste(s) {
     const p = this.pastes, paths = imagePaths(s);
-    if (paths) return this.insert(paths.map(f => p.add(readImage(f))).join(' '), 'paste');
+    if (paths) return this.add(paths.map(f => p.add(readImage(f))).join(' '), 'paste');
     const text = cleaned(s), chip = p.again(this.text, text);
     if (chip) {
       p.latest = null;
       return this.change('paste', () => { this.text = this.text.slice(0, chip[0]) + text + this.text.slice(chip[1]); this.pos = chip[0] + text.length; });
     }
     p.latest = null;
-    if (!folds(text)) return this.insert(text, 'paste');
-    this.insert(p.add({ type: 'text', content: text }), 'paste');
+    if (!folds(text)) return this.add(text, 'paste');
+    this.add(p.add({ type: 'text', content: text }), 'paste');
     p.latest = { id: p.last, content: text }; p.hint = Date.now() + AGAIN_MS;
   }
   lineBounds() {
@@ -204,7 +206,7 @@ export class Editor {
     const held = k.shift || k.ctrl || k.meta;
     if (k.name === 'up') { if (!this.moveRow(-1) && !held) this.historyUp(); return; }
     if (k.name === 'down') { if (!this.moveRow(1) && !held) this.historyDown(); return; }
-    if (k.seq && !k.ctrl && !k.meta && k.seq >= ' ' && !k.name?.match?.(/^(up|down|left|right|tab|escape)$/)) this.insert(k.seq);
+    if (k.seq && !k.ctrl && !k.meta && k.seq >= ' ' && !k.name?.match?.(/^(up|down|left|right|tab|escape)$/)) this.add(k.seq);
   }
   wordLeft() { return Math.max(Math.min(this.base, this.pos), wordBefore(this.text, this.pos)); }
   delWord() { if (!this.pos) return; const m = /\S*\s*$/.exec(this.text.slice(this.pos > this.base ? this.base : 0, this.pos)); this.kill(this.pos - (m[0].length || 1), this.pos); }

@@ -5,13 +5,16 @@
 // The engine has a queue of its own, which gives them to the model between two tool calls or
 // all together after the turn. So they go to it at once, each under a uuid: a
 // `command_lifecycle` message says when one is read, and cancelAsyncMessage takes one back.
-// Only `!` commands, which the tui runs itself, wait here, and whatever comes after one.
+// Only what the tui does itself, `!` commands, /clear and /resume, waits here, and whatever
+// comes after one.
 import { randomUUID } from 'node:crypto';
 import { C, fg, bg, wrap, width } from './ansi.js';
 import { promptHash } from './route.js';
 import { tagged, untagged } from './pastes.js';
 
 const LATE_MS = 3000; // an engine that has not taken a prompt by then does not give it back
+const SWITCH = ['/clear', '/resume']; // to another conversation, once what stands before is read
+const ours = x => x.kind === 'bash' || x.kind === 'switch';
 const textBlock = text => ({ type: 'text', text });
 const imageBlock = i => ({ type: 'image', source: { type: 'base64', media_type: i.mime, data: i.data } });
 
@@ -20,7 +23,7 @@ const imageBlock = i => ({ type: 'image', source: { type: 'base64', media_type: 
 export function prepare(editor, tab = 0) {
   const raw = editor.text, p = editor.pastes, items = p.of(raw);
   const plain = p.written(raw).trimEnd(), text = p.written(raw.trimEnd(), tagged);
-  const kind = plain.trimStart()[0] === '!' ? 'bash' : plain.trimStart()[0] === '/' ? 'slash' : 'prompt';
+  const kind = plain.trimStart()[0] === '!' ? 'bash' : SWITCH.includes(plain.trim()) ? 'switch' : plain.trimStart()[0] === '/' ? 'slash' : 'prompt';
   return { raw, items, kind, tab, text, shown: kind === 'bash' ? plain : untagged(text),
     images: Object.entries(items).filter(([, x]) => x.type === 'image').map(([id, x]) => ({ id, ...x })) };
 }
@@ -37,12 +40,17 @@ export class PromptQueue {
   // Those the user typed; the tui's own (/workflows) are not shown and not taken back.
   get typed() { return this.items.filter(x => !x.silent); }
   add(item) { this.items.push(item); this.give(); this.app.render(); }
-  reset() { this.items = []; this.shell = null; }
-  // To the engine, up to the first `!` command.
+  // The engine these were given to is gone: they are nobody's, and Up takes them back.
+  stranded() { for (const x of this.items) x.uuid = null; }
+  // Another conversation is open: what was not read yet is read there, but for
+  // the tui's own, and on main: the threads were those of the other one.
+  moved() { this.stranded(); this.items = this.typed; for (const x of this.items) x.tab = 0; this.go(); }
+  go() { this.shell = null; this.next(); this.give(); this.app.render(); }
+  // To the engine, up to the first that is the tui's to do.
   give() {
-    if (this.shell) return;
+    if (this.shell || this.app.engine.ended) return;
     for (const x of this.items) {
-      if (x.kind === 'bash') break;
+      if (ours(x)) break;
       if (x.uuid) continue;
       x.uuid = randomUUID();
       x.there = new Promise(yes => { x.arrived = yes; });
@@ -74,15 +82,20 @@ export class PromptQueue {
     if (!this.app.busy) this.app.beginTurn();
     for (const x of mine) if (!x.silent) this.app.typed(x);
   }
-  // The turn is over: a `!` command that is next runs, and what waited behind it goes on.
+  // The turn is over: a `!` command, /clear or /resume that is next runs, and what waited behind it goes on.
   next() {
     const x = this.items[0];
-    if (this.shell || this.app.busy || x?.kind !== 'bash') return;
+    if (this.shell || this.app.busy || !x || !ours(x)) return;
     this.items.shift();
     this.app.editor.remember(x.raw, x.items);
+    if (x.kind === 'switch') {
+      if (x.shown.trim() === '/clear') return this.app.newSession();
+      this.shell = 'picker';
+      return this.app.resumePicker(() => this.go());
+    }
     const run = this.shell = this.app.runBash(x.shown.trim().slice(1).trim()).then(() => {
       if (this.shell !== run) return; // another conversation by now
-      this.shell = null; this.next(); this.give(); this.app.render();
+      this.go();
     });
   }
   // Takes `items` back from the engine; those it has begun to read stay. One must have got
@@ -121,9 +134,10 @@ export class PromptQueue {
   }
   // ctrl+x ctrl+s: the turn stops and what waits is read, together as after a turn.
   sendNow() {
+    if (this.app.engine.ended) return;
     const run = [];
     for (const x of this.items) { if (x.kind !== 'prompt' || x.silent) break; run.push(x); }
-    if (!run.length && this.items.length && this.items[0].kind !== 'bash') run.push(this.items[0]);
+    if (!run.length && this.items.length && !ours(this.items[0])) run.push(this.items[0]);
     if (!run.length) return void (this.items.length && this.app.engine.q.interrupt().catch(() => {}));
     this.holding(async () => {
       const back = await this.takeBack(run);
