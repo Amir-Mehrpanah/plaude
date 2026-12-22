@@ -72,6 +72,7 @@ export class Drafts {
     if (k.ctrl && !k.meta && k.name === 'g') {
       const text = editText(e.text, (cmd, args) => app.handOver(cmd, args));
       if (text !== e.text) e.put({ text, pos: text.length, images: e.images });
+      this.multi = false; // back from it, a draft of several lines gets the note again
       return true;
     }
     if (k.meta && !k.ctrl && k.name === 'p') { app.modelPicker(true); return true; }

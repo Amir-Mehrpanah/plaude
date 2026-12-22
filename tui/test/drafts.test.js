@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Editor } from '../src/editor.js';
-import { Undo } from '../src/undo.js';
+import { Undo, wordBefore, wordAfter } from '../src/undo.js';
 import { Vim } from '../src/vim.js';
 import { parseKeys } from '../src/keys.js';
 import { shortcutRows } from '../src/drafts.js';
@@ -68,7 +68,7 @@ test('undo: groups of typing, words, cuts and pastes', async () => {
 });
 
 test('history: label, changes kept while walking it, a draft cleared with ctrl+c', () => {
-  const saved = [], e = ed('my draft', ['one', 'two', 'one', 'three', 'three']), label = () => e.view().history;
+  const saved = [], e = ed('my draft', ['one', 'two', 'one', 'three']), label = () => e.view().history;
   e.save = t => saved.push(t);
   assert.equal(label(), '');
   press(e, UP); assert.deepEqual([e.text, label()], ['three', 'History 4/4']);
@@ -85,12 +85,37 @@ test('history: label, changes kept while walking it, a draft cleared with ctrl+c
   e.setAside(); assert.equal(e.aside, null, 'a prompt from the history is there already');
   press(e, UNDO); assert.equal(e.text, 'three');
 
-  e.put({ text: 'first', pos: 5 }); e.setAside(); press(e, 'second'); e.setAside(); assert.deepEqual(saved, ['first']);
-  press(e, 'third'); e.discard(); assert.deepEqual(saved, ['first', 'second', 'third']);
+  e.put({ text: 'first', pos: 5 }); e.setAside(); press(e, 'second'); e.setAside(); assert.deepEqual(saved, [], 'ctrl+c keeps it in memory');
+  press(e, 'third'); e.discard(); assert.deepEqual(saved, ['third']);
   press(e, UP); assert.deepEqual([e.text, label()], ['third', 'History 7/7']);
   e.put({ text: '   ', pos: 3 }); e.setAside(); assert.equal(e.aside, null);
-  press(e, 'first'); e.commit(); assert.deepEqual(e.history.slice(-3), ['second', 'third', 'first'], 'sent after all');
+  press(e, 'first'); e.commit(); assert.deepEqual(e.history.slice(-3), ['second', 'third', 'first'], 'sent after all'); assert.deepEqual(saved, ['third', 'first']);
   press(e, UNDO); assert.equal(e.text, '', 'undo does not go back past a message sent');
+});
+
+test('history: only what is sent or cleared with Escape is saved, and not twice in a row', () => {
+  const saved = [], e = ed(), cc = t => { press(e, t); e.setAside(); }, esc = t => { press(e, t); e.discard(); }, send = t => { press(e, t); e.commit(); };
+  e.save = t => saved.push(t);
+  send('B1'); esc('B1'); assert.deepEqual(saved, ['B1']);
+  cc('AA'); send('B2'); esc('AA'); assert.deepEqual(e.history, ['B1', 'B2', 'AA']);
+  cc('CC'); esc('CC'); esc('CC'); send('CC'); assert.deepEqual(saved, ['B1', 'B2', 'AA', 'CC']);
+  cc('Z'); send('CC'); assert.deepEqual(e.history, ['B1', 'B2', 'AA', 'CC', 'Z']); assert.equal(saved.length, 4);
+  cc('EE'); esc('FF'); send('EE');
+  assert.deepEqual(saved, ['B1', 'B2', 'AA', 'CC', 'FF', 'EE']); assert.deepEqual(e.history, ['B1', 'B2', 'AA', 'CC', 'Z', 'FF', 'EE']);
+  const next = ed('', ['P']); next.save = t => saved.push(t); // a later session writes its first one in any case
+  press(next, 'P'); next.commit(); press(next, 'P'); next.commit(); press(next, UP + UP);
+  assert.equal(saved.at(-1), 'P'); assert.equal(saved.length, 7); assert.equal(next.view().history, 'History 1/2');
+});
+
+test('word steps look only at the text near the cursor', () => {
+  const s = 'word foo.bar 你好世界。', long = s.repeat(6000), seen = [];
+  const { segment } = Intl.Segmenter.prototype;
+  Intl.Segmenter.prototype.segment = function (t) { seen.push(t.length); return segment.call(this, t); };
+  try {
+    assert.equal(wordBefore(long, long.length), long.length - 3); assert.equal(wordAfter(long, 0), 4);
+    assert.equal(wordAfter('ab  cd', 2), 6); assert.equal(wordBefore('ab  ', 4), 0); assert.equal(wordAfter('ab . ', 2), 5);
+  } finally { Intl.Segmenter.prototype.segment = segment; }
+  assert.ok(Math.max(...seen) < 10, String(seen));
 });
 
 test('vim: $ then k and j keep to the ends of the lines; ctrl+_ undoes a NORMAL command', () => {
@@ -139,6 +164,15 @@ test('App: Escape twice clears a draft into the history', t => {
   keys(UP); assert.equal(area()[1], '─── History 1/1 …');
 });
 
+test('App: a draft cleared with ctrl+c is not written to history.jsonl', () => {
+  const file = path.join(cfg, 'history.jsonl'); fs.rmSync(file, { force: true });
+  const { app, keys, area } = start();
+  keys('sent one\r'); app.busy = false; keys('cleared A\x03'); keys('cleared B\x03'); keys('sent two\r'); app.busy = false; keys('esc C\x1b\x1b');
+  assert.deepEqual(fs.readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l).display), ['sent one', 'sent two', 'esc C']);
+  keys(UP + UP + UP); assert.deepEqual(area().slice(1, 3), ['─── History 3/5 …', '❯ cleared B']);
+  const next = start(); next.keys(UP + UP); assert.deepEqual(next.area().slice(1, 3), ['─── History 2/3 …', '❯ sent two']);
+});
+
 test('App: ctrl+s stashes and brings back; sending a message brings it back too', () => {
   const { app, keys, area } = start();
   keys(`stash me${LEFT}${LEFT}\x13`); assert.deepEqual(area().slice(0, 3), ['draft stashed', RULE, '❯']);
@@ -164,6 +198,18 @@ test('App: ctrl+g edits the draft, which undo takes back', () => {
   app.handOver = (cmd, args) => { assert.equal(cmd, 'nano'); fs.appendFileSync(args.at(-1), ' and more\n'); };
   keys('text\x07'); assert.equal(app.editor.text, 'text and more');
   keys(UNDO); assert.equal(app.editor.text, 'text');
+});
+
+test('App: the ctrl+g note is there again after the editor, for a draft of several lines', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1e12 });
+  const { app, keys } = start(), note = 'ctrl+g to edit in nano', row = () => (app.draw(), app.drafts.line(120) && strip(app.drafts.line(120)).trim());
+  app.handOver = (cmd, args) => fs.appendFileSync(args.at(-1), '\nadded');
+  keys('a\nb'); assert.equal(row(), note);
+  t.mock.timers.tick(6000); keys('x'); assert.equal(row(), '');
+  keys('\x07'); assert.equal(row(), note);
+  keys(UNDO); assert.equal(row(), note); assert.equal(app.editor.text, 'a\nbx');
+  t.mock.timers.tick(6000); assert.equal(row(), '');
+  app.handOver = () => {}; keys('\x07'); assert.equal(row(), note, 'also when nothing was changed');
 });
 
 test('App: `?` shows the shortcuts in place of the rows under the input', () => {

@@ -8,9 +8,10 @@ import { Undo, Kills, wordBefore, wordAfter } from './undo.js';
 export class Editor {
   constructor(history = []) { this.history = history; this.hIdx = -1; this.text = ''; this.pos = 0; this.images = []; this.draft = '';
     this.undo = new Undo(); this.kills = new Kills(); // src/undo.js
-    this.cleared = new Set(); // drafts in the history that ctrl+c put there
+    this.cleared = new Set(); // drafts in the history that ctrl+c put there, in memory only
+    this.saved = null; // the last one this session wrote to the file
     this.aside = null; // a draft cleared with ctrl+c: Up on an empty input brings it back
-    this.save = () => {}; // a prompt goes into the history without being sent
+    this.save = () => {}; // writes a prompt to the history file
     this.width = Infinity; // columns per row of text (inputWidth), set at each draw
     this.goal = null; }
   // A leading '!' is drawn as the shell-mode prompt sign: the cursor stays after it.
@@ -36,10 +37,18 @@ export class Editor {
     this.change(kind, () => { this.text = text; this.pos = pos; this.images = [...images]; this.hIdx = -1; });
   }
   undoLast() { const s = this.undo.back(this.text); if (s) Object.assign(this, s); }
-  remember(text) { this.keepAside(); if (text.trim() && text !== this.history.at(-1)) { this.history.push(text); this.save(text); } }
-  keepAside() { const a = this.aside; this.aside = null; if (a) { this.remember(a.text); this.cleared.add(a.text); } }
+  // A prompt sent, or cleared with Escape: into the history and its file, unless this
+  // session wrote it there last. A copy that ctrl+c left in the history goes.
+  remember(text) {
+    this.keepAside();
+    if (!text.trim() || text === this.saved) return;
+    if (this.cleared.delete(text)) this.history.splice(this.history.lastIndexOf(text), 1);
+    this.history.push(text); this.saved = text; this.save(text);
+  }
+  // Never saved: what ctrl+c clears is not to turn up in a later session.
+  keepAside() { const a = this.aside; this.aside = null; if (a && a.text !== this.history.at(-1)) { this.history.push(a.text); this.cleared.add(a.text); } }
   // ctrl+c: the draft is kept for Up; with the next one, or a message sent, it goes into the
-  // history. A prompt from the history that was not changed is there already.
+  // history of this session. A prompt from the history that was not changed is there already.
   setAside() {
     const own = this.text.trim() && !this.historyLabel();
     if (own) { this.keepAside(); this.aside = this.state(); }
@@ -47,9 +56,7 @@ export class Editor {
   }
   discard() { this.remember(this.text); this.put({ text: '', pos: 0 }); }
   commit() {
-    this.keepAside();
-    if (this.cleared.delete(this.text)) this.history.splice(this.history.lastIndexOf(this.text), 1); // sent after all: once, at the end
-    if (this.text.trim()) this.history.push(this.text);
+    this.remember(this.text);
     this.undo = new Undo();
     this.text = ''; this.pos = 0; this.hIdx = -1;
   }
@@ -99,12 +106,12 @@ export class Editor {
     const g = this.goal;
     return g && g.pos === this.pos && g.text === this.text && g.logical === logical ? g.col : colAt(this.text, r, this.pos);
   }
-  // The history: a prompt sent twice in a row is there once. What is typed into one stays
+  // The history. What is typed into one stays
   // while the history is walked, and so does the draft under it.
   historyUp() {
     if (this.hIdx === -1) {
       if (!this.text && this.aside) { const a = this.aside; this.aside = null; this.put(a); this.pos = this.text.length; return; }
-      const past = this.history.filter((t, i, all) => t !== all[i - 1]);
+      const past = [...this.history];
       if (!past.length) return;
       this.draft = this.text; this.past = past; this.edits = new Map(); this.hIdx = past.length;
     }

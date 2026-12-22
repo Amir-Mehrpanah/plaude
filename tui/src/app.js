@@ -504,7 +504,6 @@ export class App {
     if (!raw.trim()) return;
     this.editor.commit();
     this.scroll = 0; // show the message just sent and its reply
-    S.appendHistory(this.cwd, raw, this.sessionId);
     const t = raw.trim();
     if (t === '/exit' || t === '/quit') return this.exit();
     if (t === '/clear') { this.newSession(); return this.render(); }
