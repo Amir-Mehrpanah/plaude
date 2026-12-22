@@ -269,6 +269,7 @@ export class App {
         else if (st.kind === 'user') this.pushUser(st.text, st.images);
         else if (st.kind === 'command') this.pushCommand(st.text);
         else if (st.kind === 'attached') this.push({ render: attachedRow(st.what) });
+        else if (st.kind === 'workflowend') this.workflows.replay(st.end);
         else if (st.kind === 'agentend') { const { text, ...opts } = endLine(st.end); this.pushText(text, opts); }
         else if (st.kind === 'turn') {
           const at = new Date(st.at || Date.now());
@@ -282,6 +283,7 @@ export class App {
   }
   onMessage(m) {
     if (process.env.CLAUDE_TUI_DEBUG) fs.appendFileSync(process.env.CLAUDE_TUI_DEBUG, `MSG ${m.type}/${m.subtype || ''} ${m.type === 'system' ? JSON.stringify(m).slice(0, 300) : ''}\n`);
+    if (this.workflows.hold(m)) return;
     if (m.session_id && !this.sessionId) this.sessionId = m.session_id;
     if (m.session_id) this.sessionId = m.session_id;
     // After a compaction the engine sends the messages it kept once more.
@@ -340,7 +342,7 @@ export class App {
         return;
       }
       case 'result': {
-        const secs = Math.round((this.busy ? Date.now() - this.turnStart : m.duration_ms || 0) / 1000);
+        const secs = Math.round((this.busy ? Date.now() - (this.since || this.turnStart) : m.duration_ms || 0) / 1000);
         this.busy = false; this.keepLive();
         const declined = !!this.declined && this.declined === this.turnStart;
         this.declined = null; this.early = null;
@@ -353,9 +355,11 @@ export class App {
         const done = new Date(); const hhmm = `${String(done.getHours()).padStart(2, '0')}:${String(done.getMinutes()).padStart(2, '0')}`;
         const summary = `✻ Crunched for ${fmtDuration(secs * 1000)} · done ${hhmm}`;
         const wait = waitingFor(waiting, this.workflows.live().length);
-        this.waitStart = wait ? this.turnStart : undefined;
-        if (wait) this.push({ render: () => ['', wait] });
+        this.waitStart = wait ? this.since || this.turnStart : undefined;
+        if (wait && this.workflows.resuming) ; // the turn that resumed a run says nothing
+        else if (wait) this.push({ render: () => ['', wait] });
         else if (!cancelled && !declined && this.turnStart) this.push({ render: () => ['', fg(C.dim, summary)] });
+        this.workflows.resuming = false;
         this.queue.next();
         return;
       }
@@ -577,7 +581,7 @@ export class App {
   send(content, extra, quiet) {
     if (this.busy) return this.queue.add({ kind: 'prompt', silent: true, content, extra, images: [] });
     this.workflows.turn();
-    this.beginTurn();
+    this.messageTurn(extra);
     if (quiet) quiet.then(() => this.engine.send(content, extra)); else this.engine.send(content, extra);
     this.render();
   }
@@ -601,7 +605,14 @@ export class App {
     return env ? !/^(0|false|no|off)$/i.test(env) : this.settings.promptSuggestionEnabled === true;
   }
   // `since`: the turn that ended waiting for its agents goes on, and its time with it.
-  beginTurn(since) { this.busy = true; this.suggested = ''; this.early = null; this.waitStart = undefined; this.turnStart = since || Date.now(); this.turnTokens = 0; this.verb = VERBS[Math.floor(Math.random() * VERBS.length)]; }
+  beginTurn(since) { this.busy = true; this.suggested = ''; this.early = null; this.waitStart = this.since = undefined; this.turnStart = since || Date.now(); this.turnTokens = 0; this.verb = VERBS[Math.floor(Math.random() * VERBS.length)]; }
+  // One that a message starts: its end tells the time since the turn that waits.
+  messageTurn(extra) {
+    const since = this.waitStart;
+    this.beginTurn();
+    this.since = since;
+    this.workflows.resuming = !!extra?.client_composed;
+  }
   runBash(cmd) {
     this.push({ render: cols => ['', bg(C.userBg, fg(204, '!') + ' ' + truncate(cmd, cols - 3))] });
     const ch = spawn(process.env.SHELL || 'bash', ['-c', cmd], { cwd: this.cwd });
@@ -848,7 +859,8 @@ export class App {
       for (const l of this.threadLive(cols)) body.push(l);
       body.push(...this.route.lines(this.tabs.sel).map(l => fg(C.yellow, l)), ...below);
     } else { this.chatRows(cols, body, marks); body.push(...below); }
-    if (!this.busy && this.viewing === 'main') body.push('');
+    if (this.prompt?.command) body.push(...this.workflows.waitRows());
+    else if (!this.busy && this.viewing === 'main') body.push('');
     return { body, foot, marks, width: laid, at, below: below.length };
   }
   render() {

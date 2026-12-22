@@ -110,7 +110,7 @@ function steps(s) {
     const inside = stack.findLast(x => x);
     const title = inside || 'step';
     if (out.at(-1)?.title !== title) out.push({ title, agents: [] });
-    out.at(-1).agents.push(text);
+    if (!out.at(-1).agents.includes(text)) out.at(-1).agents.push(text); // told once
   };
   for (let i = 0; i < s.length;) {
     const j = skip(s, i);

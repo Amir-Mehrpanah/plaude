@@ -8,6 +8,7 @@
 //   { kind: 'attached', what }    a file or folder the prompt named -> attachedRow
 //   { kind: 'turn', ms, at }      a finished turn (its "✻ ... for <dur> · done" line)
 //   { kind: 'agentend', end }     a background agent's end (parseEnd)   -> pushText
+//   { kind: 'workflowend', end }  a dynamic workflow's end (runEnd)   -> workflows.replay
 //   { kind: 'compact' }           a compaction boundary: what came before is dropped
 // Sidechain (subagent) and meta entries are not part of the main conversation, and
 // harness-injected user text (reminders, notifications, command output) is skipped.
@@ -15,7 +16,7 @@
 import { stripTabHint } from './route.js';
 import { untagged } from './pastes.js';
 import { parseEnd } from './agentrows.js';
-import { isResumePrompt } from './workflows.js';
+import { isResumePrompt, isSavedNote, pausedRun, runEnd } from './workflows.js';
 import { attached } from './attached.js';
 
 const HARNESS = ['<system-reminder>', '<task-notification>', '<local-command-', '<command-message>', '<bash-', 'Caveat: ', '[Request interrupted'];
@@ -37,8 +38,19 @@ export function sentMidTurn(e) {
 
 export function replaySteps(entries) {
   let steps = [];
+  const noted = entries.some(isSavedNote);
+  const paused = new Set(entries.map(e => (e?.type === 'user' ? pausedRun(userText(e.message?.content)) : null)).filter(Boolean));
   for (const e of entries) {
     if (!e || e.isSidechain) continue;
+    if (isSavedNote(e)) { steps.push({ kind: 'workflowend', end: { note: e.content } }); continue; }
+    // A run stopped by the user is told with the next prompt.
+    const told = e.type === 'attachment' && e.attachment?.commandMode === 'task-notification' && runEnd(String(e.attachment.prompt), noted, paused);
+    if (told) {
+      const { note, ...end } = told, at = steps.at(-1)?.kind === 'user' ? steps.length - 1 : steps.length;
+      if (note) steps.splice(at, 0, { kind: 'workflowend', end: { note } }); // it came when the run stopped
+      steps.push({ kind: 'workflowend', end });
+      continue;
+    }
     if (e.type === 'system' && e.subtype === 'compact_boundary') { steps = [{ kind: 'compact' }]; continue; }
     if (e.type === 'system' && e.subtype === 'turn_duration') { steps.push({ kind: 'turn', ms: e.durationMs || 0, at: e.timestamp }); continue; }
     if (sentMidTurn(e)) { steps.push({ kind: 'user', text: sentMidTurn(e) }); continue; }
@@ -59,6 +71,8 @@ export function replaySteps(entries) {
     }
     const end = text.startsWith('<task-notification>') && parseEnd(text);
     if (end) { steps.push({ kind: 'agentend', end }); continue; }
+    const run = text.startsWith('<task-notification>') && runEnd(text, noted, paused);
+    if (run) { steps.push({ kind: 'workflowend', end: run }); continue; }
     if (text === '[Request interrupted by user]') { steps.push({ kind: 'message', message: { type: 'user', uuid: e.uuid, message: { content: [{ type: 'text', text }] } } }); continue; }
     if (HARNESS.some(h => text.startsWith(h)) || isResumePrompt(text)) continue;
     const images = imageChips(c);

@@ -17,8 +17,8 @@ const SAVED_MS = 5000;  // and "plan saved"
 const HELD_MS = 1500;   // from an emptied draft to the prompt
 const EARLY_MS = 250;   // after it opens, no key meant for something else approves
 const ROOMY = 27;       // on a lower screen the blank rows and the second heading go
-const REJECTED = 'The user doesn\'t want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).';
-const STOP = ' STOP what you are doing and wait for the user to tell you how to proceed.';
+export const REJECTED = 'The user doesn\'t want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).';
+export const STOP = ' STOP what you are doing and wait for the user to tell you how to proceed.';
 const dim = s => fg(C.dim, s), sel = s => fg(C.select, s);
 
 const homely = f => (f === os.homedir() || f.startsWith(os.homedir() + path.sep) ? '~' + f.slice(os.homedir().length) : f);

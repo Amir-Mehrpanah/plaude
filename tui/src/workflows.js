@@ -16,6 +16,9 @@ import { tail, chatEntry } from './jsonl.js';
 import { readResult } from './results.js';
 import { scriptMeta, scriptPhases } from './workflowscript.js';
 import { heldRows, twice, armed, AGAIN } from './hold.js';
+import { colours, SCOPE } from './highlight.js';
+import { editDot } from './diff.js';
+import { REJECTED, STOP } from './plan.js';
 import * as S from './settings.js';
 
 const RED = 211, GREY = 239, BOX = C.userFg;
@@ -48,6 +51,22 @@ function chop(text, w) {
   return out;
 }
 
+// The rows chop() made of one line of a script, in the colours of its code.
+function coloured(rows) {
+  const segs = colours(rows.join(''), '.js');
+  let i = 0, used = 0;
+  return rows.map(row => {
+    let out = '', left = row.length;
+    while (left && i < segs.length) {
+      const [t, k] = segs[i], part = t.slice(used, used + left);
+      out += k ? fg(SCOPE[k], part) : part;
+      left -= part.length; used += part.length;
+      if (used >= t.length) { i++; used = 0; }
+    }
+    return out;
+  });
+}
+
 export class Run {
   constructor(o) { Object.assign(this, { status: 'running', progress: [], tokens: 0 }, o); }
   get live() { return this.status === 'running'; }
@@ -62,13 +81,18 @@ export class Run {
     if (a.state === 'error') return a.skipped ? 'skipped' : /workflow was stopped/.test(a.error || '') ? 'stopped' : 'failed';
     return !this.live ? 'stopped' : a.startedAt ? 'running' : 'queued';
   }
-  // [{ title, agents }]; agents outside any declared phase are under "Agents".
+  // [{ title, agents }], in the order the run came to them. Agents outside a phase are
+  // under "Agents" when there are no phases, under "Phase 0" when others are in one, and
+  // left out when the script names phases but never calls phase(): as in Claude Code.
   phases() {
-    const out = this.progress.filter(p => p.type === 'workflow_phase').map(p => ({ index: p.index, title: p.title, agents: [] }));
-    for (const a of this.agents) {
-      let p = out.find(x => (a.phaseIndex ? x.index === a.phaseIndex : x.title === (a.phaseTitle || 'Agents')));
-      if (!p) out.push(p = { index: a.phaseIndex, title: a.phaseTitle || 'Agents', agents: [] });
-      p.agents.push(a);
+    const out = [], none = this.agents.some(a => a.phaseIndex) ? 'Phase 0' : this.progress.some(p => p.type === 'workflow_phase') ? null : 'Agents';
+    for (const e of this.progress) {
+      if (e.type === 'workflow_phase') { out.push({ index: e.index, title: e.title, agents: [] }); continue; }
+      if (e.type !== 'workflow_agent' || !e.phaseIndex && !none) continue;
+      const index = e.phaseIndex || 0;
+      let p = out.find(x => x.index === index);
+      if (!p) out.push(p = { index, title: index ? e.phaseTitle || `Phase ${index}` : none, agents: [] });
+      p.agents.push(e);
     }
     return out.length ? out : [{ title: 'Agents', agents: [] }];
   }
@@ -78,16 +102,55 @@ export class Run {
 
 const ENDED = { completed: 'completed', failed: 'failed', killed: 'stopped', stopped: 'stopped', paused: 'paused', error: 'failed' };
 
+export const pausedRun = text => /^Resume the paused workflow by calling: .*?resumeFromRunId: '(wf_[\w-]+)'/s.exec(text)?.[1];
 export const isResumePrompt = text => /^Resume the (paused|stopped|failed) workflow by calling: Workflow\(\{scriptPath: /.test(text);
 
+const savedNote = (name, failed) => `Workflow "${name}" saved its finished agents' results · Claude can resume it (${failed ? 'every agent after a failed one' : 'some agents'} may run again)`;
+const unescape = t => t.replace(/&(lt|gt|quot|#39|amp);/g, (_, c) => ({ lt: '<', gt: '>', quot: '"', '#39': "'", amp: '&' })[c]);
+// The end of a run from the <task-notification> in a transcript, or null when it is about
+// something else. `note` is only there when `noted` says the transcript lacks its own.
+// `paused`: the runs a later prompt calls paused; to the SDK's engine they were stopped.
+export function runEnd(text, noted, paused) {
+  const tag = t => unescape(new RegExp(`<${t}>([\\s\\S]*?)</${t}>`).exec(text)?.[1]?.trim() || '');
+  const [, ended, how, error, stopped, verb] = /^(?:Dynamic workflow "([\s\S]*?)" (completed|failed)(?:: ([\s\S]*))?|Task "([\s\S]*)" was (stopped|paused) by the user\b.*)$/.exec(tag('summary')) || [];
+  const script = /\/([^/']+)-wf_[\w-]+\.js'/.exec(tag('recovery'))?.[1];
+  if (ended === undefined && (stopped === undefined || !script)) return null; // a shell is a "Task" too
+  const run = /resumeFromRunId: '(wf_[\w-]+)'/.exec(tag('recovery'))?.[1], held = verb === 'paused' || !!verb && !!paused?.has(run);
+  const n = t => Number(tag(t)) || 0, some = stopped !== undefined ? /are saved/.test(tag('recovery')) : how === 'failed' && n('agents_done') > 0;
+  return { description: ended ?? stopped, status: how || (held ? 'paused' : verb), error, duration: n('duration_ms'),
+    note: some && !noted && !held ? savedNote(script, n('agents_error') + n('agents_skipped') > 0) : null };
+}
+export const isSavedNote = e => e?.type === 'system' && e.subtype === 'informational' && /^Workflow "[\s\S]*" saved its finished agents' results/.test(e.content || '');
+
 export class Workflows {
-  constructor(app) { this.app = app; this.runs = new Map(); this.cancelled = new Set(); this.notes = new Map(); this.args = new Map(); this.held = []; }
+  constructor(app) { this.app = app; this.runs = new Map(); this.cancelled = new Set(); this.notes = new Map(); this.args = new Map(); this.held = []; this.pending = null; }
   has(id) { return this.runs.has(id); }
   // Once after No or Esc in the prompt: the turn ended there.
   wasCancelled() { const was = !!this.interrupted; this.interrupted = false; return was; }
   live() { return [...this.runs.values()].filter(r => r.live); }
   // Another conversation: its runs are its own.
-  reset() { for (const x of [this.runs, this.cancelled, this.notes, this.args]) x.clear(); this.held = []; }
+  reset() { for (const x of [this.runs, this.cancelled, this.notes, this.args]) x.clear(); this.held = []; this.pending = null; }
+
+  // ---- /workflows holds back what Claude Code does by itself when a background task ends:
+  // its line and the turn it starts come when the screen closes. True: `m` waits.
+  hold(m) {
+    if (!(this.app.prompt instanceof Panel && this.app.prompt.command)) { this.release(); return false; }
+    const task = m.type === 'system' && /task/.test(m.subtype || ''), end = task && m.subtype === 'task_notification';
+    if (!this.pending) {
+      if (!end || m.status === 'stopped' || this.app.busy) return false;
+      this.pending = [];
+    } else if (task && !end && (!m.task_id || this.runs.has(m.task_id))) return false; // the screen itself goes on
+    this.pending.push(m);
+    this.app.render();
+    return true;
+  }
+  release() {
+    const l = this.pending;
+    this.pending = null;
+    for (const m of l || []) this.app.onMessage(m);
+  }
+  // Between the chat and /workflows, where no blank row is.
+  waitRows() { return this.pending ? [dim('Background update waiting while this panel is open')] : []; }
 
   // ---- what the engine tells. True: the message was about a workflow.
   onSystem(m) {
@@ -111,7 +174,7 @@ export class Workflows {
       return true;
     }
     const r = this.runs.get(m.task_id);
-    if (!r && m.reason === 'unfinished_at_resume' && m.task_type === 'local_workflow') { this.app.pushText(m.summary); return true; }
+    if (!r && m.reason === 'unfinished_at_resume' && m.task_type === 'local_workflow') { this.unfinished(m.summary); return true; }
     if (!r) return false;
     if (m.subtype === 'task_progress') r.tokens = m.usage?.total_tokens ?? r.tokens;
     if (m.subtype === 'task_updated') this.end(r, ENDED[m.patch?.status], m.patch?.end_time, m.patch?.error);
@@ -134,18 +197,36 @@ export class Workflows {
     r.status = status; r.endTime = at || Date.now(); r.error = error;
     // Claude Code says so when there are results a later run can reuse.
     if (!['completed', 'paused'].includes(status) && r.done) {
-      const how = r.agents.some(a => ['failed', 'skipped'].includes(r.kind(a))) ? 'every agent after a failed one' : 'some agents';
-      this.note(`Workflow "${r.name}" saved its finished agents' results · Claude can resume it (${how} may run again)`);
+      r.saved = savedNote(r.name, r.agents.some(a => ['failed', 'skipped'].includes(r.kind(a))));
+      // After the line that says it failed, unless that waits.
+      if (status !== 'failed' || this.app.prompt?.command) this.saved(r);
     }
   }
+  // A run the last process of this session left, and whether it has results to go on from.
+  unfinished(summary) {
+    this.app.pushText(summary);
+    const [, name, run] = /^Background workflow "([\s\S]*)" \(run (wf_[\w-]+)\)/.exec(summary || '') || [];
+    if (!run || !this.app.sessionId) return;
+    let journal = '';
+    try { journal = fs.readFileSync(path.join(S.projectDir(this.app.cwd), this.app.sessionId, 'subagents', 'workflows', run, 'journal.jsonl'), 'utf8'); } catch { return; }
+    if (/^\{"type":"result"/m.test(journal)) this.note(savedNote(name));
+  }
+  // The end of a run in an earlier conversation (runEnd), drawn again.
+  replay({ note, ...end }) {
+    if (end.status) this.announce(new Run({ ...end, past: true }));
+    this.turn();
+    if (note) this.note(note);
+  }
+  saved(r) { if (r.saved) this.note(r.saved); r.saved = null; }
   announce(r) {
     const tell = (colour, text, end = '') => this.app.push({ render: cols => ['', ...wrap(text + end, cols - 2).map((l, i, all) => {
       const at = i === all.length - 1 && end && l.endsWith(end) ? l.length - end.length : l.length;
       return (i ? '  ' : fg(colour, '●') + ' ') + l.slice(0, at) + (at < l.length ? dim(l.slice(at)) : '');
     })] });
-    if (r.status === 'stopped' || r.status === 'paused') return void this.held.push(() => tell(C.yellow, `Task "${r.description}" was ${r.status} by the user`));
+    if (r.status === 'stopped' || r.status === 'paused') return void this.held.push(() => tell(r.status === 'paused' ? 231 : C.yellow, `Task "${r.description}" was ${r.status} by the user`));
     const what = r.status === 'failed' ? `failed: ${String(r.error || 'unknown error').replace(/\s+/g, ' ')}` : 'completed';
     tell(r.status === 'failed' ? RED : C.green, `Dynamic workflow "${r.description}" ${what}`, ` · ${fmtDuration(r.elapsed())}`);
+    this.saved(r);
   }
   // "Was stopped by the user" waits, as in Claude Code, for the next turn: Claude hears
   // of it there.
@@ -159,14 +240,15 @@ export class Workflows {
     const i = b.input || {};
     const text = i.name ? `dynamic workflow: ${i.name}` : i.scriptPath ? path.basename(i.scriptPath)
       : scriptMeta(i.script)?.description || String(i.script || '').split('\n')[0];
-    const item = { tool: true, render: cols => item.untitled ? [] : ['', ...wrap(`${text})`, cols - 11).map((l, n) => (n ? ' '.repeat(10) : fg(C.green, '●') + ' ' + bold('Workflow') + '(') + l)] };
+    const item = { tool: true, render: cols => item.untitled ? [] : ['', ...wrap(`${text})`, cols - 11).map((l, n) => (n ? ' '.repeat(10) : fg(editDot(item.state), '●') + ' ' + bold('Workflow') + '(') + l)] };
     this.app.toolItems.set(b.id, item);
     this.app.push(item);
   }
   // The tool result of a Workflow call; false when it is not about a run.
   result(b) {
-    const id = b.tool_use_id, { full: text } = readResult(b);
-    if (this.cancelled.has(id)) this.app.push({ tool: true, render: () => [dim('  ⎿ \u00a0Dynamic workflow cancelled')] });
+    const id = b.tool_use_id, { full: text } = readResult(b), item = this.app.toolItems.get(id);
+    if (item) item.state = b.is_error ? 'failed' : 'done';
+    if (this.cancelled.has(id) || readResult(b).stopped === 'refused') this.app.push({ tool: true, render: () => [dim('  ⎿ \u00a0Dynamic workflow cancelled')] });
     else if (b.is_error) this.app.pushOutcome(b);
     else if (!/Transcript dir: /.test(text)) return false;
     else {
@@ -181,12 +263,12 @@ export class Workflows {
       this.app.push({ tool: true, render: cols => this.resultLine(run()).flatMap(l => wrapStyled(l, cols)) });
     }
     const say = this.notes.get(id);
-    if (say) { this.notes.delete(id); this.app.pushUser(say); this.app.send(say); }
+    if (say) { this.notes.delete(id); this.app.pushUser(say); }
     return true;
   }
   resultLine(r) {
     const lead = '  ⎿ \u00a0';
-    if (!r || !this.shown(r) && r.status !== 'paused') return [dim(`${lead}/workflows to view dynamic workflow runs, or resume one that ended early`)];
+    if (!r || !this.shown(r) && r.status !== 'paused') return [dim(lead) + sel('/workflows') + dim(' to view dynamic workflow runs, or resume one that ended early')];
     if (r.live || r.status === 'paused') {
       const size = this.app.settings?.workflowSizeGuideline || 'medium';
       return [dim(`${lead}Running in background · `) + sel('/workflows') + dim(` to monitor and save · ${size} size (`) + sel('/config') + dim(')')];
@@ -206,7 +288,7 @@ export class Workflows {
     const right = `${r.done}/${all} · ${fmtDuration(r.elapsed(now))}${r.tokens ? ` · ↓ ${fmtTokens(r.tokens)} tokens` : ''}`;
     const col = r.live ? C.dim : r.status === 'completed' ? C.green : RED;
     const pad = ' '.repeat(Math.max(0, nameW - width(r.name)) + 2);
-    return (selected ? sel('❯') + ' ' + sel(`◯ ${r.name}`) : '  ' + fg(col, '◯ ') + dim(r.name)) + pad
+    return (selected ? sel('❯') + ' ' + (r.live ? sel('◯ ') : fg(col, '◯ ')) + sel(r.name) : '  ' + fg(col, '◯ ') + dim(r.name)) + pad
       + '▰'.repeat(n) + (n < BAR ? dim('▱'.repeat(BAR - n)) : '') + '  ' + (selected ? right : dim(right));
   }
   nameWidth(others = []) { return Math.max(4, ...others.map(width), ...this.rowIds().map(id => width(this.runs.get(id).name))); }
@@ -248,7 +330,7 @@ export class Workflows {
     const command = !r;
     if (command) this.readHistory();
     const p = new Panel(this, r, command);
-    p.shut = () => { if (this.app.prompt === p) this.app.prompt = null; this.app.render(); };
+    p.shut = () => { if (this.app.prompt === p) this.app.prompt = null; this.release(); this.app.render(); };
     this.app.focus = 'input';
     this.app.prompt = p; this.app.render();
   }
@@ -287,10 +369,11 @@ export function waitingFor(agents, flows) {
 
 const GLYPH = { running: ['●', GREY], queued: ['◌', GREY], stopped: ['◌', GREY], done: ['✔', C.green], failed: ['✘', RED], skipped: ['✘', GREY] };
 const WORD = { running: 'Running', queued: 'Queued', stopped: 'Stopped', done: 'Completed', failed: 'Failed', skipped: 'Skipped' };
-const FILTERS = [['running', 'running'], ['queued', 'queued'], ['done', 'completed'], ['failed', 'failed'], ['skipped', 'skipped'], ['stopped', 'stopped']];
+const FILTERS = [['running', 'running'], ['queued', 'queued'], ['failed', 'failed'], ['done', 'completed'], ['skipped', 'skipped'], ['stopped', 'stopped']];
 
 class Panel {
   constructor(flows, run, command) {
+    this.busy = command && flows.app.busy; // opened while Claude works: closing it is told
     this.flows = flows; this.command = command; this.whole = true; this.options = []; this.rows = 24;
     const runs = this.list();
     this.run = run || (runs.length === 1 ? runs[0] : null);
@@ -303,18 +386,18 @@ class Panel {
   // The agents of the phase in view, through the filter; the selection is one of them.
   shownAgents() {
     const ph = this.phases()[this.phase] || this.phases()[0];
-    const all = ph.agents, l = this.filter ? all.filter(a => this.run.kind(a) === this.filter) : all;
+    const all = ph.agents, l = this.filter && this.level !== 'detail' ? all.filter(a => this.run.kind(a) === this.filter) : all;
     if (this.filter && !l.length) { this.filter = null; return all; }
     return l;
   }
   current() { const l = this.shownAgents(); return l.find(a => a.index === this.agent) || l[0]; }
 
-  dismiss() { this.shut(); if (this.level === 'list' && !this.list().length) this.flows.notice('Dynamic workflows dialog dismissed'); }
+  dismiss() { this.shut(); if (this.busy) this.flows.notice('Dynamic workflows dialog dismissed'); }
 
   // ---- keys
   onKey(k) {
     if (this.save) return this.saveKey(k);
-    if (k.ctrl && k.name === 'c') return this.dismiss();
+    if (k.ctrl && k.name === 'c') { if (twice(this.flows.app, this)) this.dismiss(); return; }
     if (k.name === 'escape' || k.name === 'left') {
       if (this.level === this.top) return k.name === 'escape' ? this.dismiss() : undefined;
       if (this.level === 'detail') this.level = 'agents';
@@ -365,10 +448,11 @@ class Panel {
 
   // ---- s: keep the script as a workflow of the project or the user
   startSave(r) { this.save = { run: r, name: r.name.replace(/[^\w.-]+/g, '-'), user: false, over: null }; }
-  saveFile() { return path.join(this.save.user ? S.configDir() : path.join(this.flows.app.cwd, '.claude'), 'workflows', this.save.name + '.js'); }
+  saveFile() { return path.join(this.save.user ? S.configDir() : path.join(this.flows.app.cwd, '.claude'), 'workflows', (this.save.name || 'workflow') + '.js'); }
   saveKey(k) {
     const s = this.save;
-    if (k.name === 'escape' || (k.ctrl && k.name === 'c')) this.save = null;
+    if (k.name === 'escape') this.save = null;
+    else if (k.ctrl && k.name === 'c') { s.name = ''; s.over = s.error = null; }
     else if (k.name === 'tab') { s.user = !s.user; s.over = s.error = null; }
     else if (k.name === 'backspace') { s.name = s.name.slice(0, -1); s.over = s.error = null; }
     else if (k.name === 'return') {
@@ -409,13 +493,13 @@ class Panel {
   }
   listScreen(cols, now) {
     const l = this.list(), on = l.filter(r => r.live).length;
-    if (!l.length) return ['  ' + bold('Dynamic workflows'), '', '  ' + dim('No dynamic workflows yet'), '  ' + dim('Ask Claude to run a workflow and it shows here'), '', '  ' + dim('esc to close')];
+    if (!l.length) return ['  ' + bold('Dynamic workflows'), '', '  ' + dim('No dynamic workflows yet'), '  ' + dim('Ask Claude to run a workflow and it shows here'), '', this.hints(cols, ['esc to close'])];
     this.item = Math.min(this.item, l.length - 1);
     const nameW = Math.min(Math.max(...l.map(r => width(r.name))), Math.max(8, cols - 50));
     const max = Math.max(3, this.rows - 10), from = Math.max(0, Math.min(this.item - max + 1, l.length - max));
     const rows = l.slice(from, from + max).map((r, i) => {
       const at = from + i === this.item, name = truncate(r.name, nameW);
-      const [mark, col] = r.live ? ['●', C.dim] : r.status === 'completed' ? ['✔', C.green] : ['✘', RED];
+      const [mark, col] = r.live ? ['●', C.dim] : r.status === 'completed' ? ['✔', C.green] : r.status === 'paused' ? ['◯', C.dim] : ['✘', RED];
       return truncate(`  ${at ? sel('❯') : ' '} ${fg(col, mark)} ${at ? sel(name) : name}${' '.repeat(nameW - width(name) + 3)}${dim(r.counts(now).join(' · '))}`, cols - 2);
     });
     const state = [on ? `${on} running` : '', l.length - on ? `${l.length - on} completed` : ''].filter(Boolean).join(' · ');
@@ -425,15 +509,16 @@ class Panel {
   pauseHint() { return this.run.live ? 'p to pause' : this.run.resumable && 'p to resume'; }
   // The keys that work here. A narrow window drops the arrows first, then enter.
   hints(cols, l) {
+    if (armed(this)) return '  ' + dim('ctrl+c again to close');
     l = l.filter(Boolean);
     const line = () => l.map(h => h.replace(/^(nav|enter):/, '')).join(' · ');
     for (const drop of ['nav:', 'enter:']) if (width(line()) > cols - 2) l = l.filter(h => !h.startsWith(drop));
     return '  ' + dim(truncate(line(), cols - 2));
   }
   runScreen(cols, now) {
-    const r = this.run, all = r.agents.length;
+    const r = this.run, all = r.agents.length, done = this.phases().flatMap(p => p.agents).filter(a => a.state === 'done').length;
     const state = { completed: ' · done', failed: ' · failed', stopped: ' · stopped', paused: ' · paused' }[r.status] || '';
-    const right = `${r.done}/${plural(all, 'agent')} · ${fmtDuration(r.elapsed(now))}${state}`;
+    const right = `${done}/${plural(all, 'agent')} · ${fmtDuration(r.elapsed(now))}${state}`;
     const W = cols - 4;
     const desc = truncate(String(r.description || '').replace(/\s+/g, ' '), Math.max(4, W - width(right) - 2)).replace('\x1b[0m', '');
     // The rows inside the frame; a blank row goes above it where ten are left without.
@@ -558,7 +643,8 @@ class Panel {
         // the script asked comes after this line.
         const s = text(c), mark = 'The computed task text follows:\n', at = s.indexOf(mark);
         framed = at >= 0;
-        if (framed) out.prompt = a.cached ? s : s.slice(at + mark.length); // as Claude Code has it else out.prompt ??= s;
+        if (framed) out.prompt = a.cached ? s : s.slice(at + mark.length); // as Claude Code has it
+        else out.prompt ??= s;
       }
       if (!Array.isArray(c)) continue;
       for (const b of c) {
@@ -618,13 +704,15 @@ export function askWorkflow(app, input, o, resolve) {
     { id: 'no', label: 'No', ask: 'tell Claude what to do differently' }];
   const close = answer => { app.closed(p); app._revealed = false; app.render(); resolve(answer); };
   const deny = (message, interrupt) => { flows.cancelled.add(id); flows.interrupted = interrupt; close({ behavior: 'deny', message, interrupt }); };
-  const REFUSED = 'The user doesn\'t want to proceed with this tool use. The tool use was rejected.';
   const choose = op => {
     const said = (p.note[op.id] || '').trim();
     if (op.id === 'raw') raw = !raw;
-    else if (op.id === 'no') deny(said ? `${REFUSED} To tell you how to proceed, the user said:\n${said}` : REFUSED, !said);
+    else if (op.id === 'no') {
+      deny(REJECTED + (said ? ` To tell you how to proceed, the user said:\n${said}` : STOP), !said);
+      if (said && app.busy) app.beginTurn(); // the time is that of the answer to it
+    }
     else {
-      if (said) flows.notes.set(id, said);
+      if (said) { flows.notes.set(id, said); app.engine.send(said); } // Claude reads it in this turn, beside the result
       const { name, scriptPath, ...rest } = input;
       close({ behavior: 'allow', updatedInput: edited ? { ...rest, script } : input, ...(op.id === 'always' ? { updatedPermissions: o.suggestions } : {}) });
     }
@@ -644,7 +732,7 @@ export function askWorkflow(app, input, o, resolve) {
       else p.note[op.id] += k.paste !== undefined ? k.paste.replace(/\s+/g, ' ') : k.seq && !k.ctrl && !k.meta && k.seq >= ' ' ? k.seq : '';
     } else if (!k.burst && /^[1-9]$/.test(k.seq || '') && l[Number(k.seq) - 1]) { p.sel = Number(k.seq) - 1; choose(l[p.sel]); }
   };
-  p.refuse = () => deny(REFUSED, true);
+  p.refuse = () => deny(REJECTED + STOP, true);
   p.render = cols => {
     const w = cols - 4, meta = scriptMeta(script), list = phases();
     const about = wrapKeep(meta?.description || input.name || 'Dynamic workflow', w - 2);
@@ -654,7 +742,7 @@ export function askWorkflow(app, input, o, resolve) {
       const rows = script.replace(/\s+$/, '').split('\n'), nw = Math.max(2, String(rows.length).length);
       const edge = '  ' + fg(GREY, '╌'.repeat(w));
       l.push(edge);
-      rows.forEach((x, i) => chop(x, w - nw - 5).forEach((y, j) => l.push('   ' + faint((j ? '' : String(i + 1)).padStart(nw) + ' ') + y)));
+      rows.forEach((x, i) => coloured(chop(x, w - nw - 5)).forEach((y, j) => l.push('   ' + faint((j ? '' : String(i + 1)).padStart(nw) + ' ') + y)));
       l.push(edge, '');
     } else {
       l.push('  ' + dim('Phases:'));

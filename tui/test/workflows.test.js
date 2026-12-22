@@ -175,6 +175,7 @@ test('panel from the row: phases, agents, one agent', () => {
   assert.deepEqual(app.foot(T0 + 9000), stock('panel-agents'));
   app.key('f'); assert.match(app.foot().join('\n'), /Scan · showing 1 running/);
   app.key('f'); assert.match(app.foot().join('\n'), /showing 3 completed[\s\S]*f to filter \(completed\)/);
+  app.key('return'); assert.match(app.foot().join('\n'), /● scan:b/, 'one agent is shown among all of the phase'); app.key('escape');
   app.key('f', 'down', 'x'); assert.deepEqual(app.stopped, ['a2'], 'x on a running agent stops that agent');
   app.key('x', 'down', 'x'); assert.deepEqual(app.stopped, ['a2', 'a2'], 'a finished one cannot be stopped');
   app.key('return'); assert.match(app.foot().join('\n'), /❯ ✔ scan:c {5}│/);
@@ -284,7 +285,7 @@ test('chat: title, the line that follows the run, waiting, completion', () => {
   app.workflows.reset();
 });
 
-test('the turn\'s time goes on over a run; a refusal or a bad call reads as for any tool', () => {
+test('the turn\'s time goes on over a run; a refusal without a prompt on record, a bad call', () => {
   const app = makeApp();
   app.beginTurn(); app.turnStart -= 9000; big(app); result(app, 'w1');
   app.onMessage({ type: 'result', subtype: 'success' });
@@ -297,7 +298,7 @@ test('the turn\'s time goes on over a run; a refusal or a bad call reads as for 
     b.onMessage({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'r', content, is_error: true }] } });
     return b.chat();
   };
-  assert.deepEqual(said('The user doesn\'t want to proceed with this tool use. The tool use was rejected.').slice(1), ['● Workflow(dynamic workflow: x)', '  ⎿  Interrupted · What should Claude do instead?']);
+  assert.deepEqual(said('The user doesn\'t want to proceed with this tool use. The tool use was rejected.').slice(1), ['● Workflow(dynamic workflow: x)', '  ⎿  Dynamic workflow cancelled']);
   assert.deepEqual(said('<tool_use_error>InputValidationError: no.</tool_use_error>'), ['  ⎿  Invalid tool parameters']);
 });
 
@@ -461,4 +462,197 @@ test('the mouse on workflow rows: hover, a click opens the panel; finished rows 
   ends(app, 'w1', 'completed'); app.workflows.runs.get('w1').endTime -= KEEP_MS;
   app.draw(); assert.deepEqual([app.agentOrder(), app.agentSel, app.focus], [['s1'], -1, 'agents']);
   clearTimeout(app.rowTimer);
+});
+
+// ---- as compared with Claude Code 2.1.354 on 2026-12-22
+
+const end = (app, id, status, usage = { total_tokens: 220, duration_ms: 9000 }) => {
+  app.sys({ subtype: 'task_updated', task_id: id, patch: { status, end_time: Date.now(), error: status === 'failed' ? 'Error: gave up' : undefined } });
+  app.sys({ subtype: 'task_notification', task_id: id, status, usage });
+};
+const reply = (app, text) => {
+  app.onMessage({ type: 'stream_event', event: { type: 'message_start' } });
+  app.onMessage({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  app.onMessage({ type: 'result', subtype: 'success' });
+};
+const NOTE = '∷ Workflow "big" saved its finished agents\' results · Claude can resume it (some agents may run again)';
+
+test('/workflows holds back the turn a finished run starts, until it is closed', () => {
+  const app = makeApp(); big(app); result(app, 'w1');
+  app.busy = false; app.waitStart = Date.now() - 17000;
+  app.workflows.open();
+  const before = app.chat().length, LINE = 'Background update waiting while this panel is open';
+  assert.doesNotMatch(plain(app.frame(120, 35).body).join('\n'), new RegExp(LINE));
+  end(app, 'w1', 'completed');
+  reply(app, 'It is done.');
+  assert.match(app.foot()[2], /· done$/, 'the screen itself goes on');
+  assert.equal(app.chat().length, before); assert.equal(app.busy, false);
+  assert.equal(plain(app.frame(120, 35).body).at(-1), LINE);
+  app.key('escape');
+  const said = app.chat().slice(before).filter(Boolean);
+  assert.deepEqual(said.slice(0, 2), ['● Dynamic workflow "Survey the repo and report" completed · 9s', '● It is done.']);
+  assert.match(said[2], /for 17s · done/);
+  assert.doesNotMatch(plain(app.frame(120, 35).body).join('\n'), new RegExp(LINE));
+});
+
+test('nothing is held back by a row\'s panel, during a turn, or for a run the user stopped', () => {
+  for (const [open, busy, status] of [['row', false, 'completed'], ['command', true, 'completed'], ['command', false, 'stopped']]) {
+    const app = makeApp(), r = big(app); app.busy = busy;
+    app.workflows.open(open === 'row' ? r : undefined);
+    app.sys({ subtype: 'task_updated', task_id: 'w1', patch: { status: status === 'stopped' ? 'killed' : status } });
+    app.sys({ subtype: 'task_notification', task_id: 'w1', status });
+    assert.equal(app.workflows.pending, null, `${open} ${busy} ${status}`);
+  }
+  const app = makeApp(); big(app); app.workflows.open(); end(app, 'w1', 'completed');
+  assert.ok(app.workflows.pending); app.workflows.reset(); app.key('escape');
+  assert.doesNotMatch(app.chat().join('\n'), /completed/, 'not told in another conversation');
+});
+
+test('a failed run: its line, then the note; with /workflows open the note comes first', () => {
+  for (const open of [false, true]) {
+    const app = makeApp(); big(app);
+    if (open) app.workflows.open();
+    end(app, 'w1', 'failed');
+    if (open) app.key('escape');
+    const l = app.chat().filter(Boolean), want = [NOTE, '● Dynamic workflow "Survey the repo and report" failed: Error: gave up · 9s'];
+    assert.deepEqual(l, open ? want : want.reverse());
+  }
+});
+
+test('phases: agents outside them', () => {
+  const app = makeApp(), r = big(app), loose = (i, o) => ({ ...agent(i, `l${i}`, 'done', done()), phaseIndex: undefined, phaseTitle: undefined, ...o });
+  const titles = () => r.phases().map(p => `${p.title} ${p.agents.length}`);
+  // phase() never called: the declared one stays empty, its agents are not counted as done.
+  r.progress = [phase(1, 'One'), loose(1), loose(2)];
+  assert.deepEqual(titles(), ['One 0']);
+  app.workflows.open(r); assert.match(app.foot()[2], / 0\/2 agents/); app.key('escape');
+  // One before the first phase(), and a phase the script did not declare.
+  r.progress = [phase(1, 'One'), phase(2, 'Two'), loose(1), { ...loose(2), phaseIndex: 2, phaseTitle: 'Two' }, phase(3, 'Extra'), { ...loose(3), phaseIndex: 3, phaseTitle: 'Extra' }];
+  assert.deepEqual(titles(), ['One 0', 'Two 1', 'Phase 0 1', 'Extra 1']);
+  app.workflows.open(r); assert.match(app.foot()[2], /3\/3 agents/); app.key('escape');
+  r.progress = [loose(1)]; assert.deepEqual(titles(), ['Agents 1']);
+});
+
+test('the prompt names the same agent text once in a step, and colours the raw script', () => {
+  const s = "export const meta = {name:'n'}\nawait parallel([()=>agent('aa'),()=>agent('bb'),()=>agent('aa')])\nawait agent('bb')";
+  assert.deepEqual(scriptPhases(s).map(p => p.agents), [['aa', 'bb'], ['bb']]);
+  const app = makeApp({ cols: 60 });
+  app.askPermission('Workflow', { script: `${s}\nconst long = 'a string that is cut at the edge of the window' // end` }, { toolUseID: 'x' });
+  app.key('down', 'return');
+  const rows = app.prompt.render(60);
+  assert.ok(rows.some(l => l.includes('\x1b[38;5;204mexport\x1b[39m \x1b[38;5;81mconst\x1b[39m meta')), 'keywords');
+  const at = rows.findIndex(l => l.includes('long ='));
+  assert.match(rows[at + 1], /\x1b\[38;5;186m[^\x1b]*window'\x1b\[39m \x1b\[38;5;246m\/\/ end/, 'a string goes on in its colour');
+  assert.deepEqual(plain(rows).slice(at, at + 2).map(l => l.slice(6)).join(''), "const long = 'a string that is cut at the edge of the window' // end");
+});
+
+test('ctrl+c closes the panel on the second press, and empties the name to save', () => {
+  const app = makeApp(), c = { ctrl: true, name: 'c' }; big(app);
+  for (const open of [() => app.workflows.open(), () => app.workflows.open(app.workflows.runs.get('w1'))]) {
+    open(); app.onKey(c);
+    assert.equal(app.foot().at(-1), '  ctrl+c again to close');
+    app.onKey(c); assert.equal(app.prompt, null);
+  }
+  app.workflows.open(); app.key('s'); app.onKey(c);
+  assert.match(app.foot().join('\n'), /workflows\/workflow\.js[\s\S]*\n {2}>\n/);
+  app.key('return', 'escape', 'escape'); assert.equal(app.prompt, null);
+});
+
+test('closing /workflows is told only when it was opened during a turn', () => {
+  const app = makeApp(); big(app);
+  for (const busy of [false, true]) {
+    app.busy = busy; app.workflows.open(); app.busy = false; app.key('escape');
+    assert.equal(strip(app.workflows.noticeLine(120)).trim(), busy ? 'Dynamic workflows dialog dismissed' : '');
+  }
+});
+
+test('a paused run is an open circle in the list, a stopped one a cross', () => {
+  const app = makeApp();
+  for (const [id, status] of [['p', 'paused'], ['s', 'stopped']]) { app.sys(started(id, id, id)); Object.assign(app.workflows.runs.get(id), { status, endTime: Date.now() }); }
+  app.workflows.open();
+  assert.ok(app.foot().some(l => /◯ p /.test(l))); assert.ok(app.foot().some(l => /✘ s /.test(l)));
+});
+
+test('text with Yes goes into the running turn; text with No starts the time anew', async () => {
+  const app = makeApp(); app.beginTurn(); app.turnStart -= 60000;
+  app.onMessage({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't-w1', name: 'Workflow', input: { script: BIG } }] } });
+  const a = app.askPermission('Workflow', { script: BIG }, { toolUseID: 't-w1' });
+  app.key('tab'); app.type('also this'); app.key('return'); await a;
+  assert.deepEqual(app.sent, ['also this']);
+  app.sys(started('w1', 'big', 'Survey')); result(app, 'w1');
+  assert.deepEqual(app.chat().slice(-2), ['', '❯ also this']); assert.equal(app.sent.length, 1, 'sent once');
+  const b = app.askPermission('Workflow', { script: BIG }, { toolUseID: 'n' });
+  app.key('up', 'tab'); app.type('do other'); app.key('return');
+  assert.match((await b).message, /was NOT written to the file\)\. To tell you how to proceed, the user said:\ndo other$/);
+  assert.ok(Date.now() - app.turnStart < 5000);
+});
+
+test('the turn that resumes a run says nothing at its end; the next message goes on counting', () => {
+  const app = makeApp(); big(app); app.waitStart = Date.now() - 24000;
+  app.send('Resume …', { client_composed: true });
+  app.onMessage({ type: 'result', subtype: 'success' });
+  assert.deepEqual(app.chat(), []);
+  end(app, 'w1', 'completed'); reply(app, 'ok');
+  assert.match(app.chat().at(-1), /for 24s · done/);
+  app.send('next'); app.onMessage({ type: 'result', subtype: 'success' });
+  assert.match(app.chat().at(-1), /for 0s · done/, 'nothing was waiting any more');
+});
+
+test('the same for what waited in the queue until the turn was over', () => {
+  const read = (app, i = 0) => app.onMessage({ type: 'command_lifecycle', state: 'started', command_uuid: app.queue.items[i].uuid });
+  const app = makeApp(); big(app); app.beginTurn(); app.turnStart -= 24000;
+  app.send('Resume …', { client_composed: true });
+  app.onMessage({ type: 'result', subtype: 'success' });
+  assert.match(app.chat().at(-1), /Waiting for 1 dynamic workflow/);
+  const n = app.chat().length;
+  read(app); app.onMessage({ type: 'result', subtype: 'success' });
+  assert.equal(app.chat().length, n, 'no line for the turn that resumes');
+  app.busy = true; app.type('and then'); app.key('return'); app.busy = false;
+  read(app); end(app, 'w1', 'completed');
+  app.onMessage({ type: 'result', subtype: 'success' });
+  assert.match(app.chat().at(-1), /for 24s · done/);
+  // Beside a prompt typed on a thread's tab, whose hash is that of both together.
+  app.busy = true; app.tabs.sel = 1; app.send('Resume …', { client_composed: true });
+  app.type('for the thread'); app.key('return');
+  assert.equal(app.queue.items.length, 2); assert.equal(app.queue.marked.size, 2);
+});
+
+test('a resumed session: how its runs ended', () => {
+  const note = (status, summary, more = '') => `<task-notification>\n<task-id>w</task-id>\n<status>${status}</status>\n<summary>${summary}</summary>\n${more}</task-notification>`;
+  const failed = note('failed', 'Dynamic workflow "Goes wrong" failed: Error: gave up\n    at &lt;anonymous&gt; (workflow.js:4:7)',
+    "<recovery>call: Workflow({scriptPath: '/x/scripts/bad-one-wf_62a6-c48.js', resumeFromRunId: 'wf_62a6-c48'})</recovery>\n<usage><agents_done>1</agents_done><agents_error>0</agents_error><agents_skipped>0</agents_skipped><duration_ms>91</duration_ms></usage>\n");
+  const user = content => ({ type: 'user', message: { content } });
+  const told = { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'task-notification',
+    prompt: note('killed', 'Task "Is stopped" was stopped by the user or by the app connected to this session', "<recovery>Its finished agent calls are saved. call: Workflow({scriptPath: '/x/scripts/stop-wf_1-2.js', resumeFromRunId: 'wf_1-2'})</recovery>\n") } };
+  const show = entries => { const app = makeApp(); for (const s of replaySteps(entries)) if (s.kind === 'workflowend') app.workflows.replay(s.end); return app.chat().filter(Boolean); };
+  const saved = n => `∷ Workflow "${n}" saved its finished agents' results · Claude can resume it (some agents may run again)`;
+  assert.deepEqual(show([user(note('completed', 'Dynamic workflow "Goes well" completed', '<usage><duration_ms>9000</duration_ms></usage>\n')), user(failed), told]),
+    ['● Dynamic workflow "Goes well" completed · 9s', '● Dynamic workflow "Goes wrong" failed: Error: gave up at <anonymous> (workflow.js:4:7) · 0s', saved('bad-one'),
+      saved('stop'), '● Task "Is stopped" was stopped by the user']);
+  // Claude Code's own transcript has the note as an entry.
+  const own = { type: 'system', subtype: 'informational', content: saved('bad-one').slice(2) };
+  assert.equal(show([user(failed), own]).filter(l => l === saved('bad-one')).length, 1);
+  // One that was paused is known by the prompt that resumes it.
+  assert.deepEqual(show([told, user("Resume the paused workflow by calling: Workflow({scriptPath: '/x/s.js', resumeFromRunId: 'wf_1-2'}) — agent()")]), ['● Task "Is stopped" was paused by the user']);
+  // A shell that was stopped is not a run.
+  assert.deepEqual(show([user(note('killed', 'Task "sleep" was stopped by the user'))]), []);
+});
+
+test('an unfinished run with results says that it can be resumed', () => {
+  for (const [line, want] of [['{"type":"result","agentId":"a"}\n', true], ['{"type":"started","agentId":"a"}\n', false]]) {
+    const app = makeApp(); app.sessionId = 'sess';
+    const dir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', app.cwd.replace(/[^a-zA-Z0-9]/g, '-'), 'sess/subagents/workflows/wf_1-a');
+    fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'journal.jsonl'), '{"type":"launched"}\n' + line);
+    app.sys({ subtype: 'task_notification', task_id: 'old', task_type: 'local_workflow', reason: 'unfinished_at_resume', status: 'stopped', summary: 'Background workflow "big" (run wf_1-a) didn\'t finish before the previous session ended' });
+    assert.equal(app.chat().includes(NOTE), want);
+  }
+});
+
+test("an agent's prompt without the harness's frame is shown whole", async () => {
+  const app = makeApp(), r = big(app);
+  r.dir = path.join(app.cwd, 'run-bare'); fs.mkdirSync(r.dir);
+  fs.writeFileSync(path.join(r.dir, 'agent-a3.jsonl'), JSON.stringify({ type: 'user', message: { content: 'the bare prompt' } }) + '\n');
+  app.key('down', 'return', 'return', 'down', 'down', 'return'); app.foot();
+  for (let i = 0; i < 50 && !/bare prompt/.test(app.foot().join()); i++) await new Promise(ok => setTimeout(ok, 10));
+  assert.match(app.foot().join('\n'), /the bare prompt/);
 });

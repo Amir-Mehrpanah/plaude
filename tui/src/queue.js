@@ -34,7 +34,7 @@ export function content(p, context = '', blocks = false) {
   return p.images.length || blocks ? [textBlock(text), ...p.images.map(imageBlock)] : text;
 }
 // Several as one message, parted as the engine does it.
-const joined = all => all.flatMap((c, i) => c.map((b, j) => (b.type === 'text' && i < all.length - 1 && !c.slice(j + 1).some(x => x.type === 'text') ? { ...b, text: b.text + '\n' } : b)));
+const joined = all => all.map(c => (typeof c === 'string' ? [textBlock(c)] : c)).flatMap((c, i) => c.map((b, j) => (b.type === 'text' && i < all.length - 1 && !c.slice(j + 1).some(x => x.type === 'text') ? { ...b, text: b.text + '\n' } : b)));
 
 export class PromptQueue {
   constructor(app) { this.app = app; this.items = []; this.taking = null; this.shell = null; this.marked = new Set(); }
@@ -92,7 +92,7 @@ export class PromptQueue {
     this.items = this.items.filter(x => !mine.includes(x));
     this.marked = new Set(); // read now: these wait for the sort as any other prompt does
     this.app.workflows.turn();
-    if (!this.app.busy) this.app.beginTurn();
+    if (!this.app.busy) this.app.messageTurn(mine[0].extra);
     for (const x of mine) if (!x.silent) this.app.typed(x);
   }
   // The turn is over: a `!` command, /clear or /resume that is next runs, and what waited behind it goes on.
