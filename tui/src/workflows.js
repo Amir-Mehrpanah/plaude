@@ -15,6 +15,7 @@ import { wrapKeep } from './screens.js';
 import { tail, chatEntry } from './jsonl.js';
 import { readResult } from './results.js';
 import { scriptMeta, scriptPhases } from './workflowscript.js';
+import { heldRows } from './hold.js';
 import * as S from './settings.js';
 
 const RED = 211, GREY = 239, BOX = C.userFg;
@@ -609,13 +610,13 @@ export function scriptOf(input, cwd) {
 export function askWorkflow(app, input, o, resolve) {
   let script = scriptOf(input, app.cwd), edited = false, raw = false;
   const flows = app.workflows, id = o.toolUseID;
-  const p = { whole: true, sel: 0, note: { yes: null, no: null } };
+  const p = { get whole() { return !p.held; }, sel: 0, note: { yes: null, no: null } };
   const phases = () => scriptPhases(script);
   const options = () => [{ id: 'yes', label: 'Yes, run it', ask: 'tell Claude what to do next' },
     ...(input.name && o.suggestions?.length && !o.suppressAlwaysAllowRule ? [{ id: 'always', label: `Yes, and don't ask again for ${input.name} in ${app.cwd}` }] : []),
     ...(phases().length ? [{ id: 'raw', label: raw ? 'View workflow summary' : 'View raw script' }] : []),
     { id: 'no', label: 'No', ask: 'tell Claude what to do differently' }];
-  const close = answer => { if (app.prompt === p) app.prompt = null; app._revealed = false; app.render(); resolve(answer); };
+  const close = answer => { app.closed(p); app._revealed = false; app.render(); resolve(answer); };
   const deny = (message, interrupt) => { flows.cancelled.add(id); flows.interrupted = interrupt; close({ behavior: 'deny', message, interrupt }); };
   const REFUSED = 'The user doesn\'t want to proceed with this tool use. The tool use was rejected.';
   const choose = op => {
@@ -642,6 +643,7 @@ export function askWorkflow(app, input, o, resolve) {
       else p.note[op.id] += k.paste !== undefined ? k.paste.replace(/\s+/g, ' ') : k.seq && !k.ctrl && !k.meta && k.seq >= ' ' ? k.seq : '';
     } else if (/^[1-9]$/.test(k.seq || '') && l[Number(k.seq) - 1]) { p.sel = Number(k.seq) - 1; choose(l[p.sel]); }
   };
+  p.refuse = () => deny(REFUSED, true);
   p.render = cols => {
     const w = cols - 4, meta = scriptMeta(script), list = phases();
     const about = wrapKeep(meta?.description || input.name || 'Dynamic workflow', w - 2);
@@ -670,12 +672,13 @@ export function askWorkflow(app, input, o, resolve) {
     const ops = options();
     p.sel = Math.min(p.sel, ops.length - 1);
     ops.forEach((op, i) => {
-      const on = i === p.sel, note = op.ask ? p.note[op.id] : null;
+      const on = !p.held && i === p.sel, note = op.ask ? p.note[op.id] : null;
       const rest = note === null ? '' : note ? ', ' : on ? ', ' : '';
       const line = `  ${on ? sel('❯') : ' '} ${dim(`${i + 1}. `)}${on ? sel(op.label + rest) : op.label + rest}`
         + (note === null || (!note && !on) ? '' : note ? note + (on ? inverse(' ') : '') : inverse(op.ask[0]) + faint(op.ask.slice(1)));
       l.push(line);
     });
+    if (p.held) return [...l, ...heldRows(app, p, cols)];
     const op = ops[p.sel];
     l.push('', '  ' + dim(op.ask && p.note[op.id] === null ? 'tab to amend · esc to cancel' : 'esc to cancel'), '  ' + dim('ctrl+g to edit script in $EDITOR'));
     return l;

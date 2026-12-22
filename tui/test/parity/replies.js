@@ -19,6 +19,9 @@ const REPLIES = {
  bashfail:()=>({blocks:[T('Bash',{command:'ls /nonexistent-dir; exit 3',description:'List a missing directory'})]}),
  bashperm:()=>({blocks:[T('Bash',{command:'touch zz.txt && rm -f zz.txt',description:'Make and remove a file'})]}),
  bashwide:()=>({blocks:[T('Bash',{command:'touch '+'a'.repeat(100)+' '+'word '.repeat(20)+'; rm -rf IMPORTANT\n\techo second',description:'A long description '.repeat(8)+'END'})]}),
+ // A prompt that comes 3.5 s into the turn, and one of 61 lines.
+ bashlate:()=>({slow:3500,blocks:[{type:'text',text:'Working on it, wait a little.'},T('Bash',{command:'touch late.txt',description:'Late prompt'})]}),
+ longcmd:()=>({blocks:[T('Bash',{command:Array.from({length:60},(_,i)=>'echo line-'+(i+1)).join('\n')+'\ntouch q1',description:'Many lines'})]}),
  askwide:()=>({blocks:[T('AskUserQuestion',{questions:[{question:'Which one of these '.repeat(6)+'?',header:'Pick',multiSelect:false,options:[{label:'First '+'choice '.repeat(16)+'END',description:'d'},{label:'Two',description:'e'}]}]})]}),
  bashlong:()=>({blocks:[T('Bash',{command:'sleep 25; echo finished',description:'Wait a while'})]}),
  edit:()=>({blocks:[T('Read',{file_path:P+'/a.py'})],then:[T('Edit',{file_path:P+'/a.py',old_string:'    return 2',new_string:'    x = 3\n    return x'})]}),

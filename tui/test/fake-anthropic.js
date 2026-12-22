@@ -79,6 +79,8 @@ const server = http.createServer(async (req, res) => {
   // What the last message answers the model's tool calls with, to compare stock with the tui.
   const last = body.messages?.findLast(m => m.role === 'user')?.content;
   if (log && Array.isArray(last)) for (const b of last) if (b.type === 'tool_result') fs.appendFileSync(log, `RESULT ${JSON.stringify([b.is_error || false, b.content])}\n`);
+  // And what the user sent, images by name only.
+  if (log && body.tools?.length && last) fs.appendFileSync(log, `SENT ${JSON.stringify((Array.isArray(last) ? last : [{ type: 'text', text: last }]).filter(b => b.type === 'image' || b.type === 'text' && !b.text.startsWith('<system-reminder>')).map(b => b.text ?? '[image]'))}\n`);
   const p = plan(body);
   if (p.err) { res.writeHead(p.err, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Fake bad request from the API' } })); }
   const id = `msg_fake${++n}`;

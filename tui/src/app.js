@@ -26,6 +26,7 @@ import { LiveText } from './stream.js';
 import { StatusInfo, lastUsage } from './statusjson.js';
 import { Workflows, askWorkflow, waitingFor } from './workflows.js';
 import { askScreen, askKey, askClick, askHeld, askResult, askTyped, renderAsk, askLines, rememberAsk, isAsk, refusal } from './ask.js';
+import { hold, holding, heldKey, heldRows } from './hold.js';
 import { editorCommand, editText } from './extedit.js';
 import * as select from './select.js';
 import { askPlan, planLines, planBox, planTitle, planPreview, isPlanExit, isPlanFile, rememberPlan, saidWith } from './plan.js';
@@ -211,7 +212,7 @@ export class App {
   start() {
     this.busy = false;
     this.asks = []; this.openAsk = null;
-    if (this.prompt?.ask || this.prompt?.planMode) this.prompt = null; // of the engine before (/clear)
+    if (this.prompt?.opened) this.closed(this.prompt); // of the engine before (/clear)
     // -c: the most recent conversation here, by id, so the engine resumes the one
     // whose transcript is drawn below.
     let continueSession = this.opts.continueSession;
@@ -461,10 +462,11 @@ export class App {
   // `picker`: a list of its own (/resume), not a question about the chat above it.
   openPrompt(head, question, options, done, signal, picker = false) {
     const self = this;
-    const p = { sel: 0, options, picker, done: v => { self.prompt = null; self._revealed = false; done(v); self.render(); },
+    const p = { sel: 0, options, picker, done: v => { self.closed(p); self._revealed = false; done(v); self.render(); }, refuse: () => p.done(null),
       render(cols) {
         const l = [fg(C.border, '─'.repeat(cols)), ...headRows(head, cols), ...textRows(question, cols)];
-        options.forEach((op, i) => l.push(...optionRows(i + 1, op.label, i === p.sel, cols, picker).map(r => (op.off && i !== p.sel ? fg(C.dim, r) : r))));
+        options.forEach((op, i) => l.push(...optionRows(i + 1, op.label, !p.held && i === p.sel, cols, picker).map(r => (op.off && (p.held || i !== p.sel) ? fg(C.dim, r) : r))));
+        if (p.held) return [...l, ...heldRows(self, p, cols)];
         // Taller than the screen: how much of it stands above.
         const over = picker ? 0 : l.length + 2 - (self.out.rows || 24);
         l.push(over > 0 ? fg(220, ` ↑ ${over} more line${over === 1 ? '' : 's'} `) : '', ' ' + (options.some(o => o.off) ? fg(220, 'One-time Yes only: places not shown') + fg(C.dim, ' · ') : '') + fg(C.dim, 'esc to cancel'));
@@ -472,24 +474,30 @@ export class App {
       } };
     this.ask(p, signal);
   }
+  // `p` is answered or called off: it leaves the screen.
+  closed(p) {
+    p.closed = true;
+    if (this.prompt === p) this.prompt = null;
+  }
   // One prompt at a time: one that comes while another, or a screen such as /workflows,
   // is open waits until that is closed, as in Claude Code.
   ask(p, signal) {
     signal?.addEventListener?.('abort', () => {
       this.asks = this.asks.filter(x => x !== p);
-      if (this.prompt === p) this.prompt = null;
+      this.closed(p);
       this.render();
     });
+    if (!p.ask && !p.picker && !p.planMode) hold(this, p); // those two hold themselves
     if (this.prompt) this.asks.push(p); else this.prompt = p;
     this.render();
   }
   nextAsk() {
-    // The input still works under a question with a draft in it, so a screen (/model, the
-    // workflows) can be opened over one: the question then waits for that too.
+    // The input still works under a prompt with a draft in it, so a screen (/model, the
+    // workflows) can be opened over one: the prompt then waits for that too.
     const q = this.openAsk;
     if (q && this.prompt && this.prompt !== q && !q.closed) this.asks.unshift(q);
     if (!this.prompt && this.asks?.length) { this.prompt = this.asks.shift(); this.prompt.opened?.(); }
-    this.openAsk = this.prompt?.ask || this.prompt?.planMode ? this.prompt : null;
+    this.openAsk = this.prompt?.opened ? this.prompt : null;
   }
 
   newSession(mode = this.permissionMode) {
@@ -806,6 +814,7 @@ export class App {
     const cols = this.out.columns || 80, rows = this.out.rows || 24;
     this.nextAsk();
     if (this.prompt) this.prompt.rows = rows;
+    if (!this.prompt?.ask && !this.prompt?.planMode) holding(this, this.prompt);
     this.editor.width = inputWidth(cols);
     settle(this);
     this.opts.selSignal?.publish(String(this.tabs.sel));
@@ -1018,7 +1027,10 @@ export class App {
     // While a draft is in the input the keys are its own (askHeld), but Escape declines.
     if (this.prompt?.onKey && (!this.prompt.held || k.name === 'escape')) { this.prompt.onKey(k); return this.render(); }
     if (this.prompt?.ask ? this.onAskKey(k) : false) return;
-    if (this.prompt && !this.prompt.ask && !this.prompt.held) {
+    const plan = this.prompt?.planMode; // held, or its onKey had the key: src/plan.js
+    const held = !this.prompt?.ask && !plan && holding(this, this.prompt); // a message is half typed: src/hold.js
+    if (held && heldKey(this, this.prompt, k)) return;
+    if (this.prompt && !this.prompt.ask && !plan && !held) {
       const p = this.prompt;
       if (!p.picker && this.fullscreen) {
         if (this.scrollKey(k)) return this.render();
