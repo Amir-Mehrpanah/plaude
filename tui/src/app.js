@@ -222,7 +222,7 @@ export class App {
 
   // ---- engine
   start() {
-    this.busy = false;
+    this.busy = this.tookBack = false;
     this.asks = []; this.openAsk = null;
     if (this.prompt?.opened) this.closed(this.prompt); // of the engine before (/clear)
     // -c: the most recent conversation here, by id, so the engine resumes the one
@@ -305,7 +305,7 @@ export class App {
         // Subagent messages (forwardSubagentText): their usage gives the row's
         // token count the way Claude Code computes it (task_progress total_tokens).
         if (m.agent_id && this.agents.has(m.agent_id) && m.message?.usage) { this.agents.get(m.agent_id).tokens = usageTotal(m.message.usage); this.render(); }
-        if (m.parent_tool_use_id) return;
+        if (m.parent_tool_use_id || this.tookBack) return; // "Compaction canceled."
         this.workflows.turn();
         for (const b of m.message.content || []) {
           if (b.type === 'text' && b.text.trim()) {
@@ -344,7 +344,7 @@ export class App {
         this.busy = false; this.keepLive();
         const declined = !!this.declined && this.declined === this.turnStart;
         this.declined = null; this.early = null;
-        if (this.tookBack) { this.tookBack = false; this.queue.next(); return this.render(); }
+        if (this.tookBack) { this.tookBack = false; this.queue.stopped?.(); this.queue.next(); return this.render(); }
         const cancelled = this.workflows.wasCancelled(); // its line says so already
         const errors = (m.subtype !== 'success' && m.errors || []).filter(e => !e.startsWith('[ede_diagnostic]')); // the engine's own notes
         if (errors.length && !cancelled && !declined) this.pushText(errors.join('\n'), { dotColour: C.red });
@@ -590,11 +590,10 @@ export class App {
     if (!e || ed.text || this.live || this.queue.items.length || this.lines.at(-1) !== e.item) return;
     this.early = null; this.tookBack = true;
     this.lines.pop();
-    if (this.engine.q.request) {
-      this.engine.q.request({ subtype: 'rewind_conversation', target_message_uuid: e.uuid, if_unanswered: true }).catch(() => {});
-      if (e.context) this.pendingBash = this.engineContext = e.context; // for the next one
-    }
-    const text = ed.pastes.adopt(e.p.raw, e.p.items, true);
+    if (/^\/compact\b/.test(e.p.text)) this.queue.forget(e.uuid);
+    else if (this.engine.q.request) this.engine.q.request({ subtype: 'rewind_conversation', target_message_uuid: e.uuid, if_unanswered: true }).catch(() => {});
+    if (this.engine.q.request && e.context) this.pendingBash = this.engineContext = e.context; // for the next one
+    const back = ed.pastes.adopt(e.p.raw, e.p.items, true), text = /^\/\S+$/.test(back) ? back + ' ' : back; // its arguments are named again
     ed.put({ text, pos: text.length });
   }
   wantsSuggestions() {

@@ -21,7 +21,7 @@ process.env.CLAUDE_TUI_ENGINE = '/bin/true';
 fs.mkdirSync(process.env.CLAUDE_CONFIG_DIR);
 test.after(() => fs.rmSync(home, { recursive: true, force: true }));
 const { App } = await import('../src/app.js');
-const { appendHistory, loadHistory } = await import('../src/settings.js');
+const { appendHistory, loadHistory, transcriptPath } = await import('../src/settings.js');
 
 const lines = (n, w = 'line') => Array.from({ length: n }, (_, i) => `${w} ${i}`).join('\n');
 const PNG = Buffer.from('89504e470d0a1a0a0000', 'hex');
@@ -190,6 +190,22 @@ test('the prompt Escape puts back leaves the conversation, and keeps its image n
   assert.deepEqual(app.asked, [{ subtype: 'rewind_conversation', target_message_uuid: app.sent[0].uuid, if_unanswered: true }]);
   app.onMessage({ type: 'result', subtype: 'error_during_execution', terminal_reason: 'aborted_streaming' });
   app.keys('\r'); assert.match(app.sent.at(-1).text, /^<bash-input>ls<\/bash-input>\n\[Image #1\] see\|IMAGE$/, 'what the ! command left goes along again');
+});
+
+test('/compact that Escape takes back leaves no trace; the keys wait until it is gone', async () => {
+  const app = makeApp(); app.sessionId = 's-compact'; app.say('/compact'); const { uuid } = app.sent[0];
+  const file = transcriptPath(app.cwd, app.sessionId); fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, [{ type: 'user', uuid: 'note', message: { content: '<local-command-caveat>x</local-command-caveat>' } },
+    { type: 'user', uuid, parentUuid: 'note', message: { content: '<command-name>/compact</command-name>' } }].map(e => JSON.stringify(e) + '\n').join(''));
+  let refused = 0;
+  app.engine.q.request = async r => { app.asked.push(r.target_message_uuid); return { response: { rewound: refused++ > 0 } }; }; // the turn is still ending
+  app.keys(ESC); app.keys('all of it');
+  assert.equal(app.editor.text, '/compact '); assert.deepEqual(app.asked, []);
+  app.onMessage({ type: 'assistant', message: { content: [{ type: 'text', text: 'Compaction canceled.' }] } });
+  app.onMessage({ type: 'result', subtype: 'success' });
+  await app.queue.work;
+  assert.deepEqual(app.asked, [uuid, uuid, 'note']); assert.equal(app.editor.text, '/compact all of it');
+  assert.ok(!app.chat().some(l => /ompact/.test(l)));
 });
 
 // Another engine in place of this one, as start() makes it.

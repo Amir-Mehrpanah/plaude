@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { C, fg, bg, wrap, width } from './ansi.js';
 import { promptHash } from './route.js';
 import { tagged, untagged } from './pastes.js';
+import { readJsonl, transcriptPath } from './settings.js';
 
 const LATE_MS = 3000; // an engine that has not taken a prompt by then does not give it back
 const SWITCH = ['/clear', '/resume']; // to another conversation, once what stands before is read
@@ -126,6 +127,30 @@ export class PromptQueue {
     this.taking = [];
     const done = () => { const keys = this.taking; this.taking = null; for (const k of keys) this.app.onKey(k); this.app.render(); };
     return this.work = work().then(done, done);
+  }
+  // A /compact that Escape took back leaves the conversation too, as any prompt does
+  // (App.interrupt), but only once its turn is over (`stopped`). Then the note goes that the
+  // engine puts in front of it, whose uuid is only in the transcript: the engine takes back
+  // no other than the last. What was sent meanwhile would go as well, so the keys wait.
+  forget(sent) {
+    const { app } = this, { engine } = app;
+    const rewind = async uuid => {
+      const r = await engine.q.request({ subtype: 'rewind_conversation', target_message_uuid: uuid }).catch(() => null);
+      return !!(r?.response ?? r)?.rewound;
+    };
+    this.holding(async () => {
+      await Promise.race([new Promise(yes => { this.stopped = yes; }), new Promise(no => { setTimeout(no, LATE_MS).unref?.(); })]);
+      this.stopped = null;
+      for (let i = 0, gone = false; engine.q.request && app.engine === engine && !app.busy && i < 10; i++) {
+        gone ||= await rewind(sent);
+        const all = gone ? readJsonl(transcriptPath(app.cwd, app.sessionId)) : [], entry = all.findLast(e => e.uuid === sent);
+        if (entry) {
+          const note = all.findLast(e => e.uuid === entry.parentUuid && String(e.message?.content).startsWith('<local-command-caveat>'));
+          if (!note || await rewind(note.uuid)) return;
+        }
+        await new Promise(yes => { setTimeout(yes, 50); }); // still ending the turn, or writing the transcript
+      }
+    });
   }
   // Up on the first row. `!` commands only when there is nothing else, and what stands
   // before a /command with arguments only when that is the last.
