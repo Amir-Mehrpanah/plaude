@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The band's thread chats, end to end in the installed `claude`: python3 tests/live/threadchat.py
 
-About four minutes; needs tmux and claude, no credential and no network. plaude is installed
+About six minutes; needs tmux and claude, no credential and no network. plaude is installed
 by install.sh in a throwaway home and started as a user starts it; every key and click goes in
 as a terminal sends it (sandbox.py), and the answers come from fake_api.py. Not part of
 tests/run.sh. Prints one line per check and exits 1 if one failed.
@@ -375,6 +375,71 @@ def override(run):
     run.check("their mouse setting wins", run.box.inner("show-options", "-gv", "mouse") == "off")
 
 
+def commands(run):
+    """A slash command or ! line sent in a thread's chat: its answer is there too."""
+    start(run)
+    box = run.box
+    run.turn("x:thread 1 alpha", "Main reply for alpha")
+    run.turn("x:thread 2 beta", "Main reply for beta")
+    run.open_chat(1, "alpha")
+    box.say("/context")  # the first one takes a while
+    time.sleep(0.5)
+    box.say("x:say behind it")
+    time.sleep(0.5)
+    run.click("beta")
+    run.sees("a message sent while a command runs", "!esc to interrupt", seconds=40)
+    time.sleep(2)
+    run.sees("is not in the chat shown when its turn comes", "!Said: behind it", "!Context usage")
+    run.click("alpha")
+    run.sees("but where it was sent", "Said: behind it", "Context usage")
+
+    for line, answer in (("/foo one", "Said: foo got one"), ("/bar two", "Said: bar got two"),
+                         ("! echo bang", "Hello from the fake model."), ("/context", "Context usage"),
+                         ("/fork three", 'Agent "/fork three" finished')):
+        run.main_chat()
+        run.turn("x:thread 2 beta", "Main reply for beta")  # the last turn is another thread's
+        run.open_chat(1, "alpha")
+        box.say(line)
+        run.sees(line + " is answered in the chat", line.lstrip("! "), answer, "!esc to interrupt", seconds=40)
+        time.sleep(1.5)
+        run.sees("and stays", answer)
+        run.click("beta")
+        run.sees("not in another", "Main reply for beta", "!" + answer)
+    run.open_chat(1, "alpha")
+    run.turn("x:say after commands", "Said: after commands")
+
+    run.main_chat()
+    box.say("x:stream 8")
+    run.sees("busy", "esc to interrupt")
+    run.open_chat(1, "alpha")
+    box.say("/foo queued")
+    time.sleep(0.5)
+    box.say("! echo waits")
+    time.sleep(0.5)
+    run.sees("queued in the chat", "/foo queued", "echo waits")
+    run.click("beta")  # left before their turn comes
+    run.sees("they run", "!esc to interrupt", seconds=25)
+    time.sleep(2)
+    run.sees("their answers are not in the chat shown then", "!Said: foo got queued",
+             "!Hello from the fake model.")
+    run.click("alpha")
+    run.sees("but where they were sent", "Said: foo got queued", "Hello from the fake model.")
+
+    box.say("x:stream 9")
+    run.sees("busy once more", "esc to interrupt")
+    box.say("/bar anew")
+    time.sleep(0.5)
+    box.keys("Up")
+    run.sees("taken back from the queue", "/bar anew", "!Press up to edit")
+    run.click("beta")
+    box.keys("Enter")
+    run.sees("and sent in another chat, it is answered there", "Said: bar got anew", seconds=25)
+    time.sleep(1.5)
+    run.click("alpha")
+    run.sees("and there alone", "Stream line 40.", "!Said: bar got anew")
+    run.main_chat()
+
+
 def broken(run):
     """The mod does not load: claude starts and works, and a click does no harm."""
     root = os.path.join(tempfile.mkdtemp(prefix="pl-"), "plaude")
@@ -411,7 +476,7 @@ def main(argv):
                 r"hook (failed|skipped)|model( failed)?:|threw", line)]
         run.check("no error of the mod in the debug log", not bad, "; ".join(bad[:3]))
         run.box.close(keep)
-        for part in (override, broken):
+        for part in (commands, override, broken):
             if not names or part.__name__ in names:
                 part(run)
                 run.box.close(keep)

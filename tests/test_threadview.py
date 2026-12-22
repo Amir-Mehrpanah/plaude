@@ -470,6 +470,48 @@ class Chats(Base):
         self.assertEqual([got["rows"][r] for r in ("p1", "a1", "q1", "a2")],
                          [[2], [2], [2, 1], [2, 1]])
 
+    def mark(self, uuid, t, parent, row, n):
+        return {"type": "system", "subtype": "informational", "content": "", "uuid": uuid,
+                "parentUuid": parent, "timestamp": stamp(t), "pluginRow": {
+                    "plugin": "thread-chat", "name": "thread-chat.typed", "data": {"row": row, "thread": n}}}
+
+    def test_a_command_and_its_reply_stay_where_they_were_typed(self):
+        # a command for Claude opens a turn; its mark comes rows later
+        got = self.model(marked(prompt("p1", T0, "<command-message>foo</command-message>"), 1),
+                         reply("a1", T0 + 1), self.mark("m1", T0, "a1", "p1", 1),
+                         marked(prompt("p2", T0 + 10), 2))
+        self.assertEqual([got["rows"][r] for r in ("p1", "a1", "p2")], [[1], [1], []])
+
+    def test_a_local_commands_output_is_where_it_was_typed_alone(self):
+        self.declare(2, T0 + 1, "tests")
+
+        def local(uuid, parent, text):
+            return {"type": "system", "subtype": "local_command", "uuid": uuid, "parentUuid": parent,
+                    "timestamp": stamp(T0 + 3), "content": text}
+        got = self.model(prompt("p1", T0), local("c1", "p1", "<command-name>/context</command-name>"),
+                         local("o1", "c1", "<local-command-stdout>table</local-command-stdout>"),
+                         self.mark("m1", T0 + 3, "o1", "c1", 1), dict(reply("a1", T0 + 4), parentUuid="m1"))
+        self.assertEqual([got["rows"][r] for r in ("c1", "o1", "a1")], [[1], [1], [2]])
+
+    def test_a_forked_skills_report_stays_where_the_skill_was_typed(self):
+        launch = {"type": "system", "subtype": "local_command", "uuid": "o1", "parentUuid": "f1",
+                  "timestamp": stamp(T0 + 1), "content": '<local-command-stdout>Running</local-command-stdout>'
+                  '\n<forked-skill-launch>{"agentId":"ag1","skillName":"s"}</forked-skill-launch>'}
+        note = "<task-notification><task-id>{}</task-id></task-notification>"
+        got = self.model(prompt("f1", T0, "/s x"), launch, self.mark("m1", T0 + 1, "o1", "f1", 1),
+                         prompt("t1", T0 + 5, note.format("ag1")), reply("a1", T0 + 6),
+                         prompt("t2", T0 + 9, note.format("other")))
+        self.assertEqual([got["rows"][r] for r in ("f1", "o1", "t1", "a1", "t2")],
+                         [[1], [1], [1], [1], []])
+
+    def test_the_reply_to_a_bash_line_stays_where_it_was_typed(self):
+        # the turn's opener is the output, which hangs on the mark
+        got = self.model(marked(prompt("p0", T0), 1), prompt("b1", T0 + 5, "<bash-input>ls</bash-input>"),
+                         self.mark("m1", T0 + 5, "b1", "b1", 1),
+                         marked(dict(prompt("o1", T0 + 6, "<bash-stdout>x</bash-stdout>"), parentUuid="m1"), 2),
+                         reply("a1", T0 + 7))
+        self.assertEqual([got["rows"][r] for r in ("p0", "o1", "a1")], [[], [1], [1]])
+
     def test_agents_messages_name_their_thread(self):
         sub = os.path.join(self.proj, SESSION, "subagents")
         os.makedirs(sub)

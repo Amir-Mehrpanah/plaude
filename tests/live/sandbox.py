@@ -75,6 +75,12 @@ class Sandbox:
             handle.write("---\nplan: 00-demo\nproject: demo\nstatus: live\norder: 0\n"
                          "title: demo (root)\ncwd: {}\n---\n\n# demo\n".format(self.project))
         self.socket = ""
+        for name, head in (("commands/foo", ""), ("skills/bar/SKILL", "name: bar\ndescription: A test.\n"),
+                           ("skills/fork/SKILL", "name: fork\ndescription: A test.\ncontext: fork\n")):
+            path = os.path.join(self.config, name + ".md")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as handle:
+                handle.write("---\n" + head + "---\nx:say " + name.split("/")[1] + " got $ARGUMENTS\n")
 
     # --- the terminal
 

@@ -61,6 +61,13 @@ let ring = ''
 let isStarted = false
 let refreshing: Promise<void> | null = null
 const typed: [string, number][] = []
+/** Text waiting in the queue that Claude Code hands over only when its turn comes -> the chat it
+ * was sent in, which may be left by then. */
+const waiting = new Map<string, number>()
+/** The last slash command, the chat it was sent in, and how many are running. */
+let commandLine = ''
+let commandChat = 0
+let commands = 0
 const streams: Record<string, string> = {}
 
 const run = ($: EngineInterface, argv: string[]) => $.process.run(argv, { timeoutMs: 20000 })
@@ -88,6 +95,20 @@ async function show($: EngineInterface, n: number): Promise<void> {
   sel = n
   await $.state.set(selRef, n)
   $.clock.after(0, () => publish($, [was, n]))
+}
+
+/** The chat a text was sent in. */
+function sentIn(text: string): number {
+  const n = waiting.get(text.trim()) ?? sel
+  waiting.delete(text.trim())
+  return n
+}
+
+/** A turn starts from a message sent in chat n. */
+async function begin($: EngineInterface, n: number): Promise<void> {
+  turnAtSubmit = lastTurn
+  live = [n]
+  await $.state.set(liveRef, live)
 }
 
 /** What changes when the thread record or a transcript does. */
@@ -159,6 +180,7 @@ async function follow($: EngineInterface): Promise<void> {
   ring = ''
   if (isNew) {
     typed.length = 0
+    waiting.clear()
     labels = {}
     sel = 0
     await $.state.set(selRef, 0)
@@ -244,15 +266,56 @@ export const register: Register = on => {
 
   // A message typed in a thread's chat belongs to it, and Claude is told so.
   on('prompt.submit', async ($, e, next) => {
-    if (e.origin.kind !== 'composer' || e.command !== undefined || view !== null) return next(e)
-    if (e.turnId === undefined) {
-      turnAtSubmit = lastTurn
-      live = [sel]
-      await $.state.set(liveRef, live)
+    if (e.origin.kind !== 'composer' || view !== null) return next(e)
+    const n = e.command === undefined ? sentIn(e.text) : commandChat
+    if (e.turnId === undefined) await begin($, n)
+    if (e.command === undefined) typed.push([e.text, n])
+    if (n === 0) return next(e)
+    return next({ ...e, context: [...(e.context ?? []), typedNote(n, labels[String(n)] ?? '')] })
+  })
+
+  // Slash commands and ! lines: most raise no prompt.submit, so their row in the transcript gets
+  // a mark, a row neither drawn nor sent to Claude; hooks/threadchat.py reads it.
+  on('command.run', async ($, e, next) => {
+    if (e.origin.kind !== 'composer') return next(e)
+    commandLine = `/${e.command} ${e.args}`.trim()
+    commandChat = sentIn(commandLine)
+    commands += 1
+    try {
+      return await next(e)
+    } finally {
+      commands -= 1
     }
-    typed.push([e.text, sel])
-    if (sel === 0) return next(e)
-    return next({ ...e, context: [...(e.context ?? []), typedNote(sel, labels[String(sel)] ?? '')] })
+  })
+  on('session.append', { door: ['prompt', 'command', 'notice', 'queue'] }, async ($, e, next) => {
+    const block = e.message.content[0]
+    const text = e.agentId === undefined && block?.type === 'text' ? String(block.text) : ''
+    if (e.door === 'queue') {
+      if (text !== '' && !text.startsWith('<')) waiting.set(text.trim(), sel)
+      return next(e)
+    }
+    const bash = /^<bash-input>([^]*)<\/bash-input>/.exec(text)
+    const isFork = text !== '' && text.trim() === commandLine // a skill run as a fork: no tags
+    if (bash === null && !isFork && !/^<command-(name|message)>/.test(text)) return next(e)
+    const n = bash === null ? commandChat : sentIn(bash[1] ?? '')
+    if (bash !== null) await begin($, n)
+    if (isFork) {
+      commandLine = ''
+      typed.push([text, n])
+    }
+    const kept = await next(e)
+    if (n !== 0) {
+      const data = { row: e.uuid, thread: n }
+      $.clock.after(0, () => $.session.append({
+        message: { type: 'system', name: 'thread-chat.typed', content: [], data },
+      }))
+    }
+    return kept
+  })
+  // Taken back from the queue into the prompt box, a text is sent anew.
+  on('prompt.change', ($, e, next) => {
+    for (const text of waiting.keys()) if (e.text.includes(text)) waiting.delete(text)
+    return next(e)
   })
 
   // A reply being streamed is no ui.render row. The main one waits here while the chat of
@@ -316,6 +379,11 @@ export const register: Register = on => {
       ],
     },
     async ($, e, next) => {
+      if (e.component === 'UserMessage' && e.requestId !== 'placeholder') {
+        const text = e.props.text.trim()
+        const isHeld = text.startsWith('/') || commands > 0
+        if (isHeld && !waiting.has(text) && !typed.some(([t]) => t.trim() === text)) waiting.set(text, sel)
+      }
       const n = await read($, selAtom)
       if (n === 0 || (await read($, viewAtom)) !== null) return next(e)
       const { Box, Text, Markdown } = $.ui.resolve(e)
@@ -323,7 +391,8 @@ export const register: Register = on => {
       const id = String(e.requestId)
       const calls = e.component === 'ToolGroup' ? e.props.calls.map(c => c.tool_use_id) : []
       // A message still waiting in the queue has no transcript row: it is where it was typed.
-      const queued = e.component === 'UserMessage' ? typed.findLast(([t]) => t === e.props.text)?.[1] : undefined
+      const queued = e.component !== 'UserMessage' ? undefined
+        : waiting.get(e.props.text.trim()) ?? typed.findLast(([t]) => t === e.props.text)?.[1]
       const chats = model.rows[calls[0] ?? id] ?? (queued === undefined ? await read($, liveAtom) : [queued])
       if (e.component === 'Welcome' || !chats.includes(n)) return <Box />
       const own = await next(e)

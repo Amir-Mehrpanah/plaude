@@ -12,7 +12,8 @@ A message typed in a thread's chat keeps its turn in that chat, whatever thread 
 to declare for it (the turn is then in both chats): the mod tells Claude so in a line of context
 (NOTE), which Claude Code keeps in the transcript, so it outlives a restart. TYPED, [[text,
 thread (0 main)], ...] as JSON, are the mod's own marks of this run, for a message of the last
-turn whose line is not in the transcript yet.
+turn whose line is not in the transcript yet. A slash command or a `!` line has a mark in the
+transcript instead (MARK), which names its row; its output follows it.
 
     session, last (the last turn's opener), current (the threads whose chats show it)
     rows    {row id: [thread, ...]}
@@ -35,6 +36,9 @@ import threadview  # noqa: E402
 
 # mods/thread-chat/hooks/register.tsx writes this line
 NOTE = re.compile(r"\[plaude\] The user typed this in the chat of thread ([1-9])\b")
+MARK = "thread-chat.typed"  # and this row's name
+OUTPUT = ("<local-command-std", "<bash-std")
+FORK = re.compile(r'<forked-skill-launch>.*?"agentId":\s*"([^"]+)"')
 RESULT_LINES = 3
 
 
@@ -77,6 +81,19 @@ def note_thread(entry):
         if found:
             return int(found.group(1))
     return None
+
+
+def marks(entries):
+    """{entry uuid: the thread whose chat it was typed in}, from the context lines and the
+    marks. A mark's own uuid is in it too: the output may hang on either."""
+    out = {}
+    for entry in entries:
+        row = entry.get("pluginRow")
+        if isinstance(row, dict) and row.get("name") == MARK:
+            out[row["data"]["row"]] = out[entry.get("uuid")] = row["data"]["thread"]
+        elif note_thread(entry):
+            out[entry.get("parentUuid")] = note_thread(entry)
+    return out
 
 
 def result_text(block):
@@ -125,14 +142,11 @@ def model(session, transcript, typed=()):
     view = threadview.view(session, transcript)
     entries = read(view["transcript"]) if view["transcript"] else []
     typed = {text.strip(): n for text, n in typed}
-    noted = {}  # the entry a context line follows -> its thread
-    for entry in entries:
-        n = note_thread(entry)
-        if n:
-            noted[entry.get("parentUuid")] = n
+    marked = marks(entries)
     turns = {t["uuid"]: t["thread"] for t in view["turns"]}
     newest = view["turns"][-1]["uuid"] if view["turns"] else ""
     rows, anchors, chats, last = {}, {}, [], ""
+    forks = {}  # the agent of a skill run as a fork -> the thread it was typed in
     for entry in entries:
         uid, parts = entry.get("uuid"), blocks(entry)
         if uid in turns:
@@ -145,13 +159,18 @@ def model(session, transcript, typed=()):
             prompt = queued.get("prompt")
         else:
             prompt = threads.entry_text((entry.get("message") or {}).get("content")) if uid in turns else None
+        said = threads.entry_text(entry.get("content") or (entry.get("message") or {}).get("content"))
+        n = marked.get(uid) or (marked.get(entry.get("parentUuid")) if said.startswith(OUTPUT) else None)
+        fork = FORK.search(said) if n else None
+        if fork:
+            forks[fork.group(1)] = n
         if isinstance(prompt, str):  # a message: it, and what follows it, stay where it was typed
-            n = noted.get(uid) or (typed.get(prompt.strip()) if last == newest else None)
+            n = n or forks.get(threadview.reported_task(entry, "notification")) or (typed.get(prompt.strip()) if last == newest else None)
             if n and n not in chats:
                 chats = chats + [n]
         calls = [b["id"] for b in parts if b.get("type") == "tool_use" and b.get("id")]
         for row in [uid, "collapsed-" + uid] + calls:
-            rows[row] = chats
+            rows[row] = chats if not n or n in chats else [n]
         # A row that is drawn, so that an agent's message can stand under it. The Agent
         # launch is none: Claude Code redraws it as the agent works.
         said = any(b.get("type") == "text" and str(b.get("text") or "").strip() for b in parts)
