@@ -18,6 +18,8 @@ import { configDir, readJsonl } from './settings.js';
 import { stripTabHint } from './route.js';
 import { readResult, resultRows, interruptedRow, oneLine } from './results.js';
 import { askLines, rememberAsk, isAsk } from './ask.js';
+import { planLines, planTitle, planPreview, isPlanExit, isPlanFile, rememberPlan, saidWith } from './plan.js';
+import { sentMidTurn } from './replay.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // tui/ and hooks/ sit side by side in the repo and in ~/.claude/tools.
@@ -107,13 +109,17 @@ const userRow = text => cols => ['', ...wrap(text, cols - 2).map((l, i) => {
 })];
 const result = (text, colour) => cols => resultRows(text, cols, colour, true);
 
+const planned = new Set(); // calls that wrote the plan's file
 function mainBlocks(e) {
+  if (sentMidTurn(e)) return [{ at: ts(e), prompt: sentMidTurn(e), lines: userRow(sentMidTurn(e)) }];
   if (!e || e.isSidechain || !e.message) return [];
   const at = ts(e), c = e.message.content, out = [];
   if (e.type === 'assistant') {
     for (const b of Array.isArray(c) ? c : []) {
       if (b.type === 'text' && b.text.trim()) out.push({ at, lines: reply(b.text.trim()) });
       else if (isAsk(b)) rememberAsk(b);
+      else if (isPlanExit(b)) rememberPlan(b);
+      else if (isPlanFile(b)) { planned.add(b.id); out.push({ at, lines: planTitle }); }
       else if (b.type === 'tool_use') out.push({ at, lines: dot(toolTitle(b), C.green) });
     }
     return out;
@@ -123,7 +129,15 @@ function mainBlocks(e) {
     for (const b of c) if (b.type === 'tool_result') {
       const ask = askLines(b, e.toolUseResult);
       if (ask) { out.push({ at, lines: ask }); continue; }
+      const plan = planLines(b, e.toolUseResult);
+      if (plan) {
+        out.push({ at, lines: plan });
+        const said = saidWith(b.tool_use_id, c);
+        if (said) out.push({ at, prompt: said, lines: userRow(said) });
+        continue;
+      }
       const r = readResult(b);
+      if (planned.has(b.tool_use_id) && !r.error) { out.push({ at, lines: planPreview }); continue; }
       out.push({ at, lines: result(r.text.trim() || '(No content)', r.error ? C.red : C.dim) });
     }
     return out;

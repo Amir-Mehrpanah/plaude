@@ -23,12 +23,19 @@ function userText(content) {
   return content.filter(b => b.type === 'text').map(b => b.text).join('\n');
 }
 
+// A message sent while Claude was working (the text typed with a plan's approval), or null.
+export function sentMidTurn(e) {
+  const a = e?.type === 'attachment' && !e.isSidechain ? e.attachment : null;
+  return a?.type === 'queued_command' && a.commandMode === 'prompt' && a.origin?.kind === 'human' && typeof a.prompt === 'string' ? a.prompt : null;
+}
+
 export function replaySteps(entries) {
   let steps = [];
   for (const e of entries) {
     if (!e || e.isSidechain) continue;
     if (e.type === 'system' && e.subtype === 'compact_boundary') { steps = [{ kind: 'compact' }]; continue; }
     if (e.type === 'system' && e.subtype === 'turn_duration') { steps.push({ kind: 'turn', ms: e.durationMs || 0, at: e.timestamp }); continue; }
+    if (sentMidTurn(e)) { steps.push({ kind: 'user', text: sentMidTurn(e) }); continue; }
     if (e.isMeta || e.isCompactSummary || e.isVisibleInTranscriptOnly) continue;
     if (e.type === 'assistant' && e.message) { steps.push({ kind: 'message', message: { type: 'assistant', uuid: e.uuid, message: e.message } }); continue; }
     if (e.type !== 'user' || !e.message) continue;

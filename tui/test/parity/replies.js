@@ -7,6 +7,8 @@ const MD = ['# Heading one','','Some **bold text**, *italic*, `inline code`, ~~s
 const P = process.env.FAKE_PROJ;
 const T = (name,input)=>({type:'tool_use',id:'toolu_'+name+Date.now()+Math.random().toString(36).slice(2,6),name,input});
 const lastText = (b,after) => { const t = textOf(b.messages.findLast(m=>m.role==='user'&&textOf(m.content).includes(after)).content); return t.slice(t.lastIndexOf(after)+after.length).split('\n')[0].trim(); };
+// The plan file plan mode names to the model.
+const planFile = b => (JSON.stringify(b).match(/\/[\w\/.-]*\/plans\/[\w-]+\.md/)||['/tmp/none.md'])[0];
 const REPLIES = {
  md:()=>({blocks:[{type:'text',text:MD}]}),
  long:()=>({blocks:[{type:'text',text:Array.from({length:120},(_,i)=>'Line '+(i+1)+' of the long reply.').join('\n\n')}]}),
@@ -48,7 +50,12 @@ const REPLIES = {
  usetools:()=>({blocks:[T('Read',{file_path:P+'/a.py'}),T('Bash',{command:'echo one; echo two',description:'Echo'}),T('Glob',{pattern:'*.py'}),T('Grep',{pattern:'def'}),T('Read',{file_path:P+'/b.txt'})],then:[{type:'text',text:MD}]}),
  slow20:()=>({slow:20000,blocks:[{type:'text',text:'slow working '.repeat(20)}]}),
  useread:()=>({blocks:[T('Read',{file_path:P+'/a.py'})]}),
- plan2:(b)=>({blocks:[T('Write',{file_path:((JSON.stringify(b)||'').match(/\/[\w\/.-]*\/plans\/[\w-]+\.md/)||['/tmp/none.md'])[0],content:'# The plan\n\n1. Do **this**\n2. Do that\n'})],then:[T('ExitPlanMode',{})]}),
+ plan2:(b)=>({blocks:[T('Write',{file_path:planFile(b),content:'# The plan\n\n1. Do **this**\n2. Do that\n'})],then:[T('ExitPlanMode',{})]}),
+ // A plan longer than the screen, with a line to wrap, a table and code.
+ planlong:(b)=>({blocks:[T('Write',{file_path:planFile(b),content:'# A long plan\n\nIntro '+'with many words '.repeat(12)+'end.\n\n| Name | Count |\n|---|---:|\n| a | 1 |\n\n```js\nconst x = 1;\n```\n\n'+Array.from({length:50},(_,i)=>(i+1)+'. Step number '+(i+1)).join('\n')+'\n'})],then:[T('ExitPlanMode',{})]}),
+ // No plan file, and no plan in the input: only leaving plan mode is asked.
+ planbare:()=>({blocks:[{type:'text',text:'Nothing to plan.'},T('ExitPlanMode',{})]}),
+ planedit:(b)=>({blocks:[T('Read',{file_path:planFile(b)}),T('Edit',{file_path:planFile(b),old_string:'Do that',new_string:'Do the other'})]}),
  trio:()=>({blocks:[T('Agent',{description:'Fast one',prompt:'say hi',subagent_type:'general-purpose',run_in_background:true}),T('Agent',{description:'Failing one',prompt:'x:err',subagent_type:'general-purpose',run_in_background:true}),T('Agent',{description:'Slow one',prompt:'SLOW job',subagent_type:'general-purpose',run_in_background:true})]}),
  fast2:()=>({blocks:[T('Agent',{description:'Mid one',prompt:'x:mid',subagent_type:'general-purpose',run_in_background:true})]}),
  mid:()=>({slow:9000,blocks:[{type:'text',text:'mid working '.repeat(20)}]}),

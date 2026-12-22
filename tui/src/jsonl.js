@@ -77,4 +77,4 @@ export function tail(file, keep, key = '') {
 export function forget() { tails.clear(); }
 
 // Transcript entries anything here draws: the conversation and turn openers.
-export const chatEntry = e => e.type === 'user' || e.type === 'assistant' || !!e.turnPosition;
+export const chatEntry = e => e.type === 'user' || e.type === 'assistant' || !!e.turnPosition || e.attachment?.type === 'queued_command';

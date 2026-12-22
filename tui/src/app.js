@@ -27,6 +27,7 @@ import { Workflows, askWorkflow, waitingFor } from './workflows.js';
 import { askScreen, askKey, askClick, askHeld, askResult, askTyped, renderAsk, askLines, rememberAsk, isAsk, refusal } from './ask.js';
 import { editorCommand, editText } from './extedit.js';
 import * as select from './select.js';
+import { askPlan, planLines, planBox, planTitle, planPreview, isPlanExit, isPlanFile, rememberPlan, saidWith } from './plan.js';
 import { modelScreen, modelKey, renderModel, shortName, configScreen, configKey, renderConfig } from './screens.js';
 
 const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'];
@@ -82,6 +83,10 @@ export class App {
     this.model = opts.model || this.settings.model || '';
     this.version = engineVersion(resolveClaude());
   }
+
+  // The mode plan mode was entered from is what leaving it goes back to (src/plan.js).
+  get permissionMode() { return this._mode; }
+  set permissionMode(m) { if (m === 'plan' && this._mode !== 'plan') this.beforePlan = this._mode; this._mode = m; }
 
   // ---- state facade used by footer.js
   get st() {
@@ -178,11 +183,13 @@ export class App {
   pushOutcome(b) {
     const res = readResult(b), item = this.toolItems.get(b.tool_use_id);
     if (item) { item.stopped = res.stopped; item.untitled = res.untitled; }
+    if (item?.plan && !res.error && !res.stopped) return this.push({ tool: true, render: (cols, verbose) => (verbose ? resultRows(res.full, cols, C.dim) : planPreview()) });
     this.pushResult(res.text, res.error ? C.red : C.dim, res.full);
   }
   pushTool(b) {
-    const item = { tool: true, render: (cols, verbose) => {
+    const item = { tool: true, plan: isPlanFile(b), render: (cols, verbose) => {
       if (item.untitled) return [];
+      if (item.plan) return planTitle();
       if (item.stopped && b.name === 'Bash' && !verbose) return stoppedRows(b.input?.command ?? '', item.stopped, cols);
       return ['', ...wrap(toolTitle(b, verbose), cols - 2).map((l, i) => (i === 0 ? fg(C.green, '●') + ' ' : '  ') + l)];
     } };
@@ -192,8 +199,9 @@ export class App {
 
   // ---- engine
   start() {
+    this.busy = false;
     this.asks = []; this.openAsk = null;
-    if (this.prompt?.ask) this.prompt = null; // of the engine before (/clear)
+    if (this.prompt?.ask || this.prompt?.planMode) this.prompt = null; // of the engine before (/clear)
     // -c: the most recent conversation here, by id, so the engine resumes the one
     // whose transcript is drawn below.
     let continueSession = this.opts.continueSession;
@@ -203,18 +211,21 @@ export class App {
     }
     this._lastUsage = null; this.drawn.clear(); this.live = null; this.said = [];
     if (this.sessionId) this.replay(this.sessionId);
-    this.engine = startEngine({
+    // One that was closed (/clear, a plan carried out afresh) may still have something to say.
+    const current = f => x => { if (this.engine === engine) f(x); };
+    const engine = this.engine = startEngine({
       cwd: this.cwd, resume: this.sessionId || undefined, continueSession,
       permissionMode: this.permissionMode, model: this.opts.model,
       pass: this.opts.pass,
       canUseTool: (name, input, o) => this.askPermission(name, input, o),
-      onMessage: m => this.onMessage(m), onPrompt: id => this.status.prompted(id),
-      onExit: e => { if (e && !this.exiting) this.pushText(`Engine error: ${e.message}`, { dotColour: C.red }); this.busy = false; this.render(); },
+      onMessage: current(m => this.onMessage(m)), onPrompt: id => this.status.prompted(id),
+      onExit: current(e => { if (e && !this.exiting) this.pushText(`Engine error: ${e.message}`, { dotColour: C.red }); this.busy = false; this.render(); }),
     });
     this.status.start(this.engine.q, this._lastUsage);
     this.engine.q.initializationResult?.().then(r => {
       const m = r.models?.find(x => x.value === this.model || x.value === 'default') || r.models?.[0];
       this.modelName = shortName(m) || this.modelName; this.defaultModelId = r.models?.find(x => x.value === 'default')?.resolvedModel;
+      this.models = r.models;
       this.billing = r.account?.apiKeySource || r.account?.tokenSource ? (process.env.ANTHROPIC_API_KEY ? 'API Usage Billing' : (r.account?.subscriptionType || '')) : '';
       this.render();
     }).catch(() => {});
@@ -279,6 +290,7 @@ export class App {
           else if (b.type === 'tool_use' && (b.name === 'Agent' || b.name === 'Task') && b.input?.run_in_background) this.addLaunch(b);
           else if (b.type === 'tool_use' && b.name === 'Workflow') { this.toolBlocks.set(b.id, b); this.workflows.title(b); }
           else if (isAsk(b)) rememberAsk(b); // the prompt shows it, then its answers
+          else if (isPlanExit(b)) rememberPlan(b);
           else if (b.type === 'tool_use') { this.toolBlocks.set(b.id, b); this.pushTool(b); }
         }
         return;
@@ -289,6 +301,14 @@ export class App {
         if (Array.isArray(c)) for (const b of c) if (b.type === 'tool_result' && !this.launchIds?.has(b.tool_use_id)) {
           const ask = askLines(b, m.tool_use_result);
           if (ask) { this.push({ render: ask, tool: true }); continue; }
+          const plan = planLines(b, m.tool_use_result);
+          if (plan) {
+            this.push({ render: plan, tool: true });
+            // Typed with the approval: ours, or the text Claude Code puts beside the result.
+            const said = saidWith(b.tool_use_id, c);
+            if (said) this.pushUser(said);
+            continue;
+          }
           if (this.toolBlocks.get(b.tool_use_id)?.name !== 'Workflow' || !this.workflows.result(b)) this.pushOutcome(b);
         } else if (b.type === 'text' && b.text === '[Request interrupted by user]') { this.keepLive(); this.push({ render: () => ['', interruptedRow()] }); }
         return;
@@ -355,6 +375,7 @@ export class App {
   askPermission(name, input, o) {
     return new Promise(resolve => {
       if (name === 'Workflow') return askWorkflow(this, input, o, resolve);
+      if (name === 'ExitPlanMode') return askPlan(this, input, o, resolve);
       if (name === 'AskUserQuestion' && Array.isArray(input.questions)) return this.askQuestion(input, resolve, o.signal);
       const opts = [{ label: 'Yes', r: () => ({ behavior: 'allow', updatedInput: input }) }];
       if (o.suggestions?.length && !o.suppressAlwaysAllowRule) {
@@ -372,6 +393,13 @@ export class App {
       const question = name === 'Write' ? `Do you want to create ${path.basename(file)}?` : name === 'Edit' ? `Do you want to make this edit to ${path.basename(file)}?` : 'Do you want to proceed?';
       this.openPrompt(head, question, opts, r => resolve(r ?? { behavior: 'deny', message: 'User cancelled', interrupt: true }), o.signal);
     });
+  }
+  // "Yes, clear context": the plan is carried out in a new conversation, in `mode`.
+  implementPlan(plan, mode, said) {
+    const from = S.transcriptPath(this.cwd, this.sessionId);
+    this.newSession(mode);
+    this.push({ render: cols => ['', '', ...planBox(plan, cols, 'Plan to implement')] });
+    this.send(`Implement the following plan:\n\n${plan}${said ? `\n\nUser feedback on this plan: ${said}` : ''}\n\nIf you need specific details from before exiting plan mode (like exact code snippets, error messages, or content you generated), read the full transcript at: ${from}`);
   }
   // ask.js: the prompt with the questions, their answers and the review page.
   askQuestion(input, resolve, signal) {
@@ -451,7 +479,12 @@ export class App {
     const q = this.openAsk;
     if (q && this.prompt && this.prompt !== q && !q.closed) this.asks.unshift(q);
     if (!this.prompt && this.asks?.length) { this.prompt = this.asks.shift(); this.prompt.opened?.(); }
-    this.openAsk = this.prompt?.ask ? this.prompt : null;
+    this.openAsk = this.prompt?.ask || this.prompt?.planMode ? this.prompt : null;
+  }
+
+  newSession(mode = this.permissionMode) {
+    this.permissionMode = mode;
+    this.engine.close(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = null; this.opts.continueSession = false; this.start();
   }
 
   // ---- input submission
@@ -463,7 +496,7 @@ export class App {
     S.appendHistory(this.cwd, raw, this.sessionId);
     const t = raw.trim();
     if (t === '/exit' || t === '/quit') return this.exit();
-    if (t === '/clear') { this.engine.close(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = null; this.opts.continueSession = false; this.start(); return this.render(); }
+    if (t === '/clear') { this.newSession(); return this.render(); }
     if (t === '/resume') return this.resumePicker();
     if (t === '/model') return this.modelPicker();
     if (t === '/workflows') return this.workflows.open();
@@ -661,7 +694,7 @@ export class App {
     return [` ▐▛███▛█   ${bold('Claude Code')} ${fg(C.dim, 'v' + this.version)}`, `▝▜██████▀  ${fg(C.dim, [(this.modelName || prettyModel(this.model)) + (this.effort ? ` with ${this.effort} effort` : ''), this.billing].filter(Boolean).join(' · '))}`, ` ▝▝   ▝▝   ${fg(C.dim, this.cwd)}`];
   }
   spinnerLines(now) {
-    if (!this.busy || this.prompt?.key) return []; // none over a workflow's prompt
+    if (!this.busy || this.prompt?.key || this.prompt?.planMode) return []; // none over a workflow's or a plan's prompt
     if (this.prompt?.ask) return ['']; // none while a question is open, only the blank row above it
     // Growing text is sign enough of work: Claude Code leaves the rows empty.
     if (this.live?.text.quiet && !this.transcriptMode && (!this.tabs.sel || this.liveThread())) return ['', ''];
@@ -728,7 +761,7 @@ export class App {
     if (this.search) { this.chatRows(cols, body, marks); return { body, foot: this.searchFooter(cols, rows), marks, width: cols }; }
     if (this.transcriptMode) {
       this.chatRows(cols, body, marks, true); body.push(...this.spinnerLines(now));
-      const wait = this.prompt?.ask ? '  dialog waiting' : '', left = (wait ? ' · ' : '  ') + 'Showing detailed transcript · ctrl+o to toggle · ↑/↓ to scroll · v to open in code · ? for shortcuts';
+      const wait = this.prompt?.ask || this.prompt?.planMode ? '  dialog waiting' : '', left = (wait ? ' · ' : '  ') + 'Showing detailed transcript · ctrl+o to toggle · ↑/↓ to scroll · v to open in code · ? for shortcuts';
       const gap = cols - width(wait + left) - 'verbose'.length - 1; // no room: left out, as in Claude Code
       const hint = (wait && fg(C.select, wait)) + fg(C.dim, left) + (gap > 0 ? ' '.repeat(gap) + fg(C.dim, 'verbose') : '');
       const foot = this.shortcuts ? TRANSCRIPT_SHORTCUTS.map(l => fg(C.dim, '  ' + l)) : [hint];
@@ -802,6 +835,7 @@ export class App {
       else if (!this._revealed) this.seen = this.lines.length;
       const shown = body.slice(start, start + avail);
       while (shown.length < avail) shown.push('');
+      if (main && this.prompt?.planMode && this.prompt.view && this.prompt.whole) shown[0] = ''; // of the two rows above a plan the last shows
       this.scrollMarks(shown, { cols, start, marks, question });
       this.askTop = question && this.prompt.ask ? body.length - askRows - start : null;
       const screen = [...shown, ...foot].slice(0, rows);
@@ -962,9 +996,10 @@ export class App {
       else this.scrollKey(k, true);
       return this.render();
     }
-    if (this.prompt?.onKey) { this.prompt.onKey(k); return this.render(); }
+    // While a draft is in the input the keys are its own (askHeld), but Escape declines.
+    if (this.prompt?.onKey && (!this.prompt.held || k.name === 'escape')) { this.prompt.onKey(k); return this.render(); }
     if (this.prompt?.ask ? this.onAskKey(k) : false) return;
-    if (this.prompt && !this.prompt.ask) {
+    if (this.prompt && !this.prompt.ask && !this.prompt.held) {
       const p = this.prompt;
       if (!p.picker && this.fullscreen) {
         if (this.scrollKey(k)) return this.render();
@@ -1112,6 +1147,7 @@ export class App {
   // /resume lists.
   onMouse(m) {
     if (select.mouse(this, m)) return;
+    if (this.prompt?.onMouse && !this.prompt.held && !this.transcriptMode && !this.search) { this.prompt.onMouse(m); return this.render(); }
     if (m.b & 64) {
       if (m.b & 2) return; // sideways wheel (66, 67)
       if (!this.wheelScrolls()) return;

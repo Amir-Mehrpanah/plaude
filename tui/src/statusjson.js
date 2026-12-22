@@ -64,6 +64,7 @@ export class StatusInfo {
     if (this.again || q !== this.q) { this.again = false; return this.readContext(); }
     if (this.next) { this.usage = this.next; this.next = null; }
     if (s?.applied) this.applied = s.applied;
+    if (s?.effective) this.effective = s.effective; // all settings files and --settings, merged
     if (c) { this.percentage = c.percentage; this.sizes[this.applied.model] ??= c.rawMaxTokens; }
     this.onChange();
   }

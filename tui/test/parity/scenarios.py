@@ -107,5 +107,67 @@ def stream(s):
         s.cap(name)
 
 
+def plan(s):
+    """Leaving plan mode: the plan, text typed under it, each Yes and the prompt after it."""
+    def on():
+        for _ in range(5):
+            if s.find("plan mode on"):
+                return
+            s.k("S-Tab", w=.6)
+
+    def ask(prompt):
+        s.say(prompt, 1)
+        for _ in range(40):
+            if s.find("Ready to code?"):
+                break
+            time.sleep(.2)
+        time.sleep(.5)
+
+    s.k("Escape", w=1)
+    on()
+    s.say("x:plan", 4)
+    s.cap("65-plan")
+    s.say("x:planbare", 4)
+    s.cap("92-plan-none")
+    s.k("Escape", w=2)
+    ask("x:plan2")
+    s.cap("92-plan")
+    s.k("Escape", w=2)
+    s.cap("92-plan-esc")
+    ask("x:plan2")
+    s.k("Down", "Down")
+    s.l("shorter")
+    s.cap("92-plan-typed")
+    s.k("Enter", w=4)
+    s.cap("92-plan-typed-sent")
+    ask("x:plan2")
+    s.k("Down")
+    s.l("also test")
+    s.k("S-Tab", w=4)
+    s.cap("92-plan-with")
+    s.say("x:bashperm", 4)
+    s.cap("92-plan-auto-next")
+    s.k("Escape", w=2)
+    on()
+    ask("x:plan2")
+    s.k("2", w=4)
+    s.cap("92-plan-manual")
+    s.say("x:write", 4)
+    s.cap("92-plan-manual-next")
+    s.k("Escape", w=2)
+    on()
+    ask("x:planlong")
+    s.cap("92-plan-long")
+    s.k("NPage", w=.5)
+    s.mouse(65, 10, 10, w=.5)
+    s.cap("92-plan-long-down")
+    s.k("C-End", w=.5)
+    s.cap("92-plan-long-end")
+    s.k("1", w=4)
+    s.cap("92-plan-long-yes")
+    s.k("C-u")
+    s.say("/exit", 3)
+
+
 SCENARIOS = {"start": (35, start), "edit-perm": (45, edit_perm), "workflow": (35, workflow), "ask": (45, ask),
-             "stream": (35, stream)}
+             "stream": (35, stream), "plan": (35, plan)}

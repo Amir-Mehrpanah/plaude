@@ -30,6 +30,7 @@ straight to the real `claude`.
     src/engine.js      engine = the installed `claude` binary (resolved from PATH each start),
                        driven by @anthropic-ai/claude-agent-sdk over its stream-json control protocol
     src/ask.js         AskUserQuestion: the prompt and its lists in the chat
+    src/plan.js        leaving plan mode: the plan and its options, the approved or rejected plan in the chat
     src/textfield.js   a text input inside a prompt
     src/extedit.js     ctrl+g: the external editor and its name
     src/app.js         state, transcript rendering, spinner, permission prompts, agent view, keys
@@ -82,6 +83,7 @@ TUI only renders SDK messages and answers `canUseTool` with its own prompt.
 | Skills and slash commands (user, project, plugin) | done | list from `supportedCommands()`; `/ping` user command e2e |
 | Permission modes (shift+tab cycle), auto mode, permission prompts | done | `setPermissionMode`; prompt via `canUseTool`, "don't ask again" uses the CLI's suggestions |
 | AskUserQuestion prompts | done | src/ask.js, as Claude Code 2.1.354 on the fake API (`test/parity/driver.py ... ask`): tab line, descriptions, several answers, "Type something else" (src/textfield.js, ctrl+g opens the editor), the review page, clicks and hover, the lists in the chat. The answers go back through `canUseTool` (`answers`, one string per question; text typed beside a chosen option as `annotations[question].notes`) and Claude reads the same result. Questions with previews are turned down as Claude Code does. Differs: a stashed draft (ctrl+s) returns when the question closes; a question taller than the screen scrolls with the chat, without "↑ N more" |
+| Plan approval | done | src/plan.js, as Claude Code 2.1.354 on the fake API (`test/parity/driver.py ... plan`; prompts `x:plan`, `x:plan2`, `x:planlong`, `x:planbare`): "Ready to code?" with the plan scrolling in its own place, the options for the modes that are allowed, text for Claude with a No or (shift+tab) with a Yes, ctrl+g on the plan's file, "Exit plan mode?" without a plan, `showClearContextOnPlanAccept`. A Yes sets the mode with `updatedPermissions` (`setMode`). Text typed with a Yes has no field in the SDK's answer: it is sent as a message just before it, so it reaches Claude in the same request, beside the tool's result, but in the words Claude Code uses for a message sent mid-turn. Two texts stock adds for Claude are left out by the SDK's engine: the plan once more, and `[Tool call refused by user]`. Differs: `/plan`, which the chat names as stock does, is not there (the engine refuses it outside its own interface) |
 | Plugins | done | loaded by the CLI from settings |
 | Mods | partial | mods that change the engine apply (same binary); mods that patch Claude Code's own TUI rendering do not apply to this TUI |
 | Fullscreen and normal mode | done | default fullscreen (alt screen); `--inline` normal mode |
