@@ -219,6 +219,19 @@ test('a prompt the closed engine had not read goes to the next one', async () =>
   assert.equal(app.waiting.size, 1); app.reads(); assert.equal(app.queue.items.length, 0); assert.ok(app.chat().includes('❯ stuck'));
 });
 
+test('a plan accepted with clear context is read before what was queued, and the old engine reads no more', async () => {
+  const app = restartable(makeApp()), log = [], { q } = app.engine, close = app.engine.close;
+  Object.assign(app.engine, { close: () => { log.push('close'); close(); }, q: { ...q, cancelAsyncMessage: async u => { log.push(app.sent.find(x => x.uuid === u).text); return true; }, interrupt: async () => { log.push('interrupt'); } } });
+  app.settings = { ...app.settings, showClearContextOnPlanAccept: true };
+  app.say('x'); app.say('QPLAN');
+  app.askPermission('ExitPlanMode', { plan: '# The plan' }, { toolUseID: 'e' });
+  app.prompt.seen = 1; app.keys('1');
+  assert.equal(app.started, 1); assert.deepEqual(log, ['QPLAN', 'interrupt', 'close'], 'taken back and stopped before it is closed');
+  const [plan, queued, ...rest] = app.sent.slice(2).map(x => x.text);
+  assert.match(plan, /^Implement the following plan:\n\n# The plan/); assert.equal(queued, 'QPLAN'); assert.deepEqual(rest, []);
+  app.ends(); app.reads(); assert.equal(app.queue.items.length, 0); assert.equal(app.chat().filter(l => l === '❯ QPLAN').length, 1);
+});
+
 test('when the engine ends, Up still takes the queue back', async () => {
   const app = makeApp(); app.start(); app.say('first'); app.say('stuck'); // /bin/true: it ends at once
   for (let i = 0; i < 100 && !app.engine.ended; i++) await new Promise(r => setTimeout(r, 50));

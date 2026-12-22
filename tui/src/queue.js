@@ -42,6 +42,16 @@ export class PromptQueue {
   add(item) { this.items.push(item); this.give(); this.app.render(); }
   // The engine these were given to is gone: they are nobody's, and Up takes them back.
   stranded() { for (const x of this.items) x.uuid = null; }
+  // Closes the engine for another conversation. It lives on for a moment and would send a last
+  // request, with the prompts queued there: those are taken back and its turn is stopped.
+  leave() {
+    const { engine, busy } = this.app;
+    if (!engine.ended) {
+      for (const u of new Set(this.items.map(x => x.uuid).filter(Boolean))) engine.q.cancelAsyncMessage(u).catch(() => {});
+      if (busy) engine.q.interrupt().catch(() => {});
+    }
+    engine.close();
+  }
   // Another conversation is open: what was not read yet is read there, but for
   // the tui's own, and on main: the threads were those of the other one.
   moved() { this.stranded(); this.items = this.typed; for (const x of this.items) x.tab = 0; this.go(); }

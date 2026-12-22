@@ -31,7 +31,7 @@ function app({ rows = 35, cols = 120, settings = {}, opts = {}, mode = 'default'
   const a = new App({ cwd: HOME, fullscreen: true, stdout: out, stdin: {}, threadModel: { poll() {} }, ...opts });
   a.render = () => a.draw();
   a.settings = settings;
-  a.engine = { send: t => sent.push(t), q: {} };
+  a.engine = { send: t => sent.push(t), q: { interrupt: async () => {} } };
   a.permissionMode = mode; a.permissionMode = 'plan'; a.busy = true;
   a.pushUser('x:plan2');
   const ask = (plan = PLAN) => {

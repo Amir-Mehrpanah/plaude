@@ -424,9 +424,10 @@ export class App {
   // "Yes, clear context": the plan is carried out in a new conversation, in `mode`.
   implementPlan(plan, mode, said) {
     const from = S.transcriptPath(this.cwd, this.sessionId);
-    this.newSession(mode);
-    this.push({ render: cols => ['', '', ...planBox(plan, cols, 'Plan to implement')] });
-    this.send(`Implement the following plan:\n\n${plan}${said ? `\n\nUser feedback on this plan: ${said}` : ''}\n\nIf you need specific details from before exiting plan mode (like exact code snippets, error messages, or content you generated), read the full transcript at: ${from}`);
+    this.newSession(mode, () => {
+      this.push({ render: cols => ['', '', ...planBox(plan, cols, 'Plan to implement')] });
+      this.send(`Implement the following plan:\n\n${plan}${said ? `\n\nUser feedback on this plan: ${said}` : ''}\n\nIf you need specific details from before exiting plan mode (like exact code snippets, error messages, or content you generated), read the full transcript at: ${from}`);
+    });
   }
   // ask.js: the prompt with the questions, their answers and the review page.
   askQuestion(input, resolve, signal) {
@@ -517,9 +518,10 @@ export class App {
     this.openAsk = this.prompt?.opened ? this.prompt : null;
   }
 
-  newSession(mode = this.permissionMode) {
+  // `first`: what the new conversation begins with, before any prompt that was still queued.
+  newSession(mode = this.permissionMode, first = () => {}) {
     this.permissionMode = mode;
-    this.engine.close(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.suggested = ''; this.sessionId = null; this.opts.continueSession = false; this.start(); this.queue.moved();
+    this.queue.leave(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.suggested = ''; this.sessionId = null; this.opts.continueSession = false; this.start(); first(); this.queue.moved();
   }
 
   // ---- input submission
@@ -677,7 +679,7 @@ export class App {
     if (!sessions.length) { this.pushResult('No conversations found to resume'); return kept(); }
     this.openPrompt(['Resume Session'], 'Pick a conversation:', sessions.map(s => ({ label: `${new Date(s.mtime).toLocaleString()}  ${s.first}`, r: () => s.id })), id => {
       if (!id) return kept();
-      this.engine.close(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = id; this.start();
+      this.queue.leave(); this.lines = []; this.agents.clear(); this.workflows.reset(); this.tabs = new Tabs(); this.route = new Route(); this.sessionId = id; this.start();
       this.pushText(`Resumed ${id}`, { dim: true });
       this.queue.moved();
     }, undefined, true);
