@@ -1,6 +1,15 @@
 // ctrl+r: "Search prompts", as Claude Code 2.1.354 was seen to show it in a private tmux at
 // 60 to 200 columns (test/menu.test.js).
+import { Pastes } from './pastes.js';
 import { C, fg, bold, width, truncate, wrap, padEnd, graphemes } from './ansi.js';
+
+// A prompt with its folded pastes written out, which the filter looks through and the box shows.
+function whole(e) {
+  if (e.whole !== undefined) return e.whole;
+  const p = new Pastes();
+  if (e.items) p.items = new Map(Object.entries(e.items).map(([id, x]) => [Number(id), x]));
+  return e.whole = p.written(e.display);
+}
 
 const SCOPES = ['everywhere', 'session', 'project'];
 
@@ -11,10 +20,10 @@ export const openSearch = (app, all) => ({ all, q: app.editor.text, sel: 0, scop
 export function searchMatches(app) {
   const { all, q, scope } = app.search, t = q.trim().toLowerCase(), seen = new Set(), exact = [], loose = [];
   for (let i = all.length - 1; i >= 0; i--) {
-    const e = all[i];
-    if (seen.has(e.display) || (scope === 'session' && e.sessionId !== app.sessionId) || (scope === 'project' && e.project !== app.cwd)) continue;
-    const d = e.display.toLowerCase(), hit = d.includes(t) ? exact : inOrder(t, d) ? loose : null;
-    if (hit) { hit.push(e); seen.add(e.display); }
+    const e = all[i], text = whole(e);
+    if (seen.has(text) || (scope === 'session' && e.sessionId !== app.sessionId) || (scope === 'project' && e.project !== app.cwd)) continue;
+    const d = text.toLowerCase(), hit = d.includes(t) || e.display.toLowerCase().includes(t) ? exact : inOrder(t, d) ? loose : null;
+    if (hit) { hit.push(e); seen.add(text); }
   }
   return [...exact, ...loose];
 }
@@ -44,7 +53,7 @@ export function searchFooter(app, cols, rows) {
   const older = m.length - sr.from - shown.length;
   left.unshift([older && `↑ ${older} more`, sr.from && `↓ ${sr.from} more`].filter(Boolean).map((t, i) => (i ? '  ' : '    ') + fg(C.dim, t)).join(''));
   const boxW = Math.max(20, side ? cols - 2 - listW : cols - 4), dim = s => `\x1b[2m${s}\x1b[0m`;
-  let text = wrap(m[sr.sel].display, boxW - 4);
+  let text = wrap(whole(m[sr.sel]), boxW - 4);
   if (text.length > list - 1) text = [...text.slice(0, list - 2), `… +${text.length - list + 2} lines`];
   const box = [dim(`╭${'─'.repeat(boxW - 2)}╮`), ...Array.from({ length: list - 1 }, (_, i) => `${dim('│')} ${fg(C.dim, padEnd(text[i] || '', boxW - 3))}${dim('│')}`), dim(`╰${'─'.repeat(boxW - 2)}╯`)];
   return [...out, ...(side ? left.map((l, i) => padEnd(l, listW) + box[i]) : [...left, ...box.map(l => '  ' + l)]), filter,

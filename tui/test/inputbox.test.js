@@ -12,6 +12,8 @@ import { clipboardImage, clipboardText, imagePaths, tagged, untagged } from '../
 import { prepare } from '../src/queue.js';
 import { mentions } from '../src/keywords.js';
 import { strip } from '../src/ansi.js';
+import { Attached } from '../src/attached.js';
+import { JsonlTail } from '../src/jsonl.js';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tui-inputbox-'));
 process.env.CLAUDE_CONFIG_DIR = path.join(home, 'cfg');
@@ -252,8 +254,44 @@ test('which spellings of ultracode count', () => {
   for (const t of ['xultracode', 'ultracode-x', '`ultracode` x', '"ultracode"', 'a/ultracode', 'ultracode/x', 'what is ultracode?', '<ultracode>', '/ping ultracode']) assert.deepEqual(mentions(t, 'ultracode'), [], t);
 });
 
+test('what cannot be seen is taken out of a folded paste too; one that reorders is shown again', async () => {
+  const app = makeApp(), five = s => Array(5).fill(s).join('\n'), paste = s => app.keys(`\x1b[200~${s}\x1b[201~`);
+  paste(five('a\u200bb')); app.keys('\r'); await settled(app);
+  assert.equal(app.sent.length, 1); assert.ok(app.sent[0].text.includes(five('ab')));
+  app.busy = false; paste(five('a\u202eb')); app.keys('\r'); assert.equal(app.sent.length, 1); assert.equal(app.editor.text, '[Pasted text #2 +4 lines]');
+  app.keys('\r'); assert.equal(app.sent.length, 2); assert.ok(app.sent[1].text.includes(five('ab')));
+});
+
+test('ctrl+r looks through folded pastes and shows them; one taken from it is whole again', () => {
+  const app = makeApp(), items = s => ({ 1: { type: 'text', content: s } }), chip = '[Pasted text #1 +4 lines]';
+  app.search = { all: [{ display: chip, items: items('needle\nhay'), timestamp: 0 }, { display: chip, items: items('other\ntext'), timestamp: 0 }], q: 'needle', sel: 0, scope: 'everywhere' };
+  assert.equal(app.searchMatches().length, 1); assert.ok(app.searchFooter(120, 35).map(strip).some(l => l.includes('│ needle')));
+  app.search.q = 'pasted'; assert.equal(app.searchMatches().length, 2, 'the same chip, two texts');
+  app.search.q = 'needle'; app.onSearchKey({ name: 'return' });
+  assert.equal(app.editor.pastes.written(app.editor.text), 'needle\nhay');
+});
+
+test('two prompts that waited and are read as one message: each has its own files under it, once', async () => {
+  const file = path.join(home, 'waited.jsonl'), at = (name, type = 'file') => ({ type: 'attachment', attachment: { type, displayPath: name, content: { type: 'text', file: { numLines: 2 } } } });
+  fs.writeFileSync(file, 'old\n');
+  const a = new Attached(() => file, (f, keep) => new JsonlTail(f, { keep })), one = { render: () => ['one'] }, two = { render: () => ['two'] }, since = a.here();
+  fs.appendFileSync(file, [{ type: 'user', message: { content: [{ type: 'text', text: 'one @b.txt\n' }, { type: 'text', text: 'two @a.py' }] } }, at('b.txt'), at('a.py')].map(e => JSON.stringify(e) + '\n').join(''));
+  a.watch(one, 'one @b.txt', since); a.watch(two, 'two @a.py', since);
+  await Promise.all([a.check(() => {}), a.check(() => {}), a.check(() => {})]);
+  const rows = x => x.render(120).map(l => strip(l).replace(/\s+/g, ' ').trim());
+  assert.deepEqual([rows(one), rows(two)], [['one', '⎿ Read b.txt (2 lines)'], ['two', '⎿ Read a.py (2 lines)']]); assert.equal(a.open.length, 0);
+});
+
+test('an unknown command typed while Claude works is answered after the turn, and holds nothing up', async () => {
+  const app = makeApp(); app.menu.ready = Promise.resolve(); app.menu.loaded = true;
+  app.say('go'); app.say('/zzznope foo'); app.say('one');
+  assert.deepEqual(app.sent.map(x => x.text), ['go', 'one']); assert.ok(!app.chat().join('\n').includes('Unknown command'));
+  app.reads(); app.keys('draft'); app.busy = false; app.queue.next();
+  assert.ok(app.chat().includes('∷ Unknown command: /zzznope')); assert.equal(app.queue.items.length, 0); assert.equal(app.editor.text, 'draft');
+});
+
 test('the words are coloured and named above the input; alt+w switches ultracode off for one prompt', async () => {
-  const app = makeApp(); app.commands = [{ name: '/ping' }];
+  const app = makeApp(); app.commands = [{ name: '/ping', aliases: [], find: 'say ping' }];
   const above = () => strip(app.drafts.line(120) || '').trim(), box = () => app.frame(120, 35, Date.now()).foot.join('\n');
   app.keys('ultrathink'); assert.equal(above(), 'Deeper reasoning requested for this turn');
   assert.ok(box().includes('\x1b[38;5;210mu\x1b[39m\x1b[38;5;216ml'));

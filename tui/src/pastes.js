@@ -5,6 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import { visible } from './invisible.js';
 
 const FOLD_CHARS = 800, FOLD_BREAKS = 2; // more of either is folded
 export const AGAIN_MS = 8000; // how long "paste again to expand" stands
@@ -35,6 +36,16 @@ export class Pastes {
   add(x) { this.items.set(++this.last, x); return label(this.last, x); }
   // What stands behind the chips of `text`: { number: item }.
   of(text) { const out = {}; for (const [, , id] of chips(text)) if (this.items.has(id)) out[id] = this.items.get(id); return out; }
+  // Takes out of the folded pastes in `text` what cannot be seen; { removed, reorders } as `visible` counts it.
+  clean(text) {
+    let removed = 0, reorders = false;
+    for (const [id, x] of Object.entries(this.of(text))) {
+      const v = x.type === 'text' ? visible(x.content) : null;
+      if (!v?.removed) continue;
+      this.items.set(Number(id), { ...x, content: v.text }); removed += v.removed; reorders ||= v.reorders;
+    }
+    return { removed, reorders };
+  }
   images(text) { return Object.values(this.of(text)).filter(x => x.type === 'image'); }
   // A prompt that comes back, from the queue or, under new numbers (`fresh`), from the history.
   adopt(text, items = {}, fresh = false) {

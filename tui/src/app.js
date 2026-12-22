@@ -528,10 +528,11 @@ export class App {
   submit() {
     // What cannot be seen is taken out first; a command, or a text that read differently
     // because of it, is shown once more before it is sent.
-    const { text: raw, removed, reorders } = visible(this.editor.text);
+    const { text: raw, ...typed } = visible(this.editor.text), pasted = this.editor.pastes.clean(raw);
+    const removed = typed.removed + pasted.removed, reorders = typed.reorders || pasted.reorders;
     if (removed) {
       this.editor.put({ text: raw, pos: raw.length });
-      const review = reorders || /^\s*[!/]/.test(raw);
+      const review = reorders || /^\s*[!/]/.test(this.editor.pastes.written(raw));
       this.workflows.notice(removedNote(removed, review));
       if (review) return;
     }
@@ -541,7 +542,7 @@ export class App {
     // While Claude works a prompt waits, but the tui's own screens open at once.
     if (this.busy && !SCREENS.includes(t)) {
       this.keywords.sending(this.editor.text); this.editor.commit(true);
-      return this.queue.add({ ...p, since: this.attached.here() });
+      return this.queue.add({ ...p, kind: this.menu.unknown(raw) ? 'unknown' : p.kind, since: this.attached.here() });
     }
     const quiet = this.keywords.sending(this.editor.text);
     this.editor.commit();

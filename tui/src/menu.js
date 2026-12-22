@@ -209,25 +209,34 @@ export class Menu {
   }
 
   // ---- a "/name" that is no command is answered here, not sent to Claude. True if it was,
-  // or if it waits until the commands are known.
-  refuse(text) {
+  // or if it waits until the commands are known. While Claude works it is queued instead
+  // (src/queue.js) and answered in its turn.
+  unknown(text) {
     const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
-    if (!m || !NAME.test(m[1]) || !this.ready) return false;
+    return m && NAME.test(m[1]) && this.ready && !isKnown(this.app.commands, this.engine, m[1]) ? m : null;
+  }
+  refuse(text) {
     const { app } = this;
-    if (isKnown(app.commands, this.engine, m[1])) return false;
+    if (!this.unknown(text)) return false;
     if (!this.loaded) {
       const was = app.editor.text, { ready } = this;
       if (this.waiting === ready) return false; // the list never came: the engine is asked
       ready.then(() => { this.waiting = this.loaded ? null : ready; if (app.editor.text === was) { app.submit(); app.drafts.sent(); app.render(); } });
       return true;
     }
+    if (app.busy) return false;
+    app.editor.commit(); app.scroll = 0;
+    this.answer(text);
+    return true;
+  }
+  answer(text) {
+    const { app } = this, m = this.unknown(text);
+    if (!m) return;
     const off = loadSettings(app.cwd).skillOverrides?.[m[1]] === 'off', like = !off && meant(app.commands, m[1]);
     const said = [off ? `Skill "${m[1]}" is disabled via skillOverrides. Re-enable it in /skills or remove the override from your settings to run it.`
       : `Unknown command: /${m[1]}${like ? `. Did you mean /${like}?` : ''}`, ...(m[2] ? [`Args from ${off ? 'disabled' : 'unknown'} skill: ${m[2]}`] : [])];
-    app.editor.commit(); app.scroll = 0;
     for (const t of said) app.push({ render: cols => ['', ...wrap(t, cols - 4).map((l, i) => (i ? '  ' : fg(C.yellow, '∷') + ' ') + `\x1b[3m${fg(C.dim, l)}\x1b[0m`)] });
     if (app.tabs.sel) app.workflows.notice(said[0]); // a thread's chat shows the transcript only
-    return true;
   }
 }
 

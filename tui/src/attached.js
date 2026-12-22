@@ -42,15 +42,16 @@ export class Attached {
   }
   async check(redraw) {
     const file = this.open.length && this.file();
-    if (file) for (const w of this.open.filter(x => !x.busy)) {
+    if (file) for (const w of [...this.open]) {
+      if (w.busy || !this.open.includes(w)) continue; // another check has it, or was done with it meanwhile
       if (!w.t) { w.t = this.read(file, e => e.type === 'user' || e.type === 'assistant' || !!attached(e)); w.t.offset = w.from; }
       w.busy = true;
       await w.t.update();
       w.busy = false;
-      const at = w.t.entries.findIndex(e => e.type === 'user' && !e.isMeta && textOf(e.message?.content).endsWith(w.text));
+      const at = w.t.entries.findIndex(e => e.type === 'user' && !e.isMeta && own(e.message?.content, w.text) >= 0);
       if (at < 0) continue;
-      const rows = [];
-      for (const e of w.t.entries.slice(at + 1)) { const a = attached(e); if (!a) break; rows.push(attachedRow(a)); }
+      const rows = [], { content } = w.t.entries[at].message, mine = own(content, w.text);
+      for (const e of w.t.entries.slice(at + 1)) { const a = attached(e); if (!a) break; if (belongs(a, content, mine)) rows.push(attachedRow(a)); }
       this.open = this.open.filter(x => x !== w);
       if (!rows.length) continue;
       const { render } = w.item;
@@ -59,4 +60,12 @@ export class Attached {
     }
   }
 }
-const textOf = c => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter(b => b?.type === 'text').map(b => b.text).join('\n') : '').trimEnd();
+// Which text of a message is the prompt; -1 if none. Prompts that waited are one message, a text each.
+const own = (c, text) => (textOf(c).endsWith(text) ? texts(c).length - 1 : texts(c).findIndex(t => t.trimEnd().endsWith(text)));
+const texts = c => (typeof c === 'string' ? [c] : Array.isArray(c) ? c.filter(b => b?.type === 'text').map(b => b.text) : []);
+// A file belongs to the prompt that names it, one that none names to the last.
+function belongs(a, c, i) {
+  const all = texts(c), names = t => t.includes(a.name.replace(/\/$/, ''));
+  return names(all[i]) || (i === all.length - 1 && !all.some(names));
+}
+const textOf = c => texts(c).join('\n').trimEnd();

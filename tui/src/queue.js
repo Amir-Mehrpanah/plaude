@@ -6,7 +6,7 @@
 // all together after the turn. So they go to it at once, each under a uuid: a
 // `command_lifecycle` message says when one is read, and cancelAsyncMessage takes one back.
 // Only what the tui does itself, `!` commands, /clear and /resume, waits here, and whatever
-// comes after one.
+// comes after one. So does a /name that is no command, but what comes after it goes on.
 import { randomUUID } from 'node:crypto';
 import { C, fg, bg, wrap, width } from './ansi.js';
 import { promptHash } from './route.js';
@@ -14,7 +14,7 @@ import { tagged, untagged } from './pastes.js';
 
 const LATE_MS = 3000; // an engine that has not taken a prompt by then does not give it back
 const SWITCH = ['/clear', '/resume']; // to another conversation, once what stands before is read
-const ours = x => x.kind === 'bash' || x.kind === 'switch';
+const ours = x => ['bash', 'switch', 'unknown'].includes(x.kind);
 const textBlock = text => ({ type: 'text', text });
 const imageBlock = i => ({ type: 'image', source: { type: 'base64', media_type: i.mime, data: i.data } });
 
@@ -39,6 +39,7 @@ export class PromptQueue {
   constructor(app) { this.app = app; this.items = []; this.taking = null; this.shell = null; this.marked = new Set(); }
   // Those the user typed; the tui's own (/workflows) are not shown and not taken back.
   get typed() { return this.items.filter(x => !x.silent); }
+  get asked() { return this.items.filter(x => x.kind !== 'unknown'); }
   add(item) { this.items.push(item); this.give(); this.app.render(); }
   // The engine these were given to is gone: they are nobody's, and Up takes them back.
   stranded() { for (const x of this.items) x.uuid = null; }
@@ -60,6 +61,7 @@ export class PromptQueue {
   give() {
     if (this.shell || this.app.engine.ended) return;
     for (const x of this.items) {
+      if (x.kind === 'unknown') continue; // a /name that is no command: nothing waits for it
       if (ours(x)) break;
       if (x.uuid) continue;
       x.uuid = randomUUID();
@@ -74,7 +76,7 @@ export class PromptQueue {
   mark() {
     const { route, opts } = this.app, run = [];
     route.forget(this.marked); this.marked = new Set();
-    for (const x of this.items) { if (x.kind !== 'prompt' || !x.uuid) break; run.push(x); }
+    for (const x of this.asked) { if (x.kind !== 'prompt' || !x.uuid) break; run.push(x); }
     const last = run.findLast(x => x.tab);
     if (!last) return;
     const put = (c, tab) => { const h = promptHash(c); this.marked.add(h); route.submitted(tab, h); opts.selSignal?.mark?.(h, tab); };
@@ -98,6 +100,7 @@ export class PromptQueue {
     if (this.shell || this.app.busy || !x || !ours(x)) return;
     this.items.shift();
     this.app.editor.remember(x.raw, x.items);
+    if (x.kind === 'unknown') { this.app.menu.answer(x.raw); return this.go(); }
     if (x.kind === 'switch') {
       if (x.shown.trim() === '/clear') return this.app.newSession();
       this.shell = 'picker';
@@ -129,7 +132,7 @@ export class PromptQueue {
   recall() {
     const mine = this.typed.filter(x => x.kind !== 'bash'), pick = mine.length ? [] : this.typed;
     for (const x of mine.reverse()) {
-      if (pick.length && x.kind === 'slash' && /\s/.test(x.raw.trim())) break;
+      if (pick.length && ['slash', 'unknown'].includes(x.kind) && /\s/.test(x.raw.trim())) break;
       pick.unshift(x);
     }
     if (!pick.length) return false;
@@ -146,7 +149,7 @@ export class PromptQueue {
   sendNow() {
     if (this.app.engine.ended) return;
     const run = [];
-    for (const x of this.items) { if (x.kind !== 'prompt' || x.silent) break; run.push(x); }
+    for (const x of this.asked) { if (x.kind !== 'prompt' || x.silent) break; run.push(x); }
     if (!run.length && this.items.length && !ours(this.items[0])) run.push(this.items[0]);
     if (!run.length) return void (this.items.length && this.app.engine.q.interrupt().catch(() => {}));
     this.holding(async () => {

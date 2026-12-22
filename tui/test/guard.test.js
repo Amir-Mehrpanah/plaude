@@ -50,7 +50,7 @@ test('Enter sends the message and leaves the prompt open', async () => {
   const { app, keys, bash } = mk();
   app.busy = true; keys('send this now');
   const r = bash();
-  keys('\r'); assert.equal(await settled(r), 'open'); assert.equal(app.editor.text, ''); assert.equal(app.queued.length, 1);
+  keys('\r'); assert.equal(await settled(r), 'open'); assert.equal(app.editor.text, ''); assert.equal(app.queue.items.length, 1);
   keys('\r1'); assert.equal(await settled(r), 'open', 'nor in the moment after');
 });
 
@@ -86,14 +86,14 @@ test('a draft put away: ctrl+s is not named again, and its image is still sent',
     if (ask) app.askPermission('AskUserQuestion', { questions: [{ question: 'Q?', header: 'H', options: [{ label: 'a' }] }] }, o); else bash('ls', o);
     assert.ok(screen().includes('  Send or clear your message to answer · ctrl+s to stash'));
     keys(CTRL.s); keys('two'); assert.ok(screen().includes('  Send or clear your message to answer'));
-    keys(CTRL.u); stop.abort(); keys(CTRL.s); assert.equal(app.editor.text, '[Image #1] ');
-    keys('\r'); assert.deepEqual(sent.at(-1).map(b => b.type), ['image', 'text']);
+    keys(CTRL.u); stop.abort(); keys(CTRL.s); assert.equal(app.editor.text, '[Image #1]');
+    keys('\r'); assert.deepEqual(sent.at(-1).map(b => b.type), ['text', 'image']);
   }
   // Nor is it lost when the draft comes back after ctrl+c, or by undo or ctrl+y.
   for (const back of [CTRL.c + '\x1b[A', CTRL.u + '\x1f', CTRL.u + '\x19']) {
     const { app, keys, sent } = mk();
-    keys(`\x1b[200~${path.join(dir, 's.png')}\x1b[201~`); keys(back); assert.equal(app.editor.text, '[Image #1] ');
-    keys('\r'); assert.deepEqual(sent.at(-1).map(b => b.type), ['image', 'text']);
+    keys(`\x1b[200~${path.join(dir, 's.png')}\x1b[201~`); keys(back); assert.equal(app.editor.text, '[Image #1]');
+    keys('\r'); assert.deepEqual(sent.at(-1).map(b => b.type), ['text', 'image']);
   }
 });
 
@@ -194,10 +194,10 @@ test('an image whose chip was deleted is not sent', () => {
   const file = path.join(dir, 'p.png'); fs.writeFileSync(file, 'x');
   const paste = () => keys(`\x1b[200~${file}\x1b[201~`), images = c => (Array.isArray(c) ? c.filter(b => b.type === 'image').length : 0);
   const send = () => { keys('\r'); app.busy = false; return sent.at(-1); };
-  paste(); assert.equal(app.editor.text, '[Image #1] '); keys(CTRL.u + 'no image'); assert.equal(send(), 'no image');
+  paste(); assert.equal(app.editor.text, '[Image #1]'); keys(CTRL.u + 'no image'); assert.equal(send(), 'no image');
   keys('next'); assert.equal(send(), 'next');
-  paste(); paste(); assert.equal(app.editor.text, '[Image #2] [Image #3] ');
-  app.editor.set('[Image #3] only'); const c = send(); assert.equal(images(c), 1); assert.equal(c.at(-1).text, '[Image #3] only');
+  paste(); paste(); assert.equal(app.editor.text, '[Image #2] [Image #3]');
+  app.editor.set('[Image #3] only'); const c = send(); assert.equal(images(c), 1); assert.equal(c[0].text, '[Image #3] only');
   assert.equal(images(c) && c[0].chip, undefined);
 });
 
