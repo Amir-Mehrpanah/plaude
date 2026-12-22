@@ -32,6 +32,10 @@ function flag(pass, ...names) {
 // Models that always think, whatever `alwaysThinkingEnabled` says (seen in stock: Opus,
 // Sonnet and Haiku 5.5 and later, Fable 5; not Opus 5, Sonnet 5 and 4.x).
 const THINKS = /^claude-(fable-|[a-z]+-5-[5-9](?!\d))/;
+// A model's context window until a reply's `modelUsage` tells it; the engine reports only what
+// it fills before compacting (`budget`), 400k for most, more in a conversation already past it.
+const MILLION = /\[1m\]$|^claude-(fable-|[a-z]+-5(?!\d)|opus-4-[78](?!\d))/;
+const windowOf = (id, budget = 0) => budget > 200000 || MILLION.test(id) ? 1000000 : 200000;
 
 // The context right after a compaction, until the next reply.
 export const EMPTY = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
@@ -41,7 +45,7 @@ export class StatusInfo {
   // Another conversation; the plan's windows are the account's and stay.
   reset() {
     this.cost = { usd: 0, api: 0, added: 0, removed: 0 }; this.started = Date.now();
-    this.usage = null; this.sizes = {}; this.applied = {}; this.cwd = this.transcript = this.agent = this.scratchpad = null; this.fast = false; this.edited = false; this.promptId = null;
+    this.usage = this.budget = null; this.sizes = {}; this.applied = {}; this.cwd = this.transcript = this.agent = this.scratchpad = null; this.fast = false; this.edited = false; this.promptId = null;
   }
   // At a start: the figures so far (a resumed session has cost and context already).
   // One get_usage is one read of the plan's usage, as Claude Code itself does at a start.
@@ -77,18 +81,19 @@ export class StatusInfo {
     }
     this.onChange();
   }
-  // The settings and the model in use, and the size of its window when it is a new one.
+  // The settings, the model in use and how much context it may fill now, which moves with the
+  // conversation: the percentages are of that, not of the window, as in stock.
   async readContext() {
     const q = this.q;
     if (this.reading) { this.again = true; return; }
     this.reading = true;
-    const s = await q?.getSettings?.().catch(() => null), id = s?.applied?.model;
-    const c = this.sizes[id] ? null : await q?.getContextUsage?.({ detail: 'summary' }).catch(() => null);
+    const s = await q?.getSettings?.().catch(() => null);
+    const c = await q?.getContextUsage?.({ detail: 'summary' }).catch(() => null);
     this.reading = false;
     if (this.again || q !== this.q) { this.again = false; return this.readContext(); }
     if (s?.applied) this.applied = s.applied;
     if (s?.effective) this.effective = s.effective; // all settings files and --settings, merged
-    if (c) this.sizes[this.applied.model] ??= c.rawMaxTokens;
+    if (c) { this.budget = c.rawMaxTokens; this.sizes[this.applied.model] ??= windowOf(this.applied.model, this.budget); }
     this.onChange();
   }
   // Every engine message of the main conversation passes here.
@@ -102,7 +107,7 @@ export class StatusInfo {
       }
       this.onChange();
     } else if (m.type === 'assistant' && !m.parent_tool_use_id && m.message?.usage && m.message.model !== '<synthetic>') {
-      this.usage = m.message.usage; this.onChange();
+      this.usage = m.message.usage; this.onChange(); this.readContext();
       if (m.message.content?.some?.(b => EDITS.has(b.name))) this.edited = true;
     } else if (m.type === 'stream_event' && !m.parent_tool_use_id && m.event.type === 'message_delta' && m.event.usage && this.usage && this.usage !== EMPTY) {
       // The message came with the count of its beginning; this is the whole reply's.
@@ -120,7 +125,7 @@ export class StatusInfo {
       if (m.duration_api_ms > this.cost.api) this.cost.api = m.duration_api_ms;
       if (m.fast_mode_state) this.fast = m.fast_mode_state === 'on';
       for (const [id, u] of Object.entries(m.modelUsage || {})) if (u.contextWindow) this.sizes[id] = u.contextWindow;
-      this.readContext(); // a /model, or the window's size, may have come with this result
+      this.readContext(); // a /model may have come with this result
       // Lines added and removed, and a compaction's time, are only in get_usage.
       if (this.edited) { this.edited = false; this.readUsage(); }
     }
@@ -135,9 +140,9 @@ export class StatusInfo {
   }
   json({ sessionId, cwd: launched, model, modelName, version, settings: files = {}, pass = [], vim }) {
     const settings = this.effective || files, tree = this.worktree(launched, pass), project = tree?.path || launched, cwd = this.cwd || project;
-    const id = this.applied.model || model, u = this.usage, size = this.sizes[id] ?? 200000;
+    const id = this.applied.model || model, u = this.usage, size = this.sizes[id] ?? windowOf(id);
     const input = u ? (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0) : 0;
-    const output = u?.output_tokens || 0, used = u ? Math.min(100, Math.round(input / size * 100)) : null;
+    const output = u?.output_tokens || 0, used = u ? Math.min(100, Math.round(input / (this.budget || size) * 100)) : null;
     const title = this.title || flag(pass, '--name', '-n'), agent = flag(pass, '--agent') || this.agent || settings.agent;
     const linked = worktreeName(cwd), origin = repo(cwd);
     return {

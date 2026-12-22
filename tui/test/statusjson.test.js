@@ -25,7 +25,7 @@ const engine = (over = {}) => ({
       rate_limits: { five_hour: { utilization: 42.5, resets_at: '2026-12-23T00:00:00.000Z' }, seven_day: { utilization: 23.7, resets_at: '2026-12-26T00:00:00.000Z' } } };
   },
   async getSettings() { return { applied: { model: 'claude-opus-5-6', effort: 'medium' } }; },
-  async getContextUsage() { return { percentage: 3, rawMaxTokens: 1000000 }; },
+  async getContextUsage() { return { percentage: 3, rawMaxTokens: 400000 }; },
   ...over,
 });
 const json = s => s.json({ sessionId: 's1', cwd: '/w', model: '', version: '2.1.354', modelName: () => 'Opus 5.6' });
@@ -68,8 +68,35 @@ test('the rest of the JSON has stock\'s fields and values', async () => {
   assert.deepEqual(j, { session_id: 's1', cwd: '/w', effort: { level: 'medium' }, model: { id: 'claude-opus-5-6', display_name: 'Opus 5.6' },
     workspace: { current_dir: '/w', project_dir: '/w', added_dirs: [] }, version: '2.1.354', output_style: { name: 'default' },
     cost: { total_cost_usd: 0.6, total_api_duration_ms: 30, total_lines_added: 2, total_lines_removed: 1 },
-    context_window: { total_input_tokens: 211334, total_output_tokens: 25, context_window_size: 1000000, current_usage: { ...usage, output_tokens: 25 }, used_percentage: 21, remaining_percentage: 79 },
+    context_window: { total_input_tokens: 211334, total_output_tokens: 25, context_window_size: 1000000, current_usage: { ...usage, output_tokens: 25 }, used_percentage: 53, remaining_percentage: 47 },
     exceeds_200k_tokens: true, fast_mode: false, thinking: { enabled: true } });
+});
+
+test('the percentages are of what the engine fills before compacting, read again after each reply', async () => {
+  let rawMaxTokens = 1000000; // at a start; the replies' values are stock's own run
+  const s = new StatusInfo(), c = () => { const w = json(s).context_window; return [w.context_window_size, w.used_percentage, w.remaining_percentage]; };
+  await s.start(engine({ async getContextUsage() { return { rawMaxTokens }; } }), { input_tokens: 141093 });
+  assert.deepEqual(c(), [1000000, 14, 86], '--continue, before a reply');
+  for (const [input_tokens, budget, used] of [[141093, 400000, 35], [300000, 400000, 75], [450000, 932978, 48], [100, 400000, 0], [49410, 100000, 49]]) {
+    rawMaxTokens = budget;
+    s.message({ type: 'assistant', message: { model: 'claude-opus-5-6', usage: { input_tokens }, content: [] } });
+    await new Promise(r => setTimeout(r, 5));
+    assert.deepEqual(c(), [1000000, used, 100 - used], `${input_tokens} of ${budget}`);
+  }
+});
+
+test('after /model the window is the new model\'s before its first reply, whatever the budget', async () => {
+  let model = 'claude-opus-5-6', rawMaxTokens = 1000000;
+  const s = new StatusInfo(), size = () => json(s).context_window.context_window_size;
+  await s.start(engine({ async getSettings() { return { applied: { model } }; }, async getContextUsage() { return { rawMaxTokens }; } }));
+  for (const [id, budget, want] of [['claude-haiku-5-5', 400000, 1000000], ['claude-sonnet-5-6', 631964, 1000000], ['claude-opus-5', 100000, 1000000], ['claude-opus-4-8', 150000, 1000000],
+    ['claude-sonnet-4-5[1m]', 150000, 1000000], ['claude-haiku-4-5', 200000, 200000], ['claude-opus-4-6', 150000, 200000], ['other', 400000, 1000000]]) {
+    model = id; rawMaxTokens = budget;
+    s.message({ type: 'result' }); await new Promise(r => setTimeout(r, 5));
+    assert.deepEqual([json(s).model.id, size()], [id, want]);
+  }
+  s.message({ type: 'result', modelUsage: { other: { contextWindow: 500000 } } });
+  assert.equal(size(), 500000, 'what a reply tells counts');
 });
 
 test('the plan usage is asked for once at the start, and after a turn only when it edited files', async () => {
@@ -139,13 +166,13 @@ test('after a compaction the context is empty, not unknown, until the next reply
   await s.start(engine());
   const reply = { type: 'assistant', uuid: 'k1', message: { model: 'claude-opus-5-6', usage, content: [] } };
   app.onMessage(reply); await settle();
-  assert.equal(json(s).context_window.used_percentage, 21);
+  assert.equal(json(s).context_window.used_percentage, 53);
   app.onMessage({ type: 'system', subtype: 'compact_boundary' });
   app.onMessage(reply); // kept, and sent again: not a new reply
   app.onMessage({ type: 'result', subtype: 'success' }); await settle();
   assert.deepEqual(json(s).context_window, none);
   app.onMessage({ ...reply, uuid: 'k2' }); await settle();
-  assert.equal(json(s).context_window.used_percentage, 21);
+  assert.equal(json(s).context_window.used_percentage, 53);
   const resumed = new StatusInfo();
   await resumed.start(engine(), lastUsage([reply, { type: 'system', subtype: 'compact_boundary' }]));
   assert.deepEqual(json(resumed).context_window, none);
@@ -172,13 +199,13 @@ test('prompt_id, folder and transcript come from the engine\'s hooks; no prompt_
 });
 
 test('a settings file that changed, and /model, are read again', async () => {
-  let applied = { model: 'claude-opus-5-6' }, effective = { outputStyle: 'Explanatory' }, sizes = 0;
+  let applied = { model: 'claude-opus-5-6' }, effective = { outputStyle: 'Explanatory' };
   const s = new StatusInfo();
-  await s.start(engine({ async getSettings() { return { applied, effective }; }, async getContextUsage() { sizes++; return { rawMaxTokens: applied.model.includes('4-5') ? 200000 : 1000000 }; } }));
+  await s.start(engine({ async getSettings() { return { applied, effective }; }, async getContextUsage() { return { rawMaxTokens: applied.model.includes('4-5') ? 200000 : 1000000 }; } }));
   assert.equal(json(s).output_style.name, 'Explanatory');
   effective = { alwaysThinkingEnabled: false, permissions: { additionalDirectories: ['/a'] } };
   await s.hook({ hook_event_name: 'ConfigChange' });
-  assert.deepEqual([json(s).output_style.name, json(s).workspace.added_dirs, json(s).thinking.enabled, sizes], ['default', ['/a'], true, 1]);
+  assert.deepEqual([json(s).output_style.name, json(s).workspace.added_dirs, json(s).thinking.enabled], ['default', ['/a'], true]);
   applied = { model: 'claude-sonnet-4-5' };
   s.message({ type: 'result' }); await new Promise(r => setTimeout(r, 5));
   assert.deepEqual([json(s).model.id, json(s).context_window.context_window_size, json(s).thinking.enabled], ['claude-sonnet-4-5', 200000, false]);
