@@ -8,7 +8,7 @@ the ring; this step decides what goes where.
 1. Split the message into pieces of work. Each piece goes to the live thread whose topic it
    continues (`plaude-thread list`), else to a new thread with a short label.
 2. Declare the thread before its work: `plaude-thread N "<label>"`. An agent launch with no
-   declaration in the turn is refused.
+   declaration since the user's last message is refused.
 3. Queue what you, not an agent, still owe the thread: `plaude-thread N --task "<text>"`
    (write the post, report to the user, launch the next round). Close each when done:
    `plaude-thread N --close "<text>"`; `--done` closes all of yours.

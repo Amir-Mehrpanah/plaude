@@ -40,6 +40,8 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             made after the turn's last user prompt.
   decls     the turn's declarations as [n, at] pairs, oldest first (consumed with
             `current`).
+  carry     [n, at] of the last declaration a Stop consumed. It serves a later turn that
+            Claude Code opened itself, until the user's next message (turn_thread()).
   touches   the turn's bare queue edits (`N --task`, `N --close`, no label) as [n, at] pairs:
             they count as work on n this turn (touched(), active()) but, unlike a
             declaration, never set `current` or own a later launch (consumed with it).
@@ -221,6 +223,8 @@ def is_prompt(entry):
     """True for a user prompt: not a tool result, meta, sidechain or harness entry."""
     if entry.get("type") != "user" or entry.get("isSidechain") or entry.get("isMeta"):
         return False
+    if entry.get("isCompactSummary"):  # the summary Claude Code writes when it compacts
+        return False
     content = (entry.get("message") or {}).get("content")
     if isinstance(content, list):
         if any(isinstance(p, dict) and p.get("type") == "tool_result" for p in content):
@@ -357,6 +361,105 @@ def resumes(entry, when=None):
 def turn_start(path):
     """Epoch seconds of the last user prompt in the transcript, or None."""
     return scan_turn(path)[0]
+
+
+# Harness entries that open a turn of their own; every other one (Stop-hook feedback, a
+# reminder, command output, a nudge) belongs to the turn before it.
+OPENERS = ("[SYSTEM NOTIFICATION", "[SCHEDULED TASK", "<task-notification>", PEER,
+           "<agent-message", "# Autonomous loop")
+NOTICE = re.compile(r"<task-notification>\s*<task-id>([\w-]+)</task-id>")
+NOTICE_OVER = re.compile(r"<status>(?:completed|failed|killed|stopped|cancelled|canceled)</status>")
+SENDER = re.compile(r"<agent-message from=\"([^\"]+)\"")
+LOCAL_COMMAND = ("<command-name>", "<bash-input>")  # typed by the user, run without a turn
+
+
+def read_turn(path, submitted=None):
+    """The turn the transcript ends in, as a dict:
+      prompt    epoch of the last user prompt (scan_turn()'s start), or None
+      harness   True when Claude Code opened the turn itself (a task's notice, an agent's
+                hand-back, a /loop or scheduled fire), False when the user did
+      opened    epoch of the entry that opened it
+      tasks     the task ids its notices and hand-backs name, `over` those reported ended
+                (and not started again since)
+      typed     whether the user typed a message during the turn
+      said      epoch of the user's last text, one typed during a turn included (at the
+                time Claude got it)
+      running   whether the turn still goes on: no final reply, API error or interruption
+                after its last step
+    `submitted`: a UserPromptSubmit's prompt; its own entry, when already written last,
+    is not part of the turn it follows."""
+    turn = {"prompt": None, "harness": False, "opened": None, "tasks": set(), "over": set(),
+            "typed": False, "said": None, "running": None}
+    again, waiting, opening, newest = set(), None, False, True
+
+    def notice(text):
+        found = (SENDER if text.startswith((PEER, "<agent-message")) else NOTICE).search(text)
+        if found:
+            turn["tasks"].add(found.group(1))
+            if NOTICE_OVER.search(text) and found.group(1) not in again:
+                turn["over"].add(found.group(1))
+
+    for line in reversed(tail_lines(path)):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("isSidechain"):
+            continue
+        kind, when = entry.get("type"), epoch(entry.get("timestamp"))
+        extra = entry.get("attachment")
+        if kind == "attachment" and isinstance(extra, dict) and extra.get("type") == "queued_command":
+            text = entry_text(extra.get("prompt")).lstrip()
+            if extra.get("humanTurn") or not harness_text(text):
+                turn["typed"] = turn["typed"] or not turn["harness"]
+                waiting = max(waiting or 0, when or 0)  # Claude got it after the entry before it
+            elif not turn["harness"]:
+                notice(text)
+            continue
+        if kind not in ("user", "assistant"):
+            continue
+        if waiting is not None:
+            turn["said"] = max(turn["said"] or 0, waiting, when or 0)
+            waiting = None
+        message = entry.get("message") or {}
+        if kind == "assistant":
+            newest = opening = False
+            if turn["running"] is None:
+                turn["running"] = (message.get("stop_reason") in (None, "tool_use", "pause_turn")
+                                   and not entry.get("isApiErrorMessage"))
+            continue
+        content = message.get("content")
+        text = entry_text(content).strip()
+        result = isinstance(content, list) and any(
+            isinstance(p, dict) and p.get("type") == "tool_result" for p in content)
+        if newest and not result and submitted and text == submitted.strip():
+            newest = False
+            continue
+        prompt = is_prompt(entry)
+        if turn["running"] is None and not entry.get("isCompactSummary"):
+            if text.startswith("[Request interrupted by user"):
+                turn["running"] = False
+            elif result or (prompt and not text.startswith(LOCAL_COMMAND)) or text.startswith(
+                    OPENERS + ("Stop hook feedback",)):
+                turn["running"] = True
+        newest = newest and not (result or prompt)
+        if prompt:
+            turn["prompt"] = when
+            if not turn["harness"]:
+                turn["opened"] = when
+            turn["said"] = max(turn["said"] or 0, when or 0) or None
+            return turn
+        if result:
+            opening = False
+            if not turn["harness"]:
+                again.update(launched_ids(entry))
+                again.update(item[0] for item in resumes(entry))
+        elif text.startswith(OPENERS) or any(p.match(text) for p in HARNESS_PATTERNS):
+            if not turn["harness"]:
+                turn["harness"], turn["opened"], opening = True, when, True
+            if opening:  # with the notices delivered together with it
+                notice(text)
+    return turn
 
 
 # --- who is at the session -----------------------------------------------------------
@@ -648,6 +751,11 @@ def sanitize(data):
         data.pop("at", None)
     else:
         data["current"], data["at"] = current, at
+    carry = data.pop("carry", None)
+    if isinstance(carry, (list, tuple)) and len(carry) == 2:
+        n, at = _thread_no(carry[0]), _number(carry[1])
+        if n is not None and at is not None:
+            data["carry"] = [n, at]
     if _number(data.get("blocked")) is None:
         data.pop("blocked", None)
     decls = data.get("decls")
@@ -1361,6 +1469,46 @@ def declared(data, since=None):
     return n
 
 
+def turn_thread(data, turn):
+    """The thread the turn `turn` (read_turn(); None: no transcript) works for, else None:
+    the one declared in it. A declaration sorts the user's text, so in a turn Claude Code
+    opened itself, with nothing typed by the user in it, the thread is known without one:
+    that of the task whose notice opened it (its topic still open), or, when the record
+    knows no thread for that task, the latest declaration since the user's last message.
+    Notices of several threads, or a thread that is finished, parked on the user or taken
+    by another topic, name none: the launch is refused until one is declared."""
+    if not turn:
+        return declared(data)
+    n = declared(data, turn["opened"] if turn["harness"] else turn["prompt"])
+    if n or not turn["harness"] or turn["typed"]:
+        return n
+    threads, owners = data.get("threads") or {}, data.get("owners") or {}
+    named = {i: _thread_no(owners.get(i)) for i in turn["tasks"]}
+    named = {i: k for i, k in named.items() if k}
+    if named:
+        if len(set(named.values())) > 1:
+            return None
+        n = next(iter(named.values()))
+        if not set(named) <= set((threads.get(str(n)) or {}).get("work") or ()):
+            return None  # the number has another topic now
+    else:
+        made = [d for d in (data.get("carry"), [data.get("current"), data.get("at")]) if d and d[0]]
+        n, at = max(made, key=lambda d: d[1]) if made else (None, 0)
+        if n is None or turn["said"] is None or at < turn["said"]:
+            return None
+    info = threads.get(str(n)) or {}
+    return n if info.get("state") == OPEN and not info.get("free") and not info.get("settled") else None
+
+
+def in_hand(data, turn):
+    """The threads the still-running turn `turn` (read_turn()) works on: touched since it
+    opened, or named by the notice that opened it. Empty for a turn that is over."""
+    if not turn or not turn["running"]:
+        return set()
+    owners = data.get("owners") or {}
+    return set(touched(data, turn["opened"], [owners.get(i) for i in turn["tasks"]]))
+
+
 def thread_at(data, when, since=None, final=None):
     """The thread a launch at epoch `when` belongs to: the latest declaration (`decls`)
     made at or before `when` and not before `since` (the turn's start), else `final`
@@ -1423,7 +1571,7 @@ def block_reason(data, stalled=()):
                               "it" if one else "them", "it is" if one else "they are")
     return (MARKER + " " + idle_text + CLOSE_RULE + " Declare a thread with the Bash tool, "
             "`plaude-thread <N> <short label>`, before launching its agents (a launch with "
-            "no declaration in the turn is refused). Each thread keeps a queue: its running "
+            "no declaration since the user's last message is refused). Each thread keeps a queue: its running "
             "agents and shells, and your own open tasks (`plaude-thread <N> --task "
             "\"<text>\"`, closed by `--close \"<text>\"`). The done sound (N times) plays "
             "once, when the queue goes empty. Then end the turn with no further reply.\n"
@@ -1603,8 +1751,10 @@ def history(data, n):
 
 
 def consume(data, since=None):
-    """End the turn: drop its declarations and block mark, and done-sound times older
-    than its start."""
+    """End the turn: drop its declarations (the last one is kept as `carry`, for
+    turn_thread()) and block mark, and done-sound times older than its start."""
+    if data.get("current"):
+        data["carry"] = [data["current"], data.get("at")]
     for key in ("current", "at", "blocked"):
         data.pop(key, None)
     data["decls"] = []

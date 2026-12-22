@@ -281,7 +281,11 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
   background work, which then belongs to N (`plaude-thread <label>` alone picks the label's
   live number, else the lowest free one; `plaude-thread list` shows the live map and each
   thread's live agent and open tasks). An `Agent` or `Workflow` launch with no declaration
-  in the turn is refused.
+  since your last message is refused. A turn Claude Code opened itself (a task's notice, an
+  agent's hand-back, a `/loop` fire) needs no new one: a launch there belongs to the thread
+  of the task the notice names, else to the latest declaration since your last message. It is
+  refused when neither is known, when notices of several threads came in, when you typed
+  something during the turn, or when that thread is done or waiting.
 - Each thread keeps a queue: its running agents, workflows and shells, and the
   orchestrator's own open tasks (`plaude-thread <N> --task "<text>"`, closed by `--close
   "<text>"`; `--done` closes them all, the declaration counting as one). When the queue goes
@@ -291,7 +295,9 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
   turn's `Stop` when `--close`/`--done` did; then the number is free. An own task holds the thread open between its agents.
 - Agent names (`hooks/agent-named.py`, the one place that decides them): in the main
   session each launch is named `<glyph>-<role>`, the role being `subagent_type` (`workflow`
-  for a Workflow), e.g. `♫♫-implementer`. When the thread's own agent type exists (below),
+  for a Workflow), e.g. `♫♫-implementer`. Claude Code's list shows a workflow by its script's
+  `meta.name`, so the hook puts the glyph there too (`♫♫-docs-check`) for a `script` or
+  `scriptPath` launch; a workflow launched by its saved name keeps its plain row. When the thread's own agent type exists (below),
   the agent list's first column shows the name, so the Agent call's `description` is the
   task only (a leading name the caller typed is removed); otherwise the hook leads
   `description` with the name (`♫♫-implementer: <task>`; one already led by it is kept).
@@ -405,7 +411,8 @@ declared"), and an idle thread left from an earlier turn is logged (the event lo
 never rung (a thread rings only when it is done or waits on the user), and is
 named, with `plaude-thread <N> --done` / `--wait "<what>"`, in context Claude gets at the next
 prompt and session start (`notify.py` on `UserPromptSubmit` and `SessionStart`,
-`additionalContext`). Subagents,
+`additionalContext`), except a thread the still-running turn works on, when you type during
+a turn. Subagents,
 `PLAUDE_NOTIFY_SOUND=0` and unattended sessions (headless `claude -p` / SDK:
 `CLAUDE_CODE_SESSION_ATTENDED=0` or `CLAUDE_CODE_ENTRYPOINT` `sdk-*`) are never blocked. Task
 notifications, system reminders and command output do not count as user prompts. A malformed

@@ -16,8 +16,11 @@ unattended (threads.unattended(), the same test hooks/notify.py uses:
 CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*) or inside the
 plan autosync run, where `plaude-thread` cannot declare:
   * Every launch belongs to a thread: the turn's latest `plaude-thread` declaration
-    (hooks/threads.py declared(), since the transcript's last user prompt). Without one
-    the call is denied: run `plaude-thread N "<label>"` first.
+    (hooks/threads.py turn_thread(), since the transcript's last user prompt). In a turn
+    Claude Code opened itself (a task's notice, an agent's hand-back, a /loop fire) and
+    that declares nothing, it is the thread of the task the notice names, else the latest
+    declaration since the user's last message. With none of these the call is denied: run
+    `plaude-thread N "<label>"` first.
   * The agent's name is `<thread glyph>-<role>` (♪ 1, ♫ 2, ♫♪ 3, ♫♫ 4, ♫♫♪ 5 ...), the
     role being subagent_type, or "workflow" for a Workflow call: e.g. ♫♫-implementer.
     Muted, the glyph is braille dots, as on the band (⠁ 1, ⠃ 2, ⠇ 3, ⡇ 4 ...): ⡇-implementer.
@@ -63,8 +66,7 @@ plan autosync run, where `plaude-thread` cannot declare:
         critic, reader, runner; a type of
         another thread, ♪-verifier, reads as its role): rewritten to the thread's own
         type, ♫♫-verifier. Only an inline script is rewritten: a saved workflow would
-        lose its name (and the `Workflow(<name>)` permission rule), and whether Claude
-        Code takes an updatedInput that swaps scriptPath for script is not measured, so
+        lose its name (and the `Workflow(<name>)` permission rule), so
         a named or scriptPath script with literal types is refused: it must use
         plaudeType;
       - or `plaudeType(<a string literal or a name such as st.agentType>)`, with the
@@ -90,7 +92,11 @@ plan autosync run, where `plaude-thread` cannot declare:
     (resumeFromRunId) alone, or with its name, reruns a script checked at its start: it
     is not read again, and gets args.plaudeTypes all the same; a resume that supplies a
     script or scriptPath is checked like a fresh call. The Workflow's own name,
-    ♫♫-workflow, is held on the thread.
+    ♫♫-workflow, is held on the thread. Claude Code's agent list shows a workflow by its
+    script's meta.name, so an inline script's name gets the thread's glyph in front
+    (glyph_named(): ♫♫-docs-check), and a script at scriptPath is passed inline with it
+    (Claude Code 2.1.355 takes that swap, resumeFromRunId included). A saved `name` keeps
+    its row: passed inline it would lose the name and its permission rule.
   * The thread's own agent type: when install.sh wrote <config dir>/agents/
     ♫♫-implementer.md (hooks/threadagents.py: one copy of each role per thread 1..8,
     marked as ours: threadagents.ours(); a user's unmarked file of that name is never
@@ -400,6 +406,41 @@ def with_helper(src):
     return src[:at] + "; " + PLAUDE_TYPE_HELPER + ";" + src[at:]
 
 
+GLYPH_PREFIX = re.compile(r"(?:[" + GLYPH_CHARS + r"]|\\u(?:266[abAB]|28[0-9a-fA-F]{2}))+-")
+
+
+def glyph_named(src, n):
+    """`src` with thread n's glyph in front of the `name` string of its opening `export
+    const meta = {...}` (replacing one already there): the name Claude Code's agent list
+    shows. Only the text inside that one literal changes; src unchanged when there is none."""
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    import planround
+    _, code, literals = planround.scan(src)
+    meta = re.match(r"\s*export\s+const\s+meta\s*=\s*\{", code)
+    end = planround.match_close(code, meta.end() - 1, "{", "}") if meta else -1
+    if end < 0:
+        return src
+    by_start = {lit[0]: lit for lit in literals}
+    for a, b in _split_top(code, meta.end(), end):
+        a, b = _strip(code, a, b)
+        key = by_start.get(a)
+        word = re.match(IDENT, code[a:b])
+        if not key and not word:
+            continue
+        after = key[1] if key else a + word.end()
+        if src[a:after].strip("'\"") != "name":
+            continue
+        colon = re.match(r"\s*:\s*", code[after:b])
+        value = by_start.get(after + colon.end()) if colon else None
+        if value and value[1] == b and not value[3]:
+            at = value[0] + 1
+            old = GLYPH_PREFIX.match(src[at:b - 1])
+            glyph = threads.threadsound.glyph(n, threads.muted())
+            return src[:at] + glyph + "-" + src[at + (old.end() if old else 0):]
+        break
+    return src
+
+
 def agent_types_in(src, types):
     """(deny reason, rewritten src) for a workflow script: every agent() call passes, as its
     second and last argument, one plain object literal whose single agentType entry is a
@@ -585,7 +626,11 @@ def workflow_input(data, n):
                             "plaudeType(role) with the helper line of "
                             "workflows/plaude-step-loop.js, or pass the script inline."
                             .format(what)), None
-                out["script"] = new
+            if how != "name":
+                shown = glyph_named(new, n)
+                if shown != src:
+                    out["script"] = shown
+                    out.pop("scriptPath", None)
     args = out.get("args")
     if isinstance(args, str) and args.strip():
         try:
@@ -613,11 +658,14 @@ def workflow_input(data, n):
 def name_launch(data):
     """(deny reason, None) or (None, updatedInput or None) for a main-session launch."""
     session = data["session_id"]
-    since, done_tools = transcript_state(data)
+    turn, done_tools = transcript_state(data)
     role = role_of(data)
     with threads.locked(session, LOCK_WAIT):
         record = threads.load(session)
-        n = threads.declared(record, since)
+        over = {i for i in (turn or {}).get("over", ()) if record["tasks"].get(i)}
+        if over:  # a workflow's end fires no hook: its notice tells
+            threads.finish(record, ended=over)
+        n = threads.turn_thread(record, turn)
         if n is None:
             return NO_THREAD + " " + LAUNCH_RULES, None
         updated = None
@@ -664,8 +712,8 @@ NO_THREAD = ("Every agent launch belongs to a thread, and none is declared in th
 LAUNCH_RULES = (
     "All launch requirements: (1) a named role as subagent_type, never general-purpose; "
     "(2) `model` set deliberately (fable writing, haiku/sonnet simple, opus complex); "
-    "(3) the thread declared in this turn with `plaude-thread N \"<label>\"` (or "
-    "`plaude-thread <label>`) before the launch -- the latest declaration owns the "
+    "(3) the thread declared since the user's last message with `plaude-thread N \"<label>\"` "
+    "(or `plaude-thread <label>`) before the launch -- the latest declaration owns the "
     "launch, and a bare `plaude-thread N --task`/`--close` (no label) does not change it; (4) one agent "
     "per thread, live or ended: continue it with SendMessage; work that needs another "
     "agent (implement, verify, fix, land) runs as one Workflow, which the user has asked "
@@ -680,7 +728,7 @@ def current_note(record, n):
     label = ((record.get("threads") or {}).get(str(n)) or {}).get("label") or ""
     call = "plaude-thread {}".format(n) + (" \"{}\"".format(label) if label else "")
     return ("This launch counted for thread {0} because thread {0} is current: your "
-            "latest declaration this turn, `{1}`. Declare the thread you mean "
+            "latest declaration, `{1}`, or the thread of the task that opened this turn. Declare the thread you mean "
             "first.".format(n, call))
 
 
@@ -699,7 +747,7 @@ def launch_problems(data):
     if problems:
         try:
             record = threads.load(data["session_id"])
-            if threads.declared(record, transcript_state(data)[0]) is None:
+            if threads.turn_thread(record, transcript_state(data)[0]) is None:
                 problems.append(NO_THREAD)
         except Exception:
             pass
@@ -716,16 +764,17 @@ def no_model(data):
 
 
 def transcript_state(data):
-    """(turn start, tool_use_ids already returned) from the payload's transcript."""
+    """(the turn, threads.read_turn(), or None; tool_use_ids already returned) from the
+    payload's transcript."""
     path = data.get("transcript_path")
-    since, done_tools = None, set()
+    turn, done_tools = None, set()
     if isinstance(path, str) and path:
         try:
-            since = threads.turn_start(path)
+            turn = threads.read_turn(path)
             done_tools = threads.returned_tools(path)
         except OSError:
             pass
-    return since, done_tools
+    return turn, done_tools
 
 
 AGENT_ID = re.compile(r"a[0-9a-f]{16}")  # an agent id as Claude Code makes them
@@ -747,20 +796,20 @@ def check_resume(data):
     session = data["session_id"]
     if not os.path.exists(threads.state_path(session)):
         return None
-    since, done_tools = transcript_state(data)
+    turn, done_tools = transcript_state(data)
     with threads.locked(session, LOCK_WAIT):
         record = threads.load(session)
         to = data["tool_input"].get("to")
         agent = threads.find_agent(record, to)
         if agent is None:
-            n = threads.declared(record, since)
+            n = threads.turn_thread(record, turn)
             last = threads.worker(record, n) if n else None
             if not (last and last["id"] and isinstance(to, str)
                     and AGENT_ID.fullmatch(to.strip()) and to.strip() != last["id"]):
                 return None
             return UNKNOWN_AGENT.format(to.strip(), n, last["name"]) + " " + LAUNCH_RULES
         else:
-            n, taken = threads.reserve_resume(record, agent, threads.declared(record, since),
+            n, taken = threads.reserve_resume(record, agent, threads.turn_thread(record, turn),
                                               data.get("tool_use_id"), done_tools=done_tools)
         if n and not taken:
             threads.save(session, record)
@@ -860,16 +909,11 @@ def post(data):
                 threads.save(session, record)
         if data.get("hook_event_name") != "PostToolUse" or not resumed:
             return
-        since = None
-        if isinstance(data.get("transcript_path"), str) and data["transcript_path"]:
-            try:
-                since = threads.turn_start(data["transcript_path"])
-            except OSError:
-                pass
+        turn = transcript_state(data)[0]
         with threads.locked(session):
             record = threads.load(session)
             threads.attribute(record, [(resumed[0][0], None, data["tool_use_id"])],
-                              threads.declared(record, since), since)
+                              threads.turn_thread(record, turn))
             threads.save(session, record)
         return
     ids, ended = [], True

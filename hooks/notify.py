@@ -78,8 +78,8 @@ launched): "no thread declared" is a log reason only. Nor idle threads from earl
 (Claude Code labels every Stop block "Stop hook reported a problem"): the Stop logs them
 (the event log's `idle`), never rung (the user hears a thread only when it is done or
 waits on them), and the next UserPromptSubmit or SessionStart hands Claude their names
-and the commands that close them as additionalContext (on_prompt()). The reminder does
-not come with sound off or in an unattended session, where nothing blocks.
+and the commands that close them as additionalContext (on_prompt()); a prompt typed while
+a turn runs says nothing of the threads that turn works on. The reminder does not come with sound off or in an unattended session, where nothing blocks.
 
 After a change to the record the status cue is pushed to the plaude tmux servers
 (`plaude-mute sync`, detached). A thread that rang, or one waiting on the user, blinks on
@@ -353,7 +353,7 @@ def save_if_changed(session, record, before):
     return False
 
 
-def stop_turn(data, project, session, record, start, launched, notices):
+def stop_turn(data, project, session, record, start, launched, notices, turn=None):
     """The Stop decision on the loaded record (changed in place), its notices added to
     `notices`. Returns the block reason when the turn is sent back, else None."""
     try:
@@ -365,10 +365,14 @@ def stop_turn(data, project, session, record, start, launched, notices):
     listed = isinstance(data.get("background_tasks"), list)
     owners = {}
     try:
-        thread_now = threads.declared(record, start)
+        thread_now = threads.turn_thread(record, turn)
         # Every launch of the turn is attributed, including one already over (an agent
         # that ended before this Stop, whose SubagentStop found it untracked).
-        new = threads.attribute(record, launched, thread_now, start)
+        opened = turn["opened"] if turn and turn["harness"] else None
+        before = [i for i in launched if opened and i[1] is not None and i[1] < opened]
+        new = threads.attribute(record, before, threads.declared(record, start), start)
+        new += threads.attribute(record, [i for i in launched if i not in before], thread_now,
+                                 opened or start)
         # A launch whose reply named no task id (agent-named.py kept it on its thread)
         # takes the running ids still untracked: what runs stays on the band.
         new += threads.adopt_kept(record, running if listed else None)
@@ -430,12 +434,13 @@ def on_stop(data, project, quiet=False):
         notices.reason = "subagent"
         return notices
     session = data.get("session_id")
-    start, launched = None, []
+    start, launched, turn = None, [], None
     if data.get("transcript_path"):
         try:
             start, launched = scan_turn(data["transcript_path"])
+            turn = threads.read_turn(data["transcript_path"])
         except Exception:
-            start, launched = None, []
+            start, launched, turn = None, [], None
     with threads.locked(session):
         try:
             record = threads.load(session) if session else threads.sanitize({})
@@ -443,7 +448,7 @@ def on_stop(data, project, quiet=False):
             record = threads.sanitize({})
         before = snapshot(record)
         notices = Notices(quiet)
-        reason = stop_turn(data, project, session, record, start, launched, notices)
+        reason = stop_turn(data, project, session, record, start, launched, notices, turn)
         changed = save_if_changed(session, record, before)
     notices.give()
     sync_plans(notices, data, "Stop")
@@ -509,7 +514,8 @@ def on_prompt(data, event, quiet=False):
     """UserPromptSubmit / SessionStart: the idle threads of the session (open, empty
     queue, neither done nor waiting: threads.idle()) named in additionalContext with the
     commands that close them. Context, not a block, so Claude Code shows no hook-problem
-    label. Muted or not alike (mute silences sounds and pop-ups only). Nothing where
+    label. Not those a still-running turn works on (threads.in_hand()): a prompt typed, or
+    a compaction, during a turn is not its end. Muted or not alike (mute silences sounds and pop-ups only). Nothing where
     nothing is enforced (sound off, unattended: no block, no nudge), nor without a record. Returns the Notices (event log), None when there
     was nothing to say."""
     session = data.get("session_id")
@@ -522,7 +528,14 @@ def on_prompt(data, event, quiet=False):
         record = threads.load(session)
     except Exception:
         return None
-    stalled = threads.idle(record)
+    busy = set()
+    if data.get("transcript_path") and (event != "SessionStart" or data.get("source") == "compact"):
+        try:
+            busy = threads.in_hand(record, threads.read_turn(data["transcript_path"],
+                                                             data.get("prompt")))
+        except Exception:
+            pass
+    stalled = [n for n in threads.idle(record) if n not in busy]
     text = threads.nudge(record, stalled)
     if not text:
         return None

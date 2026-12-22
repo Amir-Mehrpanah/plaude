@@ -432,7 +432,7 @@ class WorkflowAgentTypes(Base):
         path = os.path.join(self.config, "w.js")
         with open(path, "w") as h:
             h.write("await agent('x', { agentType: 'auditor' })\n")
-        # swapping scriptPath for an inline script is not measured: literal types are refused
+        # literal types are rewritten in an inline script only: refused here
         self.denied(self.run_wf({"scriptPath": path}), "plaudeType", "w.js")
         with open(path, "w") as h:
             h.write(self.named.PLAUDE_TYPE_HELPER + "\n" + HELPER_USE)
