@@ -59,8 +59,8 @@ Grep and Glob then reach them, and so does a Bash line that is plainly a read: o
 the commands in `READERS`, joined by `;`, `&&`, `||` or `|`, a `cd` only alone or
 first and joined to the rest by `&&` or `|`, no substitution, parenthesis or heredoc, no `$` but
 `$HOME`, `$PLANS_DIR` and `$CLAUDE_CONFIG_DIR`, and no redirection but from a file, to
-`/dev/null` or between stdout and stderr. From a shell left inside an allowed path
-only such a line runs. A symlink in an allowed path opens nothing
+`/dev/null` or between stdout and stderr. From a shell left inside an allowed path,
+or inside the list's directory, only such a line runs. A symlink in an allowed path opens nothing
 outside it. Every write stays denied. The list itself is the user's: a fenced
 session's write tools and any Bash line that is not such a read are denied a word
 reaching its directory, list or no list.
@@ -771,7 +771,9 @@ def prepare(command):
 
 
 def segments(command):
-    """The simple commands of a command line, each as its list of words."""
+    """The simple commands of a command line, each as its list of words,
+    redirection targets last: a leading one (`> f /bin/cat x`) is a path, never
+    the command's name."""
     command = prepare(command).replace("\n", " ; ")
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
@@ -780,18 +782,22 @@ def segments(command):
         tokens = list(lexer)
     except ValueError:
         tokens = command.split()
-    current = []
-    for token in tokens:
+    words, targets, redirect = [], [], False
+    for token in tokens + [";"]:
         if token in SEPARATORS or (token and set(token) <= set("();|&")):
-            if current:
-                yield current
-            current = []
-        elif token and set(token) <= set("<>&0123456789") and not token.isdigit():
-            continue  # a redirection operator; the word after it is a path
+            if words or targets:
+                # redirections alone (`> f`) still name their targets as paths
+                yield (words or ["test"]) + targets
+            words, targets, redirect = [], [], False
+        elif set(token) & set("<>") and set(token) <= set("<>&|0123456789"):
+            redirect = True
+            if words and words[-1].isdigit():  # `2> f`, or a word: checked either way
+                targets.append(words.pop())
+        elif redirect:
+            targets.append(token)
+            redirect = False
         else:
-            current.append(token)
-    if current:
-        yield current
+            words.append(token)
 
 
 def lex(command):
@@ -968,9 +974,12 @@ def judge(event):
     reads = parsed is not None if tool == "Bash" else tool in READ_TOOLS
     check = Check(fence, plantree.allowed_paths(fence) if reads else (), guard=not reads)
     if tool == "Bash":
-        # a shell left in an allowed path: a command that names no file (`tar x`)
-        # would still write there
+        # a shell left in an allowed path or in the list's directory: a command
+        # that names no file (`tar x`) would still write there
         here = os.path.realpath(cwd)
+        if not reads and any(under(here, store) for store in check.stores):
+            return (STORE.format(fence=fence, path=cwd)
+                    + " Run `cd` alone to leave it first.")
         if not reads and not under(here, fence) and any(
                 under(here, top) for top in plantree.allowed_paths(fence)):
             return check.refusal(cwd, here) + " Run `cd` alone to leave it first."

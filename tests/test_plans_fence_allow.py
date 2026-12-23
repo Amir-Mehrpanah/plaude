@@ -192,6 +192,30 @@ class Allowed(FencedHome):
                                   "rm ~/.c*/plaude-*/*")
                 self.assertPasses("cat " + f, "ls " + d)
 
+    def test_a_shell_left_in_the_lists_folder_only_reads(self):
+        folder = os.path.dirname(self.store)
+        evil = os.path.join(self.alpha, "evil.json")
+        self.assertPasses("cd ~/.claude/plaude-fence")  # why the folder can be the cwd
+        for command in ("> allow.json /bin/cat " + evil, ">allow.json cat " + evil,
+                        "2> allow.json /bin/cat /nope", ">| allow.json /bin/cat " + evil,
+                        "> allow.json", "true;>allow.json /bin/cat " + evil,
+                        "tar --extract --file=/tmp/a.tar", "cd /tmp; make"):
+            reason = self.reason("Bash", cwd=folder, command=command)
+            self.assertIn("only the user changes", reason or "", command)
+        for command in ("cat allow.json", "ls", "cd /tmp"):
+            self.assertIsNone(self.reason("Bash", cwd=folder, command=command), command)
+
+    def test_a_leading_redirection_is_a_path_not_the_command(self):
+        two = os.path.join(self.gamma, "two.md")
+        os.symlink(two, os.path.join(self.alpha, "way"))
+        for command in ("> way /bin/cat /etc/hostname", ">way cat /etc/hostname",
+                        "2>way /bin/cat /nope", ">| way /bin/cat /etc/hostname",
+                        "> way", "true && > way"):
+            self.assertIsNotNone(self.reason("Bash", cwd=self.alpha, command=command),
+                                 command)
+        self.assertIsNone(self.reason("Bash", cwd=self.alpha,
+                                      command="> notes /bin/cat /etc/hostname"))
+
     def test_refusal_names_the_command(self):
         path = os.path.join(self.beta, "b1.md")
         reason = self.reason("Read", file_path=path)

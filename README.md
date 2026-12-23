@@ -1095,9 +1095,9 @@ plaude --allow ~/.claude/plans/backend/api-notes.md webshop
   `egrep`, `fgrep`, `stat`, `diff`, `cmp`, `nl`, `cut`, `echo`, `pwd`, `true` and a
   leading `cd ... &&` with no `;` or `||` after it (or a `cd` alone), without substitutions, parentheses, heredocs,
   variables other than `$HOME`, `$PLANS_DIR` and `$CLAUDE_CONFIG_DIR`, or redirection
-  to a file (`/dev/null` and `2>&1` are fine). A shell left inside PATH runs only such
-  lines. `rg`, `find`, `sed`, `sort` and `plans` are not
-  on the list.
+  to a file (`/dev/null` and `2>&1` are fine). A shell left inside PATH, or inside the
+  list's folder, runs only such lines. `rg`, `find`, `sed`, `sort` and `plans` are
+  not on the list.
 - Nothing else opens: not the folder around PATH, not a sibling, not the plans
   directory's listing, not what a symlink inside PATH points at. If PATH is later
   replaced by a symlink it opens nothing.
