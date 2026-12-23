@@ -62,6 +62,9 @@ LAUNCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
 INLINE_LIMIT = 10000
 BUDGET = 9000  # what the briefing aims for: a margin under INLINE_LIMIT
 TREE_MAX = 1500  # the live tree's share; `plans` prints the rest
+TIME_RULE = ("- **10 minutes.** Every agent and every workflow step must finish within 10 "
+             "minutes: split longer work into steps that each fit; a step that runs out "
+             "returns what is left, for a fresh agent.\n")
 
 
 def real(path):
@@ -213,7 +216,7 @@ def brief(cwd, fence=None, tree_room=None):
               "shared": shared_text(tree), "tree_listing": ""}
     for key, value in values.items():
         text = text.replace("{" + key + "}", value)
-    text = text.rstrip() + "\n"
+    text = text.rstrip() + "\n" + TIME_RULE
     if tree_room is None:
         tree_room = TREE_MAX + len(text) + 2
     listing = tree_listing(tree, project, cwd, min(TREE_MAX, tree_room - len(text) - 2))

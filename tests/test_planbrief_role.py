@@ -88,6 +88,7 @@ class Size(Role):
         self.assertIn("orchestrator of project `p`", text)
         self.assertIn("Live plan tree for p", text)
         self.assertIn("Read when needed", text)
+        self.assertIn("every workflow step must finish within 10 minutes", text)
         self.assertLessEqual(len(text), planbrief.BUDGET)
         self.assertLess(planbrief.BUDGET, planbrief.INLINE_LIMIT)
         self.assertLess(len(text.encode("utf-8")), planbrief.INLINE_LIMIT)

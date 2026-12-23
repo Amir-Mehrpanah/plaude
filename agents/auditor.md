@@ -14,4 +14,4 @@ no command that writes outside a temp directory.
 - Say what you did not check.
 
 Report the findings as a short list, each with its file:line, then open questions.
-Stop within the time limit (PLAUDE_AGENT_TIME_LIMIT, default 10 minutes).
+Stop within the time limit (PLAUDE_AGENT_TIME_LIMIT, default 10 minutes) and report what is left for a fresh agent.

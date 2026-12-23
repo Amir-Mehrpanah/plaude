@@ -362,6 +362,16 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
 - A tool banned in one project only is a `check:` on that project's plan, routed by
   `plans route`: e.g. `PreToolUse:mcp__claude-in-chrome__computer echo 'Use
   javascript_tool, get_page_text or navigate instead'; exit 1`.
+- A subagent ends within `PLAUDE_AGENT_TIME_LIMIT` seconds (default 600) of its first tool
+  call (`hooks/agent-time-limit.py`). A Bash call that would reach past the limit has its
+  timeout cut to the time left (`updatedInput`; no permission decision, so what would be
+  asked about still is). From the limit on only `StructuredOutput` and `SubagentHandback`
+  pass, plus `git add/commit/status/diff` for one more minute.
+  Not enforced: a hook runs only at a tool call, so an agent that makes none (long thinking
+  or a long reply) is not ended; a non-Bash call already running (an MCP tool) is not cut;
+  Claude Code may move a timed-out command to the background, where its process goes on
+  (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` turns that off, for the main session too); and
+  if another PreToolUse hook also rewrites a Bash call's input, only one rewrite applies.
 - A subagent never starts a background shell (`hooks/agent-time-limit.py` refuses its
   `run_in_background` Bash): such a shell outlived the agent, kept it listed ("waiting on 1
   shell") long after its reply and kept its thread's queue open.
