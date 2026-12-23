@@ -46,6 +46,7 @@ the quotes is one `'`. `plans check` validates both keys (see `planrules.py`).
 """
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -239,6 +240,72 @@ def within(path, tree):
     """Whether `path`, resolved, is `tree` or under it (`tree` already resolved)."""
     real = os.path.realpath(os.path.expanduser(path))
     return real == tree or real.startswith(tree.rstrip(os.sep) + os.sep)
+
+
+def allow_file():
+    """The user's list of paths each project's fenced sessions may also read:
+    `{"<project>": ["/resolved/path", ...]}`. In the configuration directory, outside
+    every plan tree, where the planner and plan sync never write."""
+    return os.path.join(claude_dir(), "plaude-fence", "allow.json")
+
+
+def read_allowed():
+    """The allow list: `{}` when there is none, None when it cannot be read or is
+    not of that shape (the fence then opens nothing)."""
+    try:
+        with open(allow_file(), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
+        return None
+    if isinstance(data, dict) and all(
+            isinstance(paths, list) and all(isinstance(p, str) for p in paths)
+            for paths in data.values()):
+        return data
+    return None
+
+
+def opens(path, root):
+    """Whether a stored entry still opens what the user allowed: it exists, is
+    strictly inside the plans root `root`, and still resolves to itself -- a path
+    since replaced by a symlink opens nothing."""
+    try:
+        return (os.path.isabs(path) and os.path.realpath(path) == path
+                and path.startswith(root + os.sep) and os.path.exists(path))
+    except (OSError, ValueError):
+        return False
+
+
+def allowed_paths(wall):
+    """What the user lets a session fenced to `wall` read besides its own tree."""
+    root = os.path.realpath(os.path.join(claude_dir(), "plans"))
+    found = []
+    for project, paths in (read_allowed() or {}).items():
+        try:
+            ours = (project and os.sep not in project and not project.startswith(".")
+                    and os.path.realpath(os.path.join(root, project)) == wall)
+        except (OSError, ValueError):  # a name no file can have opens nothing
+            continue
+        if ours:
+            found.extend(p for p in paths if opens(p, root))
+    return found
+
+
+def write_allowed(data):
+    """Store the allow list, atomically. Never from a fenced process: only the user
+    grants."""
+    wall = fence()
+    if wall is not None:
+        raise Fenced("this session is fenced to {} (PLANS_DIR): only the user changes "
+                     "what it may read, from a normal terminal".format(wall))
+    path = allow_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temp = "{}.{}.tmp".format(path, os.getpid())
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    os.replace(temp, path)
 
 
 _UNSET = object()

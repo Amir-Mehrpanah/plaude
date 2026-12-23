@@ -1042,7 +1042,8 @@ instruction:
   `probe`, `round`, `init` before they are dispatched), `plaude`, and the modules
   run directly. With the fence set, a `--plans-dir` that resolves (symlinks and
   `..` followed) outside it, or a `--project` other than the fenced project, is
-  refused with exit 2. `plaude -l`, `-n` and `-d` are refused in a fenced session.
+  refused with exit 2. `plaude -l`, `-n`, `-d`, `--allow` and `--disallow` are
+  refused in a fenced session.
 - A child cannot lift the fence by emptying its own `PLANS_DIR` (`env -u`, `unset`,
   `env -S`, `read`, ...): on Linux `plantree` also reads the `PLANS_DIR` that each
   ancestor process up to the outermost `claude` was started with
@@ -1072,6 +1073,40 @@ instruction:
   "parent outside this project", a note rather than drift: telling a parent in
   another project from a missing one would mean reading the other projects. An
   unfenced `plans check` still reports a truly missing parent.
+
+### Allowing a path
+
+When a project cannot work without something in another project's plans, you can
+let its sessions read it. Run this in a normal (unfenced) terminal:
+
+```sh
+plaude --allow PATH PROJECT      # PATH: a file or folder inside the plans directory
+plaude --allow PROJECT           # what PROJECT may read; `plaude -l` shows it too
+plaude --disallow PATH PROJECT   # take it back
+
+# let the sessions of `webshop` read the API notes of `backend`
+plaude --allow ~/.claude/plans/backend/api-notes.md webshop
+```
+
+- Sessions fenced to PROJECT, and their subagents, read PATH with Read, Grep, Glob
+  and plain Bash reads. It takes effect at the next call, without a restart.
+- It is read-only. Edit, Write, MultiEdit and NotebookEdit stay denied, and a Bash
+  line reaches PATH only when it is made of `cat`, `head`, `tail`, `wc`, `ls`, `grep`,
+  `egrep`, `fgrep`, `stat`, `diff`, `cmp`, `nl`, `cut`, `echo`, `pwd`, `true` and a
+  leading `cd ... &&`, without substitutions, heredocs or redirection to a file
+  (`/dev/null` and `2>&1` are fine). `rg`, `find`, `sed`, `sort` and `plans` are not
+  on the list.
+- Nothing else opens: not the folder around PATH, not a sibling, not the plans
+  directory's listing, not what a symlink inside PATH points at. If PATH is later
+  replaced by a symlink it opens nothing.
+- The plans root, anything above it, a missing path and an unknown project are
+  rejected.
+- Only you can grant. The list is `plaude-fence/allow.json` in the configuration
+  directory (`~/.claude`); a fenced session cannot run `--allow` or `--disallow`, and
+  the hook refuses it any write tool or non-read command on that directory. A
+  missing, unreadable or malformed list allows nothing.
+- When the hook refuses another project's path, the message names the `--allow`
+  command for you to run.
 
 The hook is a wall against reaching another project by accident or by a plain
 command, not a sandbox. Accepted gaps:

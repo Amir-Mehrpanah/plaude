@@ -1546,6 +1546,10 @@ def list_instances():
         print("no projects yet -- start one with: plaude -n <name>")
         return
     width = max(len(name) for name in dirs)
+    allowed = plantree.read_allowed()
+    if allowed is None:
+        print("unreadable or malformed, so nothing extra is allowed: {}"
+              .format(plantree.allow_file()))
     for name, path in dirs.items():
         try:
             plans, _progress, _unmarked = plantree.load(path)
@@ -1554,6 +1558,77 @@ def list_instances():
         sessions = instance_sessions(path)
         live = ("  live: " + ", ".join(sessions)) if sessions else ""
         print("{}  {:>3} plan(s){}".format(name.ljust(width), len(plans), live))
+        for entry in (allowed or {}).get(name, []):
+            print("    {}".format(describe_allowed(entry)))
+
+
+def describe_allowed(entry):
+    """One allow-list entry as a line, saying so when it no longer opens anything."""
+    if plantree.opens(entry, os.path.realpath(plantree.PLANS_DIR)):
+        return "may read: " + entry
+    return "listed but gone or moved, not readable: " + entry
+
+
+def editable_allowed():
+    data = plantree.read_allowed()
+    if data is None:
+        sys.exit("cannot read the allow list, fix or remove it first: {}"
+                 .format(plantree.allow_file()))
+    return data
+
+
+def known_project(name, also=()):
+    dirs = instance_dirs()
+    if name not in dirs and name not in also:
+        sys.exit("no such project: {}\nprojects: {}".format(
+            name, ", ".join(dirs) if dirs else "none"))
+
+
+def show_allowed(project):
+    """`plaude --allow PROJECT`."""
+    data = editable_allowed()
+    known_project(project, data)
+    if not data.get(project):
+        print("{}: nothing extra allowed".format(project))
+    for entry in data.get(project, []):
+        print(describe_allowed(entry))
+
+
+def allow_path(path, project):
+    """`plaude --allow PATH PROJECT`: let PROJECT's fenced sessions read PATH."""
+    data = editable_allowed()
+    known_project(project)
+    root = os.path.realpath(plantree.PLANS_DIR)
+    real = os.path.realpath(os.path.expanduser(path))
+    if not os.path.exists(real):
+        sys.exit("no such path: {}".format(path))
+    if real == root or root.startswith(real.rstrip(os.sep) + os.sep):
+        sys.exit("{} holds every project's plans: allow one project's tree, or a file "
+                 "or folder in it".format(real))
+    if not real.startswith(root + os.sep):
+        sys.exit("{} is not inside the plans root {}: only paths there are fenced"
+                 .format(real, root))
+    if real not in data.get(project, []):
+        data[project] = data.get(project, []) + [real]
+        plantree.write_allowed(data)
+    print("fenced sessions of {} may now read (not write): {}".format(project, real))
+
+
+def disallow_path(path, project):
+    """`plaude --disallow PATH PROJECT`. PATH need not exist any more."""
+    data = editable_allowed()
+    known_project(project, data)
+    path = os.path.expanduser(path)
+    names = {os.path.abspath(path), os.path.realpath(path)}
+    kept = [entry for entry in data.get(project, []) if entry not in names]
+    if len(kept) == len(data.get(project, [])):
+        sys.exit("not allowed for {}: {}\nsee: plaude --allow {}".format(project, path, project))
+    if kept:
+        data[project] = kept
+    else:
+        del data[project]
+    plantree.write_allowed(data)
+    print("fenced sessions of {} may no longer read: {}".format(project, path))
 
 
 def delete_instance(name):
@@ -6090,6 +6165,12 @@ def main():
     parser.add_argument("-d", "--delete", metavar="NAME",
                         help="delete a project: move its tree to the trash, "
                              "after confirming")
+    parser.add_argument("--allow", nargs="+", metavar="ARG",
+                        help="PATH PROJECT: let PROJECT's fenced sessions read PATH, "
+                             "inside the plans directory; PROJECT alone: show what is "
+                             "allowed")
+    parser.add_argument("--disallow", nargs=2, metavar=("PATH", "PROJECT"),
+                        help="take back what --allow gave")
     parser.add_argument("instance", nargs="?",
                         help="the tree to open, a directory under the plans "
                              "directory; omit for every project at once")
@@ -6117,6 +6198,9 @@ def main():
         if args.list or args.new or args.delete:
             parser.error("this session is fenced to {} (PLANS_DIR): -l, -n and -d reach "
                          "other projects".format(plantree.fence()))
+        if args.allow or args.disallow:
+            parser.error("this session is fenced to {} (PLANS_DIR): only the user changes "
+                         "what it may read, from a normal terminal".format(plantree.fence()))
         if args.instance:
             if explicit:
                 parser.error("give an instance or --plans-dir, not both")
@@ -6128,6 +6212,19 @@ def main():
         # unfenced: only the ancestor fence (a tree reaching into a project this
         # process's session is fenced away from) can refuse
         plantree.fenced_or_exit(args.plans_dir, None, default=None)
+    if args.allow or args.disallow:
+        if (args.allow and args.disallow or args.list or args.new or args.delete
+                or args.instance or args.project or args.plans_dir != plantree.PLANS_DIR):
+            parser.error("--allow and --disallow take nothing else")
+        if args.disallow:
+            disallow_path(*args.disallow)
+        elif len(args.allow) == 1:
+            show_allowed(args.allow[0])
+        elif len(args.allow) == 2:
+            allow_path(*args.allow)
+        else:
+            parser.error("--allow takes PATH PROJECT, or PROJECT to list")
+        return
     if args.list:
         if args.new or args.delete or args.instance or args.plans_dir != plantree.PLANS_DIR:
             parser.error("-l lists the trees; it takes nothing else")

@@ -53,6 +53,16 @@ fence itself. A hook that cannot read its input passes the call (fail-open). A
 `git commit -F -` (how commit messages are written) are data, not paths, and are
 not read.
 
+The user may open paths of the plans root to one project, read-only, from an
+unfenced terminal (`plaude --allow PATH PROJECT`; `plantree.allow_file()`). Read,
+Grep and Glob then reach them, and so does a Bash line that is plainly a read: only
+the commands in `READERS`, joined by `;`, `&&`, `||` or `|`, a `cd` only first and
+followed by `&&`, no substitution or heredoc, and no redirection but from a file, to
+`/dev/null` or between stdout and stderr. A symlink in an allowed path opens nothing
+outside it. Every write stays denied. The list itself is the user's: a fenced
+session's write tools and any Bash line that is not such a read are denied a word
+reaching its directory, list or no list.
+
 Known, accepted gaps -- this is a wall against reaching another project by
 accident or by a plain command, not a sandbox:
 
@@ -84,10 +94,24 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import plantree  # noqa: E402
 
+READ_TOOLS = ("Read", "Grep", "Glob")
 TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "MultiEdit", "Bash")
 REASON = ("This session is fenced to the plan tree {fence} (PLANS_DIR): {path} is "
           "another project's plans. A fenced session and its agents read and write "
           "their own project's tree only.")
+HINT = (" If this project needs it to work, that is the user's decision, not yours: ask "
+        "them. In a normal terminal they can allow reading it with "
+        "`plaude --allow {path} {project}`.")
+READONLY = (" The user allowed it for reading only: use Read, Grep, Glob or a plain "
+            "read command ({readers}) with nothing else on the line. Writing there "
+            "stays refused.")
+STORE = ("This session is fenced to the plan tree {fence} (PLANS_DIR): {path} reaches "
+         "the list of what fenced sessions may read, which only the user changes, with "
+         "`plaude --allow` and `plaude --disallow` in a normal terminal.")
+ALLOWED_LINK = ("This session is fenced to the plan tree {fence} (PLANS_DIR): {link} is "
+                "a symlink inside an allowed path to {target}, which is not allowed, and "
+                "this command reads {path} recursively and can follow it. Point the "
+                "command at a path that does not contain it.")
 SEARCH = ("This session is fenced to the plan tree {fence} (PLANS_DIR): {path} holds "
           "every project's plans, and this command reads it recursively. Search your "
           "own tree ($PLANS_DIR) instead.")
@@ -122,6 +146,10 @@ ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 # Commands that never follow a symlink while recursing, or that apply the fence
 # themselves: rooting them at a fence holding an outward symlink is harmless.
 NOFOLLOW = {"plans", "plaude", "git"}
+# The commands that may read an allowed path: none has an option that writes a file
+# or runs a program.
+READERS = ("cat", "head", "tail", "wc", "ls", "grep", "egrep", "fgrep", "stat", "diff",
+           "cmp", "nl", "cut", "cd", "pwd", "echo", "true")
 MAX_SCAN = 50000
 MAX_DEPTH = 4
 MAX_ALTERNATIVES = 64
@@ -259,7 +287,7 @@ def matches(pattern, dots=False):
     return out
 
 
-def reach(word, cwd, dots=False):
+def reach(word, cwd, dots=False, root=None):
     """Every resolved path `word` can denote: `~` and `$VARS` expanded, braces
     expanded, relative to `cwd`, globs matched (by name against the plans root
     and on disk), symlinks and `..` resolved."""
@@ -277,7 +305,7 @@ def reach(word, cwd, dots=False):
             continue
         prefix = os.path.realpath(os.sep.join(parts[:first]) or os.sep)
         rest = [p for p in parts[first:] if p]
-        root = plans_root()
+        root = root or plans_root()
         found.extend(symbolic(prefix, rest, root, dots))
         # On disk only where it is cheap: inside the root (one project's few
         # files), or a single wildcard component (one directory listing). A
@@ -304,12 +332,13 @@ def outside(real, root, fence):
     return True
 
 
-def outward_links(fence):
-    """Every symlink inside `fence` that resolves to an existing path outside it:
+def outward_links(tree, inside):
+    """Every symlink in `tree` that resolves to an existing path outside all of
+    `inside` (the fence and what the user allowed):
     a recursive reader that follows links (`grep -R`, `find -L`, `rg -L`,
     `cp -rL`, `tar -h`, `zip -r`) leaves the fence through one. Links are not
     followed while scanning, and the scan is capped."""
-    found, stack, seen = [], [fence], 0
+    found, stack, seen = [], [tree], 0
     while stack and seen < MAX_SCAN:
         try:
             entries = list(os.scandir(stack.pop()))
@@ -320,8 +349,7 @@ def outward_links(fence):
             seen += 1
             if entry.is_symlink():
                 real = os.path.realpath(entry.path)
-                if (os.path.exists(real) and real != fence
-                        and not real.startswith(fence + os.sep)):
+                if os.path.exists(real) and not any(under(real, top) for top in inside):
                     found.append((entry.path, real))
             elif entry.is_dir(follow_symlinks=False):
                 stack.append(entry.path)
@@ -336,37 +364,72 @@ def under(path, top):
 class Check:
     """One call's checks against one fence."""
 
-    def __init__(self, fence):
+    def __init__(self, fence, allowed=(), guard=False):
+        """`allowed`: paths this call may also read (empty for a write). `guard`:
+        the call may write, so the allow list's own directory is refused."""
         self.fence = fence
+        self.allowed = list(allowed)
+        self.trees = [fence] + self.allowed
+        store = plantree.allow_file()
+        self.stores = ({os.path.realpath(os.path.dirname(store)), os.path.realpath(store)}
+                       if guard else set())
         self.root = plans_root()
         self.above = ancestors(self.root)
         self._links = None
 
     def links(self):
-        """`outward_links` of the fence, scanned once per call and only when a
-        recursive read is rooted at or above part of the fence -- most calls
-        never pay for it."""
+        """`outward_links` of the fence and of each allowed path, scanned once per
+        call and only when a recursive read is rooted at or above part of them --
+        most calls never pay for it."""
         if self._links is None:
-            self._links = outward_links(self.fence)
+            self._links = [pair for tree in self.trees
+                           for pair in outward_links(tree, self.trees)]
         return self._links
 
     def link_below(self, real):
-        """The first outward symlink of the fence at or below `real`, or None."""
-        if not (under(self.fence, real) or under(real, self.fence)):
+        """The first outward symlink at or below `real`, or None."""
+        if not any(under(tree, real) or under(real, tree) for tree in self.trees):
             return None
         return next((pair for pair in self.links() if under(pair[0], real)), None)
 
     def followed(self, word, link):
-        return LINK.format(fence=self.fence, link=link[0], target=link[1], path=word)
+        text = LINK if under(link[0], self.fence) else ALLOWED_LINK
+        return text.format(fence=self.fence, link=link[0], target=link[1], path=word)
+
+    def stored(self, word, cwd):
+        """Whether `word` reaches the allow list or its directory, an option's
+        attached value (`-o/path`) included."""
+        if word.startswith("-"):
+            found = re.search(r"[~/$].*", word)
+            word = found.group(0) if found else ""
+        return bool(word) and any(under(real, store) for store in self.stores
+                                  for real in reach(word, cwd, root=store))
+
+    def refusal(self, word, real):
+        """The refusal for `word`, which resolves to `real` in another project, and
+        what the user can do about it."""
+        reason = REASON.format(fence=self.fence, path=word)
+        if any(under(real, top) for top in plantree.allowed_paths(self.fence)):
+            return reason + READONLY.format(readers=", ".join(READERS))
+        project = os.path.basename(self.fence)
+        if (real != self.root and os.path.exists(real)
+                and os.path.realpath(os.path.join(self.root, project)) == self.fence):
+            reason += HINT.format(path=shlex.quote(real), project=shlex.quote(project))
+        return reason
 
     def path(self, word, cwd, recursive=False, dots=False, follows=False):
         """The refusal for `word` used as a path, or None. `recursive`: the
         command reads below it; `follows`: and may follow symlinks while doing so."""
-        if not word or word.startswith("-"):
+        if not word:
+            return None
+        if self.stores and self.stored(word, cwd):
+            return STORE.format(fence=self.fence, path=word)
+        if word.startswith("-"):
             return None
         for real in reach(word, cwd, dots):
-            if outside(real, self.root, self.fence):
-                return REASON.format(fence=self.fence, path=word)
+            if (outside(real, self.root, self.fence)
+                    and not any(under(real, top) for top in self.allowed)):
+                return self.refusal(word, real)
             if recursive and real in self.above:
                 return SEARCH.format(fence=self.fence, path=word)
             link = follows and self.link_below(real)
@@ -725,6 +788,45 @@ def segments(command):
         yield current
 
 
+def plain_read(command):
+    """Whether a Bash line is clearly a read and nothing else: the only kind that may
+    reach an allowed path or name the allow list. When unsure, False."""
+    if any(mark in command for mark in ("`", "$(", "<(", ">(", "<<", "\\\n")):
+        return False
+    try:
+        lexer = shlex.shlex(prepare(command).replace("\n", " ; "), posix=True,
+                            punctuation_chars=True)
+        lexer.commenters = ""
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    words, redirect, first = [], None, True
+    for token in tokens + [";"]:
+        if redirect:
+            if (redirect == ">&" and token not in ("1", "2")
+                    or redirect in (">", ">>", "&>") and token != "/dev/null"):
+                return False
+            redirect = None
+        elif token and set(token) <= set("();|&<>"):
+            if token in ("<", ">", ">>", "&>", ">&"):
+                redirect = token
+                continue
+            if token not in (";", "&&", "||", "|"):
+                return False
+            if words:
+                if words[0] not in READERS:
+                    return False
+                # a `cd` that may be skipped, fail or run in a pipe would leave
+                # later relative words read from another directory than judged
+                if words[0] == "cd" and not (first and token == "&&"):
+                    return False
+                words, first = [], False
+        else:
+            words.append(token)
+    return True
+
+
 def denial(event):
     """The refusal reason for this call, or None to let it pass. The whole call
     has one time budget; running out of it denies (fail closed) instead of
@@ -777,9 +879,11 @@ def judge(event):
     tool = event.get("tool_name")
     if fence is None or tool not in TOOLS:
         return None
-    check = Check(fence)
     cwd = event.get("cwd") or os.getcwd()
     args = event.get("tool_input") or {}
+    reads = (plain_read(args.get("command") or "") if tool == "Bash"
+             else tool in READ_TOOLS)
+    check = Check(fence, plantree.allowed_paths(fence) if reads else (), guard=not reads)
     if tool == "Bash":
         return check.command(args.get("command") or "", cwd)
     if tool in ("Grep", "Glob"):
