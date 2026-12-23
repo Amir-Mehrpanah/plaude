@@ -30,6 +30,8 @@ LOG_MAX_BYTES = 100000
 SPARED = {"claude", "tmux", "tmux:", "aplay", "paplay", "pw-play", "canberra-gtk-play", "ffplay",
           "notify-send"}
 SPARED_SCRIPTS = {"planwatch.py", "threadsound.py"}
+# all that claude puts after the eval'd command in a Bash call's shell script
+SHELL_TAIL = r"(?: \\?< /dev/null)? && pwd -P >\| \S+"
 
 # start: seconds after boot (with pid, the identity of a process)
 Proc = collections.namedtuple("Proc", "pid ppid sid start uid cgroup argv session")
@@ -227,11 +229,16 @@ def contested(session, command, owner):
 
 
 def find_shell(table, claude, command, since=0.0):
-    """claude's one child running `command`, started after `since`; None if not exactly one."""
-    forms = [command.replace("'", quote) for quote in ("'\"'\"'", "'\\''")]
+    """claude's one child running exactly `command`, started after `since`; else None.
+
+    The whole eval argument must be the command: a longer one that merely contains it is
+    someone else's call.
+    """
+    forms = "|".join(re.escape(command.replace("'", quote)) for quote in ("'\"'\"'", "'\\''"))
+    script = re.compile(r"&& eval '(?:{})'{}\s*\Z".format(forms, SHELL_TAIL))
     found = [p for p in table.values()
              if p.ppid == claude and p.sid == p.pid and p.start >= since
-             and any(form in word for form in forms for word in p.argv)]
+             and any(script.search(word) for word in p.argv)]
     return found[0] if len(found) == 1 else None
 
 

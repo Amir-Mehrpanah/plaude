@@ -28,6 +28,11 @@ def table(*procs):
 RECORD = {"agent": "a", "sid": 30, "start": 90.0}
 
 
+def script(quoted, tail=""):
+    """The argv of a Bash call's shell, `quoted` being the command as claude quotes it."""
+    return ["bash", "-c", "source s && eval '%s'%s && pwd -P >| /tmp/claude-1-cwd" % (quoted, tail)]
+
+
 def found(*procs):
     return sorted(p.pid for p in strays.members(table(*procs), RECORD, 20, "s"))
 
@@ -52,11 +57,20 @@ class Members(unittest.TestCase):
         self.assertEqual(strays.members(t, RECORD, 20, "s"), [])
 
     def test_find_shell_needs_exactly_one(self):
-        shell = proc(30, 20, 30, ["bash", "-c", "eval 'echo '\"'\"'hi'\"'\"''"])
+        shell = proc(30, 20, 30, script("echo '\"'\"'hi'\"'\"'"))
         self.assertEqual(strays.find_shell(table(shell), 20, "echo 'hi'"), shell)
         twin = shell._replace(pid=50, sid=50)
         self.assertIsNone(strays.find_shell(table(shell, twin), 20, "echo 'hi'"))
         self.assertIsNone(strays.find_shell(table(shell), 20, "echo 'hi'", since=101.0))
+
+
+    def test_find_shell_ignores_a_longer_command_containing_it(self):
+        def find(argv):
+            return strays.find_shell(table(proc(30, 20, 30, argv)), 20, "echo started")
+        self.assertIsNotNone(find(script("echo started", " < /dev/null")))
+        for longer in ("nohup sleep 47 & echo started", "echo started; nohup sleep 47 &",
+                       "echo '\"'\"'&& eval '\"'\"'echo started"):
+            self.assertIsNone(find(script(longer)), longer)
 
 
 class Rivals(unittest.TestCase):
