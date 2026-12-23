@@ -18,7 +18,10 @@ What a Bash command is read for:
 - an option's attached value, as a path of its own: every place a short-option
   word could split (`-o../x`, `-ro../x`, `-t../dir`), what follows the `=` of a
   long one, each part after a `,`, and what follows a leading `@`;
-- relative words against the directory a `cd`/`pushd` earlier in the line moved to;
+- relative words against every directory the line may be in: the one it starts
+  in and each a `cd`/`pushd` in it names, since a subshell, a pipe, a failed
+  `cd`, `popd` or `cd -` leaves or brings back another one (a plain read, below,
+  is judged from the one directory its leading `cd` names);
 - glob and brace patterns (`plan?`, `*`, `**`, `{a,b}`) by what they can match: the
   pattern is matched component by component against the plans root by name, and
   on disk inside the root or when it has a single wildcard component (a
@@ -166,6 +169,9 @@ MAX_SCAN = 50000
 MAX_DEPTH = 4
 MAX_ALTERNATIVES = 64
 MAX_MATCHES = 500
+MAX_DIRS = 32  # directories one line may be in; past it, too much to check
+# words bash puts before a command that still runs in this shell
+KEYWORDS = {"{", "!", "if", "then", "elif", "else", "while", "until", "do"}
 
 
 class OverBudget(Exception):
@@ -333,12 +339,19 @@ def matches(pattern, dots=False):
     return out
 
 
+def clean(word):
+    """`word` without what no file name can hold (NUL, a lone surrogate), which
+    would otherwise raise in the path calls and let the whole line pass."""
+    encoding = sys.getfilesystemencoding()
+    return word.replace("\0", "").encode(encoding, "ignore").decode(encoding, "ignore")
+
+
 def reach(word, cwd, dots=False, root=None):
     """Every resolved path `word` can denote: `~` and `$VARS` expanded, braces
     expanded, relative to `cwd`, globs matched (by name against the plans root
     and on disk), symlinks and `..` resolved."""
     found = []
-    word = os.path.expanduser(os.path.expandvars(word))
+    word = os.path.expanduser(os.path.expandvars(clean(word)))
     for alt in braces(word):
         tick()
         alt = os.path.expanduser(alt)
@@ -457,6 +470,14 @@ class Check:
         return any(under(real, store) for store in self.stores
                    for real in reach(value, cwd, root=store))
 
+    def anywhere(self, word, dirs, recursive=False, follows=False):
+        """`path` from each directory the line may be in."""
+        for cwd in list(dirs):
+            reason = self.path(word, cwd, recursive, follows=follows)
+            if reason:
+                return reason
+        return None
+
     def refusal(self, word, real):
         """The refusal for `word`, which resolves to `real` in another project, and
         what the user can do about it."""
@@ -496,7 +517,7 @@ class Check:
         name, _, value = token.partition("=")
         if name.rstrip("+") != "PLANS_DIR":
             return None
-        value = os.path.expanduser(os.path.expandvars(value))
+        value = os.path.expanduser(os.path.expandvars(clean(value)))
         if name.endswith("+") or not value or os.path.realpath(value) != self.fence:
             return UNFENCE.format(fence=self.fence, word=token)
         return None
@@ -554,36 +575,14 @@ class Check:
                 return UNFENCE.format(fence=self.fence, word="exec -c")
         return None
 
-    def command(self, command, cwd, depth=0, lifts=True, parsed=None):
-        """The refusal for a Bash command line, or None. `lifts`: also refuse an
-        attempt to drop `PLANS_DIR` -- off for a quoted argument of a command that
-        does not run it (`grep 'env -u PLANS_DIR'` is a search, not a lift).
-        `parsed`: the simple commands, when `plain_read` already split the line."""
-        if depth > MAX_DEPTH:
-            return None
-        command, bodies = heredocs(command) if parsed is None else ("", [])
-        for body in bodies:
-            reason = self.command(body, cwd, depth + 1)
-            if reason:
-                return reason
-        for segment in segments(command) if parsed is None else parsed:
-            tick()
-            reason, cwd = self.segment(segment, cwd, depth, lifts)
-            if reason:
-                return reason
-        return None
-
-    def segment(self, tokens, cwd, depth, lifts=True):
-        """The refusal for one simple command, and the directory it leaves."""
-        # the environment: assignments, wrappers and `env`'s own options
-        i, name = 0, None
+    def program(self, tokens):
+        """Where the command of one simple command sits: its index, its name (None
+        without one) and the assignments before it."""
+        i, assigned = 0, []
         while i < len(tokens):
             token = tokens[i]
             if ASSIGNMENT.match(token):
-                reason = (self.assignment(token)
-                          or self.path(token.partition("=")[2], cwd))
-                if reason:
-                    return reason, cwd
+                assigned.append(token)
                 i += 1
                 continue
             base = os.path.basename(token)
@@ -598,12 +597,91 @@ class Check:
                                            or re.match(r"^\d+[smhd]?$", tokens[i])):
                     i += 1
                 continue
-            name = base
-            break
+            return i, base, assigned
+        return i, None, assigned
+
+    def names(self, command, depth=0):
+        """The refusal for a word naming the list's folder, anywhere on the line:
+        a second wall for the list, run over the whole line before any path is
+        judged, so nothing the path reading does or fails at gets round it."""
+        if depth > MAX_DEPTH:
+            return None
+        command, bodies = heredocs(command)
+        for body in bodies:
+            reason = self.names(body, depth + 1)
+            if reason:
+                return reason
+        for tokens in segments(command):
+            tick()
+            i, name, _ = self.program(tokens)
+            skip = {i + 1 + k for k in git_message(name, tokens[i + 1:])}
+            for k, token in enumerate(tokens):
+                if k in skip:
+                    continue
+                if self.named.search(re.sub(r"['\"\\]", "", token)):
+                    return STORE.format(fence=self.fence, path=token)
+                reason = META.search(token) and self.names(token, depth + 1)
+                if reason:
+                    return reason
+        return None
+
+    def command(self, command, dirs, depth=0, lifts=True, parsed=None):
+        """The refusal for a Bash command line, or None. `dirs`: the directories
+        it may be in, to which its `cd`s are added. `lifts`: also refuse an
+        attempt to drop `PLANS_DIR` -- off for a quoted argument of a command that
+        does not run it (`grep 'env -u PLANS_DIR'` is a search, not a lift).
+        `parsed`: the simple commands, when `plain_read` already split the line."""
+        if depth > MAX_DEPTH:
+            return None
+        if depth == 0:
+            self.plain = parsed is not None
+        command, bodies = heredocs(command) if parsed is None else ("", [])
+        for segment in segments(command) if parsed is None else parsed:
+            tick()
+            reason = self.segment(segment, dirs, depth, lifts)
+            if reason:
+                return reason
+        # after the line, so that a body is judged from where its `cd`s lead
+        for body in bodies:
+            reason = self.command(body, dirs, depth + 1)
+            if reason:
+                return reason
+        return None
+
+    def move(self, args, dirs):
+        """Note where `cd args` may leave the shell. A plain read has one `cd`,
+        first and `&&`-joined, so it is there and nowhere else; on any other line
+        it may not happen, or not last (`(cd x)`, `cd x | ..`, `popd`, `cd -`),
+        so where the line was stays possible."""
+        targets = [a for a in args if not a.startswith("-")]
+        if self.plain:
+            targets = targets[:1] or ["~"]
+            found = [os.path.realpath(os.path.join(
+                dirs[0], os.path.expanduser(os.path.expandvars(targets[0]))))]
+            dirs[:] = found
+            return
+        # `~` as well: `cd`, `cd >f` and `cd -P` go home
+        for target in targets + ["~"]:
+            for cwd in list(dirs):
+                for real in reach(target, cwd):
+                    if real not in dirs:
+                        dirs.append(real)
+                    if len(dirs) > MAX_DIRS:
+                        raise OverBudget()
+
+    def segment(self, tokens, dirs, depth, lifts=True):
+        """The refusal for one simple command, or None."""
+        # the environment: assignments, wrappers and `env`'s own options
+        i, name, assigned = self.program(tokens)
+        for token in assigned:
+            reason = (self.assignment(token)
+                      or self.anywhere(token.partition("=")[2], dirs))
+            if reason:
+                return reason
         args = tokens[i + 1:] if name else []
         reason = lifts and self.lift(tokens)
         if reason:
-            return reason, cwd
+            return reason
         # a quoted word is run as a command only by a shell or a runner on the line
         runs = any(os.path.basename(t) in SHELLS or os.path.basename(t) in RUNNERS
                    for t in tokens)
@@ -611,56 +689,52 @@ class Check:
             if re.match(r"^PLANS_DIR\+?=", token):
                 reason = self.assignment(token)
                 if reason:
-                    return reason, cwd
+                    return reason
         recursive = name is not None and (
             name not in FLAT or (name == "ls" and any(
                 a.startswith("--recursive") or (re.match(r"^-[A-Za-z]*R", a))
                 for a in args)))
         follows = recursive and name not in NOFOLLOW
-        here = os.path.realpath(cwd)
-        if recursive and reads_cwd(name, args) and not any(
-                os.path.lexists(os.path.join(here, os.path.expanduser(os.path.expandvars(a))))
-                for a in args if not a.startswith("-")):
-            # no path argument: it reads the directory it runs in (`grep -r x`,
-            # `rg x`, `find`, `ls -R`), judged as if it had been named
-            reason = self.path(".", here, recursive=True, follows=follows)
-            if reason:
-                return reason, cwd
+        for here in [os.path.realpath(d) for d in dirs]:
+            if recursive and reads_cwd(name, args) and not any(
+                    os.path.lexists(os.path.join(here, os.path.expanduser(os.path.expandvars(a))))
+                    for a in args if not a.startswith("-")):
+                # no path argument: it reads the directory it runs in (`grep -r x`,
+                # `rg x`, `find`, `ls -R`), judged as if it had been named
+                reason = self.path(".", here, recursive=True, follows=follows)
+                if reason:
+                    return reason
         skip = {i + 1 + k for k in git_message(name, args)}
-        # a second wall for the list, whatever the path reading above makes of it
-        if self.stores:
-            for k, token in enumerate(tokens):
-                if k not in skip and self.named.search(re.sub(r"['\"\\]", "", token)):
-                    return STORE.format(fence=self.fence, path=token), cwd
         if name:
             skip.add(i)
             # the command word itself, when it is a path: another project's script
             if "/" in tokens[i]:
-                reason = self.path(tokens[i], cwd)
+                reason = self.anywhere(tokens[i], dirs)
                 if reason:
-                    return reason, cwd
+                    return reason
         for k, token in enumerate(tokens):
             if k in skip:
                 continue
             if META.search(token):
-                reason = self.command(token, cwd, depth + 1, lifts and runs)
+                # a `cd` in a string a shell runs (`eval`) moves this line too
+                inner = dirs if runs and not self.plain else list(dirs)
+                reason = self.command(token, inner, depth + 1, lifts and runs)
                 if reason:
-                    return reason, cwd
+                    return reason
             pieces = re.split(r"[=:;|&<>()`\"']", token)
             if token.startswith("-") and len(pieces) > 1:
                 pieces.append(token)  # `-o../a=b/..` is one value
             for piece in pieces:
-                reason = self.path(piece.strip(), cwd, recursive and k > i,
-                                   follows=follows and k > i)
+                reason = self.anywhere(piece.strip(), dirs, recursive and k > i,
+                                       follows=follows and k > i)
                 if reason:
-                    return reason, cwd
-        if name in ("cd", "pushd"):
-            target = next((a for a in args if not a.startswith("-")), "~")
-            if not GLOB.search(target):
-                cwd = os.path.realpath(os.path.join(
-                    cwd, os.path.expanduser(os.path.expandvars(target))))
-        return None, cwd
-
+                    return reason
+        moved = tokens[i:]
+        while moved and moved[0] in KEYWORDS:
+            moved = moved[1:]
+        if moved and moved[0] in ("cd", "pushd"):
+            self.move(moved[1:], dirs)
+        return None
 
 RUNNERS = {"su", "ssh", "watch", "xargs", "parallel", "tmux", "screen", "script",
            "nohup", "timeout", "setsid", "env", "sudo", "doas", "find", "exec", "flock",
@@ -756,17 +830,19 @@ ANSI_C_SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f
 
 
 def ansi_c(body):
-    """The text of a `$'...'` word's body, bash's escapes decoded."""
+    """The text of a `$'...'` word's body, bash's escapes decoded: it ends at a
+    NUL, as in bash."""
     def one(m):
         code = m.group(1)
         if code[0] in "xuU":
-            return chr(int(code[1:], 16))
+            point = int(code[1:], 16)
+            return chr(point) if point <= sys.maxunicode else "\ufffd"
         if code[0] in "01234567":
             return chr(int(code, 8))
         if code[0] == "c" and len(code) == 2:
             return chr(ord(code[1]) & 31)
         return ANSI_C_SIMPLE.get(code, code)
-    return ANSI_C.sub(one, body)
+    return ANSI_C.sub(one, body).partition("\0")[0]
 
 
 def single(text):
@@ -1045,7 +1121,9 @@ def judge(event):
         if not reads and not under(here, fence) and any(
                 under(here, top) for top in plantree.allowed_paths(fence)):
             return check.refusal(cwd, here) + " Run `cd` alone to leave it first."
-        return check.command(args.get("command") or "", cwd, parsed=parsed)
+        command = args.get("command") or ""
+        return ((check.stores and check.names(command))
+                or check.command(command, [cwd], parsed=parsed) or None)
     if tool in ("Grep", "Glob"):
         base = args.get("path") or cwd
         pattern = args.get("pattern") or ""

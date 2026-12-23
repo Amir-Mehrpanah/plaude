@@ -1060,7 +1060,8 @@ instruction:
   `grep -r` over every project is refused). Plan mode's scratch files at the top of
   the plans root stay readable. Everything else passes, and an unfenced session is
   unchanged. Bash is judged on its path-like words (comments, `$'...'`, braces,
-  globs and extglobs understood, and values attached to options such as `-o../x`),
+  globs and extglobs understood, values attached to options such as `-o../x`, and
+  relative words from every directory a `cd` or `pushd` on the line may leave it in),
   so `cat`, `grep` and `plans --plans-dir` alike
   are covered; so is a recursive reader with no path run in `~/.claude`
   (`grep -r x`, `rg x`, `ls -R`), and Grep rooted at `~` or above, since Claude

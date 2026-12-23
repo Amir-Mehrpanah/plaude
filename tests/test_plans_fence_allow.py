@@ -280,6 +280,47 @@ class Allowed(FencedHome):
             self.passed(cwd, "cd", " cd\n")
         self.refused(self.shared, "cd && rm api.md", "cd; rm api.md")
 
+    def test_a_cd_that_does_not_hold_leaves_the_starting_folder_judged(self):
+        w = "echo y > ../beta/shared/api.md"
+        self.refused(
+            self.alpha,
+            "(cd /tmp); " + w, "(cd /tmp) && " + w, "cd /tmp | " + w, "cd /tmp & " + w,
+            "pushd /tmp >/dev/null; popd >/dev/null; " + w,
+            "cd /tmp; cd - >/dev/null; " + w, "cd /nope; " + w, "false && cd /tmp; " + w,
+            "cd /tmp; rm ../beta/b1.md", "(cd /tmp); sort -o../beta/b1.md x",
+            "(cd /tmp); cat ../beta/b1.md", "(cd /tmp); grep -r x ..")
+        self.refused(
+            self.home,
+            "cd ~/.claude; cd /tmp; cd -; cat plans/beta/b1.md",
+            "cd ~/.claude && (cd /tmp) && cat plans/beta/b1.md",
+            "{ cd ~/.claude; cat plans/beta/b1.md; }",
+            "eval 'cd ~/.claude'; cat plans/beta/b1.md",
+            "cd ~/.claude && bash <<EOF\ncat plans/beta/b1.md\nEOF",
+            "cd ~/.cla*; cat plans/beta/b1.md")
+        self.passed(self.alpha, "cd /tmp && make", "cd /tmp; ls", "(cd /tmp && ls -la)",
+                    "cd /tmp; cd - >/dev/null; echo y > notes")
+
+    def test_a_word_no_file_can_be_named_does_not_let_the_line_pass(self):
+        f = "../../plaude-fence/allow.json"
+        nul = ("$'\\0'", "$'\\x00'", "$'\\c@'", "$'\\ud800'", "$'\\U7fffffff'",
+               "a\0b", "\ud800")
+        for word in nul:
+            self.refused(self.alpha, "echo " + word + "; rm " + f,
+                         "echo " + word + "; cat ../beta/b1.md",
+                         "cat " + word + " ~/.claude/plans/beta/b1.md",
+                         "cd " + word + "; rm ../beta/b1.md",
+                         "PLANS_DIR=" + word + " ls")
+        # bash ends a `$'...'` word at its NUL
+        self.refused(self.alpha, "rm ../beta/b1.md$'\\0'.x", "rm " + f + "$'\\0zz'")
+        self.passed(self.alpha, "read -r -d $'\\0' x", "printf %s $'\\0'")
+
+    def test_the_lists_name_is_checked_before_any_path(self):
+        with mock.patch.object(hook.Check, "path", side_effect=ValueError):
+            for command in ("echo x; rm ~/.claude/plaude-fence/allow.json",
+                            "echo x; bash -c 'rm -r plaude-fence'"):
+                self.assertIn("only the user changes",
+                              self.reason("Bash", command=command) or "", command)
+
     def test_ordinary_options_still_pass(self):
         commands = (
             "git status --short", "git log --oneline -n5 --format=%h,%s",
