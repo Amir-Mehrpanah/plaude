@@ -144,7 +144,8 @@ const VERIFIED = {
 }
 
 // Every agent is cut off after 10 minutes. An implementer that runs out says what is left, and a fresh agent
-// continues on the same worktree, at most CONTINUATIONS times, each counted against maxAgents.
+// continues on the same worktree, at most CONTINUATIONS times per attempt. That is their own allowance: the
+// launchers size maxAgents for unsplit steps, so a continuation is counted in agents and not against maxAgents.
 const CONTINUATIONS = 4
 const TIME_LIMIT =
   'You have 10 minutes in all, so a step must fit that; commit working steps as you go. If you cannot finish, by minute 8 commit what works, ' +
@@ -300,6 +301,7 @@ const byId = {}
 for (const t of tasks) byId[t.id] = t
 
 let agents = 0
+let continuations = 0
 const agentsByRole = {}
 // The only gate readings in hand: args.gate, a verifier's return, an answer. Latest arrival wins.
 let gate = problem ? 'GO' : args.gate || 'GO'
@@ -335,6 +337,7 @@ const result = (stoppedBecause, pause, extra) => {
       }),
       stoppedBecause,
       agents,
+      continuations,
       agentsByRole,
       maxAgents,
       // meaningful on a final return only: at a pause nothing is unstarted for good
@@ -351,7 +354,7 @@ log(`round ${roundId} table ${JSON.stringify(table)}`)
 // A task's unit: its implementer, and its verifier when it has tests.
 const unit = (t) => (t.tests ? 2 : 1)
 // Budget is checked before every start: the task's unit plus the verifiers already owed by started tasks.
-const covers = (need) => maxAgents - agents >= need
+const covers = (need) => maxAgents - (agents - continuations) >= need
 
 // The thread's own agent types (♫♫-implementer): hooks/agent-named.py fills args.plaudeTypes when a
 // plaude main session starts this workflow, and accepts plaudeType only as this exact line.
@@ -495,6 +498,7 @@ const runTask = async (t) => {
   let more = null
   t.continued = 0
   do {
+    if (more) continuations += 1
     const next = await spawn('implement', implementBrief(t, more), {
       schema: IMPLEMENTED,
       label: `${roundId} implement ${t.id}`,
@@ -508,8 +512,7 @@ const runTask = async (t) => {
     }
     out = more ? Object.assign({}, next, { handoff: joined(out.handoff, next.handoff) }) : next
     more = unfinishedWork(next) ? next : null
-    // reserve holds every owed verifier, this task's among them
-  } while (more && t.continued < CONTINUATIONS && covers(1 + reserve) && ++t.continued)
+  } while (more && t.continued < CONTINUATIONS && ++t.continued)
   t.worktree = out.worktree
   t.hand = fixPlan(t, 'handoff', out.handoff)
   let land = out.land

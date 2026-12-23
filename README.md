@@ -958,7 +958,8 @@ project has none of its own.
 
 Every agent has 10 minutes. An implementer that cannot finish commits what works, lands nothing
 and returns `left`; a fresh implementer continues on the same worktree and branch, at most 4 times
-per attempt and only while `maxAgents` still covers the rest, before verification.
+per attempt, before verification. Continuations are their own allowance: they show in `agents` and
+`continuations` in the result but do not use up `maxAgents`, so a run can spawn more than `maxAgents`.
 
 Neither script uses `isolation: 'worktree'`, which makes the worktree in the launching
 session's repo. Each implementer makes its own worktree in the node's `cwd:` repo, at

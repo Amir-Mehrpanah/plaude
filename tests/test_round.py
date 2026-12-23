@@ -325,7 +325,7 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(self.recorded(out), ["a", "b", "c"], "three independent finished tasks cause no record pause")
 
     def test_unfinished_implementer_is_continued_on_its_worktree_before_verification(self):
-        out = self.run_round(table([task("a")], max_agents=4), partial={"a": 2})
+        out = self.run_round(table([task("a")]), partial={"a": 2})
         self.assertEqual([c["stage"] for c in out["calls"]], ["implement"] * 3 + ["verify"])
         first, second, third = (c["prompt"] for c in out["by"]("implement"))
         self.assertIn("git -C /repo worktree add", first)
@@ -338,13 +338,18 @@ class Behaviour(unittest.TestCase):
         self.assertEqual((entry["handoff"]["finished"], entry["handoff"]["files"]), (True, ["f1", "f2"]))
         self.assertEqual(out["result"]["agents"], 4)
 
-    def test_continuations_are_bounded_by_four_and_by_max_agents(self):
-        out = self.run_round(table([task("a")], max_agents=20), partial={"a": 99})
-        self.assertEqual((len(out["by"]("implement")), len(out["by"]("verify"))), (5, 1))
-        # the owed verifier is held back
-        out = self.run_round(table([task("a")], max_agents=3), partial={"a": 99})
-        self.assertEqual((len(out["by"]("implement")), len(out["by"]("verify")), out["result"]["agents"]), (2, 1, 3))
-        self.assertFalse(out["result"]["toRecord"][0]["handoff"]["finished"])
+    def test_continuations_are_bounded_by_four_outside_max_agents(self):
+        # max_agents None: maxAgents omitted, so it is baseAgents
+        for max_agents in (None, 2, 20):
+            out = self.run_round(table([task("a")], max_agents=max_agents), partial={"a": 99})
+            self.assertEqual((len(out["by"]("implement")), len(out["by"]("verify"))), (5, 1), max_agents)
+            self.assertEqual((out["result"]["agents"], out["result"]["continuations"]), (6, 4))
+            self.assertFalse(out["result"]["toRecord"][0]["handoff"]["finished"])
+
+    def test_continuations_leave_the_other_tasks_their_budget(self):
+        out = self.run_round(table([task("a"), task("b")]), partial={"a": 2})
+        self.assertEqual(self.recorded(out), ["a", "b"])
+        self.assertEqual((out["result"]["stoppedBecause"], out["result"]["agents"]), ("done", 6))
 
     def test_no_go_in_args_spawns_nothing_and_pauses(self):
         out = self.run_round(table([task("a"), task("b")], gate="NO-GO"))

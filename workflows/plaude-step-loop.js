@@ -162,7 +162,8 @@ const VERDICT = {
 }
 
 // Every agent is cut off after 10 minutes. An implementer that runs out says what is left, and a fresh agent
-// continues on the same worktree, at most CONTINUATIONS times, each counted against maxAgents.
+// continues on the same worktree, at most CONTINUATIONS times per attempt. That is their own allowance: the
+// launchers size maxAgents for unsplit steps, so a continuation is counted in agents and not against maxAgents.
 const CONTINUATIONS = 4
 const TIME_LIMIT =
   'You have 10 minutes in all, so a step must fit that; commit working steps as you go. If you cannot finish, by minute 8 commit what works, ' +
@@ -203,6 +204,7 @@ const implementModel = args && typeof args.implementModel === 'string' && args.i
 const verifyModel = args && typeof args.verifyModel === 'string' && args.verifyModel ? args.verifyModel : 'haiku'
 const shellModel = args && typeof args.shellModel === 'string' && args.shellModel ? args.shellModel : 'haiku'
 let agents = 0
+let continuations = 0
 const steps = []
 let lastRecorded = null
 let pass = null
@@ -217,6 +219,7 @@ const result = (stoppedBecause, extra) =>
       remaining: pass ? pass.remaining : null,
       held: pass ? pass.held : [],
       agents,
+      continuations,
       maxAgents,
     },
     extra || {},
@@ -228,7 +231,7 @@ const plaudeType = (type) => { const own = args && typeof args === 'object' && a
 
 // Budget is checked before every spawn: `need` is this spawn plus the rest of its unit
 // (including its judge and shell passes).
-const covers = (need) => maxAgents - agents >= need
+const covers = (need) => maxAgents - (agents - continuations) >= need
 // One plain object literal per agent() call (hooks/agent-named.py checks agentType only there), and no key is
 // ever passed as undefined: a judge sets no model, so it keeps the planner agent's own.
 const start = (prompt, opts) => opts.model
@@ -347,6 +350,7 @@ while (true) {
   let continued = 0
   let more = null
   do {
+    if (more) continuations += 1
     const out = await spawn(
       `Implement plan ${node}. ${continuing(more)}${more ? '' : worktreeText} Commit with a ` +
         `\`plan: ${node}\` trailer. ${landing}${retryNote} ${TIME_LIMIT} Return {handoff, worktree, left}: the hand-off schema, the worktree and left; put in measured only what you ran.`,
@@ -355,8 +359,7 @@ while (true) {
     if (!out) return result('error', { error: 'implementer returned nothing', node, worktree: more && more.worktree })
     implemented = more ? Object.assign({}, out, { handoff: joined(implemented.handoff, out.handoff) }) : out
     more = unfinishedWork(out) ? out : null
-    // the continuation, then verify, judge and shell
-  } while (more && continued++ < CONTINUATIONS && covers(4))
+  } while (more && continued < CONTINUATIONS && ++continued)
   const hand = implemented.handoff
   const worktree = implemented.worktree
   // Agents were measured filling plan with prose: the script fixes it to the id it knows.

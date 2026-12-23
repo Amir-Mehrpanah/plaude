@@ -206,7 +206,7 @@ const agent = async (prompt, opts) => {
   return { worktree: '/wt', left: finished ? null : 'rest ' + runs,
     handoff: { plan: 'n', finished, commit: finished ? null : 'abc1234', files: ['f' + runs], measured: [], decided: [], unverified: [] } }
 }
-new AsyncFunction('args', 'agent', 'phase', 'log', body)({ parent: 'p', maxAgents: sc.maxAgents }, agent, () => {}, () => {})
+new AsyncFunction('args', 'agent', 'phase', 'log', body)({ parent: 'p', maxAgents: sc.maxAgents === null ? undefined : sc.maxAgents }, agent, () => {}, () => {})
   .then((result) => console.log(JSON.stringify({ result, calls })))
 """
 
@@ -224,7 +224,7 @@ class Continuations(unittest.TestCase):
         return out
 
     def test_unfinished_step_is_continued_on_its_worktree_before_verification(self):
-        out = self.run_loop(1, 7)
+        out = self.run_loop(1, 6)
         first, second = out["implement"]
         self.assertIn("worktree add", first)
         self.assertIn("continue in /wt,", second)
@@ -233,15 +233,17 @@ class Continuations(unittest.TestCase):
         self.assertIn('"files":["f1","f2"]', out["verify"][0])
         self.assertIn('"commit":"abc1234"', out["verify"][0])
         self.assertEqual((out["result"]["stoppedBecause"], out["result"]["agents"]), ("done", 7))
+        self.assertEqual(out["result"]["continuations"], 1)
         for prompt in (first, second, out["calls"][0]["prompt"]):
             self.assertIn("10 minutes", prompt)
 
-    def test_continuations_are_bounded_by_four_and_by_max_agents(self):
-        for max_agents, expected in ((30, 5), (7, 2), (6, 1)):
+    def test_continuations_are_bounded_by_four_outside_max_agents(self):
+        # 6 is the default and the 4N + 2 plantui passes for one step
+        for max_agents in (None, 6, 30):
             out = self.run_loop(99, max_agents)
-            self.assertEqual((len(out["implement"]), len(out["verify"])), (expected, 1), max_agents)
+            self.assertEqual((len(out["implement"]), len(out["verify"])), (5, 1), max_agents)
             self.assertEqual(out["result"]["stoppedBecause"], "finished-false")
-            self.assertLessEqual(out["result"]["agents"], max_agents)
+            self.assertEqual((out["result"]["agents"], out["result"]["continuations"]), (10, 4))
 
 
 class Install(unittest.TestCase):
