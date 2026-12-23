@@ -15,12 +15,16 @@ What a Bash command is read for:
   (`bash -c "..."`, `sh -c '...'`, `eval`) and heredoc bodies -- every body but a
   `cat` or `git commit -F -` one whose output is not piped or run, and that
   (unquoted delimiter) runs no `$(...)`/backtick substitution;
+- an option's attached value, as a path of its own: every place a short-option
+  word could split (`-o../x`, `-ro../x`, `-t../dir`), what follows the `=` of a
+  long one, each part after a `,`, and what follows a leading `@`;
 - relative words against the directory a `cd`/`pushd` earlier in the line moved to;
 - glob and brace patterns (`plan?`, `*`, `**`, `{a,b}`) by what they can match: the
   pattern is matched component by component against the plans root by name, and
   on disk inside the root or when it has a single wildcard component (a
   many-level pattern from `/` is never walked) -- `~/.claude/*/other/x.md` is
-  denied;
+  denied; a pattern matching nothing is also judged as the literal name, which is
+  what the shell then hands on (`> other/new*` creates that file);
 - a recursive reader (`grep -r`, `rg`, `find`, `tar`, `du`, `ls -R`, `cp -r`,
   anything not on a short list of non-recursive commands) pointed at an ancestor
   of the plans root inside the configuration directory (`~/.claude`); Grep's
@@ -57,13 +61,14 @@ The user may open paths of the plans root to one project, read-only, from an
 unfenced terminal (`plaude --allow PATH PROJECT`; `plantree.allow_file()`). Read,
 Grep and Glob then reach them, and so does a Bash line that is plainly a read: only
 the commands in `READERS`, joined by `;`, `&&`, `||` or `|`, a `cd` only alone or
-first and joined to the rest by `&&` or `|`, no substitution, parenthesis or heredoc, no `$` but
+first and joined to the rest by `&&`, no substitution, parenthesis or heredoc, no `$` but
 `$HOME`, `$PLANS_DIR` and `$CLAUDE_CONFIG_DIR`, and no redirection but from a file, to
 `/dev/null` or between stdout and stderr. From a shell left inside an allowed path,
 or inside the list's directory, only such a line runs. A symlink in an allowed path opens nothing
 outside it. Every write stays denied. The list itself is the user's: a fenced
 session's write tools and any Bash line that is not such a read are denied a word
-reaching its directory, list or no list.
+reaching its directory, list or no list; such a line is also denied for a word
+that merely names the directory (`plaude-fence`), however it would be used.
 
 Known, accepted gaps -- this is a wall against reaching another project by
 accident or by a plain command, not a sandbox:
@@ -155,6 +160,8 @@ READERS = ("cat", "head", "tail", "wc", "ls", "grep", "egrep", "fgrep", "stat", 
 # the variables a plain read may name: set for the session, not by the line
 VARIABLES = ("HOME", "PLANS_DIR", "CLAUDE_CONFIG_DIR")
 VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+# what besides letters and digits can be a short option (`curl -#`, `zip -@`)
+FLAGS = "#@?%!"
 MAX_SCAN = 50000
 MAX_DEPTH = 4
 MAX_ALTERNATIVES = 64
@@ -218,6 +225,40 @@ def braces(word):
                         break
                 return out[:MAX_ALTERNATIVES]
     return [word]
+
+
+def attached(word):
+    """What an option word may carry as a path. Where a short option's value
+    starts depends on the command, so every place it could is returned: after
+    any run of option letters (`-o../x`, `-ro../x`)."""
+    if word.startswith("--"):
+        found = [word.partition("=")[2]]
+    else:
+        end = 1
+        while end < len(word) and (word[end].isalnum() or word[end] in FLAGS):
+            end += 1
+        found = [word[j:] for j in range(2, min(end + 1, len(word)))]
+    return found + word.split(",")[1:]  # `-Wl,-o,../x`
+
+
+def operands(word):
+    """The paths one word of a call may name: itself, or for an option (`-...`)
+    what is attached to it, or for `@file` the file too."""
+    alts = braces(os.path.expandvars(word))
+    if not any(a.startswith(("-", "@")) for a in alts):
+        return [word]
+    found = []
+    for alt in alts:
+        tick()
+        if alt.startswith("-"):
+            for value in attached(alt):
+                if value:
+                    found.extend(operands(value))
+        else:
+            found.append(alt)
+            if alt.startswith("@") and "/" in alt:
+                found.extend(operands(alt[1:]))
+    return found
 
 
 def component_match(pattern, name, dots=False):
@@ -318,7 +359,14 @@ def reach(word, cwd, dots=False, root=None):
         # `ls /*/*/*/*/*/*/zzz` would otherwise walk the whole disk.
         if (prefix == root or prefix.startswith(root + os.sep)
                 or sum(1 for part in rest if GLOB.search(part)) <= 1):
-            found.extend(matches(os.path.join(glob.escape(prefix), *rest), dots))
+            hits = matches(os.path.join(glob.escape(prefix), *rest), dots)
+        else:
+            hits = []
+        found.extend(hits)
+        # a pattern matching nothing is passed on as written: `> dir/new*`
+        # creates that very file
+        if not hits:
+            found.append(os.path.realpath(alt))
     return found
 
 
@@ -378,6 +426,9 @@ class Check:
         store = plantree.allow_file()
         self.stores = ({os.path.realpath(os.path.dirname(store)), os.path.realpath(store)}
                        if guard else set())
+        folder = os.path.basename(os.path.dirname(store))
+        # the folder's name as a word of its own, not `plaude-fenceallow`
+        self.named = re.compile(re.escape(folder) + r"(?![\w-])")
         self.root = plans_root()
         self.above = ancestors(self.root)
         self._links = None
@@ -401,14 +452,10 @@ class Check:
         text = LINK if under(link[0], self.fence) else ALLOWED_LINK
         return text.format(fence=self.fence, link=link[0], target=link[1], path=word)
 
-    def stored(self, word, cwd):
-        """Whether `word` reaches the allow list or its directory, an option's
-        attached value (`-o/path`) included."""
-        if word.startswith("-"):
-            found = re.search(r"[~/$].*", word)
-            word = found.group(0) if found else ""
-        return bool(word) and any(under(real, store) for store in self.stores
-                                  for real in reach(word, cwd, root=store))
+    def stored(self, value, cwd):
+        """Whether `value` reaches the allow list or its directory."""
+        return any(under(real, store) for store in self.stores
+                   for real in reach(value, cwd, root=store))
 
     def refusal(self, word, real):
         """The refusal for `word`, which resolves to `real` in another project, and
@@ -427,19 +474,21 @@ class Check:
         command reads below it; `follows`: and may follow symlinks while doing so."""
         if not word:
             return None
-        if self.stores and self.stored(word, cwd):
-            return STORE.format(fence=self.fence, path=word)
-        if word.startswith("-"):
-            return None
-        for real in reach(word, cwd, dots):
-            if (outside(real, self.root, self.fence)
-                    and not any(under(real, top) for top in self.allowed)):
-                return self.refusal(word, real)
-            if recursive and real in self.above:
-                return SEARCH.format(fence=self.fence, path=word)
-            link = follows and self.link_below(real)
-            if link:
-                return self.followed(word, link)
+        for value in operands(word):
+            tick()
+            if self.stores and self.stored(value, cwd):
+                return STORE.format(fence=self.fence, path=word)
+            # `cut -d.`, `sort -t/`: an attached delimiter is no tree to read
+            read = value == word or value not in (".", "/", "./")
+            for real in reach(value, cwd, dots):
+                if (outside(real, self.root, self.fence)
+                        and not any(under(real, top) for top in self.allowed)):
+                    return self.refusal(word, real)
+                if recursive and read and real in self.above:
+                    return SEARCH.format(fence=self.fence, path=word)
+                link = follows and read and self.link_below(real)
+                if link:
+                    return self.followed(word, link)
         return None
 
     def assignment(self, token):
@@ -578,6 +627,11 @@ class Check:
             if reason:
                 return reason, cwd
         skip = {i + 1 + k for k in git_message(name, args)}
+        # a second wall for the list, whatever the path reading above makes of it
+        if self.stores:
+            for k, token in enumerate(tokens):
+                if k not in skip and self.named.search(re.sub(r"['\"\\]", "", token)):
+                    return STORE.format(fence=self.fence, path=token), cwd
         if name:
             skip.add(i)
             # the command word itself, when it is a path: another project's script
@@ -592,7 +646,10 @@ class Check:
                 reason = self.command(token, cwd, depth + 1, lifts and runs)
                 if reason:
                     return reason, cwd
-            for piece in re.split(r"[=:;|&<>()`\"']", token):
+            pieces = re.split(r"[=:;|&<>()`\"']", token)
+            if token.startswith("-") and len(pieces) > 1:
+                pieces.append(token)  # `-o../a=b/..` is one value
+            for piece in pieces:
                 reason = self.path(piece.strip(), cwd, recursive and k > i,
                                    follows=follows and k > i)
                 if reason:
@@ -725,6 +782,9 @@ def prepare(command):
     start = True  # at the start of a word
     while i < n:
         ch = command[i]
+        if ch == "\\" and command[i + 1:i + 2] == "\n":
+            i += 2  # a continued line
+            continue
         if ch == "\\" and i + 1 < n:
             out.append(command[i:i + 2])
             i += 2
@@ -755,7 +815,7 @@ def prepare(command):
             j = i + 1
             while j < n and command[j] != '"':
                 j += 2 if command[j] == "\\" else 1
-            out.append(command[i:j + 1])
+            out.append(command[i:j + 1].replace("\\\n", ""))
             i, start = j + 1, False
             continue
         if ch in "?*+@!" and command[i + 1:i + 2] == "(":
@@ -974,6 +1034,8 @@ def judge(event):
     reads = parsed is not None if tool == "Bash" else tool in READ_TOOLS
     check = Check(fence, plantree.allowed_paths(fence) if reads else (), guard=not reads)
     if tool == "Bash":
+        if (args.get("command") or "").strip() == "cd":
+            return None  # what the refusals below say to run
         # a shell left in an allowed path or in the list's directory: a command
         # that names no file (`tar x`) would still write there
         here = os.path.realpath(cwd)

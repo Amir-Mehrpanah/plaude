@@ -1060,7 +1060,8 @@ instruction:
   `grep -r` over every project is refused). Plan mode's scratch files at the top of
   the plans root stay readable. Everything else passes, and an unfenced session is
   unchanged. Bash is judged on its path-like words (comments, `$'...'`, braces,
-  globs and extglobs understood), so `cat`, `grep` and `plans --plans-dir` alike
+  globs and extglobs understood, and values attached to options such as `-o../x`),
+  so `cat`, `grep` and `plans --plans-dir` alike
   are covered; so is a recursive reader with no path run in `~/.claude`
   (`grep -r x`, `rg x`, `ls -R`), and Grep rooted at `~` or above, since Claude
   Code's Grep runs ripgrep with `--hidden` (the binary's own string table carries
@@ -1105,7 +1106,8 @@ plaude --allow ~/.claude/plans/backend/api-notes.md webshop
   rejected.
 - Only you can grant. The list is `plaude-fence/allow.json` in the configuration
   directory (`~/.claude`); a fenced session cannot run `--allow` or `--disallow`, and
-  the hook refuses it any write tool or non-read command on that directory. A
+  the hook refuses it any write tool or non-read command on that directory, and
+  any non-read command that so much as names `plaude-fence`. A
   missing, unreadable or malformed list allows nothing.
 - When the hook refuses another project's path, the message names the `--allow`
   command for you to run.

