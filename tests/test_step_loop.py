@@ -206,15 +206,15 @@ const agent = async (prompt, opts) => {
   return { worktree: '/wt', left: finished ? null : 'rest ' + runs,
     handoff: { plan: 'n', finished, commit: finished ? null : 'abc1234', files: ['f' + runs], measured: [], decided: [], unverified: [] } }
 }
-new AsyncFunction('args', 'agent', 'phase', 'log', body)({ parent: 'p', maxAgents: sc.maxAgents === null ? undefined : sc.maxAgents }, agent, () => {}, () => {})
+new AsyncFunction('args', 'agent', 'phase', 'log', body)({ parent: 'p', maxAgents: sc.maxAgents === null ? undefined : sc.maxAgents, plansDir: sc.plansDir }, agent, () => {}, () => {})
   .then((result) => console.log(JSON.stringify({ result, calls })))
 """
 
 
 @unittest.skipUnless(shutil.which("node"), "node not on PATH")
 class Continuations(unittest.TestCase):
-    def run_loop(self, partial, max_agents):
-        done = subprocess.run(["node", "-e", DRIVER, SCRIPT, json.dumps({"partial": partial, "maxAgents": max_agents})],
+    def run_loop(self, partial, max_agents, plans_dir=None):
+        done = subprocess.run(["node", "-e", DRIVER, SCRIPT, json.dumps({"partial": partial, "maxAgents": max_agents, "plansDir": plans_dir})],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               universal_newlines=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -236,6 +236,13 @@ class Continuations(unittest.TestCase):
         self.assertEqual(out["result"]["continuations"], 1)
         for prompt in (first, second, out["calls"][0]["prompt"]):
             self.assertIn("10 minutes", prompt)
+
+    def test_continuation_still_names_the_plan_to_read_and_how_to_land(self):
+        first, second = self.run_loop(1, 6, "/other/plans")["implement"]
+        for prompt in (first, second):
+            self.assertIn('`plans --plans-dir "/other/plans" path n`', prompt)
+            self.assertIn("take its cwd:", prompt)
+            self.assertIn("return worktree null", prompt)
 
     def test_continuations_are_bounded_by_four_outside_max_agents(self):
         # 6 is the default and the 4N + 2 plantui passes for one step

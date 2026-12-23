@@ -340,11 +340,16 @@ while (true) {
     ? 'Do not land on main; the verifier lands.'
     : 'This repo declares no tests: after committing, run `plaude-land </dev/null` from your worktree, then `plaude-ff </dev/null`, ' +
       'and put the sha after LANDED in commit (plaude-land rebases, so it is not your commit sha). Never run git merge or commit in the main checkout.'
-  const worktreeText =
+  // A continuation gets the node and landing sentences too; only making the worktree is the first agent's.
+  const nodeText =
     `You are started in the launching session's repo, which may not be the node's. Read the node with \`${PLANS} path ${node}\` ` +
-    `and take its cwd:. Make your own worktree in that repo: toplevel is \`git -C <cwd> rev-parse --show-toplevel\`, short is six hex ` +
+    `and take its cwd:. `
+  const makeText =
+    `Make your own worktree in that repo: toplevel is \`git -C <cwd> rev-parse --show-toplevel\`, short is six hex ` +
     `characters you choose that no worktree or branch there uses, then \`git -C <cwd> worktree add <toplevel>/.claude/worktrees/plaude-${node}-<short> ` +
-    `-b plaude/${node}-<short>\`. Work only there. When you land, \`plaude-land\` runs from that worktree; after a successful land ` +
+    `-b plaude/${node}-<short>\`. Work only there. `
+  const removeText =
+    `When you land, \`plaude-land\` runs from that worktree; after a successful land ` +
     `remove it (\`git -C <cwd> worktree remove <worktree>\`) and return worktree null; otherwise leave it and return its absolute path.`
   let implemented = null
   let continued = 0
@@ -352,7 +357,7 @@ while (true) {
   do {
     if (more) continuations += 1
     const out = await spawn(
-      `Implement plan ${node}. ${continuing(more)}${more ? '' : worktreeText} Commit with a ` +
+      `Implement plan ${node}. ${continuing(more)}${nodeText}${more ? '' : makeText}${removeText} Commit with a ` +
         `\`plan: ${node}\` trailer. ${landing}${retryNote} ${TIME_LIMIT} Return {handoff, worktree, left}: the hand-off schema, the worktree and left; put in measured only what you ran.`,
       { agentType: 'implementer', model: implementModel, schema: IMPLEMENTED, label: `implement ${node}`, phase: 'implement' },
     )
