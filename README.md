@@ -1093,8 +1093,10 @@ plaude --allow ~/.claude/plans/backend/api-notes.md webshop
 - It is read-only. Edit, Write, MultiEdit and NotebookEdit stay denied, and a Bash
   line reaches PATH only when it is made of `cat`, `head`, `tail`, `wc`, `ls`, `grep`,
   `egrep`, `fgrep`, `stat`, `diff`, `cmp`, `nl`, `cut`, `echo`, `pwd`, `true` and a
-  leading `cd ... &&`, without substitutions, heredocs or redirection to a file
-  (`/dev/null` and `2>&1` are fine). `rg`, `find`, `sed`, `sort` and `plans` are not
+  leading `cd ... &&` with no `;` or `||` after it (or a `cd` alone), without substitutions, parentheses, heredocs,
+  variables other than `$HOME`, `$PLANS_DIR` and `$CLAUDE_CONFIG_DIR`, or redirection
+  to a file (`/dev/null` and `2>&1` are fine). A shell left inside PATH runs only such
+  lines. `rg`, `find`, `sed`, `sort` and `plans` are not
   on the list.
 - Nothing else opens: not the folder around PATH, not a sibling, not the plans
   directory's listing, not what a symlink inside PATH points at. If PATH is later

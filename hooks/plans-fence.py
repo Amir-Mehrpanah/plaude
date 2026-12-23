@@ -56,9 +56,11 @@ not read.
 The user may open paths of the plans root to one project, read-only, from an
 unfenced terminal (`plaude --allow PATH PROJECT`; `plantree.allow_file()`). Read,
 Grep and Glob then reach them, and so does a Bash line that is plainly a read: only
-the commands in `READERS`, joined by `;`, `&&`, `||` or `|`, a `cd` only first and
-followed by `&&`, no substitution or heredoc, and no redirection but from a file, to
-`/dev/null` or between stdout and stderr. A symlink in an allowed path opens nothing
+the commands in `READERS`, joined by `;`, `&&`, `||` or `|`, a `cd` only alone or
+first and joined to the rest by `&&` or `|`, no substitution, parenthesis or heredoc, no `$` but
+`$HOME`, `$PLANS_DIR` and `$CLAUDE_CONFIG_DIR`, and no redirection but from a file, to
+`/dev/null` or between stdout and stderr. From a shell left inside an allowed path
+only such a line runs. A symlink in an allowed path opens nothing
 outside it. Every write stays denied. The list itself is the user's: a fenced
 session's write tools and any Bash line that is not such a read are denied a word
 reaching its directory, list or no list.
@@ -150,6 +152,9 @@ NOFOLLOW = {"plans", "plaude", "git"}
 # or runs a program.
 READERS = ("cat", "head", "tail", "wc", "ls", "grep", "egrep", "fgrep", "stat", "diff",
            "cmp", "nl", "cut", "cd", "pwd", "echo", "true")
+# the variables a plain read may name: set for the session, not by the line
+VARIABLES = ("HOME", "PLANS_DIR", "CLAUDE_CONFIG_DIR")
+VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 MAX_SCAN = 50000
 MAX_DEPTH = 4
 MAX_ALTERNATIVES = 64
@@ -500,18 +505,19 @@ class Check:
                 return UNFENCE.format(fence=self.fence, word="exec -c")
         return None
 
-    def command(self, command, cwd, depth=0, lifts=True):
+    def command(self, command, cwd, depth=0, lifts=True, parsed=None):
         """The refusal for a Bash command line, or None. `lifts`: also refuse an
         attempt to drop `PLANS_DIR` -- off for a quoted argument of a command that
-        does not run it (`grep 'env -u PLANS_DIR'` is a search, not a lift)."""
+        does not run it (`grep 'env -u PLANS_DIR'` is a search, not a lift).
+        `parsed`: the simple commands, when `plain_read` already split the line."""
         if depth > MAX_DEPTH:
             return None
-        command, bodies = heredocs(command)
+        command, bodies = heredocs(command) if parsed is None else ("", [])
         for body in bodies:
             reason = self.command(body, cwd, depth + 1)
             if reason:
                 return reason
-        for segment in segments(command):
+        for segment in segments(command) if parsed is None else parsed:
             tick()
             reason, cwd = self.segment(segment, cwd, depth, lifts)
             if reason:
@@ -759,7 +765,7 @@ def prepare(command):
                 i, start = m.end(), False
                 continue
         out.append(ch)
-        start = ch.isspace() or ch in ";&|()<>"
+        start = ch in " \t\n;&|()<>"
         i += 1
     return "".join(out)
 
@@ -788,43 +794,120 @@ def segments(command):
         yield current
 
 
-def plain_read(command):
-    """Whether a Bash line is clearly a read and nothing else: the only kind that may
-    reach an allowed path or name the allow list. When unsure, False."""
-    if any(mark in command for mark in ("`", "$(", "<(", ">(", "<<", "\\\n")):
-        return False
-    try:
-        lexer = shlex.shlex(prepare(command).replace("\n", " ; "), posix=True,
-                            punctuation_chars=True)
-        lexer.commenters = ""
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        return False
-    words, redirect, first = [], None, True
-    for token in tokens + [";"]:
-        if redirect:
-            if (redirect == ">&" and token not in ("1", "2")
-                    or redirect in (">", ">>", "&>") and token != "/dev/null"):
-                return False
-            redirect = None
-        elif token and set(token) <= set("();|&<>"):
-            if token in ("<", ">", ">>", "&>", ">&"):
-                redirect = token
+def lex(command):
+    """A Bash line as `(operator, text)` pairs with quoting kept apart from syntax,
+    so that a quoted `<` or `;` is a word, never an operator. None for anything bash
+    could read otherwise than as written: a substitution, any `$` but a plain
+    `$HOME`-like one, a parenthesis, `~+`/`~-`, a control character, an unclosed
+    quote."""
+    if any(ch < " " and ch not in "\t\n" for ch in command):
+        return None
+    tokens, word, quote, i = [], None, "", 0
+    while i < len(command):
+        ch, after = command[i], command[i + 1:i + 2]
+        if quote == "'":
+            if ch == quote:
+                quote = ""
+            else:
+                word += ch
+        elif ch == "`":
+            return None
+        elif ch == "$":
+            found = VARIABLE.match(command, i)
+            name = found and (found.group(1) or found.group(2))
+            if name not in VARIABLES or name not in os.environ:
+                return None
+            word = (word or "") + found.group(0)
+            i = found.end()
+            continue
+        elif ch == "\\":
+            if after in ("", "\n"):
+                return None
+            if quote and after not in '$`"\\':
+                word += ch
+            else:
+                word = (word or "") + after
+                i += 1
+        elif quote:
+            if ch == quote:
+                quote = ""
+            else:
+                word += ch
+        elif ch in "'\"":
+            quote, word = ch, word or ""
+        elif ch in "()" or (ch == "~" and word is None and after not in ("", "/", " ", "\n")):
+            return None
+        elif ch == "#" and word is None:
+            while i < len(command) and command[i] != "\n":
+                i += 1
+            continue
+        elif ch in " \t\n;&|<>":
+            if word is not None:
+                # digits against a redirection are its descriptor, not a word
+                if not (ch in "<>" and word.isdigit()):
+                    tokens.append((False, word))
+                word = None
+            if ch == "\n":
+                tokens.append((True, ";"))
+            elif ch not in " \t":
+                j = i
+                while j < len(command) and command[j] in ";&|<>":
+                    j += 1
+                tokens.append((True, command[i:j]))
+                i = j
                 continue
-            if token not in (";", "&&", "||", "|"):
-                return False
-            if words:
-                if words[0] not in READERS:
-                    return False
-                # a `cd` that may be skipped, fail or run in a pipe would leave
-                # later relative words read from another directory than judged
-                if words[0] == "cd" and not (first and token == "&&"):
-                    return False
-                words, first = [], False
         else:
-            words.append(token)
-    return True
+            word = (word or "") + ch
+        i += 1
+    if quote:
+        return None
+    if word is not None:
+        tokens.append((False, word))
+    return tokens
+
+
+def plain_read(command):
+    """The simple commands of a Bash line that is clearly a read and nothing else --
+    the only kind that may reach an allowed path or name the allow list -- each as
+    its words, redirection targets last. None when unsure."""
+    tokens = lex(command)
+    if tokens is None:
+        return None
+    found, words, targets, redirect, broken = [], [], [], None, False
+    for operator, text in tokens + [(True, ";")]:
+        if redirect:
+            if operator or (redirect == ">&" and text not in ("1", "2")
+                            or redirect in (">", ">>", "&>") and text != "/dev/null"):
+                return None
+            targets.append(text)
+            redirect = None
+        elif not operator:
+            # after `cd x ... ;` a command runs even where the `cd` failed, from
+            # another directory than the one it is judged from
+            if broken:
+                return None
+            words.append(text)
+        elif text in ("<", ">", ">>", "&>", ">&"):
+            redirect = text
+        elif text not in (";", "&&", "||", "|"):
+            return None
+        elif words or targets or found:
+            broken = broken or bool(found and found[0][0] == "cd" and text in (";", "||"))
+            if not words and not targets:
+                continue
+            if not words or words[0] not in READERS:
+                return None
+            # a `cd` that may be skipped, fail or run in a pipe, or go elsewhere
+            # than it says, would leave later relative words read from another
+            # directory than judged
+            if words[0] == "cd" and not (
+                    not found and text in ("&&", ";") and len(words) == 2
+                    and not re.search(r"^-|[*?\[{$]|(^|/)\.\.(/|$)", words[1])):
+                return None
+            found.append(words + targets)
+            broken = broken or words[0] == "cd" and text == ";"
+            words, targets = [], []
+    return found
 
 
 def denial(event):
@@ -881,11 +964,17 @@ def judge(event):
         return None
     cwd = event.get("cwd") or os.getcwd()
     args = event.get("tool_input") or {}
-    reads = (plain_read(args.get("command") or "") if tool == "Bash"
-             else tool in READ_TOOLS)
+    parsed = plain_read(args.get("command") or "") if tool == "Bash" else None
+    reads = parsed is not None if tool == "Bash" else tool in READ_TOOLS
     check = Check(fence, plantree.allowed_paths(fence) if reads else (), guard=not reads)
     if tool == "Bash":
-        return check.command(args.get("command") or "", cwd)
+        # a shell left in an allowed path: a command that names no file (`tar x`)
+        # would still write there
+        here = os.path.realpath(cwd)
+        if not reads and not under(here, fence) and any(
+                under(here, top) for top in plantree.allowed_paths(fence)):
+            return check.refusal(cwd, here) + " Run `cd` alone to leave it first."
+        return check.command(args.get("command") or "", cwd, parsed=parsed)
     if tool in ("Grep", "Glob"):
         base = args.get("path") or cwd
         pattern = args.get("pattern") or ""

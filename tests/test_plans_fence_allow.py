@@ -110,6 +110,49 @@ class Allowed(FencedHome):
             "true || cd " + d + " && cat ../b1.md",
             "plans --plans-dir " + d + " check", "git -C " + d + " log")
 
+    def test_a_quoted_operator_is_no_redirection(self):
+        a = "~/.claude/plans/beta/shared/api.md"
+        f = "~/.claude/plaude-fence/allow.json"
+        d = "~/.claude/plaude-fence"
+        lines = ("echo '<' ; mkdir -p {d} ; echo '<' ; cp evil.json {f}",
+                 "cat evil.json '<' > {f} 2>/dev/null",
+                 'cat evil.json "<" > {f}',
+                 "echo '<' && rm {f}",
+                 "echo pwned '<' > {a}",
+                 "echo '<' ; rm {a}",
+                 "ls \\< ; cp evil.json {a}",
+                 "echo '>' ; rm {a}",
+                 "echo '>&' ; rm {f}",
+                 "echo a\r#; rm {f}",
+                 "echo a\r#; rm {a}",
+                 "echo ${{x:=\\$\\(rm\\ {f}\\)}} ${{x@P}}; ls {d}",
+                 "echo $[1] ; cat {a}")
+        self.assertDenied(*(line.format(a=a, f=f, d=d) for line in lines))
+        shutil.rmtree(os.path.dirname(self.store))  # self-grant from no list
+        self.assertDenied(*(line.format(a=a, f=f, d=d) for line in lines[:4]))
+
+    def test_a_read_is_judged_from_where_bash_runs_it(self):
+        s = "~/.claude/plans/beta/shared"
+        self.assertDenied(
+            "cd " + s + " && echo ';' cd /tmp ';' ; cat ../b1.md",
+            "cd " + s + ' && cat "$UNSET"../b1.md',
+            "cd " + s + "/api* && cat ../b1.md",
+            "cd " + s + "/nope && true; cat ../beta/b1.md",
+            "cd " + s + "/nope && true || cat ../beta/b1.md",
+            "cd " + s + " && cd - && cat b1.md")
+        for line in ("cd > /dev/null && cat b1.md", "cat ~-/b1.md"):
+            self.assertIsNone(hook.plain_read(line), line)
+        self.assertPasses("cd " + s, "cat '<' " + s + "/api.md",
+                          'cat "$HOME/.claude/plans/beta/shared/api.md"',
+                          "grep -n 'x$' " + s + "/api.md  # why")
+
+    def test_a_shell_left_in_an_allowed_path_only_reads(self):
+        for command in ("tar xf /tmp/a.tar", "git init", "cd /tmp; make"):
+            self.assertIn("reading only",
+                          self.reason("Bash", cwd=self.shared, command=command), command)
+        for command in ("cat api.md", "cd /tmp"):
+            self.assertIsNone(self.reason("Bash", cwd=self.shared, command=command), command)
+
     def test_without_a_usable_list_nothing_opens(self):
         for text in ("", "{", "[]", '{"alpha": "x"}', '{"alpha": [1]}',
                      json.dumps({"alpha": [self.shared], "x": 1}),
