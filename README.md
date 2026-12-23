@@ -368,7 +368,7 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
 - `plaude-thread <N> --wait "<what you need>"`: N waits on the user (an approval, a
   download or permission only they can grant outside the terminal, a question). The sound
   and a critical pop-up "<project> · thread N needs you" carrying the text play at once;
-  the same text again does not ring again. N stays on the band, marked `?`.
+  the same text again does not ring again. N stays on the band, marked ` ? `, not blinking.
 
 Three modules: `hooks/threads.py` keeps the thread state (the record
 `~/.claude/plaude-threads/<session id>.json`, keyed by `$CLAUDE_CODE_SESSION_ID`, the
@@ -434,8 +434,10 @@ so nothing rings late after unmuting.
 
 The cue: the threads being worked on (note-glyph id plus topic): from a thread's
 declaration until its done sound, including the gaps between its agents, and any thread
-whose background work still runs; a waiting thread (`--wait`) carries `?` after its id
-(`[♫?beta]`). Numbering is separate: `plaude-thread list` still shows every live number,
+whose background work still runs; a waiting thread (`--wait`) carries ` ? ` after its id
+(`[♫ ? beta]`) and never blinks. On the tmux band that `?` is yellow, or dark red where yellow
+would not show: a yellow band, and the selected thread on a yellow, green or cyan one.
+Numbering is separate: `plaude-thread list` still shows every live number,
 each with its glyph (`3  ♫♪ gamma`; `3  ⠇ gamma` muted) and its queue.
 A thread that rang (only an emptied queue rings) stays on the tmux band until your next
 message in that session, blinking (`@plaude_linger_style`, `blink`; set `reverse` in a terminal

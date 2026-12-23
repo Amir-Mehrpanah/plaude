@@ -106,8 +106,7 @@ until the user's own next prompt in that session (lingering(): `blink` in its en
 UserPromptSubmit hook clears it, seen(), but not for a harness-submitted prompt such as
 a task notification) or until its chat was opened (mods/thread-chat, band_seen());
 then it leaves the band, with that chat while it is the one shown (`shown`). A thread
-waiting on the user blinks from its `--wait` until then too (calling()), and stays,
-marked, until answered.
+waiting on the user never blinks: it stays, marked, until answered.
 The cue fits its width by marching, never by cutting (band(), marquee()). The tmux band
 reads the most recently changed record of a session that still runs (latest_record(),
 session_live()): a session that ended shows nothing, so with no session running the band
@@ -152,7 +151,11 @@ NOTE1, NOTE2 = threadsound.NOTE1, threadsound.NOTE2  # the cue's ids: one, two
 MARKER = "[plaude thread sound]"
 OPEN, WAIT, DONE = "open", "wait", "done"  # a live thread's state (see the module doc)
 STATES = (OPEN, WAIT, DONE)
-WAIT_MARK = "?"  # the cue's marker after a waiting thread's id: [\u266b?docs]
+WAIT_MARK = " ? "  # the cue's marker after a waiting thread's id: [\u266b ? docs]
+# The band draws its "?" in WAIT_FG, or in WAIT_FG_LIGHT on a background (band or
+# selected thread) too light for yellow (render_cells()).
+WAIT_FG, WAIT_FG_LIGHT = "colour226", "colour88"  # yellow; dark red
+LIGHT_BG = "^(yellow|bright(yellow|green|cyan))$"
 
 
 def config_dir():
@@ -1436,13 +1439,10 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
                 info.pop("settled", None)
             if mark == WAIT:
                 info["reason"] = reason
-                if fresh:  # a new question: the band blinks it until the user prompts
-                    info["blink"] = True
-                    if changed is not None:
-                        changed.append(True)
+                if fresh and changed is not None:  # a new question
+                    changed.append(True)
             else:
                 info.pop("reason", None)
-                info.pop("blink", None)  # answered (declared again): no longer calling
             data["threads"][str(n)] = info
         if (task is None and close is None) or label:
             data["current"] = n
@@ -1807,14 +1807,6 @@ def lingering(data):
                   if info.get("free") and info.get("blink") and int(key) not in shown)
 
 
-def calling(data):
-    """The live threads waiting on the user (`--wait`) whose question the user has not
-    prompted since (`blink`, set by declare(), cleared by seen()), ascending: the band
-    blinks them, and keeps them (unblinking, marked WAIT_MARK) until they are answered."""
-    return sorted(int(key) for key, info in (data.get("threads") or {}).items()
-                  if not info.get("free") and info.get("state") == WAIT and info.get("blink"))
-
-
 def seen(data, n=None):
     """The user prompted (UserPromptSubmit): every finished thread stops blinking (leaves
     the band). With `n`, only thread n: the user clicked it on the band (`plaude-mute
@@ -1837,8 +1829,7 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     by number, each id drawn by glyph()
     and joined to its topic slugged to `label_width` characters (None: whole):
     [♪docs, ♫cleaning-tests]; [♪] with none. A thread waiting on the user (`--wait`)
-    carries WAIT_MARK after its id: [♫?cleaning-tests]; with `linger` it blinks too until
-    the user's next prompt (calling()), then stays unblinking until answered. Muted, every id is braille dots,
+    carries WAIT_MARK after its id: [♫ ? cleaning-tests], and never blinks. Muted, every id is braille dots,
     one per thread number (threadsound.glyph()): [⠁docs, ⠃cleaning-tests], [⠁].
     With `project` (the tmux band) the name leads: [demo: ♪docs], [demo: ⠁docs] muted,
     and [demo] with none, muted or not (no glyph to swap). A running task with no thread (unowned()) adds the
@@ -1862,31 +1853,36 @@ def band(data, is_muted=False, width=None, project=None, label_width=None, linge
     the `?` entry and the march's gap are no range (tmux selects the window). With
     `sel_style` (a tmux style, formats allowed; the band passes @plaude_sel_style) the
     entry of the thread the viewed pane's claude shows (its @plaude_sel) is drawn in
-    it; the status line expands the band with #{E:...} for that."""
+    it; the status line expands the band with #{E:...} for that. A WAIT_MARK's "?" is
+    yellow (WAIT_FG), dark red (WAIT_FG_LIGHT) on a LIGHT_BG background: the viewed
+    session's status-style, or @plaude_sel_style's on the selected thread."""
     data = data or {}
     now = time.time() if now is None else now
     threads = data.get("threads") or {}
     width = max(1, int(CUE_WIDTH if width is None else width))
     listed = set(active(data))
     after = (set(lingering(data)) - listed) if linger else set()
-    flash = after | (set(calling(data)) if linger else set())
-    entries = [(glyph(n, is_muted)
-                + (WAIT_MARK if (threads.get(str(n)) or {}).get("state") == WAIT else "")
-                + (slug((threads.get(str(n)) or {}).get("label", ""), label_width)
-                   or UNTITLED), n in flash, n)
-               for n in sorted(listed | after | {n for n in shown if str(n) in threads})]
+    entries = []  # (text, blinking, n, index of the waiting "?" in text or None)
+    for n in sorted(listed | after | {n for n in shown if str(n) in threads}):
+        info = threads.get(str(n)) or {}
+        head, at = glyph(n, is_muted), None
+        if info.get("state") == WAIT:
+            at = len(head) + WAIT_MARK.index("?")
+            head += WAIT_MARK
+        entries.append((head + (slug(info.get("label", ""), label_width) or UNTITLED),
+                        n in after, n, at))
     if unowned(data):  # a running task with no thread still shows: never an empty band
-        entries.append((UNOWNED_MARK, False, None))
+        entries.append((UNOWNED_MARK, False, None, None))
     if project:  # idle: [demo], muted or not (mute swaps glyphs, and idle draws none)
         head = "[" + project + (": " if entries else "")
     else:
         head = "[" if entries else "[" + glyph(1, is_muted)
-    # (char, marked, owner): owner 0 the head (mute), n thread n, None no range
+    # (char, marked, owner[, waiting "?"]): owner 0 the head (mute), n thread n, None no range
     cells = [(c, False, 0 if entries else None) for c in head]
-    for i, (text, marked, n) in enumerate(entries):
+    for i, (text, marked, n, at) in enumerate(entries):
         if i:
             cells.extend((c, False, None) for c in ", ")
-        cells.extend((c, marked, n) for c in text)
+        cells.extend((c, marked, n, k == at) for k, c in enumerate(text))
     cells.append(("]", False, None))
     moving = False
     if len(cells) > width:
@@ -1928,14 +1924,26 @@ def tmux_text(text):
     return text.replace("#", "#{l:####}").replace("%", "%%")
 
 
+def mark_style(owner, sel_style):
+    """The waiting "?" of thread `owner` as a tmux style, decided as the status line is
+    drawn: its background is the last bg= of status-style, followed on the selected
+    thread by @plaude_sel_style."""
+    selected = ("#{?#{==:%s,%d},#,#{E:@plaude_sel_style},}" % (SEL_FORMAT, owner)
+                if sel_style else "")
+    background = "#{s/.*bg=//;s/,.*//:#{status-style}" + selected + "}"
+    return "#[fg=#{?#{m/r:%s,%s},%s,%s},bold]" % (LIGHT_BG, background,
+                                                  WAIT_FG_LIGHT, WAIT_FG)
+
+
 def render_cells(cells, style, sel_style=None, ranges=None):
-    """The text of (char, marked[, owner]) cells: plain without `style`; else a tmux
+    """The text of (char, marked[, owner[, waiting]]) cells: plain without `style`; else a tmux
     format for the status line to expand once more (#{E:@plaude_mute}): text through
     tmux_text() ('#' as '#{l:####}', '%' as '%%'),
     each run of marked cells as #[style]...#[default], each owner's run in its click
     range (#[range=user|plaude_mute], #[range=user|plaude_t<n>], range_name()) and
     #[norange] where no owner, and with `sel_style` each thread run opened by
-    #{?#{==:SEL_FORMAT,<n>},#[sel_style],}, closed by #[default]. `ranges` False
+    #{?#{==:SEL_FORMAT,<n>},#[sel_style],}, closed by #[default]; a waiting cell is
+    drawn in mark_style() on top, and the run's styles are opened anew after it. `ranges` False
     (None: whether any cell has an owner) draws no ranges at all: status-right's own
     plaude_mute covers the band, as for the idle [demo].
 
@@ -1959,21 +1967,25 @@ def render_cells(cells, style, sel_style=None, ranges=None):
     out, state, styled = [], None, False
     for i, cell in enumerate(cells):
         c, marked, owner = cell[0], cell[1], owners[i]
-        if (marked, owner) != state and styled:
+        waiting = len(cell) > 3 and cell[3]
+        if (marked, owner, waiting) != state and styled:
             out.append("#[default]")
             styled = False
         if cell_ranges[i] != ranged:
             out.append("#[norange]" if cell_ranges[i] is None else
                        "#[range=user|" + range_name(cell_ranges[i]) + "]")
             ranged = cell_ranges[i]
-        if (marked, owner) != state:
+        if (marked, owner, waiting) != state:
             if owner and sel_style:
                 out.append("#{?#{==:%s,%d},#[%s],}" % (SEL_FORMAT, owner, sel_style))
                 styled = True
             if marked and style:
                 out.append("#[" + style + "]")
                 styled = True
-            state = (marked, owner)
+            if waiting:
+                out.append(mark_style(cell[2], sel_style))
+                styled = True
+            state = (marked, owner, waiting)
         out.append(tmux_text(c))
     if styled:
         out.append("#[default]")

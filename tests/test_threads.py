@@ -385,7 +385,7 @@ class StopHook(Base):
         self.assertEqual((self.out, played), (None, []))
         record = threads.load("sess-9")
         self.assertEqual(threads.active(record), [3])  # on the band, marked waiting
-        self.assertEqual(threads.cue(record), "[\u266b\u266a?green-gizmos]")
+        self.assertEqual(threads.cue(record), "[\u266b\u266a ? green-gizmos]")
         # a later turn on another thread: 3 waits, so it neither blocks nor rings
         threads.declare("sess-9", 4, "teal tools", mark=threads.DONE)
         played = self.stop(transcript_path=self.transcript(time.time() - 60))
@@ -1119,7 +1119,7 @@ class Cue(Base):
                 threads.save("s", record)
             self.assertEqual(threads.cue(threads.load("s")), "[\u266bdocs]")
         threads.declare("s", 2, "docs", mark=threads.WAIT)
-        self.assertEqual(threads.cue(threads.load("s")), "[\u266b?docs]")  # marked waiting
+        self.assertEqual(threads.cue(threads.load("s")), "[\u266b ? docs]")  # marked waiting
         threads.declare("s", 2, "docs", mark=threads.DONE)
         record = threads.load("s")
         self.assertEqual((threads.cue(record), threads.completed(record)), ("[\u266bdocs]", [2]))
@@ -1725,6 +1725,31 @@ class BandClick(Base):
                                        style="blink", now=100.0)[0])
         self.assertEqual(runs[-1], (None, ", ?]"))
 
+    def test_waiting_mark_is_coloured_inside_its_range(self):
+        record = self.record()
+        record["threads"]["3"].update(state=threads.WAIT)
+        draw = lambda **kw: threads.band(record, project="demo", linger=True, style="blink",
+                                         sel_style=SEL, **kw)[0]
+        text = draw(width=80, now=100.0)
+        mark, selected = threads.mark_style(3, SEL), "#{?#{==:%s,3},#[%s],}" % (
+            threads.SEL_FORMAT, SEL)
+        # the "?" alone in its colour, then the selected style again for what follows
+        self.assertIn("\u266b\u266a #[default]%s%s?#[default]%s gamma#[default]"
+                      % (selected, mark, selected), text)
+        self.assertEqual(owned_runs(text)[-2], ("plaude_t3", "\u266b\u266a ? gamma"))
+        self.assertEqual(text.count("#[fg="), 1)
+        self.assertNotIn("#[", threads.cue(record, project="demo", width=80))
+        self.assertNotIn("@plaude_sel_style", threads.mark_style(3, None))
+        width = 9
+        plain = lambda t: threads.cue(record, project="demo", width=width, linger=True, now=t)
+        seen = 0
+        for t in range(60):
+            text = draw(width=width, now=t)
+            self.assertEqual("".join(d for _, d in owned_runs(text)), plain(t))
+            self.assertEqual(text.count("#[fg="), plain(t).count("?"), text)
+            seen += plain(t).count("?")
+        self.assertTrue(seen)
+
     def test_cut_entries_keep_their_range_while_marching(self):
         record = self.record()
         full = threads.cue(record, project="demo", width=500, linger=True, now=100.0)
@@ -1795,7 +1820,7 @@ class BandClick(Base):
 
     def test_seen_command_clears_the_clicked_threads_blink(self):
         threads.declare("s", 2, "beta")
-        threads.declare("s", 3, "gamma", mark=threads.WAIT)  # waiting: blinks too
+        threads.declare("s", 3, "gamma", mark=threads.WAIT)  # waiting: no blink
         with threads.locked("s"):
             record = threads.load("s")
             threads.played(record, 2)
@@ -1803,9 +1828,7 @@ class BandClick(Base):
         cmd = [sys.executable, os.path.join(ROOT, "hooks", "threads.py"), "seen"]
         run = lambda *a: subprocess.run(cmd + list(a), stdout=subprocess.PIPE,
                                         universal_newlines=True).stdout.strip()
-        self.assertEqual(threads.calling(threads.load("s")), [3])
-        self.assertEqual(run("3", "--session", "s"), "1")
-        self.assertEqual(threads.calling(threads.load("s")), [])
+        self.assertEqual(run("3", "--session", "s"), "0")  # nothing blinks to stop
         self.assertEqual(threads.lingering(threads.load("s")), [2])
         self.assertEqual(run("2"), "1")  # no session: the one the band shows
         self.assertEqual(threads.lingering(threads.load("s")), [])
@@ -1934,6 +1957,57 @@ class BandClickOnTmux(Base):
         time.sleep(0.6)  # past tmux's double-click time: a single click
         self.tmux(self.outer, "send-keys", "-t", "o", "-l",
                   "\x1b[<0;%d;10M\x1b[<0;%d;10m" % (x + 1, x + 1))
+
+    def test_waiting_mark_shows_on_every_band_colour(self):
+        conf = os.path.join(ROOT, "plaude.tmux.conf")
+        self.assertEqual(self.tmux(self.inner, "-f", conf, "new-session", "-d", "-s", "demo",
+                                   "-x", "80", "-y", "10", "sleep 600").returncode, 0)
+        self.addCleanup(self.tmux, self.inner, "kill-server")
+        self.tmux(self.inner, "set-option", "-g", "@plaude_project", "demo")
+        threads.declare("s", 2, "beta", mark=threads.WAIT)
+        subprocess.run(["sh", MUTE, "sync"], env=self.env)
+        screen, _ = self.attach("demo")
+        yellow, red = "38;5;226", "38;5;88"
+        # band colour, its SGR background, the mark's colour unselected and selected
+        for colour, sgr, plain, chosen in (
+                ("green", 42, yellow, red), ("blue", 44, yellow, yellow),
+                ("magenta", 45, yellow, yellow), ("cyan", 46, yellow, red),
+                ("yellow", 43, red, red), ("red", 41, yellow, yellow)):
+            self.tmux(self.inner, "set-option", "-t", "demo", "status-style",
+                      "fg=%s,bg=%s" % ("black" if colour in ("green", "cyan", "yellow")
+                                       else "white", colour))  # plantui.band_style()
+            for sel, want, back in (("0", plain, sgr), ("2", chosen, sgr + 60)):
+                self.tmux(self.inner, "set-option", "-p", "-t", "demo", "@plaude_sel", sel)
+
+                def drawn():
+                    """(mark's fg, its bg, the bg after it) as the client shows them."""
+                    state, out = {}, []
+                    for token in re.split(r"(\x1b\[[0-9;]*m)", screen().splitlines()[-1]):
+                        if not token.startswith("\x1b"):
+                            out.extend((c, dict(state)) for c in token)
+                            continue
+                        codes = token[2:-1].split(";")
+                        while codes:
+                            code = int(codes.pop(0) or 0)
+                            if code == 0:
+                                state.clear()
+                            elif code in (38, 48):
+                                state["fg" if code == 38 else "bg"] = "%d;%s;%s" % (
+                                    code, codes.pop(0), codes.pop(0))
+                            elif 30 <= code <= 39 or 90 <= code <= 97:
+                                state["fg"] = str(code)
+                            elif 40 <= code <= 49 or 100 <= code <= 107:
+                                state["bg"] = str(code)
+                    line = "".join(c for c, _ in out)
+                    if " ? beta" not in line:
+                        return None
+                    at = line.index(" ? beta") + 1
+                    return (out[at][1].get("fg"), out[at][1].get("bg"),
+                            out[at + 2][1].get("bg"), out[at + 2][1].get("fg") == want)
+
+                expected = (want, str(back), str(back), False)
+                self.assertTrue(self.wait(lambda: drawn() == expected, 5),
+                                (colour, sel, drawn(), expected, screen()))
 
     def test_click_goes_to_the_claude_of_the_session_the_band_draws(self):
         """Two sessions on one server: the band draws session s, whose claude runs
@@ -2164,7 +2238,7 @@ class Liveness(Base):
         self.waiting("alive", now - 60)
         self.assertEqual(threads.latest_record(), threads.load("alive"))
         self.assertEqual(threads.cue(threads.latest_record(), project="ent"),
-                         "[ent: \u266b?band-threads-only]")
+                         "[ent: \u266b ? band-threads-only]")
 
     def test_unstamped_record_relies_on_the_registry(self):
         self.waiting("reg", time.time(), proc=None)
@@ -2324,21 +2398,27 @@ class Liveness(Base):
         self.assertEqual(threadview.opener_kind(
             {"type": "user", "message": {"content": self.HARNESS_SAMPLES[0]}}), "handback")
 
-    def test_wait_blinks_until_the_user_prompts_and_stays(self):
+    def test_wait_never_blinks_and_blinks_once_finished(self):
         threads.declare("p", 3, "gamma")
-        threads.declare("p", 3, "", mark=threads.WAIT, reason="approve the push")
-        record = threads.load("p")
-        self.assertEqual(threads.calling(record), [3])
-        self.assertIn("#[blink]", threads.band(record, linger=True, style="blink")[0])
-        self.submit("p", "<task-notification>x")
-        self.assertEqual(threads.calling(threads.load("p")), [3])
+        fresh = []
+        threads.declare("p", 3, "", mark=threads.WAIT, reason="approve the push",
+                        changed=fresh)
+        self.assertEqual(fresh, [True])  # still a new question: notified
+        draw = lambda: threads.band(threads.load("p"), linger=True, style="blink")[0]
+        self.assertNotIn("#[blink]", draw())
         self.submit("p", "yes, push")
         record = threads.load("p")
-        self.assertEqual(threads.calling(record), [])
-        self.assertNotIn("#[blink]", threads.band(record, linger=True, style="blink")[0])
+        self.assertNotIn("#[blink]", draw())
         self.assertEqual(threads.active(record), [3])  # still there, still waiting
-        threads.declare("p", 3, "gamma")  # answered: no blink comes back
-        self.assertEqual(threads.calling(threads.load("p")), [])
+        self.assertEqual(threads.cue(record), "[\u266b\u266a ? gamma]")
+        threads.declare("p", 3, "", mark=threads.WAIT, reason="again")
+        with threads.locked("p"):
+            record = threads.load("p")
+            threads.played(record, 3)  # finished while waiting
+            threads.save("p", record)
+        self.assertEqual(threads.lingering(threads.load("p")), [3])
+        self.assertIn("#[blink]", draw())
+        self.assertNotIn("?", bare(draw()))
 
     def test_agent_end_rings_only_a_settled_thread(self):
         # an emptied queue alone does not finish a thread the orchestrator still works on

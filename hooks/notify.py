@@ -82,8 +82,9 @@ and the commands that close them as additionalContext (on_prompt()); a prompt ty
 a turn runs says nothing of the threads that turn works on. The reminder does not come with sound off or in an unattended session, where nothing blocks.
 
 After a change to the record the status cue is pushed to the plaude tmux servers
-(`plaude-mute sync`, detached). A thread that rang, or one waiting on the user, blinks on
-the band until the user's own next prompt: UserPromptSubmit clears it (threads.seen(),
+(`plaude-mute sync`, detached). A thread that rang blinks on
+the band until the user's own next prompt (one waiting on the user never blinks):
+UserPromptSubmit clears it (threads.seen(),
 on_seen()), muted, unattended or not, but not one Claude Code submits by itself (a task
 notification, an agent's hand-back, a /loop or scheduled fire, a usage-reset continuation:
 from_user(), by the hook input's `source` or the prompt's opening), which can land seconds
@@ -566,9 +567,8 @@ def from_user(data):
 
 def on_seen(data):
     """UserPromptSubmit from the user (not an agent, not a harness notice: from_user()):
-    the threads that rang stop blinking and leave the band, and those waiting on the user
-    stop blinking (threads.seen()); the band is redrawn when one did. Nothing else ends a
-    blink: no timer, no task notification."""
+    the threads that rang stop blinking and leave the band (threads.seen()); the band is
+    redrawn when one did. Nothing else ends a blink: no timer, no task notification."""
     session = data.get("session_id")
     if (not session or data.get("agent_id") or not from_user(data)
             or not os.path.exists(threads.state_path(session))):
