@@ -196,6 +196,7 @@ const calls = []
 const logs = []
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const attempt = {}
+const runs = {}
 const agent = async (prompt, opts) => {
   const label = opts.label
   const [, stage, id] = label.split(' ')
@@ -212,6 +213,13 @@ const agent = async (prompt, opts) => {
       : landFail ? { result: 'LAND_FAIL', sha: null, why: 'x' } : { result: 'LANDED', sha: 'abc1234', why: '' }
     out = (sc.implNull || []).indexOf(id) >= 0 ? null
       : { handoff: { plan: sc.prosePlan ? 'I implemented the thing' : id, finished: true, commit: 'abc1234', files: [], measured: [], decided: [], unverified: [] }, land }
+    // sc.partial[id]: how many of the task's first implementers run out of time
+    runs[id] = (runs[id] || 0) + 1
+    if (out && runs[id] <= ((sc.partial || {})[id] || 0)) {
+      attempt[id] -= 1
+      Object.assign(out, { land: { result: 'none', sha: null, why: '' }, worktree: '/wt/' + id, left: 'rest ' + runs[id] })
+      Object.assign(out.handoff, { finished: false, files: ['f' + runs[id]] })
+    }
   } else if (stage === 'verify') {
     const fails = (sc.verifyFail || {})[id] || []
     const fail = !!fails[attempt[id] - 1]
@@ -315,6 +323,28 @@ class Behaviour(unittest.TestCase):
         r = out["result"]
         self.assertEqual((r["stoppedBecause"], r["pause"], r["unstarted"]), ("done", None, []))
         self.assertEqual(self.recorded(out), ["a", "b", "c"], "three independent finished tasks cause no record pause")
+
+    def test_unfinished_implementer_is_continued_on_its_worktree_before_verification(self):
+        out = self.run_round(table([task("a")], max_agents=4), partial={"a": 2})
+        self.assertEqual([c["stage"] for c in out["calls"]], ["implement"] * 3 + ["verify"])
+        first, second, third = (c["prompt"] for c in out["by"]("implement"))
+        self.assertIn("git -C /repo worktree add", first)
+        self.assertIn("10 minutes", first)
+        for prompt, n in ((second, 1), (third, 2)):
+            self.assertIn("continue in /wt/a", prompt)
+            self.assertIn('"rest %d"' % n, prompt)
+            self.assertNotIn("worktree add", prompt)
+        entry = out["result"]["toRecord"][0]
+        self.assertEqual((entry["handoff"]["finished"], entry["handoff"]["files"]), (True, ["f1", "f2"]))
+        self.assertEqual(out["result"]["agents"], 4)
+
+    def test_continuations_are_bounded_by_four_and_by_max_agents(self):
+        out = self.run_round(table([task("a")], max_agents=20), partial={"a": 99})
+        self.assertEqual((len(out["by"]("implement")), len(out["by"]("verify"))), (5, 1))
+        # the owed verifier is held back
+        out = self.run_round(table([task("a")], max_agents=3), partial={"a": 99})
+        self.assertEqual((len(out["by"]("implement")), len(out["by"]("verify")), out["result"]["agents"]), (2, 1, 3))
+        self.assertFalse(out["result"]["toRecord"][0]["handoff"]["finished"])
 
     def test_no_go_in_args_spawns_nothing_and_pauses(self):
         out = self.run_round(table([task("a"), task("b")], gate="NO-GO"))

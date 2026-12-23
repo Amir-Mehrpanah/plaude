@@ -125,12 +125,13 @@ const LAND = {
 const IMPLEMENTED = {
   type: 'object',
   additionalProperties: false,
-  required: ['handoff', 'land', 'worktree', 'unresolved'],
+  required: ['handoff', 'land', 'worktree', 'unresolved', 'left'],
   properties: {
     handoff: HANDOFF,
     land: LAND,
     worktree: { type: ['string', 'null'], description: 'absolute path of the worktree the implementer made in the task\'s repo; null when it removed it after landing or made none' },
     unresolved: { type: 'boolean', description: 'true when plans path did not resolve the task in the plans tree this round was given; then handoff and land are placeholders (finished false, land none)' },
+    left: { type: ['string', 'null'], description: 'null when finished; else exactly what remains, for a fresh agent on the same worktree' },
   },
 }
 
@@ -141,6 +142,30 @@ const VERIFIED = {
   required: ['verdict', 'land', 'gate'],
   properties: { verdict: VERDICT, land: LAND, gate: GATE },
 }
+
+// Every agent is cut off after 10 minutes. An implementer that runs out says what is left, and a fresh agent
+// continues on the same worktree, at most CONTINUATIONS times, each counted against maxAgents.
+const CONTINUATIONS = 4
+const TIME_LIMIT =
+  'You have 10 minutes in all, so a step must fit that; commit working steps as you go. If you cannot finish, by minute 8 commit what works, ' +
+  'land nothing, keep the worktree, and return handoff.finished false, the worktree and left: exactly what remains. Otherwise left is null.'
+const unfinishedWork = (out) => !out.handoff.finished && !!out.left && !!out.worktree
+const continuing = (more) =>
+  more
+    ? `An earlier agent ran out of time on this task. Do not make a new worktree: continue in ${more.worktree}, on its branch, ` +
+      `where its commits are. What is left: ${JSON.stringify(more.left)}. Your hand-off reports your own work. `
+    : ''
+// One hand-off for the whole step: the last agent's, with what the earlier ones reported.
+const joined = (a, b) =>
+  Object.assign({}, b, {
+    commit: b.commit || a.commit,
+    files: [...new Set(a.files.concat(b.files))],
+    measured: a.measured.concat(b.measured),
+    decided: a.decided.concat(b.decided),
+    unverified: a.unverified.concat(b.unverified),
+  })
+const severalCommits = (id) =>
+  `Several agents did this work in several commits: compare files to \`git log --name-only --grep 'plan: ${id}' <commit>\`, not to the one commit. `
 
 const ACTIONS = ['retry', 'investigate', 'skip', 'stop']
 
@@ -400,7 +425,7 @@ const onFailed = (t, lead) => {
   const c = eventCmd('LAND_FAIL', `${t.id} <why>`)
   return c ? lead + c : ''
 }
-const implementBrief = (t) => {
+const implementBrief = (t, more) => {
   const landing = t.tests
     ? 'Do not land; the verifier lands. Return land {result: none, sha: null, why: ""}.'
     : `This repo declares no tests: after committing, run \`${land}\` from your worktree. If its last line is ` +
@@ -410,16 +435,18 @@ const implementBrief = (t) => {
       `put in measured only what you ran.`
   const retry = t.failed ? ` This is a retry; the previous attempt's failed verdict: ${JSON.stringify(t.failed)}.` : ''
   return (
-    `Implement plan ${t.id}. First run \`${PLANS} path ${t.id}\`: if it does not print the plan's path, the task is not in ` +
+    `Implement plan ${t.id}. ${continuing(more)}First run \`${PLANS} path ${t.id}\`: if it does not print the plan's path, the task is not in ` +
     `the plans tree this round was given; do nothing else and return unresolved true, handoff {plan: ${t.id}, finished: false, ` +
-    `commit: null, files: [], measured: [], decided: [], unverified: []}, land {result: none, sha: null, why: ""}, worktree null. ` +
-    `Otherwise unresolved is false. You are started in the launching session's repo, which may not be the task's: make your own ` +
+    `commit: null, files: [], measured: [], decided: [], unverified: []}, land {result: none, sha: null, why: ""}, worktree null, left null. ` +
+    `Otherwise unresolved is false. ` +
+    (more ? '' : `You are started in the launching session's repo, which may not be the task's: make your own ` +
     `worktree in the repo ${t.cwd}: toplevel is \`git -C ${t.cwd} rev-parse --show-toplevel\`, short is six hex characters you choose ` +
     `that no worktree or branch there uses, then \`git -C ${t.cwd} worktree add <toplevel>/.claude/worktrees/plaude-${t.id}-<short> ` +
-    `-b plaude/${t.id}-<short>\`. Work only there. When you land, \`${land}\` runs from that worktree; after a successful land ` +
+    `-b plaude/${t.id}-<short>\`. `) +
+    `Work only there. When you land, \`${land}\` runs from that worktree; after a successful land ` +
     `remove it (\`git -C ${t.cwd} worktree remove <worktree>\`) and return worktree null; otherwise leave it and return its absolute path. ` +
-    `Commit with a \`plan: ${t.id}\` trailer. ${landing}${retry} Return {handoff, land, worktree, unresolved}: the hand-off ` +
-    `schema, land, the worktree and unresolved. Put in measured only what you ran.`
+    `Commit with a \`plan: ${t.id}\` trailer. ${landing}${retry} ${TIME_LIMIT} Return {handoff, land, worktree, unresolved, left}: the hand-off ` +
+    `schema, land, the worktree, unresolved and left. Put in measured only what you ran.`
   )
 }
 
@@ -431,7 +458,7 @@ const verifyEvents = (t) => {
 
 const verifyBrief = (t) =>
   `Verify the hand-off for plan ${t.id} (read it with \`${PLANS} path ${t.id}\`). You did not write the code. ` +
-  `Compare files to \`git show --name-only <commit>\` and re-run each measured command. Tests are declared: run the ` +
+  `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${t.continued ? severalCommits(t.id) : ''}Tests are declared: run the ` +
   `git:pre-push command from the plan's check: entry inside the implementer's worktree (${t.worktree}) at the commit, ` +
   `report it in ran. On pass run \`${land}\` there and, on LANDED, \`${afterLand}\`, then remove the worktree with ` +
   `\`git worktree remove\`; on a failure leave it. ` +
@@ -464,17 +491,25 @@ const fixPlan = (t, which, obj) => {
 // implement, then (tests) verify; the task then waits in toRecord for the orchestrator.
 const runTask = async (t) => {
   const owes = t.tests ? 1 : 0
-  const out = await spawn('implement', implementBrief(t), {
-    schema: IMPLEMENTED,
-    label: `${roundId} implement ${t.id}`,
-    phase: 'run',
-  })
-  if (!out) return unfinished(t, 'implementer returned nothing', owes)
-  if (out.unresolved) {
-    // The tree this round was given does not hold the task: nothing more starts, and the result is an error.
-    halt = halt || 'unresolved'
-    return unfinished(t, `plan ${t.id} does not resolve in ${plansDir ? 'plans dir ' + plansDir : "the launching session's plans tree"}; pass args.plansDir`, owes)
-  }
+  let out = null
+  let more = null
+  t.continued = 0
+  do {
+    const next = await spawn('implement', implementBrief(t, more), {
+      schema: IMPLEMENTED,
+      label: `${roundId} implement ${t.id}`,
+      phase: 'run',
+    })
+    if (!next) return unfinished(t, more ? `implementer returned nothing; worktree ${more.worktree}` : 'implementer returned nothing', owes)
+    if (next.unresolved) {
+      // The tree this round was given does not hold the task: nothing more starts, and the result is an error.
+      halt = halt || 'unresolved'
+      return unfinished(t, `plan ${t.id} does not resolve in ${plansDir ? 'plans dir ' + plansDir : "the launching session's plans tree"}; pass args.plansDir`, owes)
+    }
+    out = more ? Object.assign({}, next, { handoff: joined(out.handoff, next.handoff) }) : next
+    more = unfinishedWork(next) ? next : null
+    // reserve holds every owed verifier, this task's among them
+  } while (more && t.continued < CONTINUATIONS && covers(1 + reserve) && ++t.continued)
   t.worktree = out.worktree
   t.hand = fixPlan(t, 'handoff', out.handoff)
   let land = out.land

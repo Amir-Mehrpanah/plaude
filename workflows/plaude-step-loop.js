@@ -120,10 +120,11 @@ const HANDOFF = {
 const IMPLEMENTED = {
   type: 'object',
   additionalProperties: false,
-  required: ['handoff', 'worktree'],
+  required: ['handoff', 'worktree', 'left'],
   properties: {
     handoff: HANDOFF,
     worktree: { type: ['string', 'null'], description: 'absolute path of the worktree the implementer made; null when it removed it after landing' },
+    left: { type: ['string', 'null'], description: 'null when finished; else exactly what remains, for a fresh agent on the same worktree' },
   },
 }
 
@@ -159,6 +160,30 @@ const VERDICT = {
     },
   },
 }
+
+// Every agent is cut off after 10 minutes. An implementer that runs out says what is left, and a fresh agent
+// continues on the same worktree, at most CONTINUATIONS times, each counted against maxAgents.
+const CONTINUATIONS = 4
+const TIME_LIMIT =
+  'You have 10 minutes in all, so a step must fit that; commit working steps as you go. If you cannot finish, by minute 8 commit what works, ' +
+  'land nothing, keep the worktree, and return handoff.finished false, the worktree and left: exactly what remains. Otherwise left is null.'
+const unfinishedWork = (out) => !out.handoff.finished && !!out.left && !!out.worktree
+const continuing = (more) =>
+  more
+    ? `An earlier agent ran out of time on this task. Do not make a new worktree: continue in ${more.worktree}, on its branch, ` +
+      `where its commits are. What is left: ${JSON.stringify(more.left)}. Your hand-off reports your own work. `
+    : ''
+// One hand-off for the whole step: the last agent's, with what the earlier ones reported.
+const joined = (a, b) =>
+  Object.assign({}, b, {
+    commit: b.commit || a.commit,
+    files: [...new Set(a.files.concat(b.files))],
+    measured: a.measured.concat(b.measured),
+    decided: a.decided.concat(b.decided),
+    unverified: a.unverified.concat(b.unverified),
+  })
+const severalCommits = (id) =>
+  `Several agents did this work in several commits: compare files to \`git log --name-only --grep 'plan: ${id}' <commit>\`, not to the one commit. `
 
 const parent = args && args.parent
 // The plans tree the parent lives in. The launching session's PLANS_DIR is its own fence, not necessarily the
@@ -272,7 +297,7 @@ const openJudge = await spawn(
     `next null, and do nothing else. Otherwise read the plan and the tree with \`${PLANS}\`, return unresolved false, and ` +
     `pick the first runnable direct child (backlog, live or redo, in order; live first; skip any with ` +
     `last_attempt: fail). Write no status. Return the judge schema: record null, note null, noHold false, ` +
-    `onFail null, next the child or null.`,
+    `onFail null, next the child or null. A step must fit one agent's 10 minutes.`,
   { agentType: 'planner', schema: JUDGE, label: 'open judge', phase: 'plan' },
 )
 if (!openJudge) return result('error', { error: 'opening judge returned nothing' })
@@ -318,12 +343,20 @@ while (true) {
     `characters you choose that no worktree or branch there uses, then \`git -C <cwd> worktree add <toplevel>/.claude/worktrees/plaude-${node}-<short> ` +
     `-b plaude/${node}-<short>\`. Work only there. When you land, \`plaude-land\` runs from that worktree; after a successful land ` +
     `remove it (\`git -C <cwd> worktree remove <worktree>\`) and return worktree null; otherwise leave it and return its absolute path.`
-  const implemented = await spawn(
-    `Implement plan ${node}. ${worktreeText} Commit with a ` +
-      `\`plan: ${node}\` trailer. ${landing}${retryNote} Return {handoff, worktree}: the hand-off schema, and the worktree; put in measured only what you ran.`,
-    { agentType: 'implementer', model: implementModel, schema: IMPLEMENTED, label: `implement ${node}`, phase: 'implement' },
-  )
-  if (!implemented) return result('error', { error: 'implementer returned nothing', node })
+  let implemented = null
+  let continued = 0
+  let more = null
+  do {
+    const out = await spawn(
+      `Implement plan ${node}. ${continuing(more)}${more ? '' : worktreeText} Commit with a ` +
+        `\`plan: ${node}\` trailer. ${landing}${retryNote} ${TIME_LIMIT} Return {handoff, worktree, left}: the hand-off schema, the worktree and left; put in measured only what you ran.`,
+      { agentType: 'implementer', model: implementModel, schema: IMPLEMENTED, label: `implement ${node}`, phase: 'implement' },
+    )
+    if (!out) return result('error', { error: 'implementer returned nothing', node, worktree: more && more.worktree })
+    implemented = more ? Object.assign({}, out, { handoff: joined(implemented.handoff, out.handoff) }) : out
+    more = unfinishedWork(out) ? out : null
+    // the continuation, then verify, judge and shell
+  } while (more && continued++ < CONTINUATIONS && covers(4))
   const hand = implemented.handoff
   const worktree = implemented.worktree
   // Agents were measured filling plan with prose: the script fixes it to the id it knows.
@@ -338,7 +371,7 @@ while (true) {
       (worktree ? ` The implementer left its worktree at ${worktree}; inspect it there.` : '')
   const verdictRaw = await spawn(
     `Verify the hand-off for plan ${node} (read it with \`${PLANS} path ${node}\`). You did not write the code. ` +
-      `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${verifyBrief} ` +
+      `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${continued ? severalCommits(node) : ''}${verifyBrief} ` +
       `Hand-off: ${JSON.stringify(handoff)}`,
     { agentType: 'verifier', model: verifyModel, schema: VERDICT, label: `verify ${node}`, phase: 'verify' },
   )
@@ -353,7 +386,7 @@ while (true) {
   const decision = await spawn(
     `Judge the record of plan ${node}. Read the node with \`${PLANS} path ${node}\` and the tree with \`${PLANS}\`. ` +
       `Hand-off: ${JSON.stringify(handoff)}. Verdict: ${JSON.stringify(verdict)}. ` +
-      `You write no status and no Outcome; make any shape call yourself (on investigate, file a draft child under ${node}). ` +
+      `You write no status and no Outcome; make any shape call yourself (on investigate, file a draft child under ${node}). A step must fit one agent's 10 minutes: any child you file is that small. ` +
       `Return the judge schema. On a pass: record is done, trial or live (live for a finished step on a multi-step node), ` +
       `note or null, noHold false, onFail null. On a fail: record null, onFail is retry, investigate, skip or stop ` +
       `(reason at most 200 characters), noHold true only for retry. next is the child of ${parent} to run after this one, or null.`,

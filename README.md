@@ -956,6 +956,10 @@ project has none of its own.
   the step loop's: a task that does not resolve there stops the round with `unresolved`). It
   spawns only implement and verify agents; see Rounds.
 
+Every agent has 10 minutes. An implementer that cannot finish commits what works, lands nothing
+and returns `left`; a fresh implementer continues on the same worktree and branch, at most 4 times
+per attempt and only while `maxAgents` still covers the rest, before verification.
+
 Neither script uses `isolation: 'worktree'`, which makes the worktree in the launching
 session's repo. Each implementer makes its own worktree in the node's `cwd:` repo, at
 `<toplevel>/.claude/worktrees/plaude-<id>-<short>` on branch `plaude/<id>-<short>`, lands from it

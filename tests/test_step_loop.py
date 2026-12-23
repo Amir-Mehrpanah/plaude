@@ -1,6 +1,7 @@
 """plaude-step-loop.js and its install. Structural checks only: nothing here runs the
 workflow, so none of it shows the loop behaves -- only that the script obeys the
 Workflow tool's script rules we can check from text, and that install.sh links it."""
+import json
 import os
 import re
 import shutil
@@ -180,6 +181,67 @@ class NodeSyntax(unittest.TestCase):
             done = subprocess.run(["node", "--check", path], stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, universal_newlines=True)
         self.assertEqual(done.returncode, 0, done.stdout)
+
+
+# Runs the script with a stubbed agent: the first `partial` implementers run out of time.
+DRIVER = r"""
+const fs = require('fs')
+const body = fs.readFileSync(process.argv[1], 'utf8').replace('export const meta', 'const meta')
+const sc = JSON.parse(process.argv[2])
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+const calls = []
+let runs = 0
+const agent = async (prompt, opts) => {
+  calls.push({ label: opts.label, prompt })
+  const stage = opts.label.split(' ')[0]
+  if (stage === 'open' || stage === 'judge') {
+    return opts.label === 'open judge' ? { next: 'n' } : stage === 'open'
+      ? { recorded: true, gate: 'GO', remaining: 1, held: [], tests: true }
+      : { record: 'done', note: null, noHold: false, onFail: null, next: null }
+  }
+  if (stage === 'shell') return { recorded: true, gate: 'GO', remaining: 0, held: [], tests: false }
+  if (stage === 'verify') return { plan: 'n', verdict: 'pass', ran: [], disagreements: [] }
+  runs += 1
+  const finished = runs > sc.partial
+  return { worktree: '/wt', left: finished ? null : 'rest ' + runs,
+    handoff: { plan: 'n', finished, commit: finished ? null : 'abc1234', files: ['f' + runs], measured: [], decided: [], unverified: [] } }
+}
+new AsyncFunction('args', 'agent', 'phase', 'log', body)({ parent: 'p', maxAgents: sc.maxAgents }, agent, () => {}, () => {})
+  .then((result) => console.log(JSON.stringify({ result, calls })))
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node not on PATH")
+class Continuations(unittest.TestCase):
+    def run_loop(self, partial, max_agents):
+        done = subprocess.run(["node", "-e", DRIVER, SCRIPT, json.dumps({"partial": partial, "maxAgents": max_agents})],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = json.loads(done.stdout)
+        out["implement"] = [c["prompt"] for c in out["calls"] if c["label"] == "implement n"]
+        out["verify"] = [c["prompt"] for c in out["calls"] if c["label"] == "verify n"]
+        return out
+
+    def test_unfinished_step_is_continued_on_its_worktree_before_verification(self):
+        out = self.run_loop(1, 7)
+        first, second = out["implement"]
+        self.assertIn("worktree add", first)
+        self.assertIn("continue in /wt,", second)
+        self.assertIn('"rest 1"', second)
+        self.assertNotIn("worktree add", second)
+        self.assertIn('"files":["f1","f2"]', out["verify"][0])
+        self.assertIn('"commit":"abc1234"', out["verify"][0])
+        self.assertEqual((out["result"]["stoppedBecause"], out["result"]["agents"]), ("done", 7))
+        for prompt in (first, second, out["calls"][0]["prompt"]):
+            self.assertIn("10 minutes", prompt)
+
+    def test_continuations_are_bounded_by_four_and_by_max_agents(self):
+        for max_agents, expected in ((30, 5), (7, 2), (6, 1)):
+            out = self.run_loop(99, max_agents)
+            self.assertEqual((len(out["implement"]), len(out["verify"])), (expected, 1), max_agents)
+            self.assertEqual(out["result"]["stoppedBecause"], "finished-false")
+            self.assertLessEqual(out["result"]["agents"], max_agents)
 
 
 class Install(unittest.TestCase):
