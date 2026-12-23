@@ -1,5 +1,7 @@
 """hooks/strays.py: which processes it stops. Tables are injected, or restricted to
 processes the test itself started, so no other process can be signalled."""
+import io
+import json
 import os
 import signal
 import subprocess
@@ -73,12 +75,40 @@ class Members(unittest.TestCase):
             self.assertIsNone(find(script(longer)), longer)
 
 
-class Rivals(unittest.TestCase):
-    def test_same_command_from_another_caller_is_not_attributed(self):
-        strays.announce(self.id(), "make", "a")
-        self.assertFalse(strays.contested(self.id(), "make", "a"))
-        strays.announce(self.id(), "make", "main")
-        self.assertTrue(strays.contested(self.id(), "make", "a"))
+class Claim(unittest.TestCase):
+    def claimed(self, windows, *procs):
+        session = self.id()
+        for call, (owner, start, end, old) in enumerate(windows):
+            strays.write_window(session, str(call), {"owner": owner, "start": start, "end": end,
+                                                     "old": old, "digest": ""})
+        strays.claim(table(*procs), session, 20, 120.0)
+        return {r["sid"]: r["agents"] for r in strays.records(session)}
+
+    def test_quick_call_leftover_is_claimed_after_its_shell_died(self):
+        self.assertEqual(self.claimed([("a", 99.9, 100.1, [1, 10, 20])], proc(31, 1, 30)),
+                         {30: ["a"]})
+
+    def test_parallel_agents_share_it(self):
+        self.assertEqual(self.claimed([("a", 99, None, []), ("b", 99, 101, [])],
+                                      proc(31, 1, 30)), {30: ["a", "b"]})
+
+    def test_unsure_is_left(self):
+        self.assertEqual(self.claimed(
+            [("a", 99, 101, [50]), ("main", 109, None, []), ("b", 109, 111, [])],
+            proc(31, 1, 30, start=110.0),  # the main session's call was running too
+            proc(32, 1, 33, start=105.0),  # no call was running
+            proc(51, 1, 50),               # its process session is older than the call
+            proc(61, 20, 60),              # still claude's descendant
+            proc(70, 1, 70)), {})          # leads its own session
+
+    def test_background_call_is_recorded_by_its_live_shell(self):
+        session = self.id()
+        shell = proc(30, 20, 30, script("make"))
+        strays.write_window(session, "c", {"owner": "a", "start": 99.0, "end": 101.0,
+                                           "old": [], "digest": strays.digest("make")})
+        strays.claim_background(table(shell), session, 20, "c", "make", 101.0)
+        self.assertEqual([(r["sid"], r["agents"]) for r in strays.records(session)],
+                         [(30, ["a"])])
 
 
 class Sweep(unittest.TestCase):
@@ -87,7 +117,7 @@ class Sweep(unittest.TestCase):
         os.makedirs(strays.state_dir(self.session), exist_ok=True)
         for agent, sid in (("a", 30), ("b", 40)):
             with open(os.path.join(strays.state_dir(self.session), "%d.json" % sid), "w") as out:
-                out.write('{"agent": "%s", "sid": %d, "start": 90.0}' % (agent, sid))
+                out.write('{"agents": ["%s"], "sid": %d, "start": 90.0}' % (agent, sid))
         self.table = table(proc(31, 1, 30), proc(41, 1, 40))
         self.sent = []
 
@@ -99,6 +129,11 @@ class Sweep(unittest.TestCase):
     def test_ended_agent_only(self):
         self.assertEqual(self.sweep(110, ended="a"), [31])
         self.assertEqual(self.sent, [(31, signal.SIGTERM), (31, signal.SIGKILL)])
+
+    def test_shared_waits_for_every_agent(self):
+        strays.save(self.session, {"sid": 30, "start": 90.0, "agents": ["a", "c"]})
+        self.assertEqual(self.sweep(110, ended="a"), [])
+        self.assertEqual(self.sweep(110, ended="c"), [31])
 
     def test_age_limit(self):
         self.assertEqual(self.sweep(110), [])
@@ -131,6 +166,58 @@ class Real(unittest.TestCase):
         strays.stop(doomed, "test", grace=0.1)
         time.sleep(0.2)
         self.assertIsNone(strays.read_proc(child))
+
+    def test_hooked_calls_without_leftovers_start_nothing(self):
+        session, spawned = self.id(), []
+        for name, fake in (("start_reaper", lambda *a: spawned.append(a)),
+                           ("process_table", table), ("claude_pid", lambda t: 20)):
+            self.addCleanup(setattr, strays, name, getattr(strays, name))
+            setattr(strays, name, fake)
+        self.addCleanup(setattr, sys, "stdin", sys.stdin)
+        for event in ("PreToolUse", "PostToolUse"):
+            sys.stdin = io.StringIO(json.dumps({
+                "session_id": session, "agent_id": "a", "hook_event_name": event,
+                "tool_name": "Bash", "tool_use_id": "c", "tool_input": {"command": "true"}}))
+            strays.main()
+        self.assertIsNotNone(strays.windows(session, strays.uptime())["c"]["end"])
+        self.assertEqual(spawned, [])
+
+    def test_quick_call_that_is_over_before_anyone_looks(self):
+        session = self.id()
+        strays.open_window(session, "c", "a", "sleep 30 &", strays.uptime())
+        shell = subprocess.Popen(["bash", "-c", "sleep 30 >/dev/null 2>&1 & echo $!"],
+                                 stdout=subprocess.PIPE, start_new_session=True)
+        child = int(shell.communicate(timeout=5)[0])
+        def kill_child():
+            now = strays.read_proc(child)
+            if now and now.sid == shell.pid:
+                os.kill(child, signal.SIGKILL)
+        self.addCleanup(kill_child)
+        time.sleep(0.2)
+        orphan = strays.read_proc(child)._replace(cgroup=SCOPE, session=None)
+        me = orphan._replace(pid=os.getpid(), ppid=0, sid=os.getsid(0), argv=["claude"])
+        only = {me.pid: me, child: orphan}
+        strays.claim(only, session, me.pid, strays.uptime())
+        self.assertEqual([r["sid"] for r in strays.records(session)], [shell.pid])
+        strays.sweep(only, session, me.pid, strays.uptime(), ended="a", grace=0.1)
+        time.sleep(0.2)
+        self.assertIsNone(strays.read_proc(child))
+
+
+class Reap(unittest.TestCase):
+    def test_stops_at_the_limit_and_ends_without_claude(self):
+        session, sent = self.id(), []
+        strays.save(session, {"sid": 30, "start": 90.0, "agents": ["a"]})
+        left = table(proc(31, 1, 30))
+        fakes = {"read_proc": left.get, "uptime": lambda: 100 + strays.LIMIT,
+                 "process_table": lambda: {k: v for k, v in left.items() if k != 20},
+                 "stop": lambda procs, why, **how: [left.pop(p.pid) and sent.append(p.pid)
+                                                    for p in procs]}
+        for name, fake in fakes.items():
+            self.addCleanup(setattr, strays, name, getattr(strays, name))
+            setattr(strays, name, fake)
+        strays.reap(session, 20)  # returns: nothing left to wait for
+        self.assertEqual((sent, strays.records(session)), ([31], []))
 
 
 if __name__ == "__main__":

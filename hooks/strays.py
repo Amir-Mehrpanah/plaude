@@ -1,19 +1,21 @@
-"""PreToolUse / SubagentStop / Stop / UserPromptSubmit hook: stop what agents leave running.
+"""PreToolUse / PostToolUse / SubagentStop / Stop / UserPromptSubmit hook: stop what agents
+leave running.
 
 Claude Code runs every Bash call as its own process session (sid = the shell's pid), which
-its children keep after the shell dies and they are reparented. At PreToolUse of an
-agent's Bash call a watcher (this script, `watch`) finds that shell among claude's
-children by its command text and records the sid: the only thing that makes a process a
-target. The watcher lives while the session has processes and stops each one that reaches
-LIMIT seconds of age (it ends itself). SubagentStop stops all of that agent's; the other
-events sweep for over-age ones a lost watcher left.
+its children keep after the shell dies and they are reparented. Each call's time window is
+filed with the sids that existed when it opened. An orphan whose dead session leader is new
+to a window it started in, when all such windows are agents' calls, is claimed for those
+agents. No watcher: a background call's shell, still alive after the call, is found by its
+command. While claimed processes exist, one reaper (`reap`) sleeps until the next reaches
+LIMIT seconds of age, and ends when none are left. SubagentStop stops all of that agent's.
 
 Never stopped: another user's process, claude and its ancestors, anything outside claude's
-own cgroup scope or recorded sids, and (with their children) claude, tmux, planwatch.py,
+own cgroup scope or claimed sids, and (with their children) claude, tmux, planwatch.py,
 sound and notification players, the Chrome native host, or a process of another session.
 No /proc or no scope: nothing is done. Always exits 0; fails open.
 """
 import collections
+import fcntl
 import hashlib
 import json
 import os
@@ -24,12 +26,12 @@ import sys
 import time
 
 LIMIT = 600
-FIND_SECONDS = 60
+POLL = 30  # longest reaper sleep
 GRACE = 1.0
 LOG_MAX_BYTES = 100000
 SPARED = {"claude", "tmux", "tmux:", "aplay", "paplay", "pw-play", "canberra-gtk-play", "ffplay",
           "notify-send"}
-SPARED_SCRIPTS = {"planwatch.py", "threadsound.py"}
+SPARED_SCRIPTS = {"planwatch.py", "threadsound.py", "strays.py"}
 # all that claude puts after the eval'd command in a Bash call's shell script
 SHELL_TAIL = r"(?: \\?< /dev/null)? && pwd -P >\| \S+"
 
@@ -186,13 +188,16 @@ def forget(record):
 
 
 def sweep(table, session, claude, now, ended=None, **how):
-    """Stop the `ended` agent's processes, and any recorded one that is LIMIT old."""
+    """Stop claimed processes whose agents have all ended, or that are LIMIT old."""
     if claude not in table:
         return []
     stopped = []
     for record in records(session):
+        if ended in record["agents"]:
+            record["agents"].remove(ended)
+            save(session, record)
         found = members(table, record, claude, session)
-        over = ended is not None and record["agent"] == ended
+        over = not record["agents"]
         doomed = [p for p in found if over or now - p.start >= LIMIT]
         stopped += stop(doomed, "agent ended" if over else "over age", **how)
         leader = table.get(record["sid"])
@@ -202,30 +207,95 @@ def sweep(table, session, claude, now, ended=None, **how):
     return stopped
 
 
-def call_mark(session, command, owner):
-    digest = hashlib.sha1(command.encode("utf-8", "replace")).hexdigest()
-    return os.path.join(state_dir(session) + "-calls", "{}.{}".format(digest, safe(owner)))
+def save(session, record):
+    os.makedirs(state_dir(session), exist_ok=True)
+    path = os.path.join(state_dir(session), "{}.json".format(record["sid"]))
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({k: record[k] for k in ("agents", "sid", "start")}, handle)
 
 
-def announce(session, command, owner):
-    """Note that `owner` (an agent, or "main") is about to run `command`."""
-    path = call_mark(session, command, owner)
+def sids():
+    """The process sessions alive now (only `stat` is read)."""
+    out = set()
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            try:
+                with open("/proc/{}/stat".format(name), "rb") as handle:
+                    out.add(int(handle.read().rsplit(b")", 1)[1].split()[3]))
+            except (OSError, IndexError):
+                pass
+    return sorted(out)
+
+
+def window_path(session, call):
+    return os.path.join(state_dir(session) + "-calls", safe(call))
+
+
+def write_window(session, call, window):
+    path = window_path(session, call)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w"):
-        pass
+    with open(path + ".tmp", "w", encoding="utf-8") as handle:
+        json.dump(window, handle)
+    os.replace(path + ".tmp", path)
 
 
-def contested(session, command, owner):
-    """Whether someone else announced the same command lately: its shell could be theirs."""
-    mine = call_mark(session, command, owner)
-    stem = os.path.basename(mine).split(".")[0] + "."
-    folder = os.path.dirname(mine)
+def windows(session, now):
+    """The filed Bash calls by id; ones too old to matter are removed."""
+    folder = state_dir(session) + "-calls"
+    out = {}
     try:
-        return any(name.startswith(stem) and name != os.path.basename(mine)
-                   and time.time() - os.path.getmtime(os.path.join(folder, name)) < 2 * LIMIT
-                   for name in os.listdir(folder))
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    window = json.load(handle)
+                if now - (window["end"] or window["start"]) > 2 * LIMIT:
+                    os.remove(path)
+                else:
+                    out[name] = window
+            except (OSError, ValueError):
+                pass
     except OSError:
-        return True
+        pass
+    return out
+
+
+def open_window(session, call, owner, command, now):
+    write_window(session, call, {"owner": owner, "start": now, "end": None,
+                                 "old": sids(), "digest": digest(command)})
+
+
+def digest(command):
+    return hashlib.sha1(command.encode("utf-8", "replace")).hexdigest()
+
+
+def claim(table, session, claude, now):
+    """Record the orphans that only agents' calls can have started."""
+    calls = list(windows(session, now).values())
+    known = {r["sid"] for r in records(session)}
+    found = {}
+    for p in eligible(table, claude, session):
+        if p.sid in known or p.sid in table or claude in chain(table, p.pid):
+            continue
+        owners = {w["owner"] for w in calls
+                  if w["start"] <= p.start <= (w["end"] or now) and p.sid not in w["old"]}
+        if owners and "main" not in owners:
+            agents, start = found.get(p.sid, (set(), p.start))
+            found[p.sid] = (agents | owners, min(start, p.start))
+    for sid, (agents, start) in found.items():
+        save(session, {"sid": sid, "start": start, "agents": sorted(agents)})
+
+
+def claim_background(table, session, claude, call, command, now):
+    """An agent's background call: its shell lives on, and is found by its command."""
+    calls = windows(session, now)
+    mine = calls.get(safe(call))
+    if not mine or mine["owner"] == "main" or any(
+            w["digest"] == mine["digest"] and w["owner"] != mine["owner"] for w in calls.values()):
+        return
+    shell = find_shell(table, claude, command, mine["start"] - 0.05)
+    if shell:
+        save(session, {"sid": shell.pid, "start": shell.start, "agents": [mine["owner"]]})
 
 
 def find_shell(table, claude, command, since=0.0):
@@ -242,32 +312,29 @@ def find_shell(table, claude, command, since=0.0):
     return found[0] if len(found) == 1 else None
 
 
-def watch(session, agent, claude, command, since):
-    began = time.monotonic()
-    shell = None
-    while shell is None:
-        waited = time.monotonic() - began
-        if waited > FIND_SECONDS:
-            return
-        time.sleep(0.05 if waited < 2 else 0.5)
-        shell = find_shell(process_table(), claude, command, since)
-    if contested(session, command, agent):
-        return
+def reap(session, claude):
+    """Enforce LIMIT on claimed processes while there are any; one per session."""
     os.makedirs(state_dir(session), exist_ok=True)
-    path = os.path.join(state_dir(session), "{}.json".format(shell.pid))
-    record = {"agent": agent, "sid": shell.pid, "start": shell.start}
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(record, handle)
-    while os.path.exists(path):
-        time.sleep(5)
-        table = process_table()
-        if claude not in table or not any(p.sid == shell.pid for p in table.values()):
-            break
-        found = members(table, record, claude, session)
-        stop([p for p in found if uptime() - p.start >= LIMIT], "over age")
-        if time.monotonic() - began > 2 * LIMIT:
-            break
-    forget(dict(record, path=path))
+    with open(state_dir(session) + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if one is running
+        me = read_proc(claude)
+        while me and records(session):
+            table = process_table()
+            table.setdefault(claude, me)  # the limit holds after claude is gone
+            sweep(table, session, claude, uptime())
+            due = [p.start + LIMIT - uptime() for r in records(session)
+                   for p in members(table, r, claude, session)]
+            if not due:
+                break
+            time.sleep(min(max(min(due), 1), POLL))
+
+
+def start_reaper(session, claude):
+    child = subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "reap", session, str(claude)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True)
+    child.returncode = 0  # not waited for
 
 
 def claude_pid(table):
@@ -292,26 +359,31 @@ def main():
     event = data.get("hook_event_name")
     if not session or not os.path.isdir("/proc/self"):
         return
+    tool_input = data.get("tool_input") or {}
+    command, call = tool_input.get("command"), data.get("tool_use_id")
+    bash = data.get("tool_name") == "Bash" and command and call
     if event == "PreToolUse":
-        command = (data.get("tool_input") or {}).get("command")
-        if data.get("tool_name") == "Bash" and command:
-            announce(session, command, agent or "main")
-            claude = claude_pid(process_table()) if agent else None
-            if claude:
-                since = uptime() - 0.05
-                child = subprocess.Popen(
-                    [sys.executable, os.path.abspath(__file__), "watch"], stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-                child.stdin.write(json.dumps([session, agent, claude, command, since]).encode())
-                child.stdin.close()
-                return
+        if bash:
+            open_window(session, call, agent or "main", command, uptime())
         if not records(session):
             return
+    elif event in ("PostToolUse", "PostToolUseFailure") and not bash:
+        return
     table = process_table()
     claude = claude_pid(table)
     if not claude:
         return
-    sweep(table, session, claude, uptime(), ended=agent if event == "SubagentStop" else None)
+    now = uptime()
+    if event in ("PostToolUse", "PostToolUseFailure"):
+        mine = windows(session, now).get(safe(call))
+        if mine:
+            write_window(session, call, dict(mine, end=now))
+        if tool_input.get("run_in_background"):
+            claim_background(table, session, claude, call, command, now)
+    claim(table, session, claude, now)
+    sweep(table, session, claude, now, ended=agent if event == "SubagentStop" else None)
+    if records(session):
+        start_reaper(session, claude)
     if event == "UserPromptSubmit" and not agent:
         left = unsure(table, session, claude, uptime())[:5]
         if left:
@@ -323,8 +395,8 @@ def main():
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["watch"]:
-            watch(*json.load(sys.stdin))
+        if sys.argv[1:2] == ["reap"]:
+            reap(sys.argv[2], int(sys.argv[3]))
         else:
             main()
     except Exception:  # fail open

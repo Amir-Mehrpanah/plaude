@@ -55,8 +55,12 @@ HOOKS = (
     Hook("PreToolUse", "hooks/agent-time-limit.py", "", 10, None, None,
          "hook agent-time-limit.py"),
     # Stops what agents leave running (hooks/strays.py): at an agent's end, and at 10
-    # minutes of age. PreToolUse starts the watcher of an agent's Bash call.
+    # minutes of age. PreToolUse and PostToolUse file each Bash call's time window.
     Hook("PreToolUse", "hooks/strays.py", "", 10, None, None, "hook strays.py"),
+    Hook("PostToolUse", "hooks/strays.py", "", 20, "Bash", None,
+         "hook strays.py on PostToolUse"),
+    Hook("PostToolUseFailure", "hooks/strays.py", "", 20, "Bash", None,
+         "hook strays.py on PostToolUseFailure"),
     Hook("SubagentStop", "hooks/strays.py", "", 20, None, None,
          "hook strays.py on SubagentStop"),
     Hook("Stop", "hooks/strays.py", "", 20, None, None, "hook strays.py on Stop"),
