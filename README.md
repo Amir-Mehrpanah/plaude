@@ -525,6 +525,15 @@ macOS) keeps the terminal's own selection. `set -g mouse off` in `~/.tmux-plaude
 off, and the band's clicks with it. `python3 tests/live/threadchat.py` tests all this in the
 installed claude, with a fake API and a throwaway home.
 
+## Processes agents leave running
+
+`hooks/strays.py` stops what an agent's Bash calls leave behind: when the agent ends, and
+at 10 minutes of age even while it runs (TERM, then KILL). A process is a target only if
+its process session is that of a Bash call seen to be an agent's, inside claude's own tmux
+pane scope (Linux only). A command that ends before the watcher sees its shell is not
+tracked; old orphans nobody is known to own are named to the main session, not stopped.
+What was stopped is logged in `<config dir>/plaude-logs/strays.jsonl`.
+
 ## Live paths
 
 The installed entry points are `~/.local/bin/plaude` and `~/.local/bin/plans`,

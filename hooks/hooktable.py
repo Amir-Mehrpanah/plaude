@@ -54,6 +54,14 @@ HOOKS = (
     # Every agent has a time limit, whatever tool it calls (no matcher).
     Hook("PreToolUse", "hooks/agent-time-limit.py", "", 10, None, None,
          "hook agent-time-limit.py"),
+    # Stops what agents leave running (hooks/strays.py): at an agent's end, and at 10
+    # minutes of age. PreToolUse starts the watcher of an agent's Bash call.
+    Hook("PreToolUse", "hooks/strays.py", "", 10, None, None, "hook strays.py"),
+    Hook("SubagentStop", "hooks/strays.py", "", 20, None, None,
+         "hook strays.py on SubagentStop"),
+    Hook("Stop", "hooks/strays.py", "", 20, None, None, "hook strays.py on Stop"),
+    Hook("UserPromptSubmit", "hooks/strays.py", "", 20, None, None,
+         "hook strays.py on UserPromptSubmit"),
     # Desktop notification when a thread's queue empties (Stop; SubagentStop, the
     # earliest signal that a background agent ended) or Claude needs a decision (Notification);
     # `plaude-mute` silences it.

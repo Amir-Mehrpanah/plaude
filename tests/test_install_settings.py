@@ -16,7 +16,7 @@ import notifyguard  # noqa: F401  (stub notifier and sound player for every test
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RULES = ["Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)",
          "Bash(plaude-thread:*)"]
-HOOKS = ["planner-owns-plans.py", "plans-fence.py", "orchestrator-no-edits.py", "memory-gate.py", "agent-named.py", "agent-time-limit.py"]
+HOOKS = ["planner-owns-plans.py", "plans-fence.py", "orchestrator-no-edits.py", "memory-gate.py", "agent-named.py", "agent-time-limit.py", "strays.py"]
 
 
 def guarded(script, args=""):
@@ -93,10 +93,11 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("added          hook notify.py on SessionStart", out)
         # notify.py on SubagentStop: a background agent's end rings its thread at once
         self.assertIn("added          hook notify.py on SubagentStop", out)
-        want_subagent = [guarded("hooks/notify.py")]
+        want_subagent = [guarded("hooks/strays.py"), guarded("hooks/notify.py")]
         want = [guarded(os.path.join("hooks", s)) for s in HOOKS]
         want_starts = [guarded("plantree.py", " brief --hook"), guarded("hooks/notify.py")]
-        want_prompts = [guarded("hooks/kwmatch.py"), guarded("hooks/notify.py")]
+        want_prompts = [guarded("hooks/strays.py"), guarded("hooks/kwmatch.py"),
+                        guarded("hooks/notify.py")]
         self.assertEqual(self.commands(), want)
         self.assertEqual(self.starts(), want_starts)
         self.assertEqual(self.prompts(), want_prompts)
@@ -132,7 +133,8 @@ class InstallSettings(unittest.TestCase):
             "mine.sh", "python3.11 /elsewhere/orchestrator-no-edits.py",
             guarded("hooks/planner-owns-plans.py"), guarded("hooks/plans-fence.py"),
             guarded("hooks/memory-gate.py"), guarded("hooks/agent-named.py"),
-            guarded("hooks/agent-time-limit.py")])
+            guarded("hooks/agent-time-limit.py"),
+            guarded("hooks/strays.py")])
 
     def test_old_orchestrator_session_start_is_replaced(self):
         # plaude's earlier role-only hook, as a script or an inline copy, gives way to
@@ -179,7 +181,7 @@ class InstallSettings(unittest.TestCase):
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
         # notify.py on SubagentStop, UserPromptSubmit and SessionStart, agent-named.py on Post*
-        self.assertEqual(len(commands), 18)
+        self.assertEqual(len(commands), 22)
         logged = os.path.getsize(notifyguard.LOG) if os.path.exists(notifyguard.LOG) else 0
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,
@@ -330,7 +332,7 @@ class RemovedInterface(unittest.TestCase):
         self.assertIn("removed        {}/node_modules".format(self.tui), out)
         prompts = self.settings()
         self.assertEqual(prompts[:2], [{"hooks": [mine]}, {"hooks": [edited]}])
-        self.assertEqual(len(prompts), 4)  # and kwmatch.py, notify.py
+        self.assertEqual(len(prompts), 5)  # and strays.py, kwmatch.py, notify.py
         self.assertFalse(os.path.lexists(self.tui))
         self.assertEqual([p for p in pyc if os.path.exists(p)], [])
         for path in other + [os.path.join(self.outside, "sdk.js")]:
