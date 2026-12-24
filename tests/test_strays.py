@@ -121,6 +121,61 @@ class Claim(unittest.TestCase):
                          {})
 
 
+class Filed(unittest.TestCase):
+    """Claims in a row over shell files, as the hooks make them."""
+    def setUp(self):
+        self.session = self.id()
+        os.makedirs(strays.shell_dir(self.session))
+
+    def call(self, call, owner, start, end):
+        strays.write_window(self.session, call, {"owner": owner, "command": "t",
+                                                 "start": start, "end": end})
+
+    def shell(self, sid, start):
+        stat = "%d (bash) S 20 %d %d %s%d" % (sid, sid, sid, "0 " * 15,
+                                              start * os.sysconf("SC_CLK_TCK"))
+        with open(os.path.join(strays.shell_dir(self.session), str(sid)), "w") as out:
+            out.write(stat + "\n" + "\0".join(script("t")) + "\0")
+
+    def claim(self, now, *procs):
+        strays.claim(table(*procs), self.session, now, strays.shells(self.session))
+        return [r["sid"] for r in strays.records(self.session)]
+
+    def test_users_bang_command_of_the_same_text_is_never_claimed(self):
+        self.call("c", "a", 99, None)
+        self.shell(30, 100)  # the user's, its child alive
+        self.shell(40, 101)  # the agent's, exited
+        left = proc(31, 1, 30, start=100)
+        self.assertEqual(self.claim(105, left), [])
+        self.call("c", "a", 99, 111)
+        for now in (112, 113, 114):
+            self.assertEqual(self.claim(now, left), [], now)
+
+    def test_dead_shell_counts_while_its_call_is_filed(self):
+        self.call("c", "a", 99, 111)
+        self.shell(40, 101)
+        self.assertEqual(self.claim(112), [])
+        self.shell(30, 100)  # filed late
+        self.assertEqual(self.claim(113, proc(31, 1, 30)), [])
+
+    def test_disowned_stays_so_when_the_main_call_is_forgotten(self):
+        self.call("m", "main", 99.5, 100.5)
+        self.call("c", "a", 99, 600)
+        self.shell(30, 100)
+        left = proc(31, 1, 30, start=100)
+        self.assertEqual(self.claim(610, left), [])
+        self.assertEqual(self.claim(1350, left), [])
+        self.assertEqual(sorted(strays.windows(self.session)), ["c"])
+
+    def test_old_calls_are_judged_before_they_are_forgotten(self):
+        self.call("m", "main", 99.5, 100.5)
+        self.call("c", "a", 99, 600)
+        self.shell(30, 100)
+        left = proc(31, 1, 30, start=100)
+        self.assertEqual(self.claim(1350, left), [])  # the first claim after a long silence
+        self.assertEqual(self.claim(1360, left), [])
+
+
 class Sweep(unittest.TestCase):
     def setUp(self):
         self.session = self.id()
@@ -189,7 +244,7 @@ class Real(unittest.TestCase):
                 "session_id": session, "agent_id": "a", "hook_event_name": event,
                 "tool_name": "Bash", "tool_use_id": "c", "tool_input": {"command": "true"}}))
             strays.main()
-        self.assertIsNotNone(strays.windows(session, strays.uptime())["c"]["end"])
+        self.assertIsNotNone(strays.windows(session)["c"]["end"])
         self.assertEqual(spawned, [])
 
     def test_incident_and_late_fork_through_the_env_line(self):
@@ -216,7 +271,7 @@ class Real(unittest.TestCase):
         self.addCleanup(kill_group)
         self.assertEqual(shell.communicate(timeout=10), (b"", b""))
         self.assertEqual(shell.returncode, 0)
-        window = strays.windows(session, strays.uptime())["c"]
+        window = strays.windows(session)["c"]
         strays.write_window(session, "c", dict(window, end=strays.uptime()))
         time.sleep(0.6)  # the late fork
         def own():

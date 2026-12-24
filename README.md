@@ -531,9 +531,12 @@ installed claude, with a fake API and a throwaway home.
 at 10 minutes of age even while it runs (TERM, then KILL; Linux, inside claude's own tmux
 pane scope). Proof of ownership: each Bash call's shell files its process session id and
 command (a line added to `CLAUDE_ENV_FILE` at session start), and it must match an agent's
-call that returned, with no other owner's call of the same command open or recent. Anything
-else is left; old orphans are named to the main session, not stopped. So a command the main
-session also runs, or a call that never returned, is not covered. What was stopped is
+call that returned, with no other owner's call of the same command open or recent and no
+more shells of that command than such calls. A user's `!` command looks exactly like an
+agent's call (same argv and environment), so only that count tells the two apart: it rests on
+the agent's shell having filed itself. Anything else is left; old orphans are named to the
+main session, not stopped. So a command the main session or a `!` also runs at that time, or
+a call that never returned, is not covered. What was stopped is
 logged in `<config dir>/plaude-logs/strays.jsonl`.
 
 ## Live paths

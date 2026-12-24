@@ -7,8 +7,10 @@ CLAUDE_ENV_FILE, run by every such shell before its command, that files the shel
 and command line. PreToolUse and PostToolUse file each call: owner, command, times. A sid is
 an agent's only if its shell ran exactly the command of that agent's call, during it, the
 call returned (a denied one never does), and no other owner's call with that command is open
-or recent, nor are there more such shells than calls. Anything ambiguous is unowned. An owned
-sid stays owned, so late forks are covered. While owned processes exist, one reaper (`reap`)
+or recent, nor are there more such shells than calls. A user's `!` command files itself the
+same way, with the same argv and environment: only that count tells it from an agent's call of
+the same text. Anything ambiguous is unowned for good (the shell's file is marked `.no`). An
+owned sid stays owned, so late forks are covered. While owned processes exist, one reaper (`reap`)
 sleeps until the next reaches LIMIT seconds of age. SubagentStop stops all of that agent's.
 
 Never stopped: another user's process, claude and its ancestors, anything outside claude's
@@ -229,8 +231,8 @@ def write_window(session, call, window):
     os.replace(path + ".tmp", path)
 
 
-def windows(session, now):
-    """The filed Bash calls by id; ones too old to matter are removed."""
+def windows(session):
+    """The filed Bash calls by id."""
     folder = state_dir(session) + "-calls"
     out = {}
     try:
@@ -238,11 +240,7 @@ def windows(session, now):
             path = os.path.join(folder, name)
             try:
                 with open(path, encoding="utf-8") as handle:
-                    window = json.load(handle)
-                if now - (window["end"] or window["start"]) > 2 * LIMIT:
-                    os.remove(path)
-                else:
-                    out[name] = window
+                    out[name] = json.load(handle)
             except (OSError, ValueError):
                 pass
     except OSError:
@@ -291,8 +289,8 @@ def shells(session):
                 stat, cmdline = handle.read().decode("utf-8", "replace").split("\n", 1)
             fields = stat.rsplit(")", 1)[1].split()
             sid, start = int(fields[3]), int(fields[19]) / os.sysconf("SC_CLK_TCK")
-            if sid == int(name) == int(stat.split()[0]):
-                out.append({"sid": sid, "start": start, "path": path,
+            if sid == int(name.split(".")[0]) == int(stat.split()[0]):
+                out.append({"sid": sid, "start": start, "path": path, "no": name.endswith(".no"),
                             "argv": cmdline.rstrip("\0").split("\0")})
         except (OSError, ValueError, IndexError):
             pass
@@ -305,27 +303,45 @@ def runs(argv, command):
     The whole eval argument must be the command: a longer one that merely contains it is
     someone else's call.
     """
-    forms = "|".join(re.escape(command.replace("'", quote)) for quote in ("'\"'\"'", "'\\''"))
+    quoted = [command.replace("'", quote) for quote in ("'\"'\"'", "'\\''")]
+    argv = [word for word in argv if any(form in word for form in quoted)]  # cheap reject
+    forms = "|".join(map(re.escape, quoted))
     script = re.compile(r"&& eval '(?:{})'{}\s*\Z".format(forms, SHELL_TAIL))
     return any(script.search(word) for word in argv)
 
 
-def owner_of(shell, filed, calls, now):
-    """The agent that provably started `shell`, or None."""
+def owner_of(shell, filed, calls):
+    """The agent that provably started `shell`; "" if none ever can be shown to have, None
+    while its call is still open."""
     same = [w for w in calls if runs(shell["argv"], w["command"])]
-    mine = [w for w in same if w["owner"] != "main" and w["end"] is not None
-            and w["start"] - 0.05 <= shell["start"] <= w["end"] + 0.05]
-    owners = {w["owner"] for w in mine}
+
+    def during(started, window):
+        return (window["start"] - 0.05 <= started
+                and (window["end"] is None or started <= window["end"] + 0.05))
+    covering = [w for w in same if w["owner"] != "main" and during(shell["start"], w)]
+    owners = {w["owner"] for w in covering}
     if len(owners) != 1:
-        return None
-    owner, since = owners.pop(), min(w["start"] for w in mine)
+        return ""
+    owner, since = owners.pop(), min(w["start"] for w in covering)
     if any(w["owner"] != owner and (w["end"] is None or w["end"] >= since - RECENT)
            for w in same):
-        return None
+        return ""
     alike = [s for s in filed
-             if s["start"] >= since - 0.05 and runs(s["argv"], mine[0]["command"])
-             and any(s["start"] <= w["end"] + 0.05 for w in mine)]
-    return owner if len(alike) <= len(mine) else None
+             if runs(s["argv"], covering[0]["command"]) and any(during(s["start"], w) for w in covering)]
+    if len(alike) > len(covering):
+        return ""
+    returned = [w for w in covering if w["end"] is not None]
+    mine = any(during(shell["start"], w) for w in returned)
+    return owner if mine and len(alike) <= len(returned) else None
+
+
+def disown(shell):
+    """Never to be claimed, whatever is forgotten later; it still counts as a shell."""
+    try:
+        os.replace(shell["path"], "{}.{}.no".format(shell["path"], int(shell["start"] * 100)))
+        shell["path"] = "{}.{}.no".format(shell["path"], int(shell["start"] * 100))
+    except OSError:
+        pass
 
 
 def claim(table, session, now, filed):
@@ -333,19 +349,29 @@ def claim(table, session, now, filed):
 
     `filed` is shells() as read before `table` was taken.
     """
-    calls = list(windows(session, now).values())
+    calls = windows(session)
     known = {r["sid"] for r in records(session)}
     alive = {p.sid for p in table.values()}
+    gone = []
     for shell in filed:
         sid, leader = shell["sid"], table.get(shell["sid"])
         reused = leader is not None and leader.start != shell["start"]
-        if sid in alive and not reused and sid not in known:
-            owner = owner_of(shell, filed, calls, now)
-            if owner:
+        if sid not in alive or reused:
+            gone.append(shell)
+        if not shell.get("no") and sid not in known:
+            owner = owner_of(shell, filed, calls.values())
+            if owner == "":
+                disown(shell)
+            elif owner and sid in alive and not reused:
                 save(session, {"sid": sid, "start": shell["start"], "agents": [owner]})
-        # kept while an open call may be its own, so that such shells can be counted
-        if (sid not in alive or reused) and not any(
-                w["end"] is None and runs(shell["argv"], w["command"]) for w in calls):
+    # calls are dropped only here, after every shell was judged against them
+    for call, window in list(calls.items()):
+        if now - (window["end"] or window["start"]) > 2 * LIMIT:
+            forget({"path": window_path(session, call)})
+            del calls[call]
+    # a dead shell is evidence for as long as a call of its command is filed
+    for shell in gone:
+        if not any(runs(shell["argv"], w["command"]) for w in calls.values()):
             forget(shell)
 
 
@@ -417,7 +443,7 @@ def main():
         return
     now = uptime()
     if event in ("PostToolUse", "PostToolUseFailure"):
-        mine = windows(session, now).get(safe(call))
+        mine = windows(session).get(safe(call))
         if mine:
             write_window(session, call, dict(mine, end=now))
     claim(table, session, now, filed)
