@@ -38,7 +38,7 @@ SPARED = {"claude", "tmux", "tmux:", "aplay", "paplay", "pw-play", "canberra-gtk
           "notify-send"}
 SPARED_SCRIPTS = {"planwatch.py", "threadsound.py", "strays.py"}
 # all that claude puts after the eval'd command in a Bash call's shell script
-SHELL_TAIL = r"(?: \\?< /dev/null)? && pwd -P >\| \S+"
+TAIL = re.compile(r"'(?: \\?< /dev/null)? && pwd -P >\| \S+\s*\Z")
 
 # start: seconds after boot (with pid, the identity of a process)
 Proc = collections.namedtuple("Proc", "pid ppid sid start uid cgroup argv session")
@@ -297,24 +297,36 @@ def shells(session):
     return out
 
 
+def evaled(argv):
+    """The command, still quoted, that claude's Bash call shell `argv` evals; None for others."""
+    for word in argv:
+        _, found, rest = word.partition("&& eval '")
+        tail = found and TAIL.search(rest)
+        if tail:
+            return rest[:tail.start()]
+    return None
+
+
+def quoted(command):
+    """`command` as evaled() may show it."""
+    return {command.replace("'", quote) for quote in ("'\"'\"'", "'\\''")}
+
+
 def runs(argv, command):
     """Is `argv` claude's shell for exactly `command`?
 
     The whole eval argument must be the command: a longer one that merely contains it is
     someone else's call.
     """
-    quoted = [command.replace("'", quote) for quote in ("'\"'\"'", "'\\''")]
-    argv = [word for word in argv if any(form in word for form in quoted)]  # cheap reject
-    forms = "|".join(map(re.escape, quoted))
-    script = re.compile(r"&& eval '(?:{})'{}\s*\Z".format(forms, SHELL_TAIL))
-    return any(script.search(word) for word in argv)
+    return evaled(argv) in quoted(command)
 
 
-def owner_of(shell, filed, calls):
+def owner_of(shell, same, alike):
     """The agent that provably started `shell`; "" if none ever can be shown to have, None
-    while its call is still open."""
-    same = [w for w in calls if runs(shell["argv"], w["command"])]
+    while its call is still open.
 
+    `same` are the calls of its command, `alike` the shells that ran that command.
+    """
     def during(started, window):
         return (window["start"] - 0.05 <= started
                 and (window["end"] is None or started <= window["end"] + 0.05))
@@ -326,8 +338,7 @@ def owner_of(shell, filed, calls):
     if any(w["owner"] != owner and (w["end"] is None or w["end"] >= since - RECENT)
            for w in same):
         return ""
-    alike = [s for s in filed
-             if runs(s["argv"], covering[0]["command"]) and any(during(s["start"], w) for w in covering)]
+    alike = [s for s in alike if any(during(s["start"], w) for w in covering)]
     if len(alike) > len(covering):
         return ""
     returned = [w for w in covering if w["end"] is not None]
@@ -352,17 +363,26 @@ def claim(table, session, now, filed):
     calls = windows(session)
     known = {r["sid"] for r in records(session)}
     alive = {p.sid for p in table.values()}
+    # both by quoted command, each parsed once: this runs on every Bash call
+    by_call, by_shell = collections.defaultdict(list), collections.defaultdict(list)
+    for window in calls.values():
+        for form in quoted(window["command"]):
+            by_call[form].append(window)
+    for shell in filed:
+        shell["eval"] = evaled(shell["argv"])
+        by_shell[shell["eval"]].append(shell)
     gone = []
     for shell in filed:
         sid, leader = shell["sid"], table.get(shell["sid"])
         reused = leader is not None and leader.start != shell["start"]
         if sid not in alive or reused:
-            gone.append(shell)
-        if not shell.get("no") and sid not in known:
-            owner = owner_of(shell, filed, calls.values())
+            gone.append(shell)  # nothing of it is left to claim
+        elif not shell.get("no") and sid not in known:
+            command = shell["eval"]
+            owner = owner_of(shell, by_call.get(command, []), by_shell[command])
             if owner == "":
                 disown(shell)
-            elif owner and sid in alive and not reused:
+            elif owner:
                 save(session, {"sid": sid, "start": shell["start"], "agents": [owner]})
     # calls are dropped only here, after every shell was judged against them
     for call, window in list(calls.items()):
@@ -370,8 +390,9 @@ def claim(table, session, now, filed):
             forget({"path": window_path(session, call)})
             del calls[call]
     # a dead shell is evidence for as long as a call of its command is filed
+    filed_forms = {form for w in calls.values() for form in quoted(w["command"])}
     for shell in gone:
-        if not any(runs(shell["argv"], w["command"]) for w in calls.values()):
+        if shell["eval"] not in filed_forms:
             forget(shell)
 
 

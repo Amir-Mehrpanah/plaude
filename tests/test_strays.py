@@ -141,6 +141,25 @@ class Filed(unittest.TestCase):
         strays.claim(table(*procs), self.session, now, strays.shells(self.session))
         return [r["sid"] for r in strays.records(self.session)]
 
+    def test_hundreds_of_recent_calls_stay_fast(self):
+        preamble = "#" * 1700 + "\n"  # as long as a real shell's script
+        calls = 600
+        filed, procs = [], []
+        for i in range(calls):
+            command = "t" if i % 2 else "echo %d" % i  # half repeat one command
+            strays.write_window(self.session, "c%d" % i, {
+                "owner": "a", "command": command, "start": 100 + i, "end": 100.5 + i})
+            argv = script(command)
+            filed.append({"sid": 1000 + i, "start": 100.2 + i, "path": "",
+                          "argv": argv[:-1] + [preamble + argv[-1]]})
+            if i % 20 < 2:
+                procs.append(proc(5000 + i, 1, 1000 + i, start=101 + i))
+        live = table(*procs)
+        began = time.process_time()
+        strays.claim(live, self.session, 800.0, filed)
+        self.assertLess(time.process_time() - began, 1.5)
+        self.assertEqual(len(strays.records(self.session)), len(procs))
+
     def test_users_bang_command_of_the_same_text_is_never_claimed(self):
         self.call("c", "a", 99, None)
         self.shell(30, 100)  # the user's, its child alive
