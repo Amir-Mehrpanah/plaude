@@ -439,13 +439,15 @@ export const register: Register = on => {
   // is cut at half the terminal's height, the transcript's rows are not.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const shown = e.props.view.agentId ?? null
+    const own = await next(e)
+    const n = await read($, selAtom)
+    const model = await read($, modelAtom)
+    // Last, with nothing awaited after it: a timer that fires while the render is still being
+    // dispatched may not write state.
     if (shown !== view) {
       view = shown
       $.clock.after(0, () => $.state.set(viewRef, shown))
     }
-    const own = await next(e)
-    const n = await read($, selAtom)
-    const model = await read($, modelAtom)
     const question = model.waiting?.[String(n)]
     if (shown !== null || n === 0 || question === undefined || model.foot[String(n)] !== undefined) return own
     const { Box, Text } = $.ui.resolve(e)
