@@ -17,6 +17,7 @@ export type ThreadChatModel = {
   agents: Record<string, [number, string]>
   tail: Record<string, ThreadChatBlock[]>
   foot: Record<string, string>
+  waiting: Record<string, string>
 }
 
 declare module 'claude-code' {

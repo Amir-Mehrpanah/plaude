@@ -24,6 +24,8 @@ transcript instead (MARK), which names its row; its output follows it.
     tail    {row id: [{thread, kind: prompt|text|tool|result|note, name, text}, ...]}: the agents'
             messages drawn under that row
     foot    {thread: the id of its last drawn row}
+    waiting {thread: the question, "" if none was given}: the threads parked on the user
+            (`--wait`), whose chats end with it
 """
 import bisect
 import json
@@ -214,7 +216,9 @@ def model(session, transcript, typed=None):
             "labels": {k: t["label"] for k, t in view["threads"].items()}, "agents": agents,
             "tail": {row: [b for _, b in sorted(found, key=lambda pair: pair[0])]
                      for row, found in tail.items()},
-            "foot": {str(n): found[-1][1] for n, found in anchors.items()}}
+            "foot": {str(n): found[-1][1] for n, found in anchors.items()},
+            "waiting": {k: t["reason"] for k, t in view["threads"].items()
+                        if t["state"] == threads.WAIT and not t["free"]}}
 
 
 def main(argv):

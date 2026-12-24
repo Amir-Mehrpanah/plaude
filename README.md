@@ -510,7 +510,8 @@ alone. A server started before the marks existed is adopted only by a sync from 
 Thread chats: click a thread on the band and the running claude shows that thread's chat; click
 it again for the main chat. It is Claude Code's own view (`mods/thread-chat`) with the rows of
 other threads left out and the messages of the thread's agents put in, so the prompt box and a
-half-typed draft stay, also while claude is busy. A message sent there stays in that chat, even
+half-typed draft stay, also while claude is busy. While a thread waits on you (`--wait`), its
+chat ends with the question, "Waiting for you: ...". A message sent there stays in that chat, even
 when Claude sorts it to another thread (it is then in both). The thread shown is drawn in the
 bright shade of the band's colour. A click sends claude no key, so it cannot answer a dialog or
 type into the draft; while a single agent's own transcript is open it changes nothing. A double

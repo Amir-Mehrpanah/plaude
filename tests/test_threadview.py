@@ -441,6 +441,16 @@ class Chats(Base):
                 "attachment": {"type": "hook_additional_context", "content": [
                     "[plaude] The user typed this in the chat of thread {} (\"x\"); hint".format(n)]}}
 
+    def test_a_waiting_threads_question(self):
+        threads.declare(SESSION, 1, "docs", now=T0 + 1, mark=threads.WAIT, reason="which file?")
+        threads.declare(SESSION, 2, "tests", now=T0 + 11, mark=threads.WAIT)
+        # the reply that asks, written after --wait ran, is in the thread's chat
+        got = self.model(prompt("p1", T0), reply("a1", T0 + 2), prompt("p2", T0 + 10))
+        self.assertEqual(got["waiting"], {"1": "which file?", "2": ""})
+        self.assertEqual((got["rows"]["a1"], got["foot"]["1"]), ([1], "a1"))
+        threads.declare(SESSION, 1, now=T0 + 20)  # worked on again
+        self.assertEqual(self.model()["waiting"], {"2": ""})
+
     def test_rows_follow_the_declaration(self):
         self.declare(1, T0 + 1, "docs")
         got = self.model(prompt("p1", T0), reply("a1", T0 + 2), prompt("p2", T0 + 10))

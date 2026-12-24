@@ -33,7 +33,7 @@ view() returns:
   {"session": ID, "transcript": path or null,
    "turns": [{"uuid", "at" (epoch or null), "kind": "prompt"|"handback"|"notification"|"other",
               "thread": N or null}],
-   "threads": {"N": {"label", "state", "free", "opened" (epoch or null), "turns": [uuid, ...],
+   "threads": {"N": {"label", "state", "reason" (--wait's text), "free", "opened" (epoch or null), "turns": [uuid, ...],
                      "agents": [{"id", "name", "role", "running", "transcript"}]}}}
 `turns` lists every turn oldest first; a thread's `turns` are the uuids of its
 own. A thread's agents are the tasks in its `work` (kept after they end) and the
@@ -258,6 +258,7 @@ def view(session_id, transcript=None):
     for n in sorted(numbers):
         info = (data.get("threads") or {}).get(str(n)) or {}
         out[str(n)] = {"label": info.get("label", ""), "state": info.get("state"),
+                       "reason": info.get("reason", ""),
                        "free": bool(info.get("free")),
                        "opened": opened.get(n),
                        "turns": [t["uuid"] for t in turns if t["thread"] == n],

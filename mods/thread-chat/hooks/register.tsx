@@ -25,6 +25,7 @@ const viewRef = { plugin: 'thread-chat', key: 'view' } as const
 const streamsRef = { plugin: 'thread-chat', key: 'streams' } as const
 const EMPTY: ThreadChatModel = {
   session: '', last: '', current: [], rows: {}, labels: {}, agents: {}, tail: {}, foot: {},
+  waiting: {},
 }
 const selAtom = atom(selRef, 0)
 const modelAtom = atom(modelRef, EMPTY)
@@ -431,13 +432,26 @@ export const register: Register = on => {
   })
 
   // Which transcript is on screen: the band above the prompt is asked again at every switch.
+  // Under the last row of a waiting thread's chat, rows or none, it also holds the question.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const shown = e.props.view.agentId ?? null
     if (shown !== view) {
       view = shown
       $.clock.after(0, () => $.state.set(viewRef, shown))
     }
-    return next(e)
+    const own = await next(e)
+    const n = await read($, selAtom)
+    const question = (await read($, modelAtom)).waiting?.[String(n)]
+    if (shown !== null || n === 0 || question === undefined) return own
+    const { Box, Text } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        {own}
+        <Box marginTop={1}>
+          <Text color="warning" bold>? Waiting for you{question === '' ? '' : `: ${question}`}</Text>
+        </Box>
+      </Box>
+    )
   })
 
   on(
