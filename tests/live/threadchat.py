@@ -16,6 +16,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fake_api  # noqa: E402
 import sandbox  # noqa: E402
 
 CAPTURES = os.environ.get("PLAUDE_LIVE_CAPTURES")
@@ -611,6 +612,26 @@ def attachments(run):
     run.sees("each in its own chat alone", "x:say other", "Said: other", "!x:say named", "!x:say reminded")
 
 
+def waiting(run):
+    """A waiting thread's chat ends with its question, with rows of its own or none."""
+    ask = "which of the two files should be kept " * 4 + "lastword"
+    fake_api.REPLIES["wait"] = lambda a: [[fake_api.tool(
+        "Bash", command='plaude-thread 3 gamma --wait; plaude-thread 1 alpha --wait "{}"'.format(a),
+        description="Ask")], [fake_api.text("I asked you.")]]
+    start(run)
+    run.turn("x:wait " + ask, "I asked you.")
+    run.sees("the main chat has no such line", "I asked you.", "!Waiting for you")
+    run.open_chat(1, "alpha")
+    run.sees("the question under the reply that asked, wrapped", "I asked you.", "? Waiting for you: which",
+             "lastword")
+    run.click("gamma")
+    run.sees("a chat with no rows, no reason given", "? Waiting for you", "!Waiting for you:",
+             "!I asked you.")
+    run.open_chat(1, "alpha")
+    run.turn("x:thread 1 alpha", "Main reply for alpha")
+    run.sees("gone once it no longer waits", "Main reply for alpha", "!Waiting for you")
+
+
 def broken(run):
     """The mod does not load: claude starts and works, and a click does no harm."""
     root = os.path.join(tempfile.mkdtemp(prefix="pl-"), "plaude")
@@ -647,7 +668,7 @@ def main(argv):
                 r"hook (failed|skipped)|model( failed)?:|threw", line)]
         run.check("no error of the mod in the debug log", not bad, "; ".join(bad[:3]))
         run.box.close(keep)
-        for part in (commands, same_words, attachments, override, broken):
+        for part in (commands, same_words, attachments, waiting, override, broken):
             if not names or part.__name__ in names:
                 part(run)
                 run.box.close(keep)
