@@ -342,9 +342,16 @@ class Behaviour(unittest.TestCase):
         # max_agents None: maxAgents omitted, so it is baseAgents
         for max_agents in (None, 2, 20):
             out = self.run_round(table([task("a")], max_agents=max_agents), partial={"a": 99})
-            self.assertEqual((len(out["by"]("implement")), len(out["by"]("verify"))), (5, 1), max_agents)
-            self.assertEqual((out["result"]["agents"], out["result"]["continuations"]), (6, 4))
-            self.assertFalse(out["result"]["toRecord"][0]["handoff"]["finished"])
+            self.assertEqual(len(out["by"]("implement")), 5, max_agents)
+            self.assertEqual((out["result"]["agents"], out["result"]["continuations"]), (5, 4))
+
+    def test_task_still_unfinished_is_not_verified_and_reports_what_is_left(self):
+        out = self.run_round(table([task("a"), task("b", landed=["a"])]), partial={"a": 99})
+        self.assertEqual((out["by"]("verify"), self.recorded(out)), ([], []))
+        row = self.row(out, "a")
+        self.assertEqual((row["error"], row["left"], row["worktree"]), ("not finished", "rest 5", "/wt/a"))
+        self.assertEqual(self.row(out, "b")["prereq"], "a")
+        self.assertEqual(out["result"]["stoppedBecause"], "error")
 
     def test_continuations_leave_the_other_tasks_their_budget(self):
         out = self.run_round(table([task("a"), task("b")]), partial={"a": 2})

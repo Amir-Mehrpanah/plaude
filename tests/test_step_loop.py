@@ -248,9 +248,18 @@ class Continuations(unittest.TestCase):
         # 6 is the default and the 4N + 2 plantui passes for one step
         for max_agents in (None, 6, 30):
             out = self.run_loop(99, max_agents)
-            self.assertEqual((len(out["implement"]), len(out["verify"])), (5, 1), max_agents)
+            self.assertEqual(len(out["implement"]), 5, max_agents)
             self.assertEqual(out["result"]["stoppedBecause"], "finished-false")
-            self.assertEqual((out["result"]["agents"], out["result"]["continuations"]), (10, 4))
+            self.assertEqual((out["result"]["agents"], out["result"]["continuations"]), (7, 4))
+
+    def test_last_left_is_returned_with_the_worktree(self):
+        result = self.run_loop(99, 6)["result"]
+        self.assertEqual((result["node"], result["left"], result["worktree"]), ("n", "rest 5", "/wt"))
+
+    def test_step_still_unfinished_is_not_verified_or_landed(self):
+        out = self.run_loop(99, 6)
+        self.assertEqual([c["label"] for c in out["calls"]][2:], ["implement n"] * 5)
+        self.assertEqual((out["result"]["steps"], out["result"]["lastRecorded"]), ([], None))
 
 
 class Install(unittest.TestCase):

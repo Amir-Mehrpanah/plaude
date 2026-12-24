@@ -960,6 +960,9 @@ Every agent has 10 minutes. An implementer that cannot finish commits what works
 and returns `left`; a fresh implementer continues on the same worktree and branch, at most 4 times
 per attempt, before verification. Continuations are their own allowance: they show in `agents` and
 `continuations` in the result but do not use up `maxAgents`, so a run can spawn more than `maxAgents`.
+A step still unfinished then is not verified, landed or recorded: the step loop stops with
+`finished-false` and `node`, `left` and `worktree`; the round puts `error: not finished`, `left` and
+`worktree` on the task's row and ends with `error`.
 
 Neither script uses `isolation: 'worktree'`, which makes the worktree in the launching
 session's repo. Each implementer makes its own worktree in the node's `cwd:` repo, at

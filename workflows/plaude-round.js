@@ -333,6 +333,7 @@ const result = (stoppedBecause, pause, extra) => {
       tasks: tasks.map((t) => {
         const row = { plan: t.id, attempts: t.attempts, prereq: t.prereq }
         if (t.error) row.error = t.error
+        if (t.remains) Object.assign(row, t.remains)
         return row
       }),
       stoppedBecause,
@@ -513,6 +514,11 @@ const runTask = async (t) => {
     out = more ? Object.assign({}, next, { handoff: joined(out.handoff, next.handoff) }) : next
     more = unfinishedWork(next) ? next : null
   } while (more && t.continued < CONTINUATIONS && ++t.continued)
+  // Still unfinished: no verifier, so nothing lands it, and nothing to record; the row says what remains and where.
+  if (!out.handoff.finished) {
+    t.remains = { left: out.left, worktree: out.worktree }
+    return unfinished(t, 'not finished', owes)
+  }
   t.worktree = out.worktree
   t.hand = fixPlan(t, 'handoff', out.handoff)
   let land = out.land

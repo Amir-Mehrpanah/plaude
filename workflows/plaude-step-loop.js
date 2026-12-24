@@ -367,6 +367,8 @@ while (true) {
   } while (more && continued < CONTINUATIONS && ++continued)
   const hand = implemented.handoff
   const worktree = implemented.worktree
+  // Still unfinished: no verifier, so nothing lands it; the result says what remains and where.
+  if (!hand.finished) return result('finished-false', { node, worktree, left: implemented.left })
   // Agents were measured filling plan with prose: the script fixes it to the id it knows.
   const handoff = Object.assign({}, hand, { plan: node })
 
@@ -430,5 +432,4 @@ while (true) {
   }
 
   failedVerdict = null
-  if (!handoff.finished) return result('finished-false')
 }
