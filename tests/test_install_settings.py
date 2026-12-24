@@ -95,7 +95,7 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("added          hook notify.py on SubagentStop", out)
         want_subagent = [guarded("hooks/strays.py"), guarded("hooks/notify.py")]
         want = [guarded(os.path.join("hooks", s)) for s in HOOKS]
-        want_starts = [guarded("plantree.py", " brief --hook"), guarded("hooks/notify.py")]
+        want_starts = [guarded("hooks/strays.py"), guarded("plantree.py", " brief --hook"), guarded("hooks/notify.py")]
         want_prompts = [guarded("hooks/strays.py"), guarded("hooks/kwmatch.py"),
                         guarded("hooks/notify.py")]
         self.assertEqual(self.commands(), want)
@@ -149,7 +149,8 @@ class InstallSettings(unittest.TestCase):
         out = self.install()
         self.assertIn("removed        the old orchestrator SessionStart hook", out)
         self.assertEqual(self.starts(), [
-            "start.sh", guarded("plantree.py", " brief --hook"), guarded("hooks/notify.py")])
+            "start.sh", guarded("hooks/strays.py"), guarded("plantree.py", " brief --hook"),
+            guarded("hooks/notify.py")])
 
     def test_plain_entries_are_rewritten_fail_open(self):
         plain = "python3 " + os.path.join(TOOLS, "hooks", "orchestrator-no-edits.py")
@@ -181,7 +182,7 @@ class InstallSettings(unittest.TestCase):
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
         # notify.py on SubagentStop, UserPromptSubmit and SessionStart, agent-named.py on Post*
-        self.assertEqual(len(commands), 24)
+        self.assertEqual(len(commands), 25)
         logged = os.path.getsize(notifyguard.LOG) if os.path.exists(notifyguard.LOG) else 0
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,

@@ -58,57 +58,67 @@ class Members(unittest.TestCase):
         t = {p.pid: p._replace(cgroup="0::/a.service") for p in table(proc(31, 1, 30)).values()}
         self.assertEqual(strays.members(t, RECORD, 20, "s"), [])
 
-    def test_find_shell_needs_exactly_one(self):
-        shell = proc(30, 20, 30, script("echo '\"'\"'hi'\"'\"'"))
-        self.assertEqual(strays.find_shell(table(shell), 20, "echo 'hi'"), shell)
-        twin = shell._replace(pid=50, sid=50)
-        self.assertIsNone(strays.find_shell(table(shell, twin), 20, "echo 'hi'"))
-        self.assertIsNone(strays.find_shell(table(shell), 20, "echo 'hi'", since=101.0))
-
-
-    def test_find_shell_ignores_a_longer_command_containing_it(self):
-        def find(argv):
-            return strays.find_shell(table(proc(30, 20, 30, argv)), 20, "echo started")
-        self.assertIsNotNone(find(script("echo started", " < /dev/null")))
+    def test_runs_only_the_whole_command(self):
+        self.assertTrue(strays.runs(script("echo '\"'\"'hi'\"'\"'"), "echo 'hi'"))
+        self.assertTrue(strays.runs(script("echo started", " < /dev/null"), "echo started"))
         for longer in ("nohup sleep 47 & echo started", "echo started; nohup sleep 47 &",
                        "echo '\"'\"'&& eval '\"'\"'echo started"):
-            self.assertIsNone(find(script(longer)), longer)
+            self.assertFalse(strays.runs(script(longer), "echo started"), longer)
 
 
 class Claim(unittest.TestCase):
-    def claimed(self, windows, *procs):
-        session = self.id()
-        for call, (owner, start, end, old) in enumerate(windows):
-            strays.write_window(session, str(call), {"owner": owner, "start": start, "end": end,
-                                                     "old": old, "digest": ""})
-        strays.claim(table(*procs), session, 20, 120.0)
+    """Calls are (owner, command, start, end); shells are (sid, command, start)."""
+    def claimed(self, calls, shells, *procs):
+        self.runs = getattr(self, "runs", 0) + 1
+        session = "%s-%d" % (self.id(), self.runs)
+        for call, (owner, command, start, end) in enumerate(calls):
+            strays.write_window(session, str(call), {"owner": owner, "command": command,
+                                                     "start": start, "end": end})
+        filed = [{"sid": sid, "start": start, "argv": script(command), "path": ""}
+                 for sid, command, start in shells]
+        strays.claim(table(*procs), session, 120.0, filed)
         return {r["sid"]: r["agents"] for r in strays.records(session)}
 
-    def test_quick_call_leftover_is_claimed_after_its_shell_died(self):
-        self.assertEqual(self.claimed([("a", 99.9, 100.1, [1, 10, 20])], proc(31, 1, 30)),
-                         {30: ["a"]})
+    def test_agents_returned_call(self):
+        self.assertEqual(self.claimed([("a", "t", 99, 111)], [(30, "t", 99.5)],
+                                      proc(31, 1, 30, start=110)), {30: ["a"]})
 
-    def test_parallel_agents_share_it(self):
-        self.assertEqual(self.claimed([("a", 99, None, []), ("b", 99, 101, [])],
-                                      proc(31, 1, 30)), {30: ["a", "b"]})
+    def test_main_background_calls_late_child(self):
+        self.assertEqual(self.claimed([("main", "bg", 99, 99.5), ("a", "t", 99, 111)],
+                                      [(30, "bg", 99.2), (40, "t", 99.3)],
+                                      proc(31, 1, 30, start=105)), {})
 
-    def test_unsure_is_left(self):
-        self.assertEqual(self.claimed(
-            [("a", 99, 101, [50]), ("main", 109, None, []), ("b", 109, 111, [])],
-            proc(31, 1, 30, start=110.0),  # the main session's call was running too
-            proc(32, 1, 33, start=105.0),  # no call was running
-            proc(51, 1, 50),               # its process session is older than the call
-            proc(61, 20, 60),              # still claude's descendant
-            proc(70, 1, 70)), {})          # leads its own session
+    def test_users_bang_command_during_an_agents_call(self):
+        self.assertEqual(self.claimed([("a", "t", 99, None)], [(30, "mine", 100)],
+                                      proc(31, 1, 30)), {})
+        self.assertEqual(self.claimed([("a", "t", 99, 111)], [(30, "mine", 100)],
+                                      proc(31, 1, 30)), {})
+        # the same text: two shells for one call
+        self.assertEqual(self.claimed([("a", "t", 99, 111)], [(30, "t", 100), (40, "t", 101)],
+                                      proc(31, 1, 30), proc(41, 1, 40)), {})
 
-    def test_background_call_is_recorded_by_its_live_shell(self):
-        session = self.id()
-        shell = proc(30, 20, 30, script("make"))
-        strays.write_window(session, "c", {"owner": "a", "start": 99.0, "end": 101.0,
-                                           "old": [], "digest": strays.digest("make")})
-        strays.claim_background(table(shell), session, 20, "c", "make", 101.0)
-        self.assertEqual([(r["sid"], r["agents"]) for r in strays.records(session)],
-                         [(30, ["a"])])
+    def test_denied_call_owns_nothing(self):
+        self.assertEqual(self.claimed([("a", "t", 99, None)], [(30, "t", 100)],
+                                      proc(31, 1, 30)), {})
+        self.assertEqual(self.claimed([("a", "t", 99, None)], [], proc(31, 1, 30)), {})
+
+    def test_same_command_in_the_main_session(self):
+        for main in ((100, None), (100, 101), (60, 70)):
+            self.assertEqual(self.claimed([("a", "t", 99, 111), ("main", "t") + main],
+                                          [(30, "t", 100)], proc(31, 1, 30)), {}, main)
+
+    def test_parallel_agents(self):
+        self.assertEqual(self.claimed([("a", "x", 99, 111), ("b", "y", 99, 111)],
+                                      [(30, "x", 100), (40, "y", 100)],
+                                      proc(31, 1, 30), proc(41, 1, 40)),
+                         {30: ["a"], 40: ["b"]})
+        self.assertEqual(self.claimed([("a", "t", 99, 111), ("b", "t", 99, 111)],
+                                      [(30, "t", 100)], proc(31, 1, 30)), {})
+
+    def test_reused_sid(self):
+        self.assertEqual(self.claimed([("a", "t", 99, 111)], [(30, "t", 100)],
+                                      proc(30, 20, 30, start=200), proc(31, 30, 30, start=201)),
+                         {})
 
 
 class Sweep(unittest.TestCase):
@@ -182,26 +192,44 @@ class Real(unittest.TestCase):
         self.assertIsNotNone(strays.windows(session, strays.uptime())["c"]["end"])
         self.assertEqual(spawned, [])
 
-    def test_quick_call_that_is_over_before_anyone_looks(self):
-        session = self.id()
-        strays.open_window(session, "c", "a", "sleep 30 &", strays.uptime())
-        shell = subprocess.Popen(["bash", "-c", "sleep 30 >/dev/null 2>&1 & echo $!"],
-                                 stdout=subprocess.PIPE, start_new_session=True)
-        child = int(shell.communicate(timeout=5)[0])
-        def kill_child():
-            now = strays.read_proc(child)
-            if now and now.sid == shell.pid:
-                os.kill(child, signal.SIGKILL)
-        self.addCleanup(kill_child)
-        time.sleep(0.2)
-        orphan = strays.read_proc(child)._replace(cgroup=SCOPE, session=None)
-        me = orphan._replace(pid=os.getpid(), ppid=0, sid=os.getsid(0), argv=["claude"])
-        only = {me.pid: me, child: orphan}
-        strays.claim(only, session, me.pid, strays.uptime())
-        self.assertEqual([r["sid"] for r in strays.records(session)], [shell.pid])
+    def test_incident_and_late_fork_through_the_env_line(self):
+        session, env_file = self.id(), os.path.join(os.environ.get("TMPDIR") or "/tmp",
+                                                    "strays-env-%d" % os.getpid())
+        self.addCleanup(os.remove, env_file)
+        strays.install(session, env_file)
+        with open(env_file) as handle:
+            line = handle.read()
+        command = ('python3 -c "import subprocess\n'
+                   'try: subprocess.run([\'bash\',\'-c\',\'sleep 30; :\'], timeout=0.3, env={},'
+                   ' stdout=-3, stderr=-3)\n'
+                   'except subprocess.TimeoutExpired: pass"; (sleep 0.3; sleep 30 &) >/dev/null 2>&1 &')
+        strays.open_window(session, "c", "a", command, strays.uptime())
+        full = line + "true && eval '%s' < /dev/null && pwd -P >| /dev/null" % command.replace(
+            "'", "'\"'\"'")
+        shell = subprocess.Popen(["bash", "-c", full], stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, start_new_session=True)
+        def kill_group():
+            try:
+                os.killpg(shell.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        self.addCleanup(kill_group)
+        self.assertEqual(shell.communicate(timeout=10), (b"", b""))
+        self.assertEqual(shell.returncode, 0)
+        window = strays.windows(session, strays.uptime())["c"]
+        strays.write_window(session, "c", dict(window, end=strays.uptime()))
+        time.sleep(0.6)  # the late fork
+        def own():
+            return [p._replace(cgroup=SCOPE, session=None)
+                    for p in strays.process_table().values() if p.sid == shell.pid]
+        left = own()
+        self.assertEqual([p.argv for p in left].count(["sleep", "30"]), 2)
+        me = left[0]._replace(pid=os.getpid(), ppid=0, sid=os.getsid(0), argv=["claude"])
+        only = {p.pid: p for p in left + [me]}
+        strays.claim(only, session, strays.uptime(), strays.shells(session))
         strays.sweep(only, session, me.pid, strays.uptime(), ended="a", grace=0.1)
         time.sleep(0.2)
-        self.assertIsNone(strays.read_proc(child))
+        self.assertEqual(own(), [])
 
 
 class Reap(unittest.TestCase):

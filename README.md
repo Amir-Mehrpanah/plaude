@@ -528,11 +528,13 @@ installed claude, with a fake API and a throwaway home.
 ## Processes agents leave running
 
 `hooks/strays.py` stops what an agent's Bash calls leave behind: when the agent ends, and
-at 10 minutes of age even while it runs (TERM, then KILL). A process is a target only if
-its process session can only be that of an agent's Bash call (by the call's time window),
-inside claude's own tmux pane scope (Linux only). What may also be the main session's is
-left; old orphans nobody is known to own are named to the main session, not stopped.
-What was stopped is logged in `<config dir>/plaude-logs/strays.jsonl`.
+at 10 minutes of age even while it runs (TERM, then KILL; Linux, inside claude's own tmux
+pane scope). Proof of ownership: each Bash call's shell files its process session id and
+command (a line added to `CLAUDE_ENV_FILE` at session start), and it must match an agent's
+call that returned, with no other owner's call of the same command open or recent. Anything
+else is left; old orphans are named to the main session, not stopped. So a command the main
+session also runs, or a call that never returned, is not covered. What was stopped is
+logged in `<config dir>/plaude-logs/strays.jsonl`.
 
 ## Live paths
 

@@ -1,25 +1,27 @@
-"""PreToolUse / PostToolUse / SubagentStop / Stop / UserPromptSubmit hook: stop what agents
-leave running.
+"""SessionStart / PreToolUse / PostToolUse / SubagentStop / Stop / UserPromptSubmit hook: stop
+what agents leave running.
 
 Claude Code runs every Bash call as its own process session (sid = the shell's pid), which
-its children keep after the shell dies and they are reparented. Each call's time window is
-filed with the sids that existed when it opened. An orphan whose dead session leader is new
-to a window it started in, when all such windows are agents' calls, is claimed for those
-agents. No watcher: a background call's shell, still alive after the call, is found by its
-command. While claimed processes exist, one reaper (`reap`) sleeps until the next reaches
-LIMIT seconds of age, and ends when none are left. SubagentStop stops all of that agent's.
+its children keep after the shell dies and they are reparented. SessionStart adds a line to
+CLAUDE_ENV_FILE, run by every such shell before its command, that files the shell's `stat`
+and command line. PreToolUse and PostToolUse file each call: owner, command, times. A sid is
+an agent's only if its shell ran exactly the command of that agent's call, during it, the
+call returned (a denied one never does), and no other owner's call with that command is open
+or recent, nor are there more such shells than calls. Anything ambiguous is unowned. An owned
+sid stays owned, so late forks are covered. While owned processes exist, one reaper (`reap`)
+sleeps until the next reaches LIMIT seconds of age. SubagentStop stops all of that agent's.
 
 Never stopped: another user's process, claude and its ancestors, anything outside claude's
-own cgroup scope or claimed sids, and (with their children) claude, tmux, planwatch.py,
+own cgroup scope or owned sids, and (with their children) claude, tmux, planwatch.py,
 sound and notification players, the Chrome native host, or a process of another session.
 No /proc or no scope: nothing is done. Always exits 0; fails open.
 """
 import collections
 import fcntl
-import hashlib
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -28,6 +30,7 @@ import time
 LIMIT = 600
 POLL = 30  # longest reaper sleep
 GRACE = 1.0
+RECENT = 60  # an ended call of another owner still makes its command ambiguous
 LOG_MAX_BYTES = 100000
 SPARED = {"claude", "tmux", "tmux:", "aplay", "paplay", "pw-play", "canberra-gtk-play", "ffplay",
           "notify-send"}
@@ -214,19 +217,6 @@ def save(session, record):
         json.dump({k: record[k] for k in ("agents", "sid", "start")}, handle)
 
 
-def sids():
-    """The process sessions alive now (only `stat` is read)."""
-    out = set()
-    for name in os.listdir("/proc"):
-        if name.isdigit():
-            try:
-                with open("/proc/{}/stat".format(name), "rb") as handle:
-                    out.add(int(handle.read().rsplit(b")", 1)[1].split()[3]))
-            except (OSError, IndexError):
-                pass
-    return sorted(out)
-
-
 def window_path(session, call):
     return os.path.join(state_dir(session) + "-calls", safe(call))
 
@@ -261,55 +251,102 @@ def windows(session, now):
 
 
 def open_window(session, call, owner, command, now):
-    write_window(session, call, {"owner": owner, "start": now, "end": None,
-                                 "old": sids(), "digest": digest(command)})
+    write_window(session, call, {"owner": owner, "start": now, "end": None, "command": command})
 
 
-def digest(command):
-    return hashlib.sha1(command.encode("utf-8", "replace")).hexdigest()
+def shell_dir(session):
+    return state_dir(session) + "-shells"
 
 
-def claim(table, session, claude, now):
-    """Record the orphans that only agents' calls can have started."""
-    calls = list(windows(session, now).values())
-    known = {r["sid"] for r in records(session)}
-    found = {}
-    for p in eligible(table, claude, session):
-        if p.sid in known or p.sid in table or claude in chain(table, p.pid):
-            continue
-        owners = {w["owner"] for w in calls
-                  if w["start"] <= p.start <= (w["end"] or now) and p.sid not in w["old"]}
-        if owners and "main" not in owners:
-            agents, start = found.get(p.sid, (set(), p.start))
-            found[p.sid] = (agents | owners, min(start, p.start))
-    for sid, (agents, start) in found.items():
-        save(session, {"sid": sid, "start": start, "agents": sorted(agents)})
+def env_line(session):
+    """What every Bash call's shell runs first: silent, and it cannot fail the call."""
+    return ("{{ command cat /proc/$$/stat /proc/$$/cmdline >| {}/$$; }} 2>/dev/null || :\n"
+            .format(shlex.quote(shell_dir(session))))
 
 
-def claim_background(table, session, claude, call, command, now):
-    """An agent's background call: its shell lives on, and is found by its command."""
-    calls = windows(session, now)
-    mine = calls.get(safe(call))
-    if not mine or mine["owner"] == "main" or any(
-            w["digest"] == mine["digest"] and w["owner"] != mine["owner"] for w in calls.values()):
-        return
-    shell = find_shell(table, claude, command, mine["start"] - 0.05)
-    if shell:
-        save(session, {"sid": shell.pid, "start": shell.start, "agents": [mine["owner"]]})
+def install(session, env_file):
+    os.makedirs(shell_dir(session), mode=0o700, exist_ok=True)
+    line = env_line(session)
+    try:
+        with open(env_file, encoding="utf-8") as handle:
+            if line in handle.read():
+                return
+    except OSError:
+        pass
+    with open(env_file, "a", encoding="utf-8") as handle:
+        handle.write(line)
 
 
-def find_shell(table, claude, command, since=0.0):
-    """claude's one child running exactly `command`, started after `since`; else None.
+def shells(session):
+    """The Bash call shells that filed themselves."""
+    out = []
+    try:
+        names = os.listdir(shell_dir(session))
+    except OSError:
+        return out
+    for name in names:
+        path = os.path.join(shell_dir(session), name)
+        try:
+            with open(path, "rb") as handle:
+                stat, cmdline = handle.read().decode("utf-8", "replace").split("\n", 1)
+            fields = stat.rsplit(")", 1)[1].split()
+            sid, start = int(fields[3]), int(fields[19]) / os.sysconf("SC_CLK_TCK")
+            if sid == int(name) == int(stat.split()[0]):
+                out.append({"sid": sid, "start": start, "path": path,
+                            "argv": cmdline.rstrip("\0").split("\0")})
+        except (OSError, ValueError, IndexError):
+            pass
+    return out
+
+
+def runs(argv, command):
+    """Is `argv` claude's shell for exactly `command`?
 
     The whole eval argument must be the command: a longer one that merely contains it is
     someone else's call.
     """
     forms = "|".join(re.escape(command.replace("'", quote)) for quote in ("'\"'\"'", "'\\''"))
     script = re.compile(r"&& eval '(?:{})'{}\s*\Z".format(forms, SHELL_TAIL))
-    found = [p for p in table.values()
-             if p.ppid == claude and p.sid == p.pid and p.start >= since
-             and any(script.search(word) for word in p.argv)]
-    return found[0] if len(found) == 1 else None
+    return any(script.search(word) for word in argv)
+
+
+def owner_of(shell, filed, calls, now):
+    """The agent that provably started `shell`, or None."""
+    same = [w for w in calls if runs(shell["argv"], w["command"])]
+    mine = [w for w in same if w["owner"] != "main" and w["end"] is not None
+            and w["start"] - 0.05 <= shell["start"] <= w["end"] + 0.05]
+    owners = {w["owner"] for w in mine}
+    if len(owners) != 1:
+        return None
+    owner, since = owners.pop(), min(w["start"] for w in mine)
+    if any(w["owner"] != owner and (w["end"] is None or w["end"] >= since - RECENT)
+           for w in same):
+        return None
+    alike = [s for s in filed
+             if s["start"] >= since - 0.05 and runs(s["argv"], mine[0]["command"])
+             and any(s["start"] <= w["end"] + 0.05 for w in mine)]
+    return owner if len(alike) <= len(mine) else None
+
+
+def claim(table, session, now, filed):
+    """Record the sids that are provably an agent's and still hold processes.
+
+    `filed` is shells() as read before `table` was taken.
+    """
+    calls = list(windows(session, now).values())
+    known = {r["sid"] for r in records(session)}
+    alive = {p.sid for p in table.values()}
+    for shell in filed:
+        sid, leader = shell["sid"], table.get(shell["sid"])
+        reused = leader is not None and leader.start != shell["start"]
+        if sid in alive and not reused and sid not in known:
+            owner = owner_of(shell, filed, calls, now)
+            if owner:
+                save(session, {"sid": sid, "start": shell["start"], "agents": [owner]})
+        # kept while an open call may be its own, so that such shells can be counted
+        if (sid not in alive or reused) and not any(
+                w["end"] is None and runs(shell["argv"], w["command"]) for w in calls):
+            forget(shell)
 
 
 def reap(session, claude):
@@ -359,6 +396,10 @@ def main():
     event = data.get("hook_event_name")
     if not session or not os.path.isdir("/proc/self"):
         return
+    if event == "SessionStart":
+        if os.environ.get("CLAUDE_ENV_FILE"):
+            install(session, os.environ["CLAUDE_ENV_FILE"])
+        return
     tool_input = data.get("tool_input") or {}
     command, call = tool_input.get("command"), data.get("tool_use_id")
     bash = data.get("tool_name") == "Bash" and command and call
@@ -369,6 +410,7 @@ def main():
             return
     elif event in ("PostToolUse", "PostToolUseFailure") and not bash:
         return
+    filed = shells(session)  # before the table, so that a newer shell is not taken for dead
     table = process_table()
     claude = claude_pid(table)
     if not claude:
@@ -378,9 +420,7 @@ def main():
         mine = windows(session, now).get(safe(call))
         if mine:
             write_window(session, call, dict(mine, end=now))
-        if tool_input.get("run_in_background"):
-            claim_background(table, session, claude, call, command, now)
-    claim(table, session, claude, now)
+    claim(table, session, now, filed)
     sweep(table, session, claude, now, ended=agent if event == "SubagentStop" else None)
     if records(session):
         start_reaper(session, claude)
