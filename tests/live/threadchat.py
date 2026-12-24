@@ -624,6 +624,17 @@ def waiting(run):
     run.open_chat(1, "alpha")
     run.sees("the question under the reply that asked, wrapped", "I asked you.", "? Waiting for you: which",
              "lastword")
+    # the band is cut at half the height; the question, a row of the chat, is not
+    for width, height in ((80, 16), (50, 20)):
+        run.box.tmux(sandbox.OUTER, "resize-window", "-t", "t", "-x", str(width), "-y", str(height))
+        time.sleep(1.5)  # redrawn
+        screen = run.box.screen()
+        run.check("the question's end on a {}x{} terminal".format(width, height),
+                  len(screen.rstrip("\n").split("\n")) <= height
+                  and "lastword" in screen.rpartition("I asked you.")[2])
+    run.box.tmux(sandbox.OUTER, "resize-window", "-t", "t", "-x", "120", "-y", "40")
+    time.sleep(1.5)
+    run.sees("and on the large one again", "? Waiting for you: which", "lastword")
     run.click("gamma")
     run.sees("a chat with no rows, no reason given", "? Waiting for you", "!Waiting for you:",
              "!I asked you.")

@@ -85,6 +85,9 @@ let commandLine = ''
 let commandChat = 0
 const streams: Record<string, string> = {}
 
+/** The line a waiting thread's chat ends with. */
+const waitLine = (question: string): string => `? Waiting for you${question === '' ? '' : `: ${question}`}`
+
 const run = ($: EngineInterface, argv: string[]) => $.process.run(argv, { timeoutMs: 20000 })
 const root = ($: EngineInterface): string => `${$.plugin.root}/../..`
 const log = ($: EngineInterface, text: string) => $.ui.log(text, { to: 'debug' })
@@ -432,7 +435,8 @@ export const register: Register = on => {
   })
 
   // Which transcript is on screen: the band above the prompt is asked again at every switch.
-  // Under the last row of a waiting thread's chat, rows or none, it also holds the question.
+  // A waiting thread's question is here only when its chat has no row to stand under: the band
+  // is cut at half the terminal's height, the transcript's rows are not.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const shown = e.props.view.agentId ?? null
     if (shown !== view) {
@@ -441,15 +445,14 @@ export const register: Register = on => {
     }
     const own = await next(e)
     const n = await read($, selAtom)
-    const question = (await read($, modelAtom)).waiting?.[String(n)]
-    if (shown !== null || n === 0 || question === undefined) return own
+    const model = await read($, modelAtom)
+    const question = model.waiting?.[String(n)]
+    if (shown !== null || n === 0 || question === undefined || model.foot[String(n)] !== undefined) return own
     const { Box, Text } = $.ui.resolve(e)
     return (
       <Box flexDirection="column">
         {own}
-        <Box marginTop={1}>
-          <Text color="warning" bold>? Waiting for you{question === '' ? '' : `: ${question}`}</Text>
-        </Box>
+        <Text color="warning" bold>{waitLine(question)}</Text>
       </Box>
     )
   })
@@ -477,13 +480,15 @@ export const register: Register = on => {
       const isBare = isLaterBlock(id) || (e.component === 'ToolUse' && !e.props.isRunning)
       const keys = e.component === 'ToolGroup' ? calls : isBare ? [] : [rowId(id)]
       const blocks = keys.flatMap(k => (k === undefined ? undefined : model.tail[k]) ?? []).filter(b => b.thread === n)
-      if (keys.includes(model.foot[String(n)] ?? '')) {
+      const isFoot = keys.includes(model.foot[String(n)] ?? '')
+      const question = isFoot ? model.waiting?.[String(n)] : undefined
+      if (isFoot) {
         for (const [agent, text] of Object.entries(await read($, streamsAtom))) {
           const [owner, name] = model.agents[agent] ?? [0, '']
           if (owner === n) blocks.push({ thread: n, kind: 'text', name, text: `${text}…` })
         }
       }
-      if (blocks.length === 0) return own
+      if (blocks.length === 0 && question === undefined) return own
       const draw = (b: ThreadChatBlock) => {
         switch (b.kind) {
           case 'result':
@@ -514,7 +519,15 @@ export const register: Register = on => {
             )
         }
       }
-      return <Box flexDirection="column">{own}{blocks.map(draw)}</Box>
+      return (
+        <Box flexDirection="column">
+          {own}
+          {blocks.map(draw)}
+          {question === undefined ? null : (
+            <Box marginTop={1}><Text color="warning" bold>{waitLine(question)}</Text></Box>
+          )}
+        </Box>
+      )
     },
   )
 }
