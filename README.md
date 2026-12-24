@@ -362,8 +362,8 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
 - A tool banned in one project only is a `check:` on that project's plan, routed by
   `plans route`: e.g. `PreToolUse:mcp__claude-in-chrome__computer echo 'Use
   javascript_tool, get_page_text or navigate instead'; exit 1`.
-- A subagent ends within `PLAUDE_AGENT_TIME_LIMIT` seconds (default 600) of its first tool
-  call (`hooks/agent-time-limit.py`). A Bash call that would reach past the limit has its
+- A subagent ends within 10 minutes of its first tool
+  call (`hooks/agent-time-limit.py`; no setting changes it). A Bash call that would reach past the limit has its
   timeout cut to the time left (`updatedInput`; no permission decision, so what would be
   asked about still is). From the limit on only `StructuredOutput` and `SubagentHandback`
   pass, plus `git add/commit/status/diff` for one more minute.

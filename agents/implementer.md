@@ -16,7 +16,7 @@ You implement one scoped change.
 - Never merge, push to main, restart services or edit settings.
 - A brief that is a list of commands to run verbatim (a shell pass): run them, judge
   nothing, return what they printed.
-- Stop within the time limit (PLAUDE_AGENT_TIME_LIMIT, default 10 minutes): commit what works, then report what is left for a fresh agent.
+- Stop within the time limit (10 minutes): commit what works, then report what is left for a fresh agent.
 
 Report: branch, commit sha, files changed, tests run with their result, and what is
 left undone.

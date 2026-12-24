@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: a subagent task runs at most PLAUDE_AGENT_TIME_LIMIT.
+"""PreToolUse hook: a subagent task runs at most 10 minutes.
 
 Who is who: hook input from a subagent (Agent tool or Workflow agent) carries
 `agent_id` (and `agent_type`); a call without `agent_id` is the main session,
@@ -7,8 +7,8 @@ which is never limited.
 
 The first call seen for an agent id is recorded in a state file under
 ${TMPDIR:-/tmp}/plaude-agent-time-limit-<uid>/ (entries older than a day are
-removed). The limit is PLAUDE_AGENT_TIME_LIMIT seconds (default 600, i.e. 10 minutes) from
-that first call.
+removed). The limit is 10 minutes (LIMIT) from that first call; it is one number in the code,
+and no environment variable or setting changes it.
 
   * Before the limit, a Bash call whose timeout (the one asked for, else the default of
     BASH_DEFAULT_TIMEOUT_MS or 120 s) reaches past it gets the time left as its timeout,
@@ -32,8 +32,7 @@ import sys
 import tempfile
 import time
 
-LIMIT_ENV = "PLAUDE_AGENT_TIME_LIMIT"
-DEFAULT_LIMIT = 600
+LIMIT = 600  # seconds
 DAY = 86400
 GRACE = 60  # seconds past the limit in which the git wrap-up still runs
 BASH_DEFAULT_MS = 120000  # Claude Code's own, unless the two env variables say otherwise
@@ -131,12 +130,11 @@ def main():
     start = first_seen(str(agent_id), now)
     if data.get("tool_name") in ALLOWED_TOOLS:
         return
-    limit = float(os.environ.get(LIMIT_ENV) or DEFAULT_LIMIT)
     ran = now - start
-    end = limit + GRACE if wrap_up_call(data) else limit
+    end = LIMIT + GRACE if wrap_up_call(data) else LIMIT
     if ran >= end:
-        reason = (REASON % (describe(limit), describe(GRACE)) if ran < limit + GRACE
-                  else OVER % describe(limit))
+        reason = (REASON % (describe(LIMIT), describe(GRACE)) if ran < LIMIT + GRACE
+                  else OVER % describe(LIMIT))
         answer(permissionDecision="deny", permissionDecisionReason=reason)
         return
     updated = capped_input(tool_input, end - ran) if bash else None
