@@ -304,10 +304,10 @@ contract:
 - Agent names (`hooks/agent-named.py`, the one place that decides them): in the main
   session each launch is named `<glyph>-<role>`, the role being `subagent_type` (`workflow`
   for a Workflow), e.g. `♫♫-implementer`. Claude Code's list shows a workflow by its script's
-  `meta.name`, so the hook puts the glyph there too (`♫♫-docs-check`) for a `script` or
-  `scriptPath` launch; a workflow launched by its saved name keeps its plain row,
-  unless `plaude-thread workflow <N> <saved name | path | run id> <task-name>` first writes a
-  copy named `♫♫-<task-name>` and prints the `scriptPath` and `args` to launch it with. When the thread's own agent type exists (below),
+  `meta.name`, so the hook refuses one not named `♫♫-<task-name>` (a saved workflow's own name
+  is no task name), and a resume that passes no script:
+  `plaude-thread workflow <N> <saved name | path | run id> <task-name>` writes a
+  copy so named and prints the `scriptPath` and `args` to launch it with. When the thread's own agent type exists (below),
   the agent list's first column shows the name, so the Agent call's `description` is the
   task only (a leading name the caller typed is removed); otherwise the hook leads
   `description` with the name (`♫♫-implementer: <task>`; one already led by it is kept).
@@ -332,7 +332,7 @@ contract:
   (its timeout is 10 s): a lock held longer refuses the launch, so none runs unrecorded.
 - Thread agent types: `install.sh` writes one copy of each role agent (the code roles
   implementer, verifier, auditor, planner, and the writing workflows' outliner, writer,
-  critic, reader, runner) per thread 1..8 into the agents directory
+  critic, reader, runner) per thread 1..9 into the agents directory
   (`hooks/threadagents.py`): `♪-implementer.md`, `♫-implementer.md`, ... with `name:` set
   to that and the body unchanged, marked as plaude's, refreshed and pruned on every
   install (a file of the same name without the mark is left alone). The naming hook
@@ -354,7 +354,8 @@ contract:
   script that calls `plaudeType` without defining it gets the line added after its `meta`
   block, or, where that is not safe, is refused, naming the file whose helper line to copy). The
   hook sets `args.plaudeTypes` to the thread's types, from which the helper maps the role;
-  any other type throws at the spawn. A call without `agentType`, with a role plaude does
+  any other type throws at the spawn. A thread whose types are not installed takes no Workflow
+  (run `install.sh`). A call without `agentType`, with a role plaude does
   not know (one of the nine above), or with a type it cannot resolve is refused with the
   call's line, as is a script it cannot find, and every Workflow when the check itself
   cannot run (it fails closed). `plaude-thread workflow` writes a copy that passes: the

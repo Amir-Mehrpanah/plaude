@@ -170,7 +170,7 @@ class Command(Base):
         self.assertEqual(len(self.launch("4", "docs")), 3)
         os.remove(os.path.join(agents, "\u266b\u266b-writer.md"))
         self.assertIn("install.sh", self.launch("4", "docs")[3])
-        self.assertEqual(len(self.launch("9", "last")), 3)  # thread 9 never has copies
+        self.assertEqual(len(self.launch("9", "last")), 3)
 
     def test_an_inherited_autosync_variable(self):
         for env, declares in (

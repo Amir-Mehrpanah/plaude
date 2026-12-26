@@ -1,9 +1,8 @@
 """Replays of whole turns through the hooks as Claude Code calls them (payload plus
 transcript, in the entry shapes Claude Code 2.1.355 writes): which thread a launch belongs
 to in a turn Claude Code opened itself, when the idle-thread reminder is due, and the
-thread's glyph in a workflow's name."""
+check of a workflow's name."""
 import datetime
-import importlib.util
 import json
 import os
 import shutil
@@ -16,6 +15,7 @@ import notifyguard  # noqa: F401  (stub notifier and sound player for every test
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "hooks"))
+import threadagents  # noqa: E402
 import threads  # noqa: E402
 
 NAMED = os.path.join(ROOT, "hooks", "agent-named.py")
@@ -99,11 +99,18 @@ class Session(unittest.TestCase):
                        stdout=subprocess.DEVNULL)
         self.result(tool)
 
-    def launch(self, task="w1", **tool_input):
-        """A Workflow call; the thread it was recorded on, or the refusal's text."""
+    def launch(self, task="w1", on=None, **tool_input):
+        """A Workflow call; the thread it was recorded on, or the refusal's text.
+        `on`: the thread its default script is named for, else the current one."""
+        agents = os.path.join(self.config, "agents")
+        if not os.path.isdir(agents):
+            threadagents.write(agents)
         tool = self.call("Workflow")
+        if not tool_input:
+            glyph = threads.glyph(on or threads.load(S).get("current") or 1, False)
+            tool_input = {"script": SCRIPT.replace("'docs", "'%s-docs" % glyph)}
         call = {"tool_name": "Workflow", "tool_use_id": tool,
-                "tool_input": tool_input or {"script": SCRIPT}}
+                "tool_input": tool_input}
         self.out = self.hook(NAMED, dict(call, hook_event_name="PreToolUse"))
         if self.out.get("permissionDecision") == "deny":
             self.result(tool)
@@ -163,7 +170,7 @@ class HarnessTurns(Session):
     def test_the_notified_tasks_thread_wins_over_the_latest_declaration(self):
         self.two_threads()
         self.user(self.notice("w1"))
-        self.assertEqual(self.launch("w3"), 1)
+        self.assertEqual(self.launch("w3", on=1), 1)
 
     def test_an_agents_hand_back_names_its_thread(self):
         self.two_threads()
@@ -171,7 +178,7 @@ class HarnessTurns(Session):
                            "background_tasks": [{"id": "w2", "status": "running"}]})
         self.user('Another Claude session sent a message:\n<agent-message from="w1">done',
                   isMeta=True)
-        self.assertEqual(self.launch("w3"), 1)
+        self.assertEqual(self.launch("w3", on=1), 1)
 
     def test_a_declaration_in_the_turn_wins(self):
         self.two_threads()
@@ -183,13 +190,13 @@ class HarnessTurns(Session):
         self.two_threads()
         self.user(self.notice("w1"))
         self.assertEqual(self.stop("w2")["decision"], "block")
-        self.assertEqual(self.launch("w3"), 1)
+        self.assertEqual(self.launch("w3", on=1), 1)
 
     def test_an_unknown_task_falls_back_to_the_latest_declaration(self):
         self.two_threads()
         self.stop_task("w2")
         self.user("# Autonomous loop tick", isMeta=True)
-        self.assertEqual(self.launch("w3"), 2)
+        self.assertEqual(self.launch("w3", on=2), 2)
 
     def test_an_unconsumed_older_declaration_is_no_declaration_of_this_turn(self):
         # interrupted before its Stop: the declaration of 2 is still in the record
@@ -198,7 +205,7 @@ class HarnessTurns(Session):
         self.declare("2", "beta")
         self.user("[Request interrupted by user]")
         self.user(self.notice("w1"))
-        self.assertEqual(self.launch("w3"), 1)
+        self.assertEqual(self.launch("w3", on=1), 1)
 
     def test_tasks_of_two_threads_are_ambiguous(self):
         self.two_threads()
@@ -286,7 +293,7 @@ class HarnessTurns(Session):
     def test_one_agent_per_thread_holds(self):
         self.two_threads()
         self.user("# Autonomous loop tick", isMeta=True)
-        got = self.launch("w3")  # thread 2, where w2 still runs
+        got = self.launch("w3", on=2)  # thread 2, where w2 still runs
         self.assertIn("is live on thread 2", got)
         self.assertNotIn("this turn, `", got)
 
@@ -364,71 +371,30 @@ class IdleReminder(Session):
             self.assertIn("1 (alpha)", self.prompted())
 
 
-class WorkflowGlyph(Session):
-    """The agent list shows a workflow by its script's meta.name: the hook leads it with
-    the thread's glyph."""
+class WorkflowName(Session):
+    """The agent list shows a workflow by its script's meta.name: checked, never rewritten."""
 
-    def setUp(self):
-        super().setUp()
+    def test_a_named_script_keeps_its_name_and_a_bare_one_is_refused(self):
         self.user("do it")
         self.declare("2", "beta")
-
-    def named(self, script, task="w1"):
-        self.assertEqual(self.launch(task, script=script), 2)
-        self.stop_task(task)
-        return self.out["updatedInput"]["script"]
-
-    def test_the_glyph_leads_the_name(self):
-        self.assertEqual(self.named(SCRIPT), SCRIPT.replace("'docs", "'%s-docs" % TWO))
-
-    def test_braille_while_muted(self):
-        open(os.path.join(self.config, "plaude-muted"), "w").close()
-        self.assertIn("name: '\u2803-docs-check'", self.named(SCRIPT))
-
-    def test_a_glyph_already_there_is_replaced(self):
-        for n, old in enumerate(("\u266b\u266a-", "\u2807-", TWO + "-", "\\u266b\\u266A-", "\\u2807-")):
-            script = SCRIPT.replace("'docs", "'" + old + "docs")
-            self.assertIn("name: '%s-docs-check'" % TWO, self.named(script, "w%d" % n), old)
-
-    def test_only_the_name_of_meta_changes(self):
-        head = "// name: 'c'\nexport const meta = { phases: [{ title: 'T', name: 'p' }], "
-        tail = " }\nconst x = { name: 'y' }\nawait agent('x', { agentType: 'implementer' })\n"
-        for n, (key, quote) in enumerate((("name", '"'), ("'name'", "'"), ("name", "`"))):
-            got = self.named(head + key + ": " + quote + "docs" + quote + tail, "w%d" % n)
-            self.assertEqual(got, head + key + ": " + quote + TWO + "-docs" + quote + tail)
-        for n, value in enumerate(("title", "`a${1}`", "'a' + 'b'")):  # Claude Code's to refuse
-            script = head + "name: " + value + tail
-            self.launch("v%d" % n, script=script)
-            self.assertNotIn(TWO, json.dumps(self.out["updatedInput"]["script"], ensure_ascii=False))
-            self.stop_task("v%d" % n)
-
-    def test_a_script_path_runs_inline_under_the_glyph(self):
+        good = SCRIPT.replace("'docs", "'%s-docs" % TWO)
         path = os.path.join(self.config, "wf.js")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(SCRIPT.replace("'implementer'", "plaudeType('implementer')"))
-        self.assertIn("plaudeType", str(self.launch(scriptPath=path)))  # no helper: as before
-        spec = importlib.util.spec_from_file_location("agent_named", NAMED)
-        named = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(named)
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(named.PLAUDE_TYPE_HELPER)
-        with open(path, encoding="utf-8") as handle:
-            source = handle.read()
-        self.assertEqual(self.launch(scriptPath=path, resumeFromRunId="wf_1"), 2)
-        updated = self.out["updatedInput"]
-        self.assertNotIn("scriptPath", updated)
-        self.assertEqual(updated["script"], source.replace("'docs", "'%s-docs" % TWO))
-        self.assertEqual(updated["resumeFromRunId"], "wf_1")
-
-    def test_a_saved_name_and_a_bare_resume_stay(self):
-        os.makedirs(os.path.join(self.config, "workflows"))
-        shutil.copy(os.path.join(ROOT, "workflows", "plaude-step-loop.js"),
-                    os.path.join(self.config, "workflows"))
-        for n, given in enumerate(({"name": "plaude-step-loop"}, {"resumeFromRunId": "wf_1"})):
-            self.assertEqual(self.launch("w%d" % n, **given), 2)
-            self.stop_task("w%d" % n)
-            updated = self.out["updatedInput"]
-            self.assertEqual({k: v for k, v in updated.items() if k != "args"}, given)
+        for n, extra in enumerate(({}, {"resumeFromRunId": "wf_1"})):
+            for script, want in ((SCRIPT, None), (good, 2)):
+                for form in ("script", "scriptPath"):
+                    with open(path, "w", encoding="utf-8") as handle:
+                        handle.write(script.replace("'implementer'", "'%s-implementer'" % TWO))
+                    given = dict(extra, **{form: path if form == "scriptPath" else script})
+                    task = "w%d%s" % (n, form)
+                    got = self.launch(task, **given)
+                    if want is None:
+                        self.assertIn("Workflow refused", str(got))
+                        continue
+                    self.assertEqual(got, want)
+                    self.stop_task(task)
+                    updated = self.out["updatedInput"]
+                    self.assertIn("name: '%s-docs-check'" % TWO, updated.get("script", good))
+                    self.assertEqual(updated.get("scriptPath"), given.get("scriptPath"))
 
 
 if __name__ == "__main__":

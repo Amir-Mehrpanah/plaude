@@ -21,6 +21,7 @@ LIMIT = os.path.join(ROOT, "hooks", "agent-time-limit.py")
 NOTIFY = os.path.join(ROOT, "hooks", "notify.py")
 THREAD = os.path.join(ROOT, "bin", "plaude-thread")
 S = "sess-q"
+META = "export const meta = { name: '\u266b\u266b-fix-login' }\n"  # thread 4's
 
 
 class Base(unittest.TestCase):
@@ -66,7 +67,12 @@ class Base(unittest.TestCase):
         tool_input = {"subagent_type": role, "description": description, "prompt": "do x",
                       "model": "sonnet"}
         if name == "Workflow":
-            tool_input = {"script": "await agent('x', { agentType: 'implementer' })"}
+            import threadagents
+            if not os.path.isdir(os.path.join(self.config, "agents")):
+                threadagents.write(os.path.join(self.config, "agents"))
+            glyph = threads.glyph(threads.load(S).get("current") or 1, False)
+            tool_input = {"script": "export const meta = { name: '%s-fix-login' }\n"
+                                    "await agent('x', { agentType: 'implementer' })" % glyph}
         return self.hook(NAMED, {"hook_event_name": "PreToolUse", "session_id": S,
                                  "tool_name": name, "tool_use_id": tool,
                                  "tool_input": tool_input})
@@ -132,8 +138,8 @@ class Names(Base):
         self.assertEqual(self.launch("verifier", "t3", name="Workflow")["permissionDecision"],
                          "deny")
         threads.declare(S, 2, "beta")  # another thread: another glyph, its own agent
-        self.assertEqual(self.launch("implementer", "t4")["updatedInput"]["description"],
-                         "\u266b-implementer: fix the parser")
+        self.assertEqual(self.launch("implementer", "t4")["updatedInput"]["subagent_type"],
+                         "\u266b-implementer")
 
     def test_post_binds_and_the_end_frees_the_name(self):
         threads.declare(S, 1, "alpha")
@@ -239,8 +245,8 @@ class MutedNames(Base):
         p = subprocess.run([sys.executable, THREAD, "2", "beta"], env=env,
                            stdout=subprocess.PIPE, universal_newlines=True)
         self.assertEqual(p.stdout.split("\n")[0], "2")  # declared while muted
-        self.assertEqual(self.launch()["updatedInput"]["description"],
-                         "\u2803-implementer: fix the parser")
+        self.assertEqual(self.launch()["updatedInput"]["subagent_type"],
+                         "\u2803-implementer")
 
     def test_muted_launch_runs_the_braille_type(self):
         import threadagents
@@ -358,7 +364,7 @@ class ThreadTypes(Base):
         import threadagents
         agents = os.path.join(self.config, "agents")
         written = threadagents.write(agents)
-        self.assertEqual(len(written), 16 * len(threadagents.ROLES))  # each role x threads 1..8 x notes and braille
+        self.assertEqual(len(written), 18 * len(threadagents.ROLES))  # each role x threads 1..9 x notes and braille
         for name in ("\u266b\u266a-verifier", "\u2807-verifier", "\u28ff-planner"):
             with open(os.path.join(agents, name + ".md"), encoding="utf-8") as h:
                 text = h.read()
@@ -381,14 +387,21 @@ class ThreadTypes(Base):
             threads.declare(S, n, "delta")
             out = self.launch("verifier", "t%d" % (n + 10), description=typed)
             self.assertEqual(out["updatedInput"]["description"], task)
-        threads.declare(S, 9, "delta")  # no copy for thread 9: the name leads the description
+        threads.declare(S, 9, "delta")
+        last = "\u266b\u266b\u266b\u266b\u266a-verifier"
+        out = self.launch("verifier", "t9")
+        self.assertEqual(out["updatedInput"]["subagent_type"], last)
+        record = threads.load(S)
+        threads.unreserve(record, "t9")
+        threads.save(S, record)
+        os.remove(os.path.join(agents, last + ".md"))  # no copy: the name leads the description
         out = self.launch("verifier", "t4")
         self.assertEqual((out["updatedInput"]["subagent_type"], out["updatedInput"]["description"]),
                          ("verifier", "\u266b\u266b\u266b\u266b\u266a-verifier: fix the parser"))
         # a refresh prunes its own stale copies and never touches the user's files
-        own = os.path.join(agents, "\u266b\u266b\u266b\u266b\u266a-implementer.md")
+        own = os.path.join(agents, "\u266b\u266b\u266b\u266b\u266b-implementer.md")
         shutil.copy(os.path.join(agents, "\u266a-implementer.md"), own)
-        own_dots = os.path.join(agents, "\u28ff\u2801-implementer.md")
+        own_dots = os.path.join(agents, "\u28ff\u2803-implementer.md")
         shutil.copy(os.path.join(agents, "\u2801-implementer.md"), own_dots)
         mine = os.path.join(agents, "\u266a-novelist.md")
         with open(mine, "w") as h:
@@ -454,7 +467,7 @@ class WorkflowAgentTypes(Base):
         self.assertFalse(threads.load(S)["threads"]["4"].get("pending"))  # nothing reserved
 
     def test_inline_literal_types_become_the_threads_own(self):
-        script = ("const a = await agent('x', { agentType: 'implementer', model: 'm' })\n"
+        script = (META + "const a = await agent('x', { agentType: 'implementer', model: 'm' })\n"
                   "const b = await agent(\"y\", {agentType: \"\u266a-verifier\"})\n"
                   "const c = await agent(`z`, { label: 'agentType: nope', agentType: 'planner' })\n")
         out = self.run_wf({"script": script, "args": {"k": 1}})
@@ -474,7 +487,7 @@ class WorkflowAgentTypes(Base):
         # literal types are rewritten in an inline script only: refused here
         self.denied(self.run_wf({"scriptPath": path}), "plaudeType", "w.js")
         with open(path, "w") as h:
-            h.write(self.named.PLAUDE_TYPE_HELPER + "\n" + HELPER_USE)
+            h.write(META + self.named.PLAUDE_TYPE_HELPER + "\n" + HELPER_USE)
         out = self.run_wf({"scriptPath": path}, tool="w2")
         # the shipped helper reads the types from args: nothing in the script changes
         self.assertEqual(out["updatedInput"], {"scriptPath": path, "args": {"plaudeTypes": self.own}})
@@ -493,13 +506,18 @@ class WorkflowAgentTypes(Base):
         writing = os.path.join(ROOT, "skills", "orchestrator", "workflows")
         for n, name in enumerate(("write-document", "write-part", "write-section",
                                   "write-paragraph", "revise-paragraph")):
-            out = self.run_wf({"scriptPath": os.path.join(writing, name + ".js")}, tool="p%d" % n)
+            with open(os.path.join(writing, name + ".js"), encoding="utf-8") as h:
+                script = h.read().replace('"%s"' % name, '"\u266b\u266b-fix-login"', 1)
+            path = os.path.join(self.config, name + ".js")
+            with open(path, "w", encoding="utf-8") as h:
+                h.write(script)
+            out = self.run_wf({"scriptPath": path}, tool="p%d" % n)
             self.assertEqual(out["updatedInput"]["args"], {"plaudeTypes": self.own}, name)
             record = threads.load(S)
             threads.unreserve(record, "p%d" % n)
             threads.save(S, record)
 
-    def test_named_workflow_resolves_and_the_shipped_ones_pass(self):
+    def test_a_named_workflow_is_read_and_its_bare_name_refused(self):
         project = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, project, True)
         saved = os.path.join(self.config, "workflows")
@@ -507,11 +525,7 @@ class WorkflowAgentTypes(Base):
         for name in ("plaude-step-loop", "plaude-round"):
             shutil.copy(os.path.join(ROOT, "workflows", name + ".js"), saved)
             out = self.run_wf({"name": name, "args": {"parent": "p"}}, tool=name, cwd=project)
-            self.assertEqual(out["updatedInput"], {"name": name, "args": {
-                "parent": "p", "plaudeTypes": self.own}}, name)
-            record = threads.load(S)
-            threads.unreserve(record, name)
-            threads.save(S, record)
+            self.denied(out, "`plaude-thread workflow 4 %s <task-name>`" % name)
         local = os.path.join(project, ".claude", "workflows")
         os.makedirs(local)
         with open(os.path.join(local, "plaude-round.js"), "w") as h:  # the project's own first
@@ -571,9 +585,9 @@ class WorkflowAgentTypes(Base):
 
     def test_a_missing_helper_is_added_after_the_meta_block(self):
         helper = self.named.PLAUDE_TYPE_HELPER
-        for n, meta in enumerate(("export const meta = { name: 'a', x: { y: '}' } }",
-                                  "// top\nexport const meta = {\n  name: 'a',\n};",
-                                  "export const meta = { name: 'a' } // note")):
+        for n, meta in enumerate(("export const meta = { name: '\u266b\u266b-a', x: { y: '}' } }",
+                                  "// top\nexport const meta = {\n  name: '\u266b\u266b-a',\n};",
+                                  "export const meta = { name: '\u266b\u266b-a' } // note")):
             out = self.run_wf({"script": meta + "\n" + HELPER_USE}, tool="h%d" % n)
             self.assertNotIn("permissionDecision", out, meta)
             new = out["updatedInput"]["script"]
@@ -617,7 +631,7 @@ class WorkflowAgentTypes(Base):
         import threadagents
         open(os.path.join(self.config, "plaude-muted"), "w").close()
         dots = {r: "\u2847-" + r for r in threadagents.ROLES}
-        script = ("await agent('x', { agentType: '\u2847-implementer' })\n"
+        script = (META + "await agent('x', { agentType: '\u2847-implementer' })\n"
                   "await agent('y', { agentType: 'writer' })\n")
         out = self.run_wf({"script": script})
         self.assertEqual(out["updatedInput"]["args"], {"plaudeTypes": dots})
@@ -637,9 +651,27 @@ class WorkflowAgentTypes(Base):
         lines = p.stdout.splitlines()
         self.assertEqual((json.loads(lines[0]), lines[1:]), (["\u2847-critic"] * 3, ["threw"]))
 
-    def test_resume_is_not_rechecked_but_gets_the_types(self):
-        out = self.run_wf({"name": "gone", "resumeFromRunId": "wf_1", "args": {"a": 1}})
-        self.assertEqual(out["updatedInput"]["args"], {"a": 1, "plaudeTypes": self.own})
+    def test_a_resume_without_a_script_is_refused(self):
+        for given in ({}, {"name": "gone"}):
+            self.denied(self.run_wf(dict(given, resumeFromRunId="wf_1", args={"a": 1})),
+                        "`plaude-thread workflow 4 wf_1 <task-name>`", "with resumeFromRunId")
+
+    def test_a_script_not_named_for_its_thread_and_task_is_refused(self):
+        body = "await agent('x', { agentType: 'writer' })"
+        for meta, word in (("", "no name"), ("title: 'a'", "no name"), ("name: x", "literal"),
+                           ("name: `a${1}`", "literal"), ("name: 'a' + 'b'", "literal"),
+                           ("name: 'fix'", "must be \u266b\u266b-<task name>"),
+                           ("name: '\u266b-fix'", "must be \u266b\u266b-"),
+                           ("name: '\u266b\u266b-plaude-round'", "own name")):
+            for extra in ({}, {"resumeFromRunId": "wf_1"}):
+                script = "export const meta = { %s }\n%s" % (meta, body) if meta else body
+                self.denied(self.run_wf(dict(extra, script=script)), word)
+        self.denied(self.run_wf({}), "names no script")
+
+    def test_a_thread_without_its_types_takes_no_workflow(self):
+        os.remove(os.path.join(self.config, "agents", "\u266b\u266b-critic.md"))
+        self.denied(self.run_wf({"script": META + "await agent('x', { agentType: 'writer' })"}),
+                    "thread 4", os.path.join(ROOT, "install.sh"))
 
     def test_a_nested_workflow_is_refused(self):
         for script in ("await workflow('other', {})\n" + "await agent('x', { agentType: 'writer' })",
@@ -704,7 +736,7 @@ class WorkflowAgentTypes(Base):
                 (H + "args = { plaudeTypes: 1 }\nawait agent('x', { agentType: plaudeType('w') })",
                  ("plaudeTypes outside",)),
                 (H + "args = {}\nawait agent('x', { agentType: plaudeType('w') })", ("assigns or declares `args`",)),
-                ("const f = (args) => 1\nawait agent('x', { agentType: 'writer' })", ()),
+                (META + "const f = (args) => 1\nawait agent('x', { agentType: 'writer' })", ()),
                 ):
             out = self.run_wf({"script": script})
             if words:
@@ -719,10 +751,10 @@ class WorkflowAgentTypes(Base):
     def test_good_forms_pass(self):
         H = self.named.PLAUDE_TYPE_HELPER + "\n"
         for n, script in enumerate((
-                H + "await agent('x', { label: 'l', agentType: plaudeType('writer'), })",
-                H + "await agent('x', { schema, agentType: plaudeType(st.agentType) })",
-                H + "await agent(`p ${a}`, {\n  agentType: plaudeType(\"critic\"),\n  model: m })",
-                "await agent('x', { agentType: 'reader' })")):
+                META + H + "await agent('x', { label: 'l', agentType: plaudeType('writer'), })",
+                META + H + "await agent('x', { schema, agentType: plaudeType(st.agentType) })",
+                META + H + "await agent(`p ${a}`, {\n  agentType: plaudeType(\"critic\"),\n  model: m })",
+                META + "await agent('x', { agentType: 'reader' })")):
             out = self.run_wf({"script": script}, tool="g%d" % n)
             self.assertNotIn("permissionDecision", out, script)
             record = threads.load(S)
@@ -736,7 +768,8 @@ class WorkflowAgentTypes(Base):
         with open(path, "w") as h:
             h.write("await agent('x', { agentType: kind })\n")
         self.denied(self.run_wf({"resumeFromRunId": "wf_1", "scriptPath": path}), "cannot resolve")
-        out = self.run_wf({"resumeFromRunId": "wf_1", "script": "await agent('x', { agentType: 'writer' })"})
+        out = self.run_wf({"resumeFromRunId": "wf_1", "script":
+                           META + "await agent('x', { agentType: 'writer' })"})
         self.assertIn("\u266b\u266b-writer", out["updatedInput"]["script"])
 
     def test_a_builtin_workflow_name_is_refused_with_the_way_out(self):
@@ -846,6 +879,38 @@ class WorkflowCommand(Base):
         self.passes(self.prepared(self.path))
         with open(os.path.join(self.copies, ".gitignore")) as h:
             self.assertEqual(h.read(), "*\n")
+
+    def test_the_refusals_command_makes_a_launch_that_passes(self):
+        kept = os.path.join(self.config, "projects", "-p", S, "workflows", "scripts")
+        os.makedirs(kept)
+        old = os.path.join(kept, "plaude-round-wf_1.js")  # an old bare run
+        shutil.copy(os.path.join(ROOT, "workflows", "plaude-round.js"), old)
+        spaced = os.path.join(self.project, "my flow.js")
+        shutil.copy(old, spaced)
+        for given in ({"name": "plaude-round"}, {"scriptPath": spaced},
+                      {"resumeFromRunId": "wf_1"},
+                      {"name": "plaude-round", "resumeFromRunId": "wf_1"},
+                      {"scriptPath": old, "resumeFromRunId": "wf_1"}):
+            with self.subTest(given):
+                out = self.run_wf(given, cwd=self.project)
+                self.assertEqual(out["permissionDecision"], "deny")
+                command = out["permissionDecisionReason"].split("`")[1]
+                self.assertTrue(command.startswith("plaude-thread workflow 4 "), command)
+                done = subprocess.run(
+                    ["bash", "-c", '"$PY" "$TOOL" ' + command.split(" ", 1)[1].replace(
+                        "<task-name>", "fix-login")], cwd=self.project,
+                    env=dict(self.env, PY=sys.executable, TOOL=THREAD, CLAUDE_CODE_SESSION_ID=S),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                self.passes(json.loads(done.stdout))  # fresh, and with resumeFromRunId
+
+    def test_a_long_path_keeps_the_refusal_whole(self):
+        deep = os.path.join(self.project, *["d" * 60] * 6)
+        os.makedirs(deep)
+        path = os.path.join(deep, "w.js")
+        shutil.copy(os.path.join(ROOT, "workflows", "plaude-round.js"), path)
+        out = self.run_wf({"scriptPath": path}, cwd=self.project)  # hook() checks the length
+        self.assertIn("workflow 4 <path> <task-name>", out["permissionDecisionReason"])
 
     def test_muted_the_copy_is_in_braille(self):
         open(os.path.join(self.config, "plaude-muted"), "w").close()

@@ -193,8 +193,7 @@ def launch_lines(n):
     lines = [threads.glyph(n, threads.muted()),
              json.dumps({named.TYPES_ARG: types}, ensure_ascii=False),
              "plaude-thread workflow {} <saved name | path | run id> <task-name>".format(n)]
-    # install.sh writes no copies for thread 9: there the plain roles are right
-    if n in named.threadagents.THREADS and any(role == kind for role, kind in types.items()):
+    if any(role == kind for role, kind in types.items()):
         lines.append("Some agent types are not installed: run {}".format(os.path.join(
             os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "install.sh")))
     return lines

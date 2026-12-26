@@ -45,7 +45,7 @@ plan autosync run, where `plaude-thread` cannot declare:
     flow is unchanged). With the thread's own agent type (below), whose name the agent
     list's first column already shows, `description` is the task only: a leading
     `<glyph>-<role>` the caller typed is removed (an empty one becomes the role).
-    Without that type (thread 9, another role) the name shows nowhere else, so
+    Without that type (another role, not installed) the name shows nowhere else, so
     `description` is led by it, `♫♫-implementer: <short task>` (one already led by it is
     kept as is). Only `description` is touched: the Agent
     tool's schema allows no extra key (additionalProperties false), so an unknown `name`
@@ -91,20 +91,20 @@ plan autosync run, where `plaude-thread` cannot declare:
     passing call gets args.plaudeTypes = {role: the thread's own
     type, or the bare role where none is installed} (a caller's own value is replaced),
     and args.stages.*.agentType (plaude-round's role map) must be plaude roles. Several
-    agents of one role in one workflow are fine: they all show as ♫♫-<role>. A resume
-    (resumeFromRunId) alone, or with its name, reruns a script checked at its start: it
-    is not read again, and gets args.plaudeTypes all the same; a resume that supplies a
-    script or scriptPath is checked like a fresh call. The Workflow's own name,
-    ♫♫-workflow, is held on the thread. Claude Code's agent list shows a workflow by its
-    script's meta.name, so an inline script's name gets the thread's glyph in front
-    (glyph_named(): ♫♫-docs-check), and a script at scriptPath is passed inline with it
-    (Claude Code 2.1.355 takes that swap, resumeFromRunId included). A saved `name` keeps
-    its row: passed inline it would lose the name and its permission rule.
+    agents of one role in one workflow are fine: they all show as ♫♫-<role>. A thread
+    whose copies of the types are missing takes no Workflow (install.sh writes them). The
+    Workflow's own name, ♫♫-workflow, is held on the thread.
+  * The workflow's row (row_refusal()): Claude Code's agent list shows a workflow by its
+    script's meta.name, so that must be ♫♫-<task name> (threadagents.name_problem(), which
+    refuses a saved workflow's own name as a task name). It is checked, never rewritten.
+    The refusal gives the `plaude-thread workflow` command that writes a named copy. A
+    resume (resumeFromRunId) alone or with a workflow's name would show the old run's name
+    unread: it must pass a script or scriptPath, checked like a fresh call.
   * The thread's own agent type: when install.sh wrote <config dir>/agents/
-    ♫♫-implementer.md (hooks/threadagents.py: one copy of each role per thread 1..8,
+    ♫♫-implementer.md (hooks/threadagents.py: one copy of each role per thread 1..9,
     marked as ours: threadagents.ours(); a user's unmarked file of that name is never
     used; its braille twin ⡇-implementer.md while muted), subagent_type becomes it, so the agent list's first column, which shows the type,
-    reads ♫♫-implementer. Without the copy (thread 9, another role) the type stays.
+    reads ♫♫-implementer. Without the copy (another role) the type stays.
   * The model is a deliberate pick: an Agent call without `model` is refused (fable
     for writing, haiku or sonnet for simple tasks, opus for complex work). The model
     of an agent a Workflow script starts is not checked here (only its type, above).
@@ -155,6 +155,7 @@ import io
 import json
 import os
 import re
+import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -406,22 +407,6 @@ def with_helper(src):
     return src[:at] + "; " + PLAUDE_TYPE_HELPER + ";" + src[at:]
 
 
-GLYPH_PREFIX = re.compile(r"(?:[" + GLYPH_CHARS + r"]|\\u(?:266[abAB]|28[0-9a-fA-F]{2}))+-")
-
-
-def glyph_named(src, n):
-    """`src` with thread n's glyph in front of the `name` string of its opening `export
-    const meta = {...}` (replacing one already there): the name Claude Code's agent list
-    shows. Only the text inside that one literal changes; src unchanged when there is none."""
-    names = threadagents.meta_names(src)
-    if not names or names[0] is None:
-        return src
-    at, end = names[0]
-    old = GLYPH_PREFIX.match(src[at:end])
-    glyph = threads.threadsound.glyph(n, threads.muted())
-    return src[:at] + glyph + "-" + src[at + (old.end() if old else 0):]
-
-
 def agent_types_in(src, types):
     """(deny reason, rewritten src) for a workflow script: every agent() call passes, as its
     second and last argument, one plain object literal whose single agentType entry is a
@@ -574,10 +559,11 @@ def workflow_input(data, n):
     args.plaudeTypes carries the thread's types for plaudeType()."""
     tool_input = data["tool_input"]
     types = thread_types(n)
+    if any(role == kind for role, kind in types.items()):
+        return TYPES_MISSING.format(n, INSTALL), None
     out = dict(tool_input)
     resume = tool_input.get("resumeFromRunId")
-    # A resume alone (or with its workflow's name) reruns a script checked at its start; one
-    # that also supplies a script or scriptPath is checked like a fresh call: that may run.
+    # A resume without a script or scriptPath has none to check: row_refusal() refuses it.
     if not (isinstance(resume, str) and resume) or any(
             tool_input.get(k) not in (None, "") for k in ("script", "scriptPath")):
         how, src, why = workflow_source(data)
@@ -600,11 +586,7 @@ def workflow_input(data, n):
                     return ("Workflow refused: {} sets literal agent types. Pass it inline, or have "
                             "it carry the helper line of workflows/plaude-step-loop.js and use "
                             "plaudeType('<role>').".format(what)), None
-            if how != "name":
-                shown = glyph_named(new, n)
-                if shown != src:
-                    out["script"] = shown
-                    out.pop("scriptPath", None)
+                out["script"] = new
     args = out.get("args")
     if isinstance(args, str) and args.strip():
         try:
@@ -629,6 +611,45 @@ def workflow_input(data, n):
     return None, out
 
 
+TYPES_MISSING = ("Workflow refused: thread {}'s agent types are not all installed, so its agents "
+                 "would show no thread. Run {}, then launch again.")
+INSTALL = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "install.sh")
+SOURCE_LIMIT = 180  # a longer path does not fit in a refusal
+
+
+def row_refusal(data, n):
+    """The refusal of a Workflow whose row in the agent list would not show thread n and its
+    task, or None: its script's meta.name must pass threadagents.name_problem()."""
+    tool_input = data["tool_input"]
+    how, src, _ = workflow_source(data)
+    resume = tool_input.get("resumeFromRunId")
+    resume = resume if isinstance(resume, str) else ""
+    more = " with resumeFromRunId" if resume else ""
+    if resume and how not in ("script", "scriptPath"):
+        return rules.tied("name", "Workflow refused: a resume must pass a script named for its "
+                          "thread and task. " + copy_command(n, shlex.quote(resume), more))
+    if src is None:
+        return rules.tied("name", "Workflow refused: it names no script. "
+                          + copy_command(n, "<saved name | path | run id>"))
+    cwd = data.get("cwd") if isinstance(data.get("cwd"), str) and data["cwd"] else os.getcwd()
+    why = threadagents.name_problem(src, n, cwd)
+    if not why:
+        return None
+    names = threadagents.meta_names(src)
+    if how == "script" or len(names) != 1 or names[0] is None:  # the command needs one name
+        return rules.tied("name", "Workflow refused: " + why + ".")
+    return rules.tied("name", "Workflow refused: its row would not show thread {} and its task. "
+                      .format(n) + copy_command(n, shlex.quote(tool_input[how]), more))
+
+
+def copy_command(n, source, more=""):
+    """The one fix of a bare row: the command that writes a named copy of `source`."""
+    if len(source) > SOURCE_LIMIT:
+        source = "<path>"
+    return "Run `plaude-thread workflow {} {} <task-name>` and launch what it prints{}.".format(
+        n, source, more)
+
+
 def name_launch(data):
     """(deny reason, None) or (None, updatedInput or None) for a main-session launch."""
     session = data["session_id"]
@@ -647,6 +668,9 @@ def name_launch(data):
             why, updated = workflow_input(data, n)
             if why:
                 return rules.tied("workflow", why), None
+            row = row_refusal(data, n)
+            if row:
+                return row, None
         name, taken = threads.reserve(record, n, role, data.get("tool_use_id") or "",
                                       done_tools=done_tools,
                                       workflow=data["tool_name"] == "Workflow")

@@ -13,6 +13,7 @@ RULES = {
     "role": "Launch a named role, never general-purpose",
     "model": "Set `model`: haiku or sonnet for simple tasks",
     "workflow": "a direct `agent()` call with a literal `agentType` from the declaration",
+    "name": "Run `plaude-thread workflow N <saved name | path | run id> <task-name>`",
     "ending": "A turn that worked on a thread ends it with `plaude-thread N --done`",
     "files": "You write none, with Edit/Write (except your memory files) or with Bash",
     "hook": "A refusal that names a broken hook is not a rule",
