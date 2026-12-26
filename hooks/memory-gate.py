@@ -39,6 +39,8 @@ READERS = TEXT | {
     "break", "continue", "return", "wait", "case"}
 GIT_READS = {"status", "log", "diff", "show", "grep", "blame", "rev-parse", "ls-files"}
 GIT_ELSEWHERE = {"add", "commit", "push"}       # pass only outside memory
+GH_KEEPS_FILES = {"view", "list", "status", "diff", "checks", "create", "comment", "edit",
+                  "review", "ready", "reopen"}
 KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "!", "{", "}", "fi",
             "done", "esac", "time", "nohup"}
 EXPORTS = {"export", "declare", "typeset", "local", "readonly"}
@@ -247,14 +249,10 @@ def command_words(words):
 
 
 def script_of(args):
-    """The script file (or -m module) an interpreter runs; None for inline code or stdin."""
-    for n, arg in enumerate(args):
-        if arg == "-m":
-            return args[n + 1] if n + 1 < len(args) else None
-        if arg == "-" or re.match(r"-[a-zA-Z]*[ceEps]|--e", arg):
-            return None
-        if not arg.startswith("-"):
-            return arg
+    """The script file an interpreter runs; None for inline code, stdin or an unclear option."""
+    for arg in args:
+        if not re.match(r"-[uBnvx]+$", arg):    # these take no value
+            return None if re.match(r"[-+]|/+(?:dev/+(?:stdin|fd/)|proc/)", arg) else arg
     return None
 
 
@@ -295,7 +293,7 @@ def reads_only(name, args, risky):
     if name == "uniq":
         return all(a.startswith("-") for a in args)
     if name == "gh":
-        return args[:1] in (["pr"], ["issue"])
+        return args[:1] in (["pr"], ["issue"]) and args[1:2] and args[1] in GH_KEEPS_FILES
     if name == "awk":
         return not any(re.search(r"[>|]|system|inplace|^-f", a) for a in args)
     return name == "sed" and sed_reads(args, risky)
@@ -329,7 +327,8 @@ def runs_blind(part, words, fed):
         run = [a for a in args if not re.match(r"-|\d+$|\{\}$", a)]
         return not run or run[0] not in READERS
     if INTERPRETER.match(name):
-        inline = any(re.match(r"-[a-zA-Z]*[ce]", a) for a in args)
+        inline = (any(re.match(r"-[a-zA-Z]*[ce]", a) for a in args)
+                  or "python" in name and args[:1] == ["-m"])
         return script_of(args) is None and (fed or part.stdin is None and not inline)
     return fed and "/" not in words[0]
 

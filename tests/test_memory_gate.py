@@ -78,6 +78,25 @@ class MemoryGate(unittest.TestCase):
             "cat > /tmp/w.py <<'EOF'\nopen('@n.md', 'w')\nEOF\npython3 /tmp/w.py",
             "echo 'rm @n.md' > /tmp/w.txt; bash /tmp/w.txt")
 
+    def test_option_value_is_no_script_file(self):
+        code = " <<'EOF'\nrm @n.md\nEOF"
+        self.check("ask", *(run + code for run in (
+            "bash -o pipefail", "bash +o pipefail", "bash -O extglob",
+            "python3 -X utf8 -", "python3 -W ignore -", "python3 -m code")))
+        self.check("pass", "python3 -u hooks/x.py" + code, "bash -x hooks/x.sh" + code,
+                   "cat @n.md; python3 -m unittest test_x")
+
+    def test_stdin_device_is_no_script_file(self):
+        self.check("ask", *("%s <<'EOF'\nrm @n.md\nEOF" % run for run in (
+            "bash /dev/stdin", "python3 /dev/fd/0", "python3 -u /dev/stdin",
+            "bash /proc/self/fd/0")))
+
+    def test_gh_that_changes_files_asks(self):
+        self.check("ask", "cd @ && gh pr checkout 5", "cd @ && gh pr merge 5",
+                   "cd @ && gh issue develop 5 --checkout")
+        self.check("pass", "cd @ && gh pr view 5", "cd @ && gh issue list",
+                   "gh pr create --body 'rm @n.md'", "gh issue comment 5 --body 'rm @n.md'")
+
     def test_indirect_write_asks(self):
         self.check(
             "ask",
