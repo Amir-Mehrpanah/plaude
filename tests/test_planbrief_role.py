@@ -159,6 +159,20 @@ class Size(Role):
         with open(planbrief.LAUNCH, encoding="utf-8") as handle:
             self.assertLess(len(handle.read()), LAUNCH_MAX)
 
+    def test_mode_none_replaces_the_landing_steps(self):
+        work = self.project()
+        subprocess.run(["git", "init", "-q", work], check=True)
+        text = json.loads(self.run_hook(cwd=work).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(planbrief.LAND_STEPS, text)
+        self.assertNotIn("plaude.land.mode", text)
+        subprocess.run(["git", "-C", work, "config", "plaude.land.mode", "none"], check=True)
+        text = json.loads(self.run_hook(skills=False, cwd=work).stdout)[
+            "hookSpecificOutput"]["additionalContext"]
+        self.assertIn(planbrief.LAND_NONE, text)
+        self.assertNotIn(planbrief.LAND_STEPS, text)
+        self.assertFalse(text.startswith("WARNING"))
+        self.assertLessEqual(len(text), planbrief.BUDGET)
+
     def test_fenced_project_fits_and_states_the_fence(self):
         work = self.project()
         done = self.run_hook(cwd=work, PLANS_DIR=os.path.join(self.root, "plans", "p"))

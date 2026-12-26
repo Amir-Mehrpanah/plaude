@@ -12,9 +12,12 @@
 #                       unset is refused.
 #   plaude.land.target  branch to land on. Default: main.
 #   plaude.land.remote  default: origin.
+#   plaude.land.mode    `none`: commit, test and push nothing, leave the worktree
+#                       as it is. Unset lands; any other value is refused.
 # Lock wait: $PLAUDE_LAND_LOCK_WAIT seconds, default 600.
 #
-# Last line: `LANDED <sha> -> <remote>/<target>` or `LAND-FAIL <why>; ...`.
+# Last line: `LANDED <sha> -> <remote>/<target>`, `LAND-FAIL <why>; ...` or, in mode
+# none, `UNCOMMITTED <worktree path>`.
 
 set -u
 
@@ -25,6 +28,11 @@ fail() { printf 'LAND-FAIL %s\n' "$*"; exit 1; }
 
 top=$(git rev-parse --show-toplevel 2>/dev/null) || fail "not inside a git worktree; no backup pushed"
 cd "$top" || fail "cannot enter $top; no backup pushed"
+if mode=$(git config --get plaude.land.mode); then
+    [ "$mode" = none ] || fail "unknown plaude.land.mode '$mode' (only: none); no backup pushed"
+    printf 'UNCOMMITTED %s\n' "$top"
+    exit 0
+fi
 branch=$(git symbolic-ref --short -q HEAD) || fail "detached HEAD, no branch to land; no backup pushed"
 target=$(git config --get plaude.land.target || echo main)
 remote=$(git config --get plaude.land.remote || echo origin)

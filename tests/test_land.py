@@ -202,6 +202,32 @@ class LandTests(LandCase):
         self.assertEqual(self.origin_sha("main"), before)
         self.assertIsNone(self.origin_sha("backup/one"))
 
+    def test_mode_none_leaves_the_work_uncommitted(self):
+        self.git(self.main, "config", "plaude.land.mode", "none")
+        self.git(self.main, "config", "plaude.land.test", "touch tested")
+        self.write(self.wt1, "shared.txt", "dirty\n")
+        self.write(self.wt1, "new.txt", "new\n")
+        head, target = self.git(self.wt1, "rev-parse", "HEAD"), self.origin_sha("main")
+        status = self.git(self.wt1, "status", "--porcelain")
+        r = self.land(self.wt1)
+        self.assertEqual(r.returncode, 0, r.out + r.err)
+        self.assertEqual(r.out.splitlines()[-1], "UNCOMMITTED " + os.path.realpath(self.wt1))
+        self.assertEqual(self.git(self.wt1, "status", "--porcelain"), status)
+        self.assertEqual(self.git(self.wt1, "rev-parse", "HEAD"), head)
+        self.assertEqual(self.origin_sha("main"), target)
+        self.assertIsNone(self.origin_sha("backup/one"))
+
+    def test_unknown_mode_is_refused(self):
+        self.commit(self.wt1, "one", "a.txt", "a\n")
+        before = self.origin_sha("main")
+        for mode in ("nonee", ""):
+            self.git(self.main, "config", "plaude.land.mode", mode)
+            r = self.land(self.wt1)
+            self.assertEqual(r.returncode, 1, r.out + r.err)
+            self.assertRegex(r.out.splitlines()[-1], r"^LAND-FAIL unknown plaude.land.mode")
+        self.assertEqual(self.origin_sha("main"), before)
+        self.assertIsNone(self.origin_sha("backup/one"))
+
     def test_uncommitted_tracked_changes_refused(self):
         self.commit(self.wt1, "one", "a.txt", "a\n")
         self.write(self.wt1, "shared.txt", "dirty\n")

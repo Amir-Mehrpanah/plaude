@@ -71,6 +71,12 @@ FENCE_RULE = ("**Plans fence**: read and write this project's plan tree only; no
               "recursive search over a directory that holds every project's plans, nor through "
               "a link that leaves the tree; keep `PLANS_DIR`; only the user runs "
               "`plaude --allow` and `--disallow`. Use `git -C`, not `cd`.\n")
+LAND_STEPS = ("The agent commits in its worktree, runs `plaude-land </dev/null` there (rebase, the "
+              "repo's test command, push; parks on backup/<branch> if red), then "
+              "`plaude-ff </dev/null`, then removes its worktree. ")
+LAND_NONE = ("`plaude.land.mode` is `none`: agents never commit or push; they run "
+             "`plaude-land </dev/null` in the worktree, keep it and report its `UNCOMMITTED "
+             "<path>`. A git rule in the project's CLAUDE.md wins.")
 GENERIC = ("general-purpose", "claude")  # the types hooks/agent-named.py refuses
 TIME_RULE = ("- **10 minutes.** Every agent and every workflow step must finish within 10 "
              "minutes: split longer work; a step that runs out "
@@ -139,19 +145,26 @@ def roles_text(root):
                "one.".format(", ".join("`{}`".format(n) for n in generic)) if generic else ""))
 
 
+def land_config(where, key):
+    return subprocess.run(["git", "-C", where, "config", "plaude.land." + key],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          universal_newlines=True, timeout=5).stdout.strip()
+
+
 def land_text(root, tree):
+    """How work lands in the project's repo: LAND_NONE, or LAND_STEPS and its test command."""
     where = resolve_cwd(root, tree)
     if not where or not os.path.isdir(where):
-        return ""
+        return LAND_STEPS
     try:
-        test = subprocess.run(["git", "-C", where, "config", "plaude.land.test"],
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              universal_newlines=True, timeout=5).stdout.strip()
+        if land_config(where, "mode") == "none":
+            return LAND_NONE
+        test = land_config(where, "test")
     except (OSError, subprocess.TimeoutExpired):
-        return ""
+        return LAND_STEPS
     if test:
-        return "Here `plaude-land` runs `{}` before it pushes.".format(test)
-    return ("This repo has no `plaude.land.test` yet, so `plaude-land` refuses until "
+        return LAND_STEPS + "Here `plaude-land` runs `{}` before it pushes.".format(test)
+    return (LAND_STEPS + "This repo has no `plaude.land.test` yet, so `plaude-land` refuses until "
             "`plans init` ran in it (the user answers its questions).")
 
 

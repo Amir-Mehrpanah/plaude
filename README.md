@@ -1112,6 +1112,12 @@ Both are per-repo through git config, so a project that lands on `dev` says so:
     git config plaude.land.test tests/run.sh   # required; unset is refused
     git config plaude.land.target dev          # default: main
     git config plaude.land.remote origin       # default: origin
+    git config plaude.land.mode none           # default: unset, which lands
+
+With `plaude.land.mode none` agents leave git to you: `plaude-land` commits, tests and
+pushes nothing, ends with `UNCOMMITTED <worktree path>` and exits 0. The briefing tells
+the session so, and that a git rule in the project's CLAUDE.md wins. Any other value is
+refused.
 
 To let a sandboxed agent run these and nothing else of git in the main checkout,
 add to `permissions.allow` in `~/.claude/settings.json`:
