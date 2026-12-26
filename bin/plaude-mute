@@ -60,17 +60,17 @@
 #
 # "Of this install": a run with another CLAUDE_CONFIG_DIR or HOME (a test, a
 # sandbox) or from another checkout must not write to servers it does not belong
-# to. plaude marks each server it starts with @plaude_config_dir and
-# @plaude_tools_dir (plantui.py install_tmux_conf); sync and tick write only to a
-# server whose marks equal this run's resolved config dir and this script's
-# checkout. A server without marks (started before they existed) is adopted --
-# marked, then written -- only when both its @plaude_mute_bin is this very script
-# and the config dir its own environment names (CLAUDE_CONFIG_DIR, else
-# HOME/.claude, as the server was started with) is this run's; otherwise it is
-# left alone. The one exception: an unmarked server not called plaude* that $TMUX
-# names (a plain tmux the user runs claude in) is written as before, unmarked.
-# plantui, before it marks a server, refuses an unmarked one whose @plaude_mute_bin
-# or environment names another install (refuse_foreign_server).
+# to. plantui marks each server it starts with @plaude_config_dir and
+# @plaude_tools_dir; this script never marks one. sync and tick write only to a
+# server this run owns, by the rule of plantui's refuse_foreign_server:
+#   - each mark that is set equals this run's resolved config dir or this script's
+#     checkout; both set and equal: ours.
+#   - one or both missing: the config dir in the server's own environment
+#     (CLAUDE_CONFIG_DIR, a leading ~ being the server's HOME, else HOME/.claude) must
+#     be this run's too, and @plaude_run, when set, must run this checkout's plantui.py.
+# @plaude_mute_bin is only the path the status bar calls, never evidence. The one
+# exception: an unmarked server not called plaude* that $TMUX names (a plain tmux the
+# user runs claude in) is written too. A server that cannot be read is skipped.
 #
 # The status bar reads #{@plaude_mute}, and setting an option redraws it at once;
 # a #(...) job would only rerun every status-interval.
@@ -262,42 +262,72 @@ canon() {
     readlink -f -- "$1" 2>/dev/null || printf '%s\n' "$1"
 }
 
+# owner_ask SOCKET ARGS...: a question whose answer is a path. The locale, because tmux
+# otherwise prints a non-ASCII path as underscores under LANG=C.
+owner_ask() {
+    asked=$1
+    shift
+    LC_ALL=C.UTF-8 $run tmux -S "$asked" "$@" </dev/null
+}
+
+# owner_option SOCKET NAME: as option, but fails when the server could not be asked.
+owner_option() {
+    owner_ask "$1" show-options -gqv "$2" 2>/dev/null
+}
+
 # server_env SOCKET NAME: NAME in the server's global environment (the one it was
-# started with); empty when unset or removed.
+# started with); empty when unset or removed. Fails when the server could not be asked.
 server_env() {
-    $run tmux -S "$1" show-environment -g "$2" 2>/dev/null </dev/null | sed -n "s/^$2=//p"
+    if line=$(owner_ask "$1" show-environment -g "$2" 2>&1); then
+        case "$line" in "$2="*) printf '%s\n' "${line#*=}" ;; esac
+        return 0
+    fi
+    case "$line" in *"unknown variable"*) return 0 ;; esac
+    return 1
 }
 
-# belongs SOCKET: whether this run may write to that server -- see the header.
+# runs_ours COMMAND: whether @plaude_run names this checkout's plantui.py. It is an
+# unquoted command line whose paths may hold spaces, so it is not split into words: any
+# part from a "/" after a space to the end may be the path.
+runs_ours() {
+    rest=${1%%" --plans-dir "*}
+    mine=$(canon "$my_tools/plantui.py")
+    while :; do
+        case "$rest" in *" /"*) rest="/${rest#*" /"}" ;; *) return 1 ;; esac
+        [ "$(canon "$rest")" = "$mine" ] && return 0
+    done
+}
+
+# belongs SOCKET: whether this run may write to that server -- see the header. 0 yes,
+# 1 no, 2 it could not be read.
 belongs() {
-    marked_config=$(option "$1" @plaude_config_dir)
-    marked_tools=$(option "$1" @plaude_tools_dir)
-    if [ -n "$marked_config" ] || [ -n "$marked_tools" ]; then
-        [ "$(canon "$marked_config")" = "$my_config" ] \
-            && [ "$(canon "$marked_tools")" = "$my_tools" ]
-        return
+    marked_config=$(owner_option "$1" @plaude_config_dir) || return 2
+    marked_tools=$(owner_option "$1" @plaude_tools_dir) || return 2
+    if [ -n "$marked_config" ]; then
+        [ "$(canon "$marked_config")" = "$my_config" ] || return 1
     fi
-    # Unmarked: adopt only a server of this script and this config dir.
-    bin=$(option "$1" @plaude_mute_bin)
-    [ -n "$bin" ] && [ "$(canon "$bin")" = "$self" ] || return 1
-    theirs=$(server_env "$1" CLAUDE_CONFIG_DIR)
-    if [ -z "$theirs" ]; then
-        home=$(server_env "$1" HOME)
+    if [ -n "$marked_tools" ]; then
+        [ "$(canon "$marked_tools")" = "$my_tools" ] || return 1
+    fi
+    [ -n "$marked_config" ] && [ -n "$marked_tools" ] && return 0
+    theirs=$(server_env "$1" CLAUDE_CONFIG_DIR) || return 2
+    case "$theirs" in ""|"~"|"~/"*)
+        home=$(server_env "$1" HOME) || return 2
         [ -n "$home" ] || return 1
-        theirs="$home/.claude"
-    fi
-    case "$theirs" in "~"*) return 1 ;; esac
+        if [ -n "$theirs" ]; then theirs="$home${theirs#\~}"; else theirs="$home/.claude"; fi ;;
+    esac
     [ "$(canon "$theirs")" = "$my_config" ] || return 1
-    $run tmux -S "$1" set-option -g @plaude_config_dir "$my_config" ';' \
-        set-option -g @plaude_tools_dir "$my_tools" >/dev/null 2>&1 </dev/null
-    return 0
+    started=$(owner_option "$1" @plaude_run) || return 2
+    [ -z "$started" ] || runs_ours "$started"
 }
 
-# current_ok SOCKET: the server $TMUX names -- the rule above, except that an
-# unmarked server not called plaude* is written as before (not adopted).
+# current_ok SOCKET: the server $TMUX names -- the rule above (and its status), except
+# that an unmarked server not called plaude* is ours to write.
 current_ok() {
     case "${1##*/}" in plaude*) belongs "$1"; return ;; esac
-    [ -z "$(option "$1" @plaude_config_dir)$(option "$1" @plaude_tools_dir)" ] && return 0
+    marked_config=$(owner_option "$1" @plaude_config_dir) || return 2
+    marked_tools=$(owner_option "$1" @plaude_tools_dir) || return 2
+    [ -z "$marked_config$marked_tools" ] && return 0
     belongs "$1"
 }
 
@@ -319,13 +349,14 @@ sync() {
 tick() {
     tools || return 0
     [ -S "$1" ] || return 0
-    if current_ok "$1"; then
-        push "$1"
-    elif [ "$1" = "${TMUX%%,*}" ]; then
+    current_ok "$1"
+    case $? in
+        0) push "$1" ;;
         # Not ours to draw, but the status bar of the server we run in keeps calling:
         # stop its ticks. Never a write to a server we are not in.
-        $run tmux -S "$1" set-option -gqu @plaude_tick >/dev/null 2>&1 </dev/null
-    fi
+        1) [ "$1" = "${TMUX%%,*}" ] \
+            && $run tmux -S "$1" set-option -gqu @plaude_tick >/dev/null 2>&1 </dev/null ;;
+    esac
     return 0
 }
 

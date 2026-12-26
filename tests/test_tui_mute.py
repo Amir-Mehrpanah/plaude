@@ -168,7 +168,8 @@ class MuteTmuxLabel(unittest.TestCase):
 @unittest.skipUnless(shutil.which("tmux"), "no tmux")
 class SyncScope(unittest.TestCase):
     """`plaude-mute sync` writes only to the servers of its own install: marked with
-    its config dir and checkout, or unmarked but started by this install (adopted).
+    its config dir and checkout, or unmarked but started by this install. It marks none
+    (test_server_scope.py OwnerRule has the whole rule).
     A run under a throwaway CLAUDE_CONFIG_DIR -- a test, a sandbox, another checkout --
     leaves every other server's options untouched. Real tmux, a scratch TMUX_TMPDIR."""
 
@@ -201,7 +202,7 @@ class SyncScope(unittest.TestCase):
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               universal_newlines=True)
 
-    def server(self, name, config=None, tools=None, started_with=None, mute_bin=None):
+    def server(self, name, config=None, tools=None, started_with=None, run=None):
         """A server `plaude-<name>-<tag>`: marked with `config`/`tools` when given,
         started under CLAUDE_CONFIG_DIR=`started_with` (default this test's)."""
         socket = "plaude-%s-%s" % (name, self.tag)
@@ -212,8 +213,8 @@ class SyncScope(unittest.TestCase):
             self.tmux(socket, "set-option", "-g", "@plaude_config_dir", config)
         if tools:
             self.tmux(socket, "set-option", "-g", "@plaude_tools_dir", tools)
-        if mute_bin:
-            self.tmux(socket, "set-option", "-g", "@plaude_mute_bin", mute_bin)
+        if run:
+            self.tmux(socket, "set-option", "-g", "@plaude_run", run)
         return socket
 
     def options(self, socket):
@@ -252,21 +253,50 @@ class SyncScope(unittest.TestCase):
         self.sync()
         self.assertEqual(self.options(other_tools), before)
 
-    def test_unmarked_server_of_this_install_is_adopted(self):
-        old = self.server("old", mute_bin=plantui.MUTE_SCRIPT)
+    def test_unmarked_server_of_this_install_is_written_not_marked(self):
+        bare = self.server("bare")
+        old = self.server("old", run="/usr/bin/python3 " + os.path.join(TOOLS, "plantui.py"))
         self.sync()
-        got = self.options(old)
-        self.assertEqual((got["@plaude_config_dir"], got["@plaude_tools_dir"], got["@plaude_mute"]),
-                         (self.dir, self.tools, "[\u266a]"))
+        for socket in (bare, old):
+            got = self.options(socket)
+            self.assertEqual((got["@plaude_config_dir"], got["@plaude_tools_dir"],
+                              got["@plaude_mute"]), ("", "", "[\u266a]"))
 
     def test_unmarked_server_of_another_config_or_checkout_is_left_alone(self):
-        theirs = self.server("theirs", started_with=self.other, mute_bin=plantui.MUTE_SCRIPT)
-        elsewhere = self.server("elsewhere",
-                                mute_bin=os.path.join(self.other, "bin", "plaude-mute"))
-        bare = self.server("bare")
-        before = {s: self.options(s) for s in (theirs, elsewhere, bare)}
+        theirs = self.server("theirs", started_with=self.other)
+        elsewhere = self.server("elsewhere", run="/usr/bin/python3 " +
+                                os.path.join(self.other, "plantui.py"))
+        before = {s: self.options(s) for s in (theirs, elsewhere)}
         self.sync()
-        self.assertEqual({s: self.options(s) for s in (theirs, elsewhere, bare)}, before)
+        self.assertEqual({s: self.options(s) for s in (theirs, elsewhere)}, before)
+
+    def test_server_that_cannot_be_read_is_skipped(self):
+        # Its own unmarked server, but one question fails or hangs: neither sync nor a
+        # tick inside it writes anything, not even the end of the ticks.
+        socket = self.server("mute")
+        self.tmux(socket, "set-option", "-g", "@plaude_tick", "1")
+        path = self.tmux(socket, "display", "-p", "#{socket_path}").stdout.strip()
+        before = self.options(socket)
+        stubs = os.path.join(self.tmpdir, "stubs")
+        os.mkdir(stubs)
+        real = shutil.which("tmux")
+        broken = [(ask, "echo 'server busy' >&2; exit 1") for ask in
+                  ("@plaude_config_dir", "@plaude_tools_dir", "CLAUDE_CONFIG_DIR", "@plaude_run")]
+        if shutil.which("timeout"):
+            broken.append(("@plaude_config_dir", "exec sleep 5"))
+        for ask, does in broken:
+            with self.subTest(ask=ask, does=does):
+                with open(os.path.join(stubs, "tmux"), "w") as handle:
+                    handle.write('#!/bin/sh\ncase "$*" in *" %s") %s ;; esac\nexec "%s" "$@"\n'
+                                 % (ask, does, real))
+                os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
+                env = {"PATH": stubs + os.pathsep + os.environ["PATH"], "TMUX": path + ",1,0"}
+                self.sync(**env)
+                subprocess.run(["sh", plantui.MUTE_SCRIPT, "tick", path],
+                               env=dict(os.environ, **env), stdin=subprocess.DEVNULL)
+                self.assertEqual(self.options(socket), before)
+        self.sync()
+        self.assertEqual(self.options(socket)["@plaude_mute"], "[\u266a]")
 
     def test_tmux_naming_a_foreign_server_does_not_reach_it(self):
         # An agent inside a plaude pane of the real install, with a throwaway config
@@ -494,6 +524,7 @@ class ClickRunsOwnScript(unittest.TestCase):
         self.assertNotIn('""', keys.replace('\\"', '"').replace('[ -f "#{', ''), keys)
 
     def test_click_toggles_through_own_script_not_path(self):
+        self.tmux("set-option", "-g", "@plaude_mute_bin", plantui.MUTE_SCRIPT)
         self.tmux("set-option", "-g", "@plaude_mute", "[p]")
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 10, self.WIDTH, 0, 0))

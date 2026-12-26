@@ -1644,6 +1644,8 @@ class BandOnTmux(Base):
                                    "-x", "80", "-y", "10").returncode, 0)
         self.addCleanup(self.tmux, self.inner, "kill-server")
         self.tmux(self.inner, "set-option", "-g", "@plaude_project", "demo")
+        # as plaude sets it at its start; without it the bar calls the plaude-mute on PATH
+        self.tmux(self.inner, "set-option", "-g", "@plaude_mute_bin", MUTE)
         inner_sock = os.path.join(self.sockdir, self.inner)
         self.assertEqual(self.tmux(self.outer, "-f", os.devnull, "new-session", "-d", "-s", "o",
                                    "-x", "100", "-y", "6",
