@@ -1639,6 +1639,9 @@ class BandOnTmux(Base):
         self.assertEqual(band(), "[demo: \u2807gamma]")
 
     def test_rung_thread_blinks_until_the_next_prompt(self):
+        log = os.environ.get("PLAUDE_TEST_NOTIFY_LOG", "")
+        # what earlier tests logged: their servers have no @plaude_mute_bin
+        before = os.path.getsize(log) if os.path.exists(log) else 0
         conf = os.path.join(ROOT, "plaude.tmux.conf")
         self.assertEqual(self.tmux(self.inner, "-f", conf, "new-session", "-d", "-s", "demo",
                                    "-x", "80", "-y", "10").returncode, 0)
@@ -1681,9 +1684,9 @@ class BandOnTmux(Base):
         self.assertTrue(self.wait(lambda: bare(self.option("@plaude_mute")) == "[demo]", 8),
                         self.option("@plaude_mute"))
         self.assertTrue(self.wait(lambda: "beta" not in screen(), 3), screen())
-        log = os.environ.get("PLAUDE_TEST_NOTIFY_LOG", "")
         if os.path.exists(log):
             with open(log, encoding="utf-8") as handle:
+                handle.seek(before)
                 self.assertNotIn("plaude-mute(PATH)", handle.read())
 
 

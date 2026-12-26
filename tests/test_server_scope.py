@@ -4,12 +4,18 @@ plantui refuses a socket marked as another install's, and `plaude-mute tick` on 
 foreign server only stops the ticks of the server it runs in. Real tmux on a scratch
 TMUX_TMPDIR; the user's servers are never seen."""
 
+import fcntl
+import json
 import os
+import pty
 import pwd
+import select
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import unittest
 import uuid
@@ -426,6 +432,179 @@ class Start(Saved):
                 sent = handle.read()
             self.assertNotIn("new-session", sent)
             self.assertNotIn("set-option", sent)
+
+
+@unittest.skipUnless(shutil.which("tmux"), "no tmux")
+class Race(Saved):
+    """Starts at the same moment, each a process of its own in a terminal of its own,
+    through `run` and with the real tree in the session."""
+
+    ROUNDS = 4
+    # Imports first, then waits for the common moment. Logs every tmux call it makes.
+    START = """
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+import plantui
+real = plantui.subprocess.run
+def run(argv, *args, **kwargs):
+    with open(sys.argv[4], "a") as handle:
+        handle.write(json.dumps(argv) + "\\n")
+    return real(argv, *args, **kwargs)
+plantui.subprocess.run = run
+time.sleep(max(0, float(sys.argv[3]) - time.time()))
+plantui.run(sys.argv[2])
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.base = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.config, sockets, self.second = (
+            os.path.join(self.base, name) for name in ("config", "s", "second"))
+        os.mkdir(self.config)
+        os.mkdir(sockets)
+        os.environ.update(CLAUDE_CONFIG_DIR=self.config, TMUX_TMPDIR=sockets)
+        os.environ.pop("TMUX", None)
+        self.first = os.path.realpath(TOOLS)
+        shutil.copytree(self.first, self.second, symlinks=True, ignore=shutil.ignore_patterns(
+            ".git", ".claude", "__pycache__", "tests"))
+        self.terminals = []
+
+    def tmux(self, *args):
+        return subprocess.run(["tmux", "-u", "-L", self.socket, "-f", self.conf] + list(args),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, encoding="utf-8")
+
+    def option(self, name):
+        return self.tmux("show-options", "-gqv", name).stdout.strip()
+
+    def start(self, checkout, plans, moment):
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+        log = os.path.join(self.base, "log-" + uuid.uuid4().hex)
+        process = subprocess.Popen(
+            [sys.executable, "-c", self.START, checkout, plans, str(moment), log],
+            stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+            env=dict(os.environ, TERM="screen"))
+        os.close(slave)
+        self.terminals.append({"process": process, "fd": master, "said": b"", "log": log,
+                               "checkout": checkout})
+
+    def until(self, done, seconds=30):
+        """Keep reading the terminals until `done()`; whether it came true."""
+        end = time.time() + seconds
+        while time.time() < end:
+            for fd in select.select([t["fd"] for t in self.terminals], [], [], 0.05)[0]:
+                terminal = next(t for t in self.terminals if t["fd"] == fd)
+                try:
+                    terminal["said"] += os.read(fd, 65536)
+                except OSError:  # its process ended
+                    time.sleep(0.02)
+            if done():
+                return True
+        return False
+
+    def race(self, checkouts, check, conf=None, adopt=False):
+        for number in range(self.ROUNDS):
+            with self.subTest(round=number):
+                plans = os.path.join(self.base, "plans-" + uuid.uuid4().hex[:8])
+                os.mkdir(plans)
+                self.socket = plantui.instance_socket(plans)
+                self.conf = conf or os.path.join(TOOLS, "plaude.tmux.conf")
+                self.terminals = []
+                try:
+                    if adopt:
+                        self.assertEqual(self.tmux("new-session", "-d", "-s", "t").returncode, 0)
+                    moment = time.time() + 0.6
+                    for checkout in checkouts[::-1] if number % 2 else checkouts:
+                        self.start(checkout, plans, moment)
+                    check()
+                finally:
+                    self.tmux("kill-server")
+                    for terminal in self.terminals:
+                        if terminal["process"].poll() is None:
+                            terminal["process"].kill()
+                        terminal["process"].wait()
+                        os.close(terminal["fd"])
+
+    def report(self):
+        return "\n".join("{} {}: {!r}".format(t["checkout"], t["process"].poll(), t["said"][-600:])
+                         for t in self.terminals)
+
+    def ready(self, checkout):
+        """The tree of `checkout` is up and has written its options."""
+        return (os.path.join(checkout, "bin", "plaude-mute") == self.option("@plaude_mute_bin")
+                and self.option("@plaude_mute") != "")
+
+    def one_owner(self):
+        self.assertTrue(self.until(lambda: any(
+            t["process"].poll() is not None for t in self.terminals)), self.report())
+        self.until(lambda: False, 0.3)  # what it said last
+        lost = [t for t in self.terminals if t["process"].poll() is not None]
+        self.assertEqual(len(lost), 1, self.report())
+        lost, won = lost[0], next(t for t in self.terminals if t is not lost[0])
+        self.assertEqual(lost["process"].poll(), 1, self.report())
+        self.assertIn(b"belongs to another plaude install", lost["said"])
+        self.assertNotIn(b"belongs to another", won["said"])
+        self.assertTrue(self.until(lambda: self.ready(won["checkout"])), self.report())
+        self.assertEqual((self.option("@plaude_config_dir"), self.option("@plaude_tools_dir")),
+                         (self.config, won["checkout"]))
+        tree = os.path.join(won["checkout"], "plantui.py")
+        self.assertIn(tree, self.option("@plaude_run"))
+        self.assertIn(tree, self.tmux("list-panes", "-t", "=plaude:", "-F",
+                                      "#{pane_start_command}").stdout)
+        # The loser sent questions and the marks that do not replace, nothing else.
+        with open(lost["log"], encoding="utf-8") as handle:
+            for line in handle:
+                argv = json.loads(line)
+                for at, word in enumerate(argv):
+                    if word in ("set-option", "set-window-option", "set-hook"):
+                        self.assertEqual(argv[at + 1], "-goq", argv)
+                self.assertNotIn("source-file", argv)
+                self.assertEqual(os.path.basename(argv[0]), "tmux")
+
+    def slow_conf(self):
+        """The user's own conf, which every start passes as `-f`, a second slow."""
+        home = os.path.join(self.base, "home")
+        os.mkdir(home)
+        os.environ["HOME"] = home
+        conf = os.path.join(home, os.path.basename(plantui.TMUX_CONF))
+        with open(conf, "w", encoding="utf-8") as handle:
+            handle.write('run-shell "sleep 1"\nsource-file "{}"\n'.format(
+                os.path.join(TOOLS, "plaude.tmux.conf")))
+        return conf
+
+    def one_session(self):
+        """Every start put its terminal on the one session. A later one takes it over,
+        which ends the earlier with status 0."""
+        def attached(terminal):
+            return b"\x1b[" in terminal["said"] or terminal["process"].poll() is not None
+        self.assertTrue(self.until(lambda: all(map(attached, self.terminals))), self.report())
+        self.assertTrue(self.until(lambda: self.ready(self.first)), self.report())
+        self.until(lambda: False, 0.3)
+        for terminal in self.terminals:
+            self.assertIn(terminal["process"].poll(), (None, 0), self.report())
+            for bad in (b"could not start", b"already running", b"did not answer", b"belongs"):
+                self.assertNotIn(bad, terminal["said"])
+        self.assertEqual(self.tmux("list-sessions", "-F", "#{session_name}").stdout.split(),
+                         ["plaude"])
+        self.assertEqual((self.option("@plaude_config_dir"), self.option("@plaude_tools_dir")),
+                         (self.config, self.first))
+
+    def test_two_checkouts_create_the_server(self):
+        self.race([self.first, self.second], self.one_owner)
+
+    def test_two_checkouts_adopt_an_unmarked_server(self):
+        self.race([self.first, self.second], self.one_owner, adopt=True)
+
+    def test_two_checkouts_with_a_slow_conf(self):
+        self.race([self.first, self.second], self.one_owner, conf=self.slow_conf())
+
+    def test_two_starts_of_one_install(self):
+        self.race([self.first, self.first], self.one_session)
+
+    def test_two_starts_of_one_install_with_a_slow_conf(self):
+        self.race([self.first, self.first], self.one_session, conf=self.slow_conf())
 
 
 if __name__ == "__main__":
