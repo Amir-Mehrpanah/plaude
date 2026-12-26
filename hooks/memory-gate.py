@@ -16,7 +16,7 @@ splits it, and passes only when every part is known not to write there:
   * a command that does not get the path at all;
   * a script file that gets the path on stdin only, as data (a hook under test).
 Whatever is unclear asks: inline code, an unknown program given the path, a
-variable as destination, xargs, writing text that names memory into a file that
+variable as destination or as the script fed such text, xargs, writing text that names memory into a file that
 could be a script, a line this hook cannot parse. A script file whose own code
 writes to memory is not seen when it is run by name alone.
 """
@@ -237,11 +237,12 @@ def command_words(words):
     """(assignments, the rest) with keywords and plain wrappers taken off."""
     words, assigned = list(words), []
     while words:
-        if words[0] in KEYWORDS or words[0] == "env":
-            words.pop(0)
-        elif ASSIGN.match(words[0]):
+        name = os.path.basename(words[0])
+        if ASSIGN.match(words[0]):
             assigned.append(words.pop(0))
-        elif words[0] == "timeout" and len(words) > 1 and words[1][:1].isdigit():
+        elif words[0] in KEYWORDS or name == "env":
+            words.pop(0)
+        elif name == "timeout" and len(words) > 1 and words[1][:1].isdigit():
             del words[:2]
         else:
             break
@@ -329,8 +330,14 @@ def runs_blind(part, words, fed):
     if INTERPRETER.match(name):
         inline = (any(re.match(r"-[a-zA-Z]*[ce]", a) for a in args)
                   or "python" in name and args[:1] == ["-m"])
-        return script_of(args) is None and (fed or part.stdin is None and not inline)
-    return fed and "/" not in words[0]
+        script = script_of(args)
+        if script is None:
+            return fed or part.stdin is None and not inline
+        # An expansion may be a stdin device, unless it ends in a script's name: $D/x.py
+        return fed and "$" in script and not re.search(r"\.[a-z]\w*$", script)
+    # A program given by path is a script fed data, unless it is a system one or a wrapper.
+    return fed and ("/" not in words[0] or bool(re.search(r"(?:^|/)s?bin/", words[0]))
+                    or any(INTERPRETER.match(os.path.basename(a)) for a in args))
 
 
 def may_write(command, cwd=""):

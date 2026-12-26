@@ -91,6 +91,22 @@ class MemoryGate(unittest.TestCase):
             "bash /dev/stdin", "python3 /dev/fd/0", "python3 -u /dev/stdin",
             "bash /proc/self/fd/0")))
 
+    def test_interpreter_behind_a_path_named_wrapper_asks(self):
+        code = " <<'EOF'\nrm @n.md\nEOF"
+        self.check("ask", *(run + code for run in (
+            "/usr/bin/env bash", "/usr/bin/env -i A=1 python3", "/usr/bin/sudo bash",
+            "/usr/bin/nice bash", "/usr/bin/timeout 5 bash", "/opt/wrap python3 -")))
+        self.check("ask", "echo 'rm @n.md' | /usr/bin/env bash",
+                   "echo 'rm @n.md' | /usr/bin/sudo bash", "F=@/env; rm $F")
+        self.check("pass", "/usr/bin/env python3 hooks/x.py" + code, "hooks/x.py" + code)
+
+    def test_expansion_is_no_script_file(self):
+        code = " <<'EOF'\nrm @n.md\nEOF"
+        self.check("ask", *(run + code for run in (
+            "bash <(cat)", "python3 $X", "python3 -u \"$HOOK\"", "bash $(echo /dev/stdin)",
+            "bash $D/stdin")))
+        self.check("pass", "python3 \"$D/hooks/x.py\"" + code, "cat @n.md; python3 \"$HOOK\"")
+
     def test_gh_that_changes_files_asks(self):
         self.check("ask", "cd @ && gh pr checkout 5", "cd @ && gh pr merge 5",
                    "cd @ && gh issue develop 5 --checkout")
