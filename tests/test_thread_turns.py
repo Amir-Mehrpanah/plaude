@@ -463,6 +463,37 @@ class QueueNotice(Session):
         self.assertNotIn("waits", threads.load(S)["threads"]["2"])
         self.assertIn("write docs", self.prompted(self.notice("w2")))  # newly due
 
+    def test_due_again_between_two_prompts_is_named_at_once(self):
+        self.user("do it")
+        self.declare("2", "--task", "write docs")
+        self.assertIn("write docs", self.prompted())
+        self.declare("2", "beta")
+        self.launch("w2")  # by the turn that was told; the next prompt is its end notice
+        self.assertIn("2 write docs", self.prompted(self.notice("w2")))
+        self.assertEqual(self.prompted(), "")
+
+    def test_parked_again_between_two_prompts_is_named_at_once(self):
+        self.waiting()
+        self.declare("1", "--wait", "a key")
+        self.assertIn("(thread 1 is parked)", self.prompted())
+        self.declare("1", "alpha")
+        self.declare("1", "--wait", "a key")
+        self.assertIn("(thread 1 is parked)", self.prompted())
+        self.assertEqual(self.prompted(), "")
+
+    def test_a_hold_starts_its_own_thirty_minutes(self):
+        self.declare("2", "--task", "write docs")
+        self.assertIn("write docs", self.prompted())
+        self.age()
+        self.declare("2", "--task", "write docs", "--hold", "after lunch")
+        self.assertEqual(self.prompted(), "")
+        self.age(1700)
+        self.assertEqual(self.prompted(), "")
+        self.age(101)
+        self.assertIn("(held: after lunch)", self.prompted())
+        self.declare("2", "--task", "write docs")  # no longer held: due
+        self.assertIn("(nothing runs there)", self.prompted())
+
     def test_a_node_done_on_disk_is_named_at_the_next_prompt(self):
         self.env["PLANS_DIR"] = self.config
         self.node("live")

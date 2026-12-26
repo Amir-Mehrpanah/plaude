@@ -959,6 +959,7 @@ def save(session_id, data):
         if not info.get("piece"):  # a new entry, or a record from before the field
             new_piece(info)
     update_waits(data)
+    drop_told(data)
     path = state_path(session_id)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp{}".format(os.getpid())
@@ -1153,6 +1154,17 @@ def due(data):
     return out
 
 
+def drop_told(data):
+    """A task neither due nor held loses its `told`, so it is named at once when it is due
+    again. At every save(): it may be due, not due and due again between two prompts."""
+    ready = due(data)
+    for key, info in data["threads"].items():
+        for text, wait in (info.get("waits") or {}).items():
+            if not wait.get("hold") and (int(key), text) not in ready:
+                wait.pop("told", None)
+        prune_waits(info)
+
+
 def tell(data, starting=False, compacted=False, now=None):
     """What queue_notice() names now, as (due, held, open waits), each [(thread, task)];
     marks it `told`. A due task is named at once, then every TOLD_SECONDS; a held one
@@ -1160,6 +1172,7 @@ def tell(data, starting=False, compacted=False, now=None):
     open wait only then, not after a compaction (`compacted`)."""
     now = time.time() if now is None else now
     update_waits(data)
+    drop_told(data)
     ready = due(data)
     named = ([], [], [])
     for n in live(data):
@@ -1177,10 +1190,8 @@ def tell(data, starting=False, compacted=False, now=None):
                     named[1].append((n, text))
                 if again or starting or told is None:
                     wait["told"] = now
-            else:
-                wait.pop("told", None)
-                if starting and not compacted and wait.get("state") == WAITING:
-                    named[2].append((n, text))
+            elif starting and not compacted and wait.get("state") == WAITING:
+                named[2].append((n, text))
         prune_waits(info)
     return named
 
