@@ -90,7 +90,6 @@ each cut to its last RUN_LOG_MAX_BYTES, the newest RUN_LOGS kept.
 
     python3 autosync.py run TREE   drain TREE's queue (what request() starts)
 """
-import datetime
 import hashlib
 import json
 import os
@@ -106,6 +105,10 @@ except ImportError:  # not POSIX: no lock, no autosync
     fcntl = None
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+from threads import epoch  # noqa: E402  (one timestamp parser for both)
+
 TOOLS = os.path.dirname(HERE)
 CHILD_ENV = "PLAUDE_AUTOSYNC_CHILD"
 OFF_ENV = "PLAUDE_PLAN_AUTOSYNC"
@@ -270,23 +273,13 @@ def stop_report(data):
     return transcript_report(data.get("transcript_path"), sidechain=False)
 
 
-def _epoch(stamp):
-    """Epoch seconds of a transcript ISO timestamp, else None."""
-    if not isinstance(stamp, str) or not stamp:
-        return None
-    try:
-        return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
-
-
 def closing_report(data, until=None):
     """A thread's closing message: the orchestrator's last assistant message written at
     or before epoch `until` (when the Stop of the turn that marked the thread done ran;
     None: the latest), from the main transcript; "" when none."""
     for entry in _assistant_entries(data.get("transcript_path"), sidechain=False):
         if until is not None:
-            when = _epoch(entry.get("timestamp"))
+            when = epoch(entry.get("timestamp"))
             if when is None or when > until:
                 continue
         text = entry_report(entry)

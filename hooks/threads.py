@@ -312,12 +312,20 @@ def returned_tools(path, limit=1000000):
     return out
 
 
+def iso_stamp(stamp):
+    """An ISO timestamp as Python 3.10's fromisoformat takes it: a trailing Z as +00:00,
+    a fraction of any length as 6 digits (padded, or cut to microseconds)."""
+    if stamp.endswith("Z"):
+        stamp = stamp[:-1] + "+00:00"
+    return re.sub(r"\.([0-9]+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), stamp, count=1)
+
+
 def epoch(stamp):
     """Epoch seconds of a transcript ISO timestamp, else None."""
     if not isinstance(stamp, str) or not stamp:
         return None
     try:
-        return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+        return datetime.datetime.fromisoformat(iso_stamp(stamp)).timestamp()
     except ValueError:
         return None
 
