@@ -182,6 +182,37 @@ sys.addaudithook(audit)
             self.assertRegex(found.stdout, words)
 
     @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
+    def test_first_install(self):
+        """It ends in exit 0 and names the first step; a wrong PLANS_DIR fails."""
+        self.stub("a/claude", (3, 12, 0))
+        shutil.rmtree(os.path.join(self.home, ".claude"))
+        env = {"PLAUDE_INSTALL_NO_DOCTOR": "", "TMUX_TMPDIR": self.tmp, "PATH": os.pathsep.join(
+            (os.path.dirname(self.wrapper), self.env["PATH"], os.environ["PATH"]))}
+        script = os.path.join(self.copy, "install.sh")
+        done = self.run_("sh", script, **env)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertRegex(done.stdout, r"ok +plans dir .*plaude -n NAME")
+        done = self.run_("sh", script, PLANS_DIR=os.path.join(self.tmp, "gone"), **env)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertRegex(done.stdout, r"FAIL +plans dir .*gone does not exist")
+
+    def test_plans_dir(self):
+        """Only the default folder may be absent."""
+        plans = os.path.join(self.home, ".claude", "plans")
+        shutil.rmtree(plans)
+        found = self.ask("check_dirs(plandoctor.plantree.PLANS_DIR)")
+        self.assertEqual(found, [["ok", "plans dir", plans + " -- no project yet, start one "
+                                                             "with: plaude -n NAME"]])
+        self.assertFalse(os.path.exists(plans))
+        self.assertEqual(self.ask("check_dirs({!r})".format(plans + "/gone"))[0][0], "FAIL")
+        os.symlink(os.path.join(self.tmp, "gone"), plans)
+        self.assertEqual(self.ask("check_dirs(plandoctor.plantree.PLANS_DIR)")[0][0], "FAIL")
+        os.remove(plans)
+        os.makedirs(os.path.join(plans, "one"))
+        self.assertEqual(self.ask("check_dirs(plandoctor.plantree.PLANS_DIR)")[0],
+                         ["ok", "plans dir", plans])
+
+    @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
     def test_screen_that_closes(self):
         """What the old-tmux bug did: --help works, but plaude ends inside its new server."""
         path = os.path.join(self.copy, "plantui.py")

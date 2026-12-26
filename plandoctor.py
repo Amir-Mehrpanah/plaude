@@ -18,6 +18,7 @@ and forks tmux. `plantree` imports it only when `doctor` is the command, so the
 hot path weighs what it always did.
 """
 
+import glob
 import json
 import os
 import re
@@ -612,12 +613,18 @@ def writable(path):
 
 
 def check_dirs(plans_dir):
-    found = []
+    found, first = [], ""
+    if os.path.abspath(plans_dir) == os.path.abspath(plantree.PLANS_DIR):
+        there = os.path.lexists(plans_dir)
+        if not there or not glob.glob(os.path.join(glob.escape(plans_dir), "*")):
+            first = " -- no project yet, start one with: plaude -n NAME"
+        if not there:
+            return [(OK, "plans dir", plans_dir + first)]
     if not os.path.isdir(plans_dir):
         found.append((FAIL, "plans dir", plans_dir + " does not exist"))
         return found
     if writable(plans_dir):
-        found.append((OK, "plans dir", plans_dir))
+        found.append((OK, "plans dir", plans_dir + first))
     else:
         found.append((FAIL, "plans dir", plans_dir + " is not writable -- no plan can be written"))
 
