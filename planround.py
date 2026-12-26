@@ -547,6 +547,37 @@ def own_items(plan, verb):
     return out
 
 
+UNCOMMITTED = re.compile(r"^- UNCOMMITTED: .*\(reported, (/.*)\)$", re.M)
+
+
+def uncommitted_in(plan):
+    """The worktree that holds `plan`'s work, when its last Outcome says the work is
+    uncommitted (`plaude.land.mode none`; the workflows write that line), else None."""
+    with open(plan["path"], encoding="utf-8", errors="replace") as handle:
+        _before, found, outcome = handle.read().rpartition("\n## Outcome ")
+    line = UNCOMMITTED.search(outcome) if found else None
+    return line.group(1) if line else None
+
+
+def split_waiting(rows, trials):
+    """`(rows that can run, waiting)`. A task waits when it needs a plan in `trials`
+    (`{id: worktree}`) landed, or depends on a task that waits: one entry
+    `{id, on, worktree}` per plan the user has to commit first."""
+    needs = {row["id"]: {t for t in row["landed"] if t in trials} for row in rows}
+    changed = True
+    while changed:
+        changed = False
+        for row in rows:
+            mine = needs[row["id"]]
+            more = set().union(*(needs.get(t, ()) for t in row["after"] + row["landed"]))
+            if not more <= mine:
+                mine |= more
+                changed = True
+    return ([row for row in rows if not needs[row["id"]]],
+            [{"id": row["id"], "on": on, "worktree": trials[on]}
+             for row in rows for on in sorted(needs[row["id"]])])
+
+
 def table(plans, parents, round_id=None):
     """`(table, refusals)` for the named parents. `table` is None when anything
     is refused; every refusal is one line."""
@@ -600,7 +631,7 @@ def table(plans, parents, round_id=None):
 
     land = first_args(plans, project, "land") or DEFAULT_LAND
     after_land = first_args(plans, project, "after_land") or DEFAULT_AFTER_LAND
-    rows, edges = [], {}
+    rows, edges, trials = [], {}, {}
     for plan in tasks:
         name = plan["plan"]
         cwd = planroles.cwd_of(plan)
@@ -608,22 +639,34 @@ def table(plans, parents, round_id=None):
         for target in after + landed:
             if target in ids or (target in plans and plans[target].get("status") == "done"):
                 continue
+            if target in plans and plans[target].get("status") == "trial":
+                worktree = uncommitted_in(plans[target])
+                if worktree:
+                    trials[target] = worktree
+                    continue
             refusals.append("round table: {} depends on {}, which is neither in the "
                             "table nor done".format(name, target))
         edges[name] = [t for t in after + landed if t in ids and t != name]
         tests = has_tests(plans, cwd)
         rows.append({"id": name, "cwd": cwd, "after": after, "landed": landed,
                      "locks": own_items(plan, "lock"), "tests": tests})
+        worktree = uncommitted_in(plan)
+        if worktree and os.path.isdir(worktree):
+            rows[-1]["worktree"] = worktree
     for loop in cycles(edges):
         refusals.append("round table: dependency cycle: " + " -> ".join(loop))
     if refusals:
         return None, refusals
-    return {"project": project, "parents": list(parents), "tasks": rows,
+    rows, waiting = split_waiting(rows, trials)
+    body = {"project": project, "parents": list(parents), "tasks": rows,
             "held": [p["plan"] for p in held], "drafts": [p["plan"] for p in drafts],
             "stages": None if unroled else stages, "events": declared_events(plans),
             "land": land, "afterLand": after_land,
             "roundId": round_id or default_round_id(project),
-            "baseAgents": len(rows) + sum(1 for row in rows if row["tests"])}, []
+            "baseAgents": len(rows) + sum(1 for row in rows if row["tests"])}
+    if waiting:
+        body["waiting"] = waiting
+    return body, []
 
 
 def declared_events(plans):
@@ -660,6 +703,9 @@ def render(body):
         lines.append("  held (last_attempt: fail): " + ", ".join(body["held"]))
     if body["drafts"]:
         lines.append("  drafts (not written yet): " + ", ".join(body["drafts"]))
+    for item in body.get("waiting", []):
+        lines.append("  waiting: {} needs {} landed; commit and land {} first".format(
+            item["id"], item["on"], item["worktree"]))
     return "\n".join(lines)
 
 

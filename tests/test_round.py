@@ -377,7 +377,29 @@ class Behaviour(unittest.TestCase):
             out = self.run_round(args, uncommitted=["a"])
             self.assertEqual(self.row(out, "b")["prereq"], "a")
             self.assertEqual(self.recorded(out), ["c"])
-            self.assertEqual(out["result"]["stoppedBecause"], "done", "not a failure")
+            self.assertEqual((out["result"]["stoppedBecause"], out["result"]["commitFirst"]),
+                             ("uncommitted", [{"plan": "a", "worktree": "/wt/a"}]), "not a failure")
+
+    def test_retry_continues_in_the_uncommitted_worktree(self):
+        for uncommitted in ([], ["a"]):
+            out = self.run_round(table([task("a"), task("b", after=["a"])], max_agents=8, answers=[rec("a", a="retry"), rec("a")]),
+                                 uncommitted=uncommitted, verifyFail={"a": [True]})
+            second = [c["prompt"] for c in out["by"]("implement") if c["label"].endswith(" a")][1]
+            self.assertEqual("uncommitted in /wt/a." in second, bool(uncommitted))
+            self.assertEqual("worktree add" in second, not uncommitted)
+            self.assertEqual(out["result"]["stoppedBecause"], "done")
+            self.assertNotIn("commitFirst", out["result"])
+
+    def test_a_new_round_continues_in_the_worktree_the_table_names(self):
+        out = self.run_round(table([dict(task("a"), worktree="/old")]), uncommitted=["a"])
+        prompt = out["by"]("implement")[0]["prompt"]
+        self.assertIn("uncommitted in /old.", prompt)
+        self.assertNotIn("worktree add", prompt)
+
+    def test_only_waiting_children_left_ends_with_what_to_commit_first(self):
+        out = self.run_round(table([], waiting=[{"id": "b", "on": "a", "worktree": "/wt/a"}]))
+        self.assertEqual((out["result"]["stoppedBecause"], out["result"]["commitFirst"], out["calls"]),
+                         ("uncommitted", [{"plan": "a", "worktree": "/wt/a"}], []))
 
     def test_uncommitted_continuation_and_verifier_read_the_diff(self):
         out = self.run_round(table([task("a")]), uncommitted=["a"], partial={"a": 1})

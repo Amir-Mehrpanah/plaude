@@ -12,6 +12,7 @@ TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS)
 
 import plantree  # noqa: E402
+import planrecord  # noqa: E402
 import planround  # noqa: E402
 import test_planrules as base  # noqa: E402
 
@@ -175,6 +176,41 @@ class Output(Table):
         text = self.table("p").stdout
         self.assertIn("held (last_attempt: fail): h", text)
         self.assertIn("drafts (not written yet): d", text)
+
+    def outcome(self, name, status, worktree):
+        """`name` as the workflows record it under `plaude.land.mode none`."""
+        hand = {"plan": name, "finished": True, "commit": None, "files": [], "measured": [], "decided": [],
+                "unverified": [{"claim": "UNCOMMITTED: the work is only in this worktree, not landed",
+                                "basis": "reported", "where": worktree}]}
+        path = self.write(name, "parent: p\nstatus: " + status, cwd=True)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(planrecord.render(hand, None, "2026-12-26"))
+        return path
+
+    def test_children_that_need_uncommitted_work_landed_wait(self):
+        self.parent()
+        path = self.outcome("a", "trial", "/wt/a")
+        self.child("b", "round:\n  - landed a")
+        self.child("c", "round:\n  - after b")
+        self.child("d", "round:\n  - after a")
+        body = json.loads(self.table("p", "--json").stdout)
+        self.assertEqual([t["id"] for t in body["tasks"]], ["d"])
+        self.assertEqual(body["waiting"], [{"id": "b", "on": "a", "worktree": "/wt/a"},
+                                           {"id": "c", "on": "a", "worktree": "/wt/a"}])
+        self.assertEqual(body["baseAgents"], 2)
+        self.assertIn("waiting: b needs a landed; commit and land /wt/a first", self.table("p").stdout)
+        # a later Outcome with a commit is not this mode: refused as before
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("\n## Outcome 2026-12-27\n\n- commit: `abc1234`\n")
+        self.assertEqual(self.table("p").returncode, 2)
+
+    def test_task_names_the_worktree_of_its_uncommitted_work_while_it_exists(self):
+        self.parent()
+        self.outcome("a", "live", self.other_dir())
+        self.outcome("b", "live", "/no/such/worktree")
+        a, b = json.loads(self.table("p", "--json").stdout)["tasks"]
+        self.assertEqual(a["worktree"], self.other_dir())
+        self.assertNotIn("worktree", b)
 
     def test_two_parents(self):
         self.parent()

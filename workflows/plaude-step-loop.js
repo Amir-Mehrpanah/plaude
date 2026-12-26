@@ -51,7 +51,7 @@ const JUDGE = {
 const SHELL = {
   type: 'object',
   additionalProperties: false,
-  required: ['recorded', 'error', 'gate', 'remaining', 'held', 'tests'],
+  required: ['recorded', 'error', 'gate', 'remaining', 'held', 'tests', 'worktree', 'waiting'],
   properties: {
     recorded: { type: 'boolean', description: 'false when plans record refused or failed; never worked around' },
     error: { type: ['string', 'null'] },
@@ -59,6 +59,17 @@ const SHELL = {
     remaining: { type: 'integer' },
     held: { type: 'array', items: { type: 'string' }, description: 'direct children carrying last_attempt: fail' },
     tests: { type: 'boolean', description: 'an active same-cwd plan declares a check: on git:pre-push' },
+    worktree: { type: ['string', 'null'], description: 'the worktree with uncommitted work of the next child, or null' },
+    waiting: {
+      type: 'array',
+      description: 'children that need uncommitted work landed first',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'on', 'worktree'],
+        properties: { id: { type: 'string' }, on: { type: 'string' }, worktree: { type: 'string' } },
+      },
+    },
   },
 }
 
@@ -193,6 +204,10 @@ const severalCommits = (id) =>
 const NO_GIT =
   "If `git config plaude.land.mode` prints none in your worktree, or the project's CLAUDE.md forbids agents to commit or push, that wins over " +
   'every git step here: do not commit, push or land, keep the worktree and return its path, uncommitted true and handoff.commit null. Otherwise uncommitted is false.'
+// A retry or a later step on a node whose work is still uncommitted.
+const keepingIn = (worktree) =>
+  `Earlier work on this plan is uncommitted in ${worktree}. Do not make a new worktree: continue there, on its branch, and keep those changes. ` +
+  `In files list every file \`git status --porcelain -uall\` shows there. `
 // The hand-off as recorded: no commit, and the worktree path where the node's Outcome shows it.
 const uncommittedHand = (hand, worktree) =>
   Object.assign({}, hand, {
@@ -227,6 +242,15 @@ let continuations = 0
 const steps = []
 let lastRecorded = null
 let pass = null
+// node -> the worktree that holds its uncommitted work
+const kept = {}
+
+// The uncommitted work that waiting children need: the user commits and lands it before they can run.
+const commitFirst = () => {
+  const found = {}
+  for (const w of (pass && pass.waiting) || []) found[w.on] = w.worktree
+  return Object.keys(found).map((plan) => ({ plan, worktree: found[plan] }))
+}
 
 const result = (stoppedBecause, extra) =>
   Object.assign(
@@ -241,6 +265,7 @@ const result = (stoppedBecause, extra) =>
       continuations,
       maxAgents,
     },
+    commitFirst().length ? { commitFirst: commitFirst() } : {},
     extra || {},
   )
 
@@ -287,15 +312,15 @@ const shellBrief = (decision, hand, verdict) => {
     : 'There is nothing to record. '
   const flip = decision.next ? `Then run exactly \`${PLANS} status live ${decision.next}\`. ` : ''
   const next = decision.next
-    ? `tests is the \`tests\` of the table row whose id is ${decision.next}`
-    : 'tests is false (there is no next child)'
+    ? `tests is the \`tests\` of the table row whose id is ${decision.next}, worktree that row's \`worktree\` (null when it has none)`
+    : 'tests is false and worktree null (there is no next child)'
   return (
     `You are the loop's shell; run the commands below verbatim and judge nothing. ${record}${flip}` +
     `Then run \`${PLANS} gate PreToolUse:Workflow </dev/null\`. Read gate from its last output line and its exit code, ` +
     `never from the absence of output: \`GATES GO\` with exit 0 is GO, \`GATES NO-GO: ...\` with exit 2 is NO-GO. ` +
     `Then run \`${PLANS} round table ${parent} --json </dev/null\` and read it as data: remaining is the length of its tasks ` +
-    `array, held is its held array, ${next}. Return the shell schema: recorded (true when there was nothing to record or ` +
-    `plans record exited 0), error, gate, remaining, held, tests.`
+    `array, held is its held array, waiting is its waiting array ([] when it has none), ${next}. Return the shell schema: recorded (true when there was nothing to record or ` +
+    `plans record exited 0), error, gate, remaining, held, tests, worktree, waiting.`
   )
 }
 
@@ -306,8 +331,12 @@ const fold = (decision, shell) => ({
   held: shell.held,
   gate: shell.gate,
   tests: shell.tests,
+  worktree: shell.worktree,
+  waiting: shell.waiting || [],
   onFail: decision.onFail,
 })
+
+const NOT_WAITING = `next is never a child in the \`waiting\` of \`${PLANS} round table ${parent} --json </dev/null\`.`
 
 if (!parent) return result('error', { error: 'args.parent is required' })
 
@@ -319,7 +348,7 @@ const openJudge = await spawn(
     `next null, and do nothing else. Otherwise read the plan and the tree with \`${PLANS}\`, return unresolved false, and ` +
     `pick the first runnable direct child (backlog, live or redo, in order; live first; skip any with ` +
     `last_attempt: fail). Write no status. Return the judge schema: record null, note null, noHold false, ` +
-    `onFail null, next the child or null. A step must fit one agent's 10 minutes.`,
+    `onFail null, next the child or null. ${NOT_WAITING} A step must fit one agent's 10 minutes.`,
   { agentType: 'planner', schema: JUDGE, label: 'open judge', phase: 'plan' },
 )
 if (!openJudge) return result('error', { error: 'opening judge returned nothing' })
@@ -346,7 +375,10 @@ while (true) {
   if (pass.gate === 'NO-GO') return result('no-go')
   if (failedVerdict === null) {
     node = pass.next
-    if (node === null) return result(pass.held.length > 0 ? 'held' : 'done')
+    // a waiting child never starts, even when a judge named it
+    if (pass.waiting.some((w) => w.id === node)) return result('uncommitted')
+    if (node === null) return result(pass.held.length > 0 ? 'held' : pass.waiting.length > 0 ? 'uncommitted' : 'done')
+    if (pass.worktree) kept[node] = pass.worktree
   }
   // 4 reserved before every implementer, first or retry: implement, verify, judge, shell.
   if (!covers(4)) return result('cap')
@@ -376,7 +408,7 @@ while (true) {
   do {
     if (more) continuations += 1
     const out = await spawn(
-      `Implement plan ${node}. ${continuing(more)}${nodeText}${more ? '' : makeText}${removeText} Commit with a ` +
+      `Implement plan ${node}. ${continuing(more)}${nodeText}${more ? '' : kept[node] ? keepingIn(kept[node]) : makeText}${removeText} Commit with a ` +
         `\`plan: ${node}\` trailer. ${landing}${retryNote} ${TIME_LIMIT} ${NO_GIT} Return {handoff, worktree, left, uncommitted}: the hand-off schema, the worktree, left and uncommitted; put in measured only what you ran.`,
       { agentType: 'implementer', model: implementModel, schema: IMPLEMENTED, label: `implement ${node}`, phase: 'implement' },
     )
@@ -386,6 +418,7 @@ while (true) {
   } while (more && continued < CONTINUATIONS && ++continued)
   const worktree = implemented.worktree
   const uncommitted = !!implemented.uncommitted
+  kept[node] = uncommitted ? worktree : null
   // Still unfinished: no verifier, so nothing lands it; the result says what remains and where.
   if (!implemented.handoff.finished) return result('finished-false', { node, worktree, left: implemented.left })
   if (uncommitted && !worktree) return result('error', { error: 'uncommitted, but no worktree returned', node })
@@ -422,7 +455,7 @@ while (true) {
       `You write no status and no Outcome; make any shape call yourself (on investigate, file a draft child under ${node}). A step must fit one agent's 10 minutes: any child you file is that small. ` +
       `Return the judge schema. On a pass: record is done, trial or live (live for a finished step on a multi-step node), ` +
       `note or null, noHold false, onFail null. On a fail: record null, onFail is retry, investigate, skip or stop ` +
-      `(reason at most 200 characters), noHold true only for retry. next is the child of ${parent} to run after this one, or null.` +
+      `(reason at most 200 characters), noHold true only for retry. next is the child of ${parent} to run after this one, or null. ${NOT_WAITING}` +
       (uncommitted ? ` This work is UNCOMMITTED, not landed: record is never done, and next is no child that needs ${node} \`landed\`.` : ''),
     { agentType: 'planner', schema: JUDGE, label: `judge ${node}`, phase: 'judge' },
   )

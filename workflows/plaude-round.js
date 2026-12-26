@@ -175,6 +175,10 @@ const severalCommits = (id) =>
 const NO_GIT =
   "If `git config plaude.land.mode` prints none in your worktree, or the project's CLAUDE.md forbids agents to commit or push, that wins over " +
   'every git step here: do not commit, push or land, keep the worktree and return its path, uncommitted true and handoff.commit null. Otherwise uncommitted is false.'
+// A retry or a later step on a node whose work is still uncommitted.
+const keepingIn = (worktree) =>
+  `Earlier work on this plan is uncommitted in ${worktree}. Do not make a new worktree: continue there, on its branch, and keep those changes. ` +
+  `In files list every file \`git status --porcelain -uall\` shows there. `
 // The hand-off as recorded: no commit, and the worktree path where the node's Outcome shows it.
 const uncommittedHand = (hand, worktree) =>
   Object.assign({}, hand, {
@@ -238,8 +242,10 @@ const badArgs = (a) => {
     ids.add(t.id)
     if (!textList(t.after) || !textList(t.landed) || !textList(t.locks)) return `task ${t.id}: after, landed and locks must be lists of ids`
     if (typeof t.tests !== 'boolean') return `task ${t.id}: tests is not a boolean`
+    if (t.worktree !== undefined && !isText(t.worktree)) return `task ${t.id}: worktree is not a path`
     if (t.tests) tested = true
   }
+  if (a.waiting !== undefined && !(Array.isArray(a.waiting) && a.waiting.every((w) => w && isWord(w.id) && isWord(w.on) && isText(w.worktree)))) return 'args.waiting is not a list of {id, on, worktree}'
   for (const stage of STAGES) {
     const s = a.stages[stage]
     if (!s && stage === 'verify' && !tested) continue
@@ -287,6 +293,7 @@ const table = problem
       tasks: args.tasks,
       held: args.held,
       drafts: args.drafts,
+      waiting: args.waiting,
       stages: args.stages,
       events: args.events,
       land: args.land,
@@ -312,8 +319,9 @@ const tasks = problem
       prereq: null,
       error: null,
       hand: null,
-      worktree: null,
-      uncommitted: false,
+      // the table names a worktree only for uncommitted work of an earlier run
+      worktree: t.worktree || null,
+      uncommitted: !!t.worktree,
       verdictFull: null,
       failed: null,
     }))
@@ -342,6 +350,18 @@ const toRecord = () =>
       return entry
     })
 
+// The uncommitted work that others need landed: the user commits and lands it before they can run.
+const commitFirst = () => {
+  const found = {}
+  for (const w of (!problem && args.waiting) || []) found[w.on] = w.worktree
+  for (const t of tasks) {
+    const last = t.attempts[t.attempts.length - 1]
+    if (!last || last.land.result !== 'UNCOMMITTED' || last.verdict === 'fail') continue
+    if (tasks.some((d) => d.state === 'prereq' && d.landed.indexOf(t.id) >= 0)) found[t.id] = t.worktree
+  }
+  return Object.keys(found).map((plan) => ({ plan, worktree: found[plan] }))
+}
+
 const result = (stoppedBecause, pause, extra) => {
   const final = !pause
   return Object.assign(
@@ -364,6 +384,7 @@ const result = (stoppedBecause, pause, extra) => {
       // meaningful on a final return only: at a pause nothing is unstarted for good
       unstarted: final ? tasks.filter((t) => !t.started && t.attempts.length === 0).map((t) => t.id) : [],
     },
+    commitFirst().length ? { commitFirst: commitFirst() } : {},
     extra || {},
   )
 }
@@ -463,7 +484,7 @@ const implementBrief = (t, more) => {
     `the plans tree this round was given; do nothing else and return unresolved true, handoff {plan: ${t.id}, finished: false, ` +
     `commit: null, files: [], measured: [], decided: [], unverified: []}, land {result: none, sha: null, why: ""}, worktree null, left null, uncommitted false. ` +
     `Otherwise unresolved is false. ` +
-    (more ? '' : `You are started in the launching session's repo, which may not be the task's: make your own ` +
+    (more ? '' : t.uncommitted ? keepingIn(t.worktree) : `You are started in the launching session's repo, which may not be the task's: make your own ` +
     `worktree in the repo ${t.cwd}: toplevel is \`git -C ${t.cwd} rev-parse --show-toplevel\`, short is six hex characters you choose ` +
     `that no worktree or branch there uses, then \`git -C ${t.cwd} worktree add <toplevel>/.claude/worktrees/plaude-${t.id}-<short> ` +
     `-b plaude/${t.id}-<short>\`. `) +
@@ -663,4 +684,4 @@ while (true) {
 // Nothing runs and nothing can start: anything still pending is a stop, a budget that cannot cover it, or a prereq.
 settle()
 if (!halt && tasks.some((t) => t.state === 'pending' && !t.started)) halt = 'cap'
-return result(halt || (sawError ? 'error' : 'done'))
+return result(halt || (sawError ? 'error' : commitFirst().length ? 'uncommitted' : 'done'))

@@ -845,7 +845,7 @@ is the orchestrator's shell: `plans round table`, `plans status live <ids>`, `pl
 PreToolUse:Agent </dev/null`, then start the workflow with that reading as `gate`. On
 return, record every `toRecord` entry (`plans record [--done|--trial|--live] --note ...`; an
 untested task has no verdict and is noted unverified; one whose `land.result` is `UNCOMMITTED`
-waits in `land.worktree` and is `--trial` or `--live`, never `--done`). A `pause` (`gate`: NO-GO with a
+waits in `land.worktree` and is `--trial` or `--live`, never `--done`; see `plaude.land.mode`). A `pause` (`gate`: NO-GO with a
 start pending; `record`: a pending task waits on a finished, unrecorded one) is answered
 by appending `answers[pause.n] = {gate: <fresh reading>, records: {<plan>: {recorded,
 onFail}}}` and resuming with `resumeFromRunId`; on NO-GO wait in shell with `plans wait
@@ -1123,6 +1123,12 @@ With `plaude.land.mode none` agents leave git to you: `plaude-land` commits, tes
 pushes nothing, ends with `UNCOMMITTED <worktree path>` and exits 0. The briefing tells
 the session so, and that a git rule in the project's CLAUDE.md wins. Any other value is
 refused.
+
+A retry or a later step on a node continues in the worktree with its uncommitted work.
+A child that needs such a `trial` node `landed` is not a task but in `waiting` of `plans round
+table`. When only those are left, both workflows end with `uncommitted`, and `commitFirst`
+lists each plan and worktree. Commit and land them, run `plans status done <plan>`, and
+start the workflow again.
 
 To let a sandboxed agent run these and nothing else of git in the main checkout,
 add to `permissions.allow` in `~/.claude/settings.json`:

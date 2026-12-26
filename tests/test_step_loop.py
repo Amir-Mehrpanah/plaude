@@ -128,7 +128,7 @@ class ScriptRules(unittest.TestCase):
         shell = code[code.index("const SHELL = {"):]
         required = re.search(r"required: \[([^\]]*)\]", shell).group(1)
         self.assertGreater(len(re.findall(r"'", required)) // 2, 1, "more than gate required")
-        for key in ("recorded", "error", "gate", "remaining", "held", "tests"):
+        for key in ("recorded", "error", "gate", "remaining", "held", "tests", "worktree", "waiting"):
             self.assertIn("'%s'" % key, required)
 
     def test_shell_brief_cannot_judge_and_reads_precise_sources(self):
@@ -194,6 +194,10 @@ let runs = 0
 const agent = async (prompt, opts) => {
   calls.push({ label: opts.label, prompt })
   const stage = opts.label.split(' ')[0]
+  // sc.shells / sc.judges: what each such pass returns, in order, on top of the default
+  const extra = (sc[stage + 's'] || []).shift()
+  if (extra) return Object.assign(stage === 'judge' ? { note: null, noHold: false, onFail: null, next: null } : { recorded: true, error: null, gate: 'GO', remaining: 0, held: [], tests: true, worktree: null, waiting: [] }, extra)
+  if (opts.label === 'open shell' && sc.openShell) return Object.assign({ recorded: true, gate: 'GO', remaining: 0, held: [], tests: true }, sc.openShell)
   if (stage === 'open' || stage === 'judge') {
     return opts.label === 'open judge' ? { next: 'n' } : stage === 'open'
       ? { recorded: true, gate: 'GO', remaining: 1, held: [], tests: !sc.untested }
@@ -271,6 +275,33 @@ class Continuations(unittest.TestCase):
             (step,) = out["result"]["steps"]
             self.assertEqual((step["uncommitted"], step["commit"]), ("/wt", None))
             self.assertEqual(out["result"]["stoppedBecause"], "done")
+
+    RETRY = {"record": None, "noHold": True, "onFail": {"action": "retry", "reason": "x"}, "next": "n"}
+
+    def test_retry_and_later_step_continue_in_the_uncommitted_worktree(self):
+        for first in (self.RETRY, {"record": "live", "next": "n"}):
+            for uncommitted in (True, False):
+                verdict = "fail" if first is self.RETRY else "pass"
+                out = self.run_loop(0, 10, uncommitted=uncommitted, judges=[first], shells=[{"remaining": 1}],
+                                    verifys=[{"plan": "n", "verdict": verdict, "ran": [], "disagreements": []}])
+                self.assertIn("worktree add", out["implement"][0])
+                self.assertEqual("uncommitted in /wt." in out["implement"][1], uncommitted)
+                self.assertEqual("worktree add" in out["implement"][1], not uncommitted)
+
+    def test_a_new_run_continues_in_the_worktree_the_table_names(self):
+        (first,) = self.run_loop(0, 6, uncommitted=True, openShell={"worktree": "/old"})["implement"]
+        self.assertIn("uncommitted in /old.", first)
+        self.assertNotIn("worktree add", first)
+
+    def test_only_waiting_children_left_ends_with_what_to_commit_first(self):
+        waiting = [{"id": "b", "on": "n", "worktree": "/wt"}, {"id": "c", "on": "n", "worktree": "/wt"}]
+        for named in (None, "b"):
+            out = self.run_loop(0, 10, uncommitted=True, judges=[{"record": "trial", "next": named}],
+                                shells=[{"waiting": waiting}])
+            result = out["result"]
+            self.assertEqual((result["stoppedBecause"], result["commitFirst"]),
+                             ("uncommitted", [{"plan": "n", "worktree": "/wt"}]))
+            self.assertEqual(len(out["implement"]), 1)
 
     def test_committed_step_is_recorded_as_judged_at_the_landed_sha(self):
         out = self.run_loop(0, 6)
