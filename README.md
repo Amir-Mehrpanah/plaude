@@ -676,8 +676,8 @@ private tmux server, `tmux` plus live probes of the four features an older
 one lacks (`-L`, `#{m:}`, `=` targets, `pane-died`), `claude`/`jq`/`git`,
 `$TERM`'s terminfo, the `statusLine` contract run on a synthetic payload and
 matched against the regexes that parse it, `agents/planner.md`, and the plans
-and state directories. Only a `FAIL` sets the exit status, so `plans doctor` is
-also the yes/no a script can ask.
+and state directories (no project yet is fine: the line says how to start one).
+Only a `FAIL` sets the exit status, so `plans doctor` is also the yes/no a script can ask.
 
 It lives in `plandoctor.py`, imported only when `doctor` is the command: `plans
 tree` runs on every session start through the SessionStart hook and has no
