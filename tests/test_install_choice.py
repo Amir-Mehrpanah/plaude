@@ -9,6 +9,7 @@ import signal
 import subprocess
 import time
 import unittest
+import notifyguard  # noqa: F401
 
 import test_install_python as base
 
@@ -275,6 +276,25 @@ class InstallChoice(base.InstallPython):
                               env=self.env, cwd=self.copy, stdout=subprocess.PIPE,
                               universal_newlines=True)
         self.assertEqual(done.stdout, self.wrapper + "\n")
+
+    def test_doctor_checks_the_wrapper(self):
+        import sys
+
+        def doctor():
+            code = ("import plandoctor, plantui; "
+                    "print(*plandoctor.check_binding_python(plantui)[0], sep='|')")
+            return subprocess.run([sys.executable, "-c", code], env=self.env, cwd=self.copy,
+                                  stdout=subprocess.PIPE, universal_newlines=True,
+                                  check=True).stdout
+
+        self.assertTrue(doctor().startswith("warn|binding python|"))
+        saved = self.stub("a/python3", (3, 12, 0))
+        self.quiet()
+        self.assertTrue(doctor().startswith("ok|binding python|" + self.wrapper))
+        os.remove(saved)
+        out = doctor()
+        self.assertTrue(out.startswith("FAIL|binding python|"), out)
+        self.assertIn("install.sh", out)
 
 
 # only this module's tests: the inherited ones run in test_install_python
