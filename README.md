@@ -606,7 +606,7 @@ reason to pay for `subprocess`.
 
 ## Tests
 
-Run `tests/run.sh` from any cwd; it runs the unit suite with stdin from `/dev/null` and exits with the suite's status. One module alone runs from `tests/`: `cd tests && python3 -m unittest test_threads` (the path form from the root, `python3 -m unittest tests/test_threads.py`, fails: the modules import their helpers, such as `notifyguard`, from `tests/`). The pre-push gate runs the same suite. The round's behavioural tests need a JS engine (`PLAUDE_NODE`, or `node` on `PATH`); without one they are skipped and the skip prints its reason. Tests work under `tempfile.mkdtemp()` and never touch the real tree.
+Run `tests/run.sh` from any cwd; it runs the unit suite with stdin from `/dev/null` and exits with the suite's status. `tests/parallel.py` gives each module its own process, several at once: `ALONE` there lists the modules that must run by themselves, `SPLIT` the slow ones dealt out over several processes. A failure, an import error or a module that ends without a result fails the suite and is named at the end. One module alone runs from `tests/`: `cd tests && python3 -m unittest test_threads` (the path form from the root, `python3 -m unittest tests/test_threads.py`, fails: the modules import their helpers, such as `notifyguard`, from `tests/`). The pre-push gate runs the same suite. The round's behavioural tests need a JS engine (`PLAUDE_NODE`, or `node` on `PATH`); without one they are skipped and the skip prints its reason. Tests work under `tempfile.mkdtemp()` and never touch the real tree.
 
 ## What's not here
 

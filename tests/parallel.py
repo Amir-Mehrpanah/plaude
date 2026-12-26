@@ -3,7 +3,8 @@
 Each module gets a fresh interpreter, so tests/hermetic.py gives it its own HOME, TMPDIR and
 tmux socket dir. A module's child writes its result to a file as its last act: a child that
 dies, or exits early even with status 0, leaves none and counts as a failure. So does a module
-that holds no test. Modules in ALONE run one at a time after the others.
+that holds no test. Modules in ALONE run one at a time after the others; a module in SPLIT is
+dealt out test by test to that many children.
 """
 
 import concurrent.futures
@@ -18,12 +19,26 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-ALONE = ()
+# These assert that a call took under a second or two, which a loaded machine can break.
+ALONE = ("test_kwmatch", "test_plans_fence_hook")
+# Over two minutes in one process, nearly all of it waiting.
+SPLIT = {"test_threads": 6}
 
 
-def child(module, result_path):
-    """Run one module as `unittest discover` would and write what happened to result_path."""
+def tests_in(suite):
+    """Every test case in `suite`, in the order it would run."""
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from tests_in(item)
+        else:
+            yield item
+
+
+def child(module, part, parts, result_path):
+    """Run every `parts`-th test of a module, from the `part`-th on; write what happened to
+    result_path."""
     suite = unittest.TestLoader().discover(HERE, pattern=module + ".py")
+    suite = unittest.TestSuite(list(tests_in(suite))[part::parts])
     loaded = suite.countTestCases()
     result = unittest.TextTestRunner(verbosity=0, warnings="default").run(suite)
     bad = [str(test) for test, _ in result.failures + result.errors]
@@ -33,16 +48,17 @@ def child(module, result_path):
                    "bad": bad}, handle)
 
 
-def run(module, tmp):
-    """Run `module` in a child; its result with `bad`, `took` and `output` always set."""
-    result_path = os.path.join(tmp, module + ".json")
-    log_path = os.path.join(tmp, module + ".log")
+def run(module, part, parts, tmp):
+    """Run part of `module` in a child; its result with `bad`, `took` and `output` always set."""
+    result_path = os.path.join(tmp, "{}.{}.json".format(module, part))
+    log_path = os.path.join(tmp, "{}.{}.log".format(module, part))
     env = dict(os.environ)
     env.pop("PLAUDE_TEST_HERMETIC", None)  # inherited, it would make the modules share one HOME
     began = time.monotonic()
     # A file, not a pipe: a process a test leaves behind would hold a pipe open.
     with open(log_path, "w", encoding="utf-8") as log:
-        status = subprocess.call([sys.executable, os.path.abspath(__file__), module, result_path],
+        status = subprocess.call([sys.executable, os.path.abspath(__file__), module, str(part),
+                                  str(parts), result_path],
                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env)
     try:
         with open(result_path, encoding="utf-8") as handle:
@@ -65,38 +81,41 @@ def main():
     paths = glob.glob(os.path.join(HERE, "test*.py"))
     paths.sort(key=os.path.getsize, reverse=True)  # the big ones first, so none starts last
     modules = [os.path.splitext(os.path.basename(path))[0] for path in paths]
+    jobs = [(module if parts == 1 else "{} {}/{}".format(module, part + 1, parts),
+             module, part, parts)
+            for module in modules for parts in (SPLIT.get(module, 1),) for part in range(parts)]
     results = {}
 
-    def done(module, result):
-        results[module] = result
+    def done(name, result):
+        results[name] = result
         print("{:4} {:5.1f}s {:4} tests  {}".format(
-            "FAIL" if result["bad"] else "ok", result["took"], result["ran"], module), flush=True)
+            "FAIL" if result["bad"] else "ok", result["took"], result["ran"], name), flush=True)
         if result["bad"]:
             print(result["output"], flush=True)
 
     with tempfile.TemporaryDirectory(prefix="plaude-suite-") as tmp:
         with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
-            running = {pool.submit(run, module, tmp): module
-                       for module in modules if module not in ALONE}
+            running = {pool.submit(run, module, part, parts, tmp): name
+                       for name, module, part, parts in jobs if module not in ALONE}
             for future in concurrent.futures.as_completed(running):
                 done(running[future], future.result())
-        for module in modules:
+        for name, module, part, parts in jobs:
             if module in ALONE:
-                done(module, run(module, tmp))
+                done(name, run(module, part, parts, tmp))
 
-    failed = sorted(module for module in results if results[module]["bad"])
+    failed = sorted(name for name in results if results[name]["bad"])
     print("\nRan {} tests in {} modules in {:.1f}s ({} skipped)".format(
-        sum(result["ran"] for result in results.values()), len(results),
+        sum(result["ran"] for result in results.values()), len(modules),
         time.monotonic() - began, sum(result["skipped"] for result in results.values())))
-    for module in failed:
-        for name in results[module]["bad"]:
-            print("FAILED {}: {}".format(module, name))
+    for name in failed:
+        for what in results[name]["bad"]:
+            print("FAILED {}: {}".format(name, what))
     print("FAILED" if failed or not results else "OK")
     return 1 if failed or not results else 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3:
-        child(sys.argv[1], sys.argv[2])
+    if len(sys.argv) == 5:
+        child(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4])
     else:
         sys.exit(main())
