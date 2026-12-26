@@ -103,7 +103,8 @@ when a branch checkout or `git bisect` leaves it off `main`. It cannot stop a
 checkout or bisect (git has no hook before them), `--no-verify` or `--no-ff`
 on the command line, or a conflicting `cherry-pick`, `revert`, `am` or
 `stash pop`. Every hook command it writes into `settings.json` fails open: a
-missing script file or `plaude-python` exits 0 with no output, and `plans gate` exits 0 when it
+missing script file or `plaude-python` exits 0 with no output (only the `SessionStart` briefing
+row then tells you that plaude's hooks are off), and `plans gate` exits 0 when it
 cannot run at all, so a broken checkout never blocks tool calls. One exception: the thread
 check before a launch or a SendMessage (`hooks/agent-named.py` on `PreToolUse`) blocks when it
 is missing or fails, naming the cause and the fix: run `install.sh`, or remove that row to
@@ -285,7 +286,9 @@ data. It updates the status and note of the one node a report clearly names, or 
 `no match`; it never creates nodes. One run at a time per tree: events that arrive
 meanwhile run next, merged. The run's process group is killed when it exits, and after
 `PLAUDE_PLAN_AUTOSYNC_TIMEOUT` seconds (default 600) if it has not. Nothing syncs when the
-session has no `PLANS_DIR`, or the plans fence is not exactly that directory. Inside the run
+session has no `PLANS_DIR`, or the plans fence is not exactly that directory; nor while
+`plaude-python` is missing or does not run: the reports stay queued for the first sync after
+`install.sh`, and a message tells you so once per session. Inside the run
 (`PLAUDE_AUTOSYNC_CHILD=1`) the notify hook, `plaude-thread` and the SessionStart briefing do
 nothing, so the planner session never rings, declares threads or syncs itself (in an attended
 session that inherits the variable, `plaude-thread` still declares and the briefing loads); plaude's tmux

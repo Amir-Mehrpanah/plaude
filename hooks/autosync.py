@@ -31,7 +31,9 @@ request() runs inside the hook and returns at once:
   * nothing when no finished item has a report;
   * else one JSON line per reported item (thread, label, the report, session, event,
     cwd) is appended to the tree's queue, and a detached runner (`autosync.py run
-    <tree>`) is started.
+    <tree>`) is started. Not when the hooks' Python wrapper does not run (ready()): the
+    run's hooks, the plans fence included, would all be off. The reports stay queued for
+    the first sync after install.sh, and hooks/notify.py tells the user (off_notice()).
 
 The runner holds the tree's run lock (flock, non-blocking: a second runner exits at
 once and leaves its entries to the holder). While it holds the lock it takes every
@@ -82,7 +84,8 @@ PLAUDE_PLAN_AUTOSYNC_TIMEOUT seconds (default 600) if it has not. Events queued
 meanwhile run next, merged; after releasing the lock the runner looks once more, so an
 entry queued while a second runner gave up is never stranded.
 
-State: <config dir>/plaude-autosync/<tree key>/ (queue.jsonl, queue.lock, run.lock).
+State: <config dir>/plaude-autosync/<tree key>/ (queue.jsonl, queue.lock, run.lock,
+off: refused for want of the wrapper, holding the ids of the sessions told).
 Log: <config dir>/plaude-logs/autosync.jsonl, one line at each run's start and end
 (tree, threads with labels and sessions, exit code, seconds), moved to autosync.jsonl.1
 past LOG_MAX_BYTES. The planner's stdout and stderr: plaude-logs/autosync-runs/<run>.log,
@@ -107,6 +110,7 @@ except ImportError:  # not POSIX: no lock, no autosync
 HERE = os.path.dirname(os.path.realpath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+import hooktable  # noqa: E402
 from threads import epoch  # noqa: E402  (one timestamp parser for both)
 
 TOOLS = os.path.dirname(HERE)
@@ -120,6 +124,9 @@ QUEUE_MAX = 50           # queued entries kept (oldest dropped)
 LOG_MAX_BYTES = 1 << 20
 RUN_LOG_MAX_BYTES = 256 << 10
 RUN_LOGS = 20
+WRAPPER_SECONDS = 5
+WRAPPER_BAD = hooktable.PYTHON + " is missing or does not run"
+OFF_TEXT = "plaude: plan autosync is off, {}. Run plaude's install.sh.".format(WRAPPER_BAD)
 
 
 def config_dir():
@@ -144,13 +151,18 @@ def timeout():
 
 # --- the tree ---------------------------------------------------------------------------
 
+def named_tree():
+    """The session's PLANS_DIR, resolved, or None."""
+    named = os.environ.get("PLANS_DIR")
+    return os.path.realpath(os.path.expanduser(os.path.expandvars(named))) if named else None
+
+
 def session_tree():
     """(tree, None) for the session's PLANS_DIR when the plans fence is exactly it, else
     (None, why)."""
-    named = os.environ.get("PLANS_DIR")
-    if not named:
+    local = named_tree()
+    if not local:
         return None, "no PLANS_DIR"
-    local = os.path.realpath(os.path.expanduser(os.path.expandvars(named)))
     if not os.path.isdir(local):
         return None, "PLANS_DIR is not a directory"
     try:
@@ -180,6 +192,53 @@ def _flock(path, blocking=True):
         handle.close()
         return None
     return handle
+
+
+# --- the hooks' Python --------------------------------------------------------------------
+
+def wrapper_runs():
+    """Whether the wrapper every hook command runs by starts a Python 3.10 or newer."""
+    try:
+        return subprocess.run([os.path.expanduser(hooktable.PYTHON), "-c",
+                               "import sys; sys.exit(sys.version_info < (3, 10))"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL,
+                              timeout=WRAPPER_SECONDS).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def off_path(tree):
+    return os.path.join(state_dir(tree), "off")
+
+
+def ready(tree):
+    """wrapper_runs(), kept as the tree's `off` marker: made when it does not, else removed."""
+    good = wrapper_runs()
+    try:
+        if good:
+            os.remove(off_path(tree))
+        else:
+            open(off_path(tree), "a").close()
+    except OSError:
+        pass
+    return good
+
+
+def off_notice(session, starting):
+    """OFF_TEXT when a sync of this session's tree was refused and the wrapper still does
+    not run: once per session, and at each SessionStart (`starting`); else None."""
+    tree = named_tree()
+    if not (tree and session and enabled() and os.path.exists(off_path(tree))):
+        return None
+    with open(off_path(tree), encoding="utf-8") as handle:
+        told = session in handle.read().splitlines()
+    if (told and not starting) or ready(tree):
+        return None
+    if not told:
+        with open(off_path(tree), "a", encoding="utf-8") as handle:
+            handle.write(session + "\n")
+    return OFF_TEXT
 
 
 # --- the report -------------------------------------------------------------------------
@@ -371,6 +430,8 @@ def request(finished, data, event):
         enqueue(tree, entries)
     except OSError:
         return "skipped: queue not writable"
+    if not ready(tree):
+        return "queued {}, not run: {}".format(len(entries), WRAPPER_BAD)
     try:
         subprocess.Popen([sys.executable, os.path.abspath(__file__), "run", tree],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -705,7 +766,8 @@ def run_planner(tree, entries):
 
 def run(tree):
     """Drain `tree`'s queue under its run lock: each pass merges what is queued into one
-    planner run. A runner that finds the lock held exits; the holder takes its entries."""
+    planner run. A runner that finds the lock held exits; the holder takes its entries.
+    When the wrapper does not run it exits at once and the queue is kept."""
     if fcntl is None:
         return 0
     directory = state_dir(tree)
@@ -716,6 +778,10 @@ def run(tree):
             return 0  # another runner holds the tree; it drains what we queued
         try:
             while True:
+                if not ready(tree):
+                    log({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "tree": tree,
+                         "phase": "off", "reason": WRAPPER_BAD})
+                    return 0
                 entries = take(tree)
                 if not entries:
                     break

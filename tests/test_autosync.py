@@ -68,7 +68,15 @@ class Base(unittest.TestCase):
         for name in ("notify-send", "paplay", "aplay", "pw-play", "canberra-gtk-play"):
             self.stub(name, "#!/bin/sh\nexit 0\n")
         self.stub("claude", CLAUDE_STUB)
+        self.wrapper = os.path.join(self.tmp, ".local", "bin", "plaude-python")
+        os.makedirs(os.path.dirname(self.wrapper))
+        self.wrap()
         self.addCleanup(self.wait_idle)
+
+    def wrap(self, text="exec '{}' \"$@\"".format(sys.executable), mode=0o755):
+        with open(self.wrapper, "w") as handle:
+            handle.write("#!/bin/sh\n" + text + "\n")
+        os.chmod(self.wrapper, mode)
 
     def stub(self, name, text):
         path = os.path.join(self.bin, name)
@@ -77,8 +85,8 @@ class Base(unittest.TestCase):
         os.chmod(path, stat.S_IRWXU)
 
     def env(self, **extra):
-        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.config, PLAUDE_NOTIFY_SOUND="0",
-                   PATH=self.bin + os.pathsep + os.environ["PATH"], PLANS_DIR=self.tree,
+        env = dict(os.environ, HOME=self.tmp, CLAUDE_CONFIG_DIR=self.config,
+                   PLAUDE_NOTIFY_SOUND="0", PATH=self.bin + os.pathsep + os.environ["PATH"], PLANS_DIR=self.tree,
                    STUB_CLAUDE_CALLS=self.calls_dir, PLAUDE_NOTIFY_MIN_SECONDS="0")
         for key in ("PLAUDE_AUTOSYNC_CHILD", "PLAUDE_PLAN_AUTOSYNC",
                     "PLAUDE_PLAN_AUTOSYNC_TIMEOUT", "CLAUDE_ALLOW_DIRECT_EDITS"):
@@ -361,6 +369,96 @@ class Gates(Base):
         finally:
             plantree.fence = saved[0]
             os.environ.pop("PLANS_DIR")
+
+
+class Wrapper(Base):
+    """No run without the hooks' Python wrapper; the reports wait and the user is told."""
+    ATTENDED = {"CLAUDE_CODE_SESSION_ATTENDED": "1", "CLAUDE_CODE_ENTRYPOINT": "cli"}
+
+    def finish(self, report="Done."):
+        self.record(threads={"1": {"label": "docs", "last": 1.0, "state": "done"}},
+                    tasks={"a1": 1})
+        self.hook(self.agent_done(last_assistant_message=report))
+
+    def queued(self):
+        path = os.path.join(autosync_state(self.config, self.tree), "queue.jsonl")
+        return [e["report"] for e in autosync._read_queue(path)]
+
+    def said(self, event="UserPromptSubmit", session="s1", **extra):
+        out = self.hook({"hook_event_name": event, "session_id": session, "prompt": "go",
+                         "cwd": self.project}, **dict(self.ATTENDED, **extra))
+        return json.loads(out) if out else {}
+
+    def refused(self):
+        self.finish()
+        self.settle()
+        self.assertEqual((self.calls(), self.queued()), ([], ["Done."]))
+        self.assertEqual(self.notify_log()[-1]["autosync"],
+                         "queued 1, not run: " + autosync.WRAPPER_BAD)
+
+    def test_missing(self):
+        os.remove(self.wrapper)
+        self.refused()
+
+    def test_not_executable(self):
+        os.chmod(self.wrapper, 0o644)
+        self.refused()
+
+    def test_failing(self):
+        self.wrap("exit 3")
+        self.refused()
+
+    def test_hanging(self):
+        self.wrap("exec sleep 30")
+        self.refused()
+
+    def test_removed_between_the_request_and_the_run(self):
+        os.remove(self.wrapper)
+        self.finish()
+        os.remove(os.path.join(autosync_state(self.config, self.tree), "off"))
+        done = subprocess.run([sys.executable, AUTOSYNC, "run", self.tree], env=self.env(),
+                              timeout=10)
+        self.assertEqual((done.returncode, self.calls(), self.queued()), (0, [], ["Done."]))
+        self.assertEqual([e["phase"] for e in self.sync_log()], ["off"])
+        self.assertEqual(self.said(), {"systemMessage": autosync.OFF_TEXT})
+        self.assertEqual(self.notify_log()[-1]["autosync"], "off: " + autosync.WRAPPER_BAD)
+
+    def test_the_kept_reports_run_once_it_is_back(self):
+        os.remove(self.wrapper)
+        self.finish("First.")
+        self.assertIn("systemMessage", self.said())
+        self.wrap()
+        self.finish("Second.")
+        self.wait_ends(1)
+        self.settle()
+        self.assertEqual((len(self.calls()), self.queued()), (1, []))
+        for report in ("First.", "Second."):
+            self.assertIn(report, self.calls()[0]["stdin"])
+        self.assertEqual(self.said("SessionStart"), {})
+
+    def test_told_once_per_session_and_at_each_start(self):
+        self.assertEqual(self.said(), {})
+        os.remove(self.wrapper)
+        self.finish()
+        with open(os.path.join(self.config, "plaude-muted"), "w"):
+            pass
+        told = {"systemMessage": autosync.OFF_TEXT}
+        self.assertEqual(self.said(CLAUDE_CODE_SESSION_ATTENDED="0"), {})
+        self.assertEqual([self.said(), self.said()], [told, {}])
+        self.finish()
+        self.assertEqual(self.said(), {})
+        self.assertEqual([self.said("SessionStart"), self.said("SessionStart")], [told, told])
+        self.assertEqual([self.said(session="s2"), self.said(session="s2")], [told, {}])
+        self.wrap()  # mended before the next sync: nothing to tell
+        self.assertEqual(self.said("SessionStart"), {})
+
+    def test_one_object_with_the_reminder(self):
+        os.remove(self.wrapper)
+        self.finish()
+        self.record(threads={"1": {"label": "docs", "last": 1.0, "state": "open"}})
+        out = self.said(PLAUDE_NOTIFY_SOUND="1")
+        self.assertEqual(out["systemMessage"], autosync.OFF_TEXT)
+        self.assertIn("docs", out["hookSpecificOutput"]["additionalContext"])
 
 
 class LockAndQueue(Base):

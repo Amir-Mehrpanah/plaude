@@ -101,7 +101,8 @@ that never declared a thread). A thread's report is built from its own record
 it since it opened (an agent's SubagentHandback, else its last message; a shell has
 none), then the last message of the turn that marked it done. `--wait`, an agent's end
 that empties no queue, blocks and short turns sync nothing. The outcome is the
-event log's `autosync` field. Inside the planner run
+event log's `autosync` field; a sync refused because the hooks' Python wrapper does not run is
+told to the user at the next prompt or session start (on_prompt()). Inside the planner run
 (threads.autosync_child(): PLAUDE_AUTOSYNC_CHILD=1 in an unattended session)
 this hook does nothing at all: no record, no sound, no sync.
 """
@@ -525,7 +526,30 @@ def on_notification(data, project, quiet=False):
 
 
 def on_prompt(data, event, quiet=False):
-    """UserPromptSubmit / SessionStart: the idle threads of the session (open, empty
+    """UserPromptSubmit / SessionStart: one JSON object with the reminder for Claude
+    (reminder()) and, for the user, that plan autosync is off (autosync.off_notice()),
+    muted or not. Returns the Notices (event log), None when there was nothing to say."""
+    text, notices = reminder(data, event, quiet)
+    off = None
+    if not unattended() and not data.get("agent_id"):
+        try:
+            off = autosync.off_notice(data.get("session_id"), event == "SessionStart")
+        except Exception:
+            pass
+    out = {}
+    if off:
+        out["systemMessage"] = off
+        notices = notices or Notices(quiet)
+        notices.autosync = "off: " + autosync.WRAPPER_BAD
+    if text:
+        out["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": text}
+    if out:
+        sys.stdout.write(json.dumps(out))
+    return notices
+
+
+def reminder(data, event, quiet=False):
+    """The idle threads of the session (open, empty
     queue, neither done nor waiting: threads.idle()) named in additionalContext with the
     commands that close them. Context, not a block, so Claude Code shows no hook-problem
     label. Not those a still-running turn works on (threads.in_hand()): a prompt typed, or
@@ -535,13 +559,13 @@ def on_prompt(data, event, quiet=False):
     A task notification then ends the task it names (threads.end_noticed()); a thread that
     finishes rings at the turn's Stop. Then the queued tasks that are due, held or, at a
     session's start, still waiting are named too (threads.tell()), whatever the running
-    turn works on. Returns the Notices (event log), None when there was nothing to say."""
+    turn works on. Returns (text, Notices), (None, None) when there is nothing to say."""
     session = data.get("session_id")
     if (not threadsound.sound_on() or unattended() or not session
             or data.get("agent_id")):
-        return None
+        return None, None
     if not os.path.exists(threads.state_path(session)):
-        return None
+        return None, None
     turn = None
     if data.get("transcript_path") and (event != "SessionStart" or data.get("source") == "compact"):
         try:
@@ -552,7 +576,7 @@ def on_prompt(data, event, quiet=False):
         try:
             record = threads.load(session)
         except Exception:
-            return None
+            return None, None
         before = snapshot(record)
         if turn:
             threads.track_shells(record, turn)
@@ -566,9 +590,7 @@ def on_prompt(data, event, quiet=False):
     queued = threads.queue_notice(record, named)
     text = "\n".join(filter(None, (threads.nudge(record, stalled), queued)))
     if not text:
-        return None
-    sys.stdout.write(json.dumps({"hookSpecificOutput": {
-        "hookEventName": event, "additionalContext": text}}))
+        return None, None
     notices = Notices(quiet)
     notices.idle = stalled
     said = ["thread {} idle".format(stalled)] if stalled else []
@@ -576,7 +598,7 @@ def on_prompt(data, event, quiet=False):
         said.append("queued tasks of thread {}".format(
             sorted({n for group in named for n, _ in group})))
     notices.reason = "nudge: " + ", ".join(said)
-    return notices
+    return text, notices
 
 
 def from_user(data):

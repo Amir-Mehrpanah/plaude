@@ -33,6 +33,9 @@ def guarded(script, args=""):
     return "[ -f {0} ] || exit 0; [ -x {2} ] || exit 0; {2} {0}{1}".format(path, args, WRAPPER)
 
 
+BRIEF = hooktable.command_for(TOOLS, "plantree.py", " brief --hook")
+
+
 def old_guarded(script, args="", tools=TOOLS):
     return "[ -f {0}/{1} ] || exit 0; python3 {0}/{1}{2}".format(tools, script, args)
 
@@ -108,7 +111,7 @@ class InstallSettings(unittest.TestCase):
         want_subagent = [guarded("hooks/strays.py"), guarded("hooks/notify.py")]
         want = [CLOSED if s == "agent-named.py" else guarded(os.path.join("hooks", s))
                 for s in HOOKS]
-        want_starts = [guarded("hooks/strays.py"), guarded("plantree.py", " brief --hook"), guarded("hooks/notify.py")]
+        want_starts = [guarded("hooks/strays.py"), BRIEF, guarded("hooks/notify.py")]
         want_prompts = [guarded("hooks/strays.py"), guarded("hooks/kwmatch.py"),
                         guarded("hooks/notify.py")]
         self.assertEqual(self.commands(), want)
@@ -163,7 +166,7 @@ class InstallSettings(unittest.TestCase):
         out = self.install()
         self.assertIn("removed        the old orchestrator SessionStart hook", out)
         self.assertEqual(self.starts(), [
-            "start.sh", guarded("hooks/strays.py"), guarded("plantree.py", " brief --hook"),
+            "start.sh", guarded("hooks/strays.py"), BRIEF,
             guarded("hooks/notify.py")])
 
     def test_plain_entries_are_rewritten_fail_open(self):
@@ -209,6 +212,9 @@ class InstallSettings(unittest.TestCase):
                 for entry in group["hooks"]:
                     if entry["command"] == CLOSED:
                         entry["command"] = guarded("hooks/agent-named.py")
+                        continue
+                    if entry["command"] == BRIEF:
+                        entry["command"] = guarded("plantree.py", " brief --hook")
                         continue
                     command = entry["command"].replace(prefix, "python3 ")
                     self.assertNotEqual(command, entry["command"])
@@ -262,6 +268,13 @@ class InstallSettings(unittest.TestCase):
             if command == CLOSED:
                 continue
             done = self.run_command(command, {})
+            if command == BRIEF:
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                said = json.loads(done.stdout)
+                self.assertEqual(list(said), ["systemMessage"])
+                for part in ("hooks are off", "plans fence", "install.sh"):
+                    self.assertIn(part, said["systemMessage"])
+                continue
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), command)
 
     def run_command(self, command, event, tools=TOOLS):
