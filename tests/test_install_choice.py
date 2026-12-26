@@ -3,6 +3,7 @@ without a terminal. Stub interpreters in a throwaway HOME, installed from a copy
 checkout that never looks in this machine's own directories."""
 import os
 import pty
+import re
 import select
 import signal
 import subprocess
@@ -163,6 +164,76 @@ class InstallChoice(base.InstallPython):
         self.ask("2")  # the saved one is first, the module's second
         self.assertEqual(self.chosen(), module)
         self.quiet()
+        self.assertEqual(self.chosen(), plain)
+
+    def hang(self, where, when="", on_path=True):
+        """A Python that never answers, or only when the shell test `when` holds."""
+        path = self.stub(where, (3, 12, 0), on_path=on_path)
+        script = os.path.join(self.copy, "install.sh")
+        text = self.read(script)
+        self.assertRegex(text, r"\nLIMIT=\d+\n")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write(re.sub(r"\nLIMIT=\d+\n", "\nLIMIT=2\n", text))
+        text = self.read(path)
+        # by its absolute path: a bare sleep is not on this PATH. Its child holds the output.
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text.replace("#!/bin/sh\n", "#!/bin/sh\nif %s; then echo $$ >> '%s'; "
+                                      "/bin/sleep 300; exit; fi\n"
+                                      % (when or "true", self.tmp + "/hung")))
+        return path
+
+    def assert_ended(self):
+        """Every hung Python was started and is ended."""
+        pids = [int(pid) for pid in self.read(self.tmp + "/hung").split()]
+        self.assertTrue(pids)
+        deadline = time.time() + 10
+        for pid in pids:
+            while time.time() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail("still running: %d" % pid)
+
+    def test_a_hung_one_is_skipped_and_named(self):
+        saved = self.stub("z/python3", (3, 12, 0))
+        self.quiet()
+        self.env["PATH"] = self.tools
+        hung = self.hang("a/python3")
+        shim = self.hang("shims/python3")
+        out = self.ask("").split(ASK)[0]
+        for path in (hung, shim):
+            self.assertIn("Skipped %s: no answer in 2 s\n" % path, out)
+            self.assertNotIn(path + "  ", out)
+        self.assertEqual(self.chosen(), saved)
+        self.assert_ended()
+
+    def test_a_hung_saved_one_is_named(self):
+        saved = self.stub("a/python3", (3, 12, 0))
+        self.quiet()
+        self.hang("a/python3")
+        before = self.read(self.wrapper)
+        self.assertIn("Skipped %s: no answer in 2 s" % saved, self.quiet(2))
+        self.assertEqual(self.read(self.wrapper), before)
+        other = self.stub("b/python3", (3, 11, 0))
+        self.assertIn("Skipped %s: no answer in 2 s" % saved, self.ask(""))
+        self.assertEqual(self.chosen(), other)
+
+    def test_a_hung_typed_or_named_one_is_refused(self):
+        good = self.stub("a/python3", (3, 12, 0))
+        hung = self.hang("else/hung", on_path=False)
+        self.assertIn(hung + ": no answer in 2 s", self.quiet(2, PLAUDE_PYTHON=hung))
+        self.assertEqual(os.listdir(self.home), [])
+        self.assertIn(hung + ": no answer in 2 s", self.ask(hung, ""))
+        self.assertEqual(self.chosen(), good)
+
+    def test_one_that_hangs_without_this_shell_is_marked(self):
+        self.env["MODULE"] = "1"
+        self.hang("a/python3", when='[ -z "$MODULE" ]')
+        plain = self.stub("b/python3", (3, 11, 0))
+        self.assertRegex(self.ask(""), r"\n   1  \S+/a/python3 .*only with this shell's variables")
         self.assertEqual(self.chosen(), plain)
 
     def test_the_usual_directories_are_searched(self):

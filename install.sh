@@ -84,22 +84,70 @@ except Exception:
     c = 0
 print('%d.%d.%d %d %d' % (tuple(v[:3]) + (c, v[:2] >= $FP_FLOOR)))"
 
+# The seconds a Python may take to answer: a cold one on a network disk needs a few.
+LIMIT=10
+
+# limited COMMAND...: the last line it prints and its status, or 124 when it runs over
+# LIMIT. No `timeout`: macOS has none. The timer ends the command even when this script was
+# interrupted, and nobody waits for one that cannot be killed (a dead network disk).
+limited() {
+    {
+        {
+            "$@" </dev/null &
+            pid=$!
+            (
+                trap '' PIPE
+                PATH="$PATH:/usr/bin:/bin"
+                sleep "$LIMIT" &
+                nap=$!
+                trap 'kill "$nap"; exit' TERM
+                wait "$nap" || exit
+                printf '\nlate\n'
+                pkill -9 -P "$pid"
+                kill -9 "$pid"
+            ) </dev/null &
+            timer=$!
+            wait "$pid"
+            code=$?
+            kill "$timer"
+            printf '\nend %s\n' "$code"
+        } </dev/null 2>/dev/null &
+    } | {
+        last=""
+        while IFS= read -r line; do
+            case "$line" in
+                '') ;;
+                late) exit 124 ;;
+                'end '*) printf '%s\n' "$last"; exit "${line#end }" ;;
+                *) last="$line" ;;
+            esac
+        done
+        exit 1
+    }
+}
+
 # probe PATH: is it usable? Sets P_PATH (absolute, a version manager's shim resolved),
 # P_VERSION, P_CURSES and P_CLEAN (0: it runs only with this shell's variables, which
 # hooks do not have); P_WHY says why not.
 probe() {
-    P_PATH="$1" P_WHY="" P_VERSION="" P_CURSES=0 P_CLEAN=0
+    P_PATH="$1" P_WHY="" P_VERSION="" P_CURSES=0 P_CLEAN=0 P_LATE=0
     if [ ! -e "$1" ]; then P_WHY="not there"; return 1; fi
     if [ ! -f "$1" ] || [ ! -x "$1" ]; then P_WHY="not a program"; return 1; fi
     if [ "$1" -ef "$FP_WRAPPER" ]; then P_WHY="plaude's own wrapper"; return 1; fi
     # pyenv and asdf shims pick their Python by the current directory
     case "$1" in
         */shims/*)
-            real="$("$1" -c 'import sys; print(sys.executable or "")' </dev/null 2>/dev/null)"
+            real="$(limited "$1" -c 'import sys; print(sys.executable or "")')"
+            [ $? != 124 ] || { late; return 1; }
             [ -x "$real" ] && P_PATH="$real"
             ;;
     esac
-    answer="$("$P_PATH" -c "$PROBE" </dev/null 2>/dev/null)" || answer=""
+    answer="$(limited "$P_PATH" -c "$PROBE")"
+    case $? in
+        0) ;;
+        124) late; return 1 ;;
+        *) answer="" ;;
+    esac
     case "$answer" in
         [0-9]*.*' '[01]' '[01]) ;;
         *) P_WHY="will not run"; return 1 ;;
@@ -107,10 +155,12 @@ probe() {
     P_VERSION="${answer%% *}"
     if [ "${answer##* }" = 0 ]; then P_WHY="$P_VERSION, below the 3.10 floor"; return 1; fi
     P_CURSES="${answer#* }" P_CURSES="${P_CURSES% *}"
-    clean="$(env -i HOME="$HOME" PATH=/usr/bin:/bin "$P_PATH" -c "$PROBE" </dev/null 2>/dev/null)" \
+    clean="$(limited env -i HOME="$HOME" PATH=/usr/bin:/bin "$P_PATH" -c "$PROBE")" \
         && [ "${clean##* }" = 1 ] && P_CLEAN=1
     return 0
 }
+
+late() { P_LATE=1 P_WHY="no answer in $LIMIT s"; }
 
 real_path() { readlink -f "$1" 2>/dev/null || printf '%s\n' "$1"; }
 
@@ -122,6 +172,8 @@ add() {
     case "$NL$SEEN" in *"$NL$file$NL"*) return 0 ;; esac
     SEEN="$SEEN$file$NL"
     if ! probe "$1"; then
+        # Said at once: it explains the wait, and why a saved one is not offered.
+        [ "$P_LATE" = 0 ] || printf 'Skipped %s: %s\n' "$1" "$P_WHY" >&2
         [ "$P_WHY" = "plaude's own wrapper" ] || REFUSED="$REFUSED  $1  $P_WHY$NL"
         return 0
     fi
