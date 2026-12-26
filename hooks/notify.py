@@ -113,6 +113,7 @@ import time
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import autosync  # noqa: E402  (the planner records finished threads)
+import rules  # noqa: E402  (the briefing's rule behind the block)
 import threads  # noqa: E402  (thread state)
 import threadsound  # noqa: E402  (audio)
 
@@ -454,7 +455,7 @@ def on_stop(data, project, quiet=False):
     notices.give()
     sync_plans(notices, data, "Stop")
     if reason is not None:
-        sys.stdout.write(json.dumps({"decision": "block", "reason": reason}))
+        sys.stdout.write(json.dumps(rules.block("ending", reason)))
     if changed:
         sync_cue()
     return notices

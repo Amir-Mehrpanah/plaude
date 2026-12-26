@@ -33,6 +33,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import rules  # noqa: E402
+
 ENV_EXEMPT = "CLAUDE_ALLOW_DIRECT_EDITS"
 FILE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 PROJECTS = os.path.realpath(os.path.join(
@@ -130,10 +133,7 @@ def main():
         if event.get("tool_name") == "Bash" and MEMORY_WRITE.search(
                 re.sub(r"['\"]", "", event["tool_input"]["command"])):
             reason += MEMORY_HINT
-        json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                          "permissionDecision": "deny",
-                                          "permissionDecisionReason": reason}},
-                  sys.stdout)
+        json.dump(rules.deny("files", reason), sys.stdout)
 
 
 if __name__ == "__main__":

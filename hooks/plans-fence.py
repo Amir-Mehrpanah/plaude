@@ -103,6 +103,8 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import plantree  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import rules  # noqa: E402
 
 READ_TOOLS = ("Read", "Grep", "Glob")
 TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "MultiEdit", "Bash")
@@ -1058,9 +1060,10 @@ def denial(event):
     racing the hook's timeout."""
     DEADLINE[0] = time.monotonic() + BUDGET
     try:
-        return judge(event)
+        why = judge(event)
+        return rules.tied("fence", why) if why else None
     except OverBudget:
-        return TOO_MUCH.format(budget=BUDGET)
+        return rules.tied("hook", TOO_MUCH.format(budget=BUDGET))
     finally:
         DEADLINE[0] = None
 
@@ -1160,10 +1163,7 @@ def main():
     except Exception:  # fail-open: a broken hook must not stall every call
         return
     if reason:
-        json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                          "permissionDecision": "deny",
-                                          "permissionDecisionReason": reason}},
-                  sys.stdout)
+        json.dump(rules.deny(reason.rules, reason), sys.stdout)
 
 
 if __name__ == "__main__":

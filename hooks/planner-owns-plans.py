@@ -38,6 +38,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import planlock  # noqa: E402
 import plansync  # noqa: E402
 import plantree  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import rules  # noqa: E402
 
 PLANS = os.path.realpath(os.path.join(plantree.claude_dir(), "plans"))
 
@@ -80,7 +82,7 @@ def target(event):
     if planner:
         fence = fenced_tree()
         if fence and fence != tree:
-            return OTHER_PROJECT.format(fence), None
+            return rules.tied("fence", OTHER_PROJECT.format(fence)), None
         return None, tree
     if tool == "Write" and re.search(r"^progress_for:", args.get("content", ""), re.M):
         # orchestrator-no-edits refuses this call in the main session (no agent_id,
@@ -88,7 +90,7 @@ def target(event):
         # hold taken here would never be released
         main = not event.get("agent_id") and os.environ.get("CLAUDE_ALLOW_DIRECT_EDITS") != "1"
         return None, (None if main else tree)
-    return REASON, None
+    return rules.tied("planner", REASON), None
 
 
 def decide(event):
@@ -109,10 +111,7 @@ def main():
             plansync.after_write(tree)
         return
     if reason:
-        json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                          "permissionDecision": "deny",
-                                          "permissionDecisionReason": reason}},
-                  sys.stdout)
+        json.dump(rules.deny(reason.rules, reason), sys.stdout)
     elif tree:
         try:
             # a planner writes on the tree as the team left it, not as it was here

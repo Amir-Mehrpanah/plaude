@@ -158,6 +158,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import rules  # noqa: E402
 import threadagents  # noqa: E402
 import threads  # noqa: E402
 
@@ -218,9 +219,9 @@ def check(data):
         kind = tool_input.get("subagent_type")
         kind = kind.strip() if isinstance(kind, str) else kind
         if not kind:
-            return reason("no subagent_type")
+            return rules.tied("role", reason("no subagent_type"))
         if kind in GENERIC:
-            return reason("subagent_type " + repr(kind))
+            return rules.tied("role", reason("subagent_type " + repr(kind)))
         return None
     if tool == "Workflow":
         script = tool_input.get("script")
@@ -232,7 +233,8 @@ def check(data):
                 script = f.read()
         m = SCRIPT_GENERIC.search(script)
         if m:
-            return reason("the workflow script sets agentType " + repr(m.group(2)))
+            return rules.tied("workflow", reason("the workflow script sets agentType "
+                                                 + repr(m.group(2))))
     return None
 
 
@@ -639,17 +641,18 @@ def name_launch(data):
             threads.finish(record, ended=over)
         n = threads.turn_thread(record, turn)
         if n is None:
-            return NO_THREAD, None
+            return rules.tied("thread", NO_THREAD), None
         updated = None
         if data["tool_name"] == "Workflow":
             why, updated = workflow_input(data, n)
             if why:
-                return why, None
+                return rules.tied("workflow", why), None
         name, taken = threads.reserve(record, n, role, data.get("tool_use_id") or "",
                                       done_tools=done_tools,
                                       workflow=data["tool_name"] == "Workflow")
         if name is None:
-            return busy(record, n, taken) + " " + current_note(record, n), None
+            return rules.tied("agent", busy(record, n, taken) + " "
+                              + current_note(record, n)), None
         threads.save(session, record)
     if data["tool_name"] == "Agent":
         return None, label(name, data["tool_input"], thread_type(n, role))
@@ -695,7 +698,7 @@ def launch_problems(data):
     if why:
         problems.append(why)
     if not threaded(data) or not isinstance(data.get("tool_input"), dict):
-        return " ".join(problems) or None
+        return rules.joined(problems)
     why = no_model(data)
     if why:
         problems.append(why)
@@ -703,10 +706,10 @@ def launch_problems(data):
         try:
             record = threads.load(data["session_id"])
             if threads.turn_thread(record, transcript_state(data)[0]) is None:
-                problems.append(NO_THREAD)
+                problems.append(rules.tied("thread", NO_THREAD))
         except Exception:
             pass
-        return " ".join(problems)
+        return rules.joined(problems)
     return None
 
 
@@ -715,7 +718,7 @@ def no_model(data):
     if data.get("tool_name") != "Agent":
         return None
     model = data["tool_input"].get("model")
-    return None if isinstance(model, str) and model.strip() else MODEL_REASON
+    return None if isinstance(model, str) and model.strip() else rules.tied("model", MODEL_REASON)
 
 
 def transcript_state(data):
@@ -760,7 +763,7 @@ def check_resume(data):
             if not (last and last["id"] and isinstance(to, str)
                     and AGENT_ID.fullmatch(to.strip()) and to.strip() != last["id"]):
                 return None
-            return UNKNOWN_AGENT.format(to.strip(), n, last["name"])
+            return rules.tied("agent", UNKNOWN_AGENT.format(to.strip(), n, last["name"]))
         else:
             n, taken = threads.reserve_resume(record, agent, threads.turn_thread(record, turn),
                                               data.get("tool_use_id"), done_tools=done_tools)
@@ -768,8 +771,8 @@ def check_resume(data):
             threads.save(session, record)
         if not taken:
             return None
-        return "Resuming {} would put another agent on thread {}. {}".format(
-            clip(to, 40), n, busy(record, n, taken))
+        return rules.tied("agent", "Resuming {} would put another agent on thread {}. {}".format(
+            clip(to, 40), n, busy(record, n, taken)))
 
 
 # PreToolUse waits this long at most for the session record's lock, well inside the hook's
@@ -786,8 +789,8 @@ def pre(data):
         why, updated = pre_checked(data)
     except threads.LockBusy:
         what = "message" if data.get("tool_name") == "SendMessage" else "launch"
-        why, updated = BUSY_REASON.format(LOCK_WAIT, what), None
-    return (refusal(why) if why else None), updated
+        why, updated = rules.tied("hook", BUSY_REASON.format(LOCK_WAIT, what)), None
+    return (rules.tied(why.rules, refusal(why)) if why else None), updated
 
 
 def pre_checked(data):
@@ -900,14 +903,11 @@ def main():
         post(data)
         return
     why, updated = pre(data)
-    out = {"hookEventName": "PreToolUse"}
     if why:
-        out.update(permissionDecision="deny", permissionDecisionReason=why)
+        print(json.dumps(rules.deny(why.rules, why)))
     elif updated is not None:
-        out["updatedInput"] = updated
-    else:
-        return
-    print(json.dumps({"hookSpecificOutput": out}))
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                 "updatedInput": updated}}))
 
 
 def failed(data, error):
@@ -921,9 +921,7 @@ def failed(data, error):
     why = refusal("plaude's agent-naming hook failed ({}: {}), so this launch could not be recorded "
                   "on its thread. Run `plaude-thread N \"<label>\"` and launch again; if it keeps "
                   "failing, tell the user.".format(type(error).__name__, clip(error, 120)))
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                   "permissionDecision": "deny",
-                                   "permissionDecisionReason": why}}
+    return rules.deny("hook", why)
 
 
 if __name__ == "__main__":

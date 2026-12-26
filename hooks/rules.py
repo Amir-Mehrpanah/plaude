@@ -1,0 +1,49 @@
+"""Which phrase of the session briefing (planbrief.py) states the rule behind each refusal,
+so no agent meets a rule first as a refusal. tests/test_rules_tied.py holds it: every deny
+and block of the hooks names an id of RULES, every id is used, and its phrase is in the
+briefing. The id never shows in the text the agent reads.
+
+A hook writes its refusal with deny() or block(). A refusal made further down carries its
+id there in a tied() text; deny() then takes its `.rules`.
+"""
+
+RULES = {
+    "thread": "Each launch needs a thread declared since the user's last message",
+    "agent": "**One agent per thread**, live or ended: continue it with SendMessage",
+    "role": "Launch a named role, never general-purpose",
+    "model": "Set `model`: haiku or sonnet for simple tasks",
+    "workflow": "a direct `agent()` call with a literal `agentType` from the declaration",
+    "ending": "A turn that worked on a thread ends it with `plaude-thread N --done`",
+    "files": "You write none, with Edit/Write (except your memory files) or with Bash",
+    "hook": "A refusal that names a broken hook is not a rule",
+    "fence": "read and write this project's plan tree only",
+    "planner": "**Planner owns the tree**",
+}
+
+
+class Tied(str):
+    """A refusal's text; `rules` is its id, or several joined by a space."""
+    rules = ""
+
+
+def tied(rule, text):
+    out = Tied(text)
+    out.rules = rule
+    return out
+
+
+def joined(whys):
+    """The tied texts as one, with all their ids; None for none."""
+    return tied(" ".join(w.rules for w in whys), " ".join(whys)) if whys else None
+
+
+def deny(rule, reason):
+    """The PreToolUse answer that refuses a call for `rule`."""
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                   "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}
+
+
+def block(rule, reason):
+    """The Stop answer that sends a turn back for `rule`."""
+    return {"decision": "block", "reason": reason}
