@@ -519,6 +519,14 @@ def unattended():
             or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").strip().startswith("sdk"))
 
 
+def autosync_child():
+    """True inside the plan autosync's own planner run (hooks/autosync.py), which has no
+    threads: PLAUDE_AUTOSYNC_CHILD is set and nobody is at the session. An attended session
+    that inherited the variable is not one."""
+    return (os.environ.get("PLAUDE_AUTOSYNC_CHILD", "").strip() not in ("", "0")
+            and unattended())
+
+
 
 # --- is the session still running ------------------------------------------------------
 

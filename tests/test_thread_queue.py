@@ -238,7 +238,7 @@ class MutedNames(Base):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID=S)
         p = subprocess.run([sys.executable, THREAD, "2", "beta"], env=env,
                            stdout=subprocess.PIPE, universal_newlines=True)
-        self.assertEqual(p.stdout, "2\n")  # declared while muted
+        self.assertEqual(p.stdout.split("\n")[0], "2")  # declared while muted
         self.assertEqual(self.launch()["updatedInput"]["description"],
                          "\u2803-implementer: fix the parser")
 
@@ -748,6 +748,37 @@ class WorkflowAgentTypes(Base):
         import planroles
         roles = {"impl": {"agent": "implementer", "edit": ["src"]}}
         self.assertEqual(planroles.scope_for(roles, "\u266b\u266b-implementer"), (["src"], ["impl"]))
+
+
+class DeclaredLaunch(Base):
+    """What a declaration prints is the launch the hook passes unchanged."""
+
+    setUp = WorkflowAgentTypes.setUp
+    run_wf = WorkflowAgentTypes.run_wf
+
+    def test_an_inline_launch_as_printed_passes_unchanged(self):
+        for muted in (False, True):
+            if muted:
+                open(os.path.join(self.config, "plaude-muted"), "w").close()
+            for n in (1, 4, 9):
+                with self.subTest(muted=muted, n=n):
+                    done = subprocess.run([sys.executable, THREAD, str(n), "t%d" % n],
+                                          env=dict(self.env, CLAUDE_CODE_SESSION_ID=S),
+                                          stdout=subprocess.PIPE, universal_newlines=True)
+                    number, glyph, args = done.stdout.splitlines()[:3]
+                    args = json.loads(args)
+                    self.assertEqual(number, str(n))
+                    self.assertEqual(args, {"plaudeTypes": self.named.thread_types(n)})
+                    call = {"args": args, "script":
+                            "export const meta = { name: '%s-fix-login', description: 'd' }\n" % glyph
+                            + "".join("await agent('x', { agentType: '%s' })\n" % kind
+                                      for kind in args["plaudeTypes"].values())}
+                    tool = "w%d%s" % (n, muted)
+                    self.assertEqual(self.run_wf(call, tool=tool),
+                                     {"hookEventName": "PreToolUse", "updatedInput": call})
+                    record = threads.load(S)
+                    threads.unreserve(record, tool)
+                    threads.save(S, record)
 
 
 class WorkflowCommand(Base):

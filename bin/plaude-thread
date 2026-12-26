@@ -41,6 +41,12 @@ launched is for, the orchestrator's own pending tasks on it, or that it waits on
     plaude-thread cue           the status cue, e.g. [♪docs, ♫cleaning-tests]
     --session ID                the session (default: $CLAUDE_CODE_SESSION_ID)
 
+A declaration prints N, then what the next launch on it needs, a line each: N's glyph; its
+agent types as {"plaudeTypes": {<role>: <type>}}, the args of an inline Workflow (an Agent
+call takes the plain role); its `plaude-thread workflow` command. A last line says to run
+install.sh when a type is not installed. With --done, --wait, --task or --close it prints
+only N.
+
 N's queue holds its running agents (named <glyph>-<role> by hooks/agent-named.py),
 workflows and shells, and your own open tasks. When it goes from non-empty to empty, N's
 done sound (N times) plays once: at the SubagentStop of the agent whose end emptied it,
@@ -63,7 +69,8 @@ sound, and the band and agent names draw N as braille dots (hooks/threadsound.py
                                 <cwd>/.claude/plaude-workflows; each call deletes the
                                 ones older than 7 days
 
-Inside a plan autosync run (PLAUDE_AUTOSYNC_CHILD=1): a silent no-op (`cue` still prints).
+Inside a plan autosync run (PLAUDE_AUTOSYNC_CHILD=1 in an unattended session): a silent
+no-op (`cue` still prints).
 Exits 1, saying why, with no session id (`cue` and `list` need none) or when the record or
 the copy cannot be written; 2 on a usage error, such as an unknown argument with a leading
 dash (it is never taken as a label), or a workflow that cannot be launched.
@@ -100,7 +107,7 @@ def main(argv):
     if argv == ["cue"]:
         print(threads.session_cue(session or None))
         return 0
-    if os.environ.get("PLAUDE_AUTOSYNC_CHILD", "").strip() not in ("", "0"):
+    if threads.autosync_child():
         return 0  # the plan autosync's planner run (hooks/autosync.py) has no threads
     if argv == ["list"]:  # read-only; muted, its ids are drawn as braille
         if session:
@@ -160,6 +167,11 @@ def main(argv):
         sys.stderr.write("plaude-thread: cannot write the thread record: {}\n".format(error))
         return 1
     print(n)
+    if not flag:
+        try:
+            print("\n".join(launch_lines(n)))
+        except Exception as error:  # the declaration stands
+            sys.stderr.write("plaude-thread: cannot show thread {}'s launch: {}\n".format(n, error))
     if missing:
         sys.stderr.write("plaude-thread: no open task {!r} on thread {}\n".format(missing[0], n))
     if changed:
@@ -172,6 +184,20 @@ def main(argv):
             pass
     sync()
     return 0
+
+
+def launch_lines(n):
+    """What the next launch on thread n needs, as hooks/agent-named.py will name it."""
+    named = naming_hook()
+    types = named.thread_types(n)
+    lines = [threads.glyph(n, threads.muted()),
+             json.dumps({named.TYPES_ARG: types}, ensure_ascii=False),
+             "plaude-thread workflow {} <saved name | path | run id> <task-name>".format(n)]
+    # install.sh writes no copies for thread 9: there the plain roles are right
+    if n in named.threadagents.THREADS and any(role == kind for role, kind in types.items()):
+        lines.append("Some agent types are not installed: run {}".format(os.path.join(
+            os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "install.sh")))
+    return lines
 
 
 COPIES = os.path.join(".claude", "plaude-workflows")

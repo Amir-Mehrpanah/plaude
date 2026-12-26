@@ -321,10 +321,11 @@ class Gates(Base):
         self.assertEqual(got, "skipped: inside an autosync run")
 
     def test_recursion_guard_thread_and_briefing(self):
-        env = self.env(PLAUDE_AUTOSYNC_CHILD="1", CLAUDE_CODE_SESSION_ID="s9")
+        env = self.env(PLAUDE_AUTOSYNC_CHILD="1", CLAUDE_CODE_SESSION_ID="s9",
+                       CLAUDE_CODE_SESSION_ATTENDED="0")
         p = subprocess.run([sys.executable, THREAD, "1", "docs"], env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.assertEqual(p.returncode, 0)
+        self.assertEqual((p.returncode, p.stdout), (0, b""))
         self.assertFalse(os.path.exists(os.path.join(self.config, "plaude-threads", "s9.json")))
         p = subprocess.run([sys.executable, os.path.join(ROOT, "planbrief.py"), "--hook"],
                            input=json.dumps({"cwd": self.project}), env=env,

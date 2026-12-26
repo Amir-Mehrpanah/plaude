@@ -265,7 +265,8 @@ meanwhile run next, merged. The run's process group is killed when it exits, and
 `PLAUDE_PLAN_AUTOSYNC_TIMEOUT` seconds (default 600) if it has not. Nothing syncs when the
 session has no `PLANS_DIR`, or the plans fence is not exactly that directory. Inside the run
 (`PLAUDE_AUTOSYNC_CHILD=1`) the notify hook, `plaude-thread` and the SessionStart briefing do
-nothing, so the planner session never rings, declares threads or syncs itself; plaude's tmux
+nothing, so the planner session never rings, declares threads or syncs itself (in an attended
+session that inherits the variable, `plaude-thread` still declares); plaude's tmux
 server and sessions and the detached `plans watch` never inherit `PLAUDE_AUTOSYNC_CHILD` or
 `CLAUDE_ALLOW_DIRECT_EDITS`, whoever starts them.
 `PLAUDE_PLAN_AUTOSYNC=0` turns it off (on by default). Logs: `plaude-logs/autosync.jsonl`
@@ -281,7 +282,9 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
 - `plaude-thread <N> <label>` declares (opens) thread N; run it before launching N's
   background work, which then belongs to N (`plaude-thread <label>` alone picks the label's
   live number, else the lowest free one; `plaude-thread list` shows the live map and each
-  thread's live agent and open tasks). An `Agent` or `Workflow` launch with no declaration
+  thread's live agent and open tasks). It prints N, then what the next launch needs: N's
+  glyph, its agent types as the `args` of an inline Workflow, and its `plaude-thread workflow`
+  command. An `Agent` or `Workflow` launch with no declaration
   since your last message is refused. A turn Claude Code opened itself (a task's notice, an
   agent's hand-back, a `/loop` fire) needs no new one: a launch there belongs to the thread
   of the task the notice names, else to the latest declaration since your last message. It is

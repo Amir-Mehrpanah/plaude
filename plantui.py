@@ -215,10 +215,12 @@ SEED_ORCHESTRATOR = (
 # same number goes to the script as `maxAgents`, which enforces it.
 SEED_SESSION_WORKFLOW = (
     "Read {path} -- that plan is this session's context. Report where it stands, "
-    "then start the saved workflow `{workflow}` with the Workflow tool and args "
-    "{args}. It has {steps} runnable steps: {max_agents} agents base (4N + 2, "
-    "N = {steps}); the script caps itself at maxAgents. plansDir is the plans tree "
-    "that holds the plan: pass the args exactly as given."
+    "then declare a thread (`plaude-thread N \"<label>\"`), run `plaude-thread "
+    "workflow N {workflow} <task-name>`, and launch the `scriptPath` it prints with "
+    "the Workflow tool, merging its `args` into {args}, changing none of those. "
+    "It has {steps} runnable steps: {max_agents} agents base (4N + 2, N = {steps}); "
+    "the script caps itself at maxAgents. plansDir is the plans tree that holds the "
+    "plan."
 )
 SEED_MODIFY ="Use the planner agent to update the plan at {path}."
 # A draft is a stub whose scope its parent already fixed, so writing it out is a

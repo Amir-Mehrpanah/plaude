@@ -48,7 +48,10 @@ class WorkflowSeed(unittest.TestCase):
         self.assertEqual(json.loads(fields["args"]), {"parent": "r", "maxAgents": 10,
                           "plansDir": os.path.abspath(self.dir)})
         text = plantui.claude_argv(plans["r"], seed, None, **fields)[-1]
-        self.assertIn("`plaude-step-loop`", text)
+        self.assertIn('`plaude-thread N "<label>"`', text)
+        self.assertIn("`plaude-thread workflow N plaude-step-loop <task-name>`", text)
+        self.assertIn("launch the `scriptPath` it prints", text)
+        self.assertIn("merging its `args` into {", text)
         self.assertIn("10 agents base (4N + 2, N = 2)", text)
         self.assertIn('{"parent": "r", "maxAgents": 10, "plansDir": "%s"}' % os.path.abspath(self.dir), text)
 

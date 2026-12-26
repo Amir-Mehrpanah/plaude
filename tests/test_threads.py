@@ -114,10 +114,10 @@ class Command(Base):
 
     def test_declare_by_env_session(self):
         done = self.run_cmd("3", "the docs")
-        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "3\n", ""))
+        self.assertEqual((done.returncode, done.stdout.split("\n")[0], done.stderr), (0, "3", ""))
         self.assertEqual(threads.load("sess-1")["current"], 3)
         self.assertEqual(self.run_cmd("list").stdout, "3  \u266b\u266a the docs\n")
-        self.assertEqual(self.run_cmd("notes").stdout, "1\n")
+        self.assertEqual(self.run_cmd("notes").stdout.split("\n")[0], "1")
         self.run_cmd("--session", "other", "7")
         self.assertEqual(threads.load("other")["current"], 7)
 
@@ -125,7 +125,7 @@ class Command(Base):
         # muted, the thread is still declared (its agents are named in braille)
         open(os.path.join(self.config, "plaude-muted"), "w").close()
         done = self.run_cmd("5", "x")
-        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "5\n", ""))
+        self.assertEqual((done.returncode, done.stdout.split("\n")[0], done.stderr), (0, "5", ""))
         self.assertEqual(threads.load("sess-1")["current"], 5)
         self.assertEqual(self.run_cmd("list").stdout, "5  \u28c7 x\n")
 
@@ -134,8 +134,55 @@ class Command(Base):
         self.assertEqual((done.returncode, done.stdout), (1, ""))
         self.assertIn("no session id", done.stderr)
         self.assertEqual(self.run_cmd("list", CLAUDE_CODE_SESSION_ID="").returncode, 0)
-        done = self.run_cmd("5", CLAUDE_CODE_SESSION_ID="", PLAUDE_AUTOSYNC_CHILD="1")
+        done = self.run_cmd("5", CLAUDE_CODE_SESSION_ID="", PLAUDE_AUTOSYNC_CHILD="1",
+                            CLAUDE_CODE_SESSION_ATTENDED="0")
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def launch(self, *args):
+        """The lines a declaration prints after the number."""
+        done = self.run_cmd(*args)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return done.stdout.splitlines()[1:]
+
+    def test_a_declaration_prints_its_launch(self):
+        import threadagents
+        threadagents.write(os.path.join(self.config, "agents"))
+        command = "plaude-thread workflow 4 <saved name | path | run id> <task-name>"
+        for muted, glyph in ((False, "\u266b\u266b"), (True, "\u2847")):
+            if muted:
+                open(os.path.join(self.config, "plaude-muted"), "w").close()
+            for args in (("4", "docs"), ("4",), ("docs",)):
+                with self.subTest(muted=muted, args=args):
+                    lines = self.launch(*args)
+                    self.assertEqual((lines[0], lines[2:]), (glyph, [command]))
+                    self.assertEqual(json.loads(lines[1]), {"plaudeTypes": {
+                        r: glyph + "-" + r for r in threadagents.ROLES}})
+        for flags in (("--task", "x"), ("--close", "x"), ("--wait", "x"), ("--done",)):
+            self.assertEqual(self.launch("4", "docs", *flags), [], flags)
+
+    def test_a_missing_type_says_run_install(self):
+        import threadagents
+        lines = self.launch("4", "docs")  # none installed: the plain roles, as the hook has it
+        self.assertEqual(json.loads(lines[1])["plaudeTypes"]["writer"], "writer")
+        self.assertIn("install.sh", lines[3])
+        agents = os.path.join(self.config, "agents")
+        threadagents.write(agents)
+        self.assertEqual(len(self.launch("4", "docs")), 3)
+        os.remove(os.path.join(agents, "\u266b\u266b-writer.md"))
+        self.assertIn("install.sh", self.launch("4", "docs")[3])
+        self.assertEqual(len(self.launch("9", "last")), 3)  # thread 9 never has copies
+
+    def test_an_inherited_autosync_variable(self):
+        for env, declares in (
+                ({"CLAUDE_CODE_SESSION_ATTENDED": "1", "CLAUDE_CODE_ENTRYPOINT": "cli"}, True),
+                ({"CLAUDE_CODE_SESSION_ATTENDED": "0", "CLAUDE_CODE_ENTRYPOINT": "cli"}, False),
+                ({"CLAUDE_CODE_SESSION_ATTENDED": "", "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, False)):
+            with self.subTest(env=env):
+                shutil.rmtree(os.path.join(self.config, "plaude-threads"), True)
+                done = self.run_cmd("5", "x", PLAUDE_AUTOSYNC_CHILD="1", **env)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                self.assertEqual(bool(done.stdout), declares)
+                self.assertEqual(threads.load("sess-1").get("current"), 5 if declares else None)
 
     def test_an_unwritable_record_says_so(self):
         with open(os.path.join(self.config, "plaude-threads"), "w"):
@@ -175,7 +222,7 @@ class Command(Base):
         self.assertIn("the docs", done.stdout)
 
     def test_done_and_wait_flags(self):
-        self.assertEqual(self.run_cmd("3", "the docs").stdout, "3\n")
+        self.assertEqual(self.run_cmd("3", "the docs").stdout.split("\n")[0], "3")
         self.assertEqual(threads.load("sess-1")["threads"]["3"]["state"], threads.OPEN)
         self.assertEqual(self.run_cmd("3", "--wait").stdout, "3\n")
         record = threads.load("sess-1")
@@ -1641,7 +1688,7 @@ class BandOnTmux(Base):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID="band-s")
         self.assertEqual(subprocess.run([sys.executable, THREAD, "3", "gamma"], env=env,
                                         stdout=subprocess.PIPE, universal_newlines=True
-                                        ).stdout, "3\n")
+                                        ).stdout.split("\n")[0], "3")
         band = lambda: bare(self.option("@plaude_mute"))
         self.assertTrue(self.wait(lambda: band() == "[demo: \u2807gamma]"), band())
         self.assertEqual(toggle(), "unmuted")
