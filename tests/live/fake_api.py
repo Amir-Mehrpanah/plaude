@@ -50,7 +50,22 @@ def work(args):
             [text("Agent of {} writes slowly. ".format(label) * 12, slow=float(seconds))]]
 
 
+def queue(args):
+    """`seconds`: a workflow on thread 5, declared done while it runs, and a task queued on
+    thread 2 that waits for it."""
+    script = ("export const meta = { name: '\u266b\u266b\u266a-parser', description: 'A test.' }\n"
+              "return await agent('x:work parser %s', { agentType: '\u266b\u266b\u266a-implementer', "
+              "model: 'sonnet' })\n" % args)
+    return [[tool("Bash", command="plaude-thread 5 parser", description="Declare the thread")],
+            [tool("Workflow", script=script)],
+            [tool("Bash", command='plaude-thread 2 docs --task "write the docs" --after 5',
+                  description="Queue the task")],
+            [tool("Bash", command="plaude-thread 5 --done", description="Close the thread")],
+            [text("Queued it.")]]
+
+
 REPLIES = {
+    "queue": queue,
     "thread": thread,
     "launch": launch,
     "work": work,
