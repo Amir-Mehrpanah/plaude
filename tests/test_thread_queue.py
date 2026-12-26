@@ -46,7 +46,20 @@ class Base(unittest.TestCase):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            env=dict(self.env, **(env or {})))
         self.assertEqual(p.returncode, 0, p.stderr)
-        return json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else None
+        out = json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else None
+        if os.path.basename(script) == "agent-named.py" and (out or {}).get("permissionDecision"):
+            self.assert_short(out["permissionDecisionReason"])
+        return out
+
+    def assert_short(self, reason):
+        """Every launch refusal these tests meet: short and whole, one pointer line last."""
+        self.assertLess(len(reason), 400, reason)
+        body, pointer = reason.rsplit("\n", 1)
+        self.assertEqual(pointer, "Rules: templates/launch-rules.md")
+        self.assertNotIn("Rules:", body)
+        self.assertRegex(body, r"[.]$")  # not cut short
+        self.assertFalse(body.endswith("..."), reason)
+        self.assertNotIn("All launch requirements", body)
 
     def launch(self, role="implementer", tool="t1", description="fix the parser",
                name="Agent"):
@@ -249,14 +262,14 @@ class MutedNames(Base):
 
 
 class LaunchRules(Base):
-    """One refusal names every launch requirement, and a queue edit on another thread
-    never changes which thread the next launch counts for."""
-    RULES = ("subagent_type", "`model`", 'plaude-thread N "<label>"', "one agent per thread, live or ended",
-             "--task")
+    """A refusal names each requirement the launch misses with its fix, and no other; a
+    queue edit on another thread never changes which thread the next launch counts for."""
+    PARTS = {"role": "named role", "model": "`model`", "thread": 'plaude-thread N "<label>"',
+             "agent": "one agent per thread"}
 
-    def assert_full_rule(self, reason):
-        for part in self.RULES:
-            self.assertIn(part, reason)
+    def assert_names_only(self, reason, *missing):
+        for part, text in self.PARTS.items():
+            (self.assertIn if part in missing else self.assertNotIn)(text, reason)
 
     def test_task_on_another_thread_keeps_the_declared_thread(self):
         for argv in (["3", "fix parser"], ["4", "--task", "later x"],
@@ -285,7 +298,7 @@ class LaunchRules(Base):
         self.assertNotIn("current", threads.load(S))
         out = self.launch()
         self.assertEqual(out["permissionDecision"], "deny")
-        self.assert_full_rule(out["permissionDecisionReason"])
+        self.assert_names_only(out["permissionDecisionReason"], "thread")
 
     def test_one_refusal_names_every_missing_requirement(self):
         out = self.hook(NAMED, {"hook_event_name": "PreToolUse", "session_id": S,
@@ -294,7 +307,7 @@ class LaunchRules(Base):
         reason = out["permissionDecisionReason"]
         self.assertIn("fable for writing", reason)  # the missing model ...
         self.assertIn("none is declared in this turn", reason)  # ... and thread, at once
-        self.assert_full_rule(reason)
+        self.assert_names_only(reason, "model", "thread")
 
     def test_busy_thread_refusal_names_the_current_declaration(self):
         threads.declare(S, 1, "alpha")
@@ -302,7 +315,33 @@ class LaunchRules(Base):
         threads.declare(S, 3, task="x")  # a bare queue edit: thread 1 stays current
         reason = self.launch("verifier", "t2")["permissionDecisionReason"]
         self.assertIn('`plaude-thread 1 "alpha"`', reason)
-        self.assert_full_rule(reason)
+        self.assert_names_only(reason, "agent")
+
+    def test_everything_missing_fits_and_lists_plain_roles_only(self):
+        import threadagents
+        agents = os.path.join(self.config, "agents")
+        threadagents.write(agents)
+        for name in threadagents.ROLES + tuple("a-long-user-type-%d" % n for n in range(30)):
+            open(os.path.join(agents, name + ".md"), "w").close()
+        for kind in ("", "claude", "general-purpose"):
+            out = self.hook(NAMED, {"hook_event_name": "PreToolUse", "session_id": S,
+                                    "tool_name": "Agent", "tool_use_id": "t1", "tool_input": {
+                                        "subagent_type": kind, "prompt": "x"}})
+            reason = out["permissionDecisionReason"]
+            self.assert_names_only(reason, "role", "model", "thread")
+            self.assertIn(", ".join(sorted(threadagents.ROLES)), reason)
+            self.assertNotRegex(reason, "[" + threads.threadsound.GLYPH_CHARS + "]")
+
+    def test_an_ended_or_failed_workflow_is_run_again_or_resumed(self):
+        threads.declare(S, 2, "a label " * 20)
+        self.assertIn("updatedInput", self.launch(name="Workflow", tool="w1"))
+        self.posted("w1", "Workflow launched in background. Task ID: wf7", name="Workflow")
+        self.subagent_stop("wf7")
+        reason = self.launch(tool="t2")["permissionDecisionReason"]
+        for part in ("ended or failed", "Run the Workflow again", "resumeFromRunId",
+                     "on the same thread"):
+            self.assertIn(part, reason)
+        self.assertIn("updatedInput", self.launch(name="Workflow", tool="w2"))  # as it says
 
 
 class ThreadTypes(Base):
@@ -495,6 +534,41 @@ class WorkflowAgentTypes(Base):
                 ("const plaudeType = (r) => r\n" + HELPER_USE, ("byte for byte",))):
             self.denied(self.run_wf({"script": script}), *words)
 
+    def test_the_longest_thread_refusals_are_whole(self):
+        named, record = self.named, {"threads": {"8": {"label": "l" * 200}}}
+        agent, flow = "\u266b" * 4 + "-implementer", "\u266b" * 4 + "-workflow"
+        note = named.current_note(record, 8)
+        whys = [named.UNKNOWN_AGENT.format("a" * 17, 8, agent),
+                named.BUSY_REASON.format(named.LOCK_WAIT, "message")]
+        for taken in (agent, flow):
+            for state in ({}, {"tasks": {"x": 8}, "names": {"x": taken}}):
+                busy = named.busy(dict(record, **state), 8, taken)
+                whys += [busy + " " + note,
+                         "Resuming {} would put another agent on thread 8. {}".format("r" * 40, busy)]
+        for why in whys:
+            self.assert_short(named.refusal(why))
+        self.assert_short(named.failed({"tool_name": "Agent", "session_id": S}, OSError("x" * 900))[
+            "hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_the_type_refusal_tells_inline_and_script_path_apart(self):
+        self.denied(self.run_wf({"script": "await agent('x', { label: 'y' })"}),
+                    "inline script may use a literal role", "helper is added",
+                    "scriptPath script must carry the helper line")
+
+    def test_long_names_paths_and_values_stay_short(self):
+        deep = os.path.join(self.config, *["d" * 60] * 6)
+        os.makedirs(deep)
+        path = os.path.join(deep, "w.js")
+        with open(path, "w") as h:
+            h.write("await agent('x', { agentType: 'auditor' })\n")
+        long = "n" * 500
+        for tool_input in ({"scriptPath": path}, {"scriptPath": path + "x"}, {"name": long},
+                           {"name": "/" + long},
+                           {"script": "await agent('x', { agentType: '%s' })" % long},
+                           {"script": "await agent('x', { agentType: 'writer' })",
+                            "args": {"stages": {long: {"agentType": long}}}}):
+            self.denied(self.run_wf(tool_input))  # hook() checks the length
+
     def test_a_missing_helper_is_added_after_the_meta_block(self):
         helper = self.named.PLAUDE_TYPE_HELPER
         for n, meta in enumerate(("export const meta = { name: 'a', x: { y: '}' } }",
@@ -521,11 +595,12 @@ class WorkflowAgentTypes(Base):
         for script in (HELPER_USE, meta + "const plaudeType = (r) => r\n" + HELPER_USE,
                        meta + "function plaudeType(r) { return r }\n" + HELPER_USE,
                        meta + "(async () => 1)()\n" + HELPER_USE):
-            self.denied(self.run_wf({"script": script}), helper, "Paste this line")
+            self.denied(self.run_wf({"script": script}), "const plaudeType",
+                        "workflows/plaude-step-loop.js", "right after")
         path = os.path.join(self.config, "s.js")
         with open(path, "w") as h:
             h.write(meta + HELPER_USE)
-        self.denied(self.run_wf({"scriptPath": path}), helper)
+        self.denied(self.run_wf({"scriptPath": path}), "workflows/plaude-step-loop.js")
 
     def test_exempt_sessions_are_untouched(self):
         script = "await agent('x', { label: 'no type' })"

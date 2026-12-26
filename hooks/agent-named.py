@@ -9,7 +9,10 @@ PreToolUse, every session:
   included.
   Workflow: denied when the inline script (tool_input.script) or the file at
   tool_input.scriptPath sets agentType to 'general-purpose' or 'claude'.
-  The reason lists the named types in ~/.claude/agents (CLAUDE_CONFIG_DIR honoured).
+  The reason lists the named types in ~/.claude/agents (CLAUDE_CONFIG_DIR honoured), a
+  thread's glyphed copies left out.
+  Every refusal goes through refusal(): what failed, the fix for each, one pointer line to
+  the rules (POINTER), under REASON_LIMIT characters.
 
 PreToolUse, the main session (a payload with a session_id and no agent_id), unless
 unattended (threads.unattended(), the same test hooks/notify.py uses:
@@ -78,8 +81,8 @@ plan autosync run, where `plaude-thread` cannot declare:
         nowhere outside the helper (strings included), and `args` is never assigned or
         declared. An inline script that calls plaudeType without defining it gets the
         helper added right after its opening `export const meta = {...}` (with_helper());
-        where that is not safe, and in a saved script, it is refused with the helper's
-        text to paste.
+        where that is not safe, and in a saved script, it is refused, naming the file
+        whose helper line to copy.
     Anything else is refused with the line of the call. A script the hook cannot find or
     read is refused too, and so is every Workflow when the check itself fails (the
     planround import or the scan raises): it fails closed, unlike the rest of this hook.
@@ -166,21 +169,43 @@ TOOLS = ("Agent", "Workflow")
 WORKFLOW_ROLE = "workflow"
 
 
+# A refusal says what failed and its fix, then points here for the rest of the rules.
+POINTER = "Rules: templates/launch-rules.md"
+REASON_LIMIT = 399
+
+
+def clip(text, size, tail=False):
+    """`text` cut to `size` characters (`tail`: its end is kept, as for a path)."""
+    text = str(text)
+    if len(text) <= size:
+        return text
+    return "..." + text[3 - size:] if tail else text[:size - 3] + "..."
+
+
+def refusal(why):
+    """`why` and the one pointer line, within REASON_LIMIT."""
+    return clip(why, REASON_LIMIT - len(POINTER) - 1) + "\n" + POINTER
+
+
 def named_types():
+    """The agent types in <config dir>/agents, plaude's roles first; a thread's own copy
+    (a glyphed name) is left out: a launch names the plain role."""
     home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
     try:
-        names = sorted(n[:-3] for n in os.listdir(os.path.join(home, "agents"))
-                       if n.endswith(".md"))
+        names = [n[:-3] for n in os.listdir(os.path.join(home, "agents"))
+                 if n.endswith(".md") and not threadagents.GLYPHED.match(n)]
     except OSError:
         names = []
-    return names
+    return sorted(names, key=lambda name: (name not in threadagents.ROLES, name))
 
 
 def reason(what):
-    names = named_types()
-    have = ", ".join(names) if names else "none found in ~/.claude/agents"
-    return ("Generic agents are not allowed: {}. Spawn a named role type instead "
-            "(available: {}; built-ins Explore and Plan also pass).".format(what, have))
+    have = ""
+    for name in named_types():  # whole names only, as many as fit
+        if len(have) + len(name) > 88:
+            break
+        have += name + ", "
+    return "Generic agent: {}. Use a named role: {}Explore or Plan.".format(what, have)
 
 
 def check(data):
@@ -193,7 +218,7 @@ def check(data):
         kind = tool_input.get("subagent_type")
         kind = kind.strip() if isinstance(kind, str) else kind
         if not kind:
-            return reason("no subagent_type (it defaults to general-purpose)")
+            return reason("no subagent_type")
         if kind in GENERIC:
             return reason("subagent_type " + repr(kind))
         return None
@@ -271,10 +296,9 @@ PLAUDE_TYPE_HELPER = (
     "throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: "
     "${Object.keys(own).join(', ')}`); return own[role] }")
 TYPES_ARG = "plaudeTypes"
-WORKFLOW_HOW = ("Every agent() in a thread's workflow runs as one of plaude's roles ({roles}), "
-                "shown as the thread's own type (e.g. \u266b\u266b-implementer): pass "
-                "`agentType: 'implementer'` as a literal, or `agentType: plaudeType(x)` with "
-                "the plaudeType helper workflows/plaude-step-loop.js carries.")
+WORKFLOW_HOW = ("An inline script may use a literal role, agentType: 'implementer' (the plaudeType "
+                "helper is added); a scriptPath script must carry the helper line of "
+                "workflows/plaude-step-loop.js and use plaudeType('implementer').")
 
 
 def thread_types(n):
@@ -307,7 +331,7 @@ def workflow_source(data):
         if not isinstance(name, str) or not name:
             return None, None, None
         if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", name) or ".." in name:
-            return None, None, "the workflow name {!r} is not one this hook can look up".format(name)
+            return None, None, "the workflow name {!r} is not one this hook can look up".format(clip(name, 60))
         cwd = data.get("cwd") if isinstance(data.get("cwd"), str) and data["cwd"] else os.getcwd()
         path = None
         for base in (os.path.join(cwd, ".claude", "workflows"),
@@ -317,15 +341,15 @@ def workflow_source(data):
                 break
         if path is None:
             return None, None, (
-                "no saved workflow {0!r} (.claude/workflows/{0}.js in the project or the config "
-                "directory). A built-in workflow's script cannot be read, so its agent types "
-                "cannot be checked: run a script or a saved workflow whose agent() calls take "
-                "agentType from plaudeType(role) (workflows/plaude-step-loop.js)".format(name))
+                "no saved workflow {0}.js in .claude/workflows (project or config directory); a "
+                "built-in's agent types cannot be checked. Run a script, or a saved workflow "
+                "whose agent() calls use plaudeType('<role>')".format(clip(name, 60)))
     try:
         with open(os.path.expanduser(path), encoding="utf-8") as f:
             return how, f.read(), None
     except (OSError, UnicodeDecodeError) as exc:
-        return None, None, "cannot read the workflow script {}: {}".format(path, exc)
+        return None, None, "cannot read the workflow script {}: {}".format(
+            clip(path, 100, tail=True), clip(getattr(exc, "strerror", None) or exc, 80))
 
 
 IDENT = r"[A-Za-z_$][A-Za-z0-9_$]*"
@@ -452,8 +476,7 @@ def agent_types_in(src, types):
     import planround  # the Workflow round lint's JavaScript scanner
     nc, code, literals = planround.scan(src)
     by_start = {lit[0]: lit for lit in literals}
-    roles = ", ".join(sorted(threadagents.ROLES))
-    how = WORKFLOW_HOW.format(roles=roles)
+    how = WORKFLOW_HOW
 
     # The helper, byte for byte, once at the top level, in code (not a comment or a string).
     helpers = []
@@ -464,10 +487,10 @@ def agent_types_in(src, types):
         pos = nc.find(PLAUDE_TYPE_HELPER, pos + 1)
     if len(helpers) > 1:
         return ("the workflow defines plaude's plaudeType helper more than once; keep one "
-                "definition at the top level"), src
+                "definition at the top level."), src
     if helpers and not _depth0(code, helpers[0]):
         return ("the workflow's plaudeType helper on line {} is inside a block or a function; "
-                "define it once at the top level".format(planround.line_of(src, helpers[0]))), src
+                "define it once at the top level.".format(planround.line_of(src, helpers[0]))), src
     outside = code
     if helpers:  # the helper's own words do not count
         h = helpers[0]
@@ -480,23 +503,22 @@ def agent_types_in(src, types):
         if found:
             off = found[0].start()
             if word == "workflow":
-                why = ("calls or names workflow(): a nested workflow runs a script this hook "
-                       "cannot check, so a thread's workflow may not start one")
+                why = ("names workflow(): a nested workflow runs a script this hook cannot "
+                       "check. Start its agents here with agent() instead")
             else:
-                why = ("uses `{}`, which can reach agent() or the plaudeType helper in a way "
-                       "this hook cannot check".format(word))
-            return "the workflow script, line {}, {}. {}".format(
-                planround.line_of(src, off), why, how), src
+                why = ("uses `{}`, which can reach agent() or the plaudeType helper unchecked. "
+                       "Remove it".format(word))
+            return "the script, line {}, {}.".format(planround.line_of(src, off), why), src
     m = re.search(r"plaudeTypes", nc_outside)
     if m:
-        return ("the workflow script, line {}, names plaudeTypes outside plaude's plaudeType "
-                "helper: args.plaudeTypes is the hook's alone. {}".format(
-                    planround.line_of(src, m.start()), how)), src
+        return ("the script, line {}, names plaudeTypes outside the plaudeType helper; only the "
+                "hook sets args.plaudeTypes. Remove it.".format(
+                    planround.line_of(src, m.start()))), src
     for m in re.finditer(r"(?<![A-Za-z0-9_$.])args\s*(?:=(?![=>])|[-+*/%&|^]=|\+\+|--)|"
                          r"(?:const|let|var|function|class)\s+args(?![A-Za-z0-9_$])|"
                          r"(?:\+\+|--)\s*args(?![A-Za-z0-9_$])", outside):
-        return ("the workflow script, line {}, assigns or declares `args`, which the plaudeType "
-                "helper reads. {}".format(planround.line_of(src, m.start()), how)), src
+        return ("the script, line {}, assigns or declares `args`, which the plaudeType helper "
+                "reads. Use another name.".format(planround.line_of(src, m.start()))), src
 
     edits, uses = [], 0
     for m in _words(outside, "agent"):
@@ -507,60 +529,56 @@ def agent_types_in(src, types):
         if (before.endswith(".") or re.search(r"(?<![A-Za-z0-9_$])(?:function\*?|const|let|var|"
                                                 r"class|new|async)\s*\*?$", before)
                 or not after):
-            return ("the workflow script uses `agent` on line {} other than as a direct call "
-                    "agent(prompt, {{...}}) (an alias, a reference, a declaration or a "
-                    "property); every agent must be started by a direct call. {}".format(
-                        line, how)), src
+            return ("the script uses `agent` on line {} other than as a direct call. Start every "
+                    "agent with agent(prompt, {{ agentType: ... }}), no alias, reference or "
+                    "declaration.".format(line)), src
         open_ = m.end() + after.end() - 1
         close = planround.match_close(outside, open_, "(", ")")
         if close < 0:
-            return "the workflow's agent() call on line {} is not closed. {}".format(line, how), src
+            return "the agent() call on line {} is not closed. Close it.".format(line), src
         args = _split_top(outside, open_ + 1, close)
         if len(args) == 1:
-            return ("the workflow's agent() call on line {} passes no agentType (it would run "
-                    "as the generic workflow subagent). {}".format(line, how)), src
+            return "the agent() call on line {} passes no agentType. {}".format(line, how), src
         if len(args) != 2:
-            return ("the workflow's agent() call on line {} passes {} arguments; it must pass "
-                    "the prompt and one options object literal. {}".format(
-                        line, len(args), how)), src
+            return ("the agent() call on line {} passes {} arguments. Pass the prompt and one "
+                    "options object literal.".format(line, len(args))), src
         oa, ob = _strip(outside, *args[1])
         if not (oa < ob and outside[oa] == "{"
                 and planround.match_close(outside, oa, "{", "}") == ob - 1):
-            return ("the workflow's agent() call on line {} passes options that are not one "
-                    "plain object literal (a variable, Object.assign, a call), so its agentType "
-                    "cannot be checked. {}".format(line, how)), src
+            return ("the agent() call on line {} passes options that are not one plain object "
+                    "literal. Write them in the call: agent(prompt, {{ agentType: ... }})."
+                    .format(line)), src
         typed = []
         for ea, eb in _split_top(outside, oa + 1, ob - 1):
             ea, eb = _strip(outside, ea, eb)
             entry = outside[ea:eb]
             if not entry:
-                return ("the workflow's agent() call on line {} has an empty entry in its "
-                        "options. {}".format(line, how)), src
+                return ("the agent() call on line {} has an empty entry in its options. Remove "
+                        "it.".format(line)), src
             key = re.match(r"(" + IDENT + r")\s*(:)?", entry)
             if not key or (not key.group(2) and key.end() != len(entry)):
-                return ("the workflow's agent() call on line {} has an options entry that is "
-                        "not `name: value` or `name` (a spread `...`, a quoted or computed key, "
-                        "a method or accessor), so its agentType cannot be checked. {}".format(
-                            line, how)), src
+                return ("the agent() call on line {} has an options entry that is not "
+                        "`name: value` or `name`. Write out each option: no spread, quoted or "
+                        "computed key, method or accessor.".format(line)), src
             if key.group(1) == "agentType":
                 if not key.group(2):
-                    return ("the workflow's agent() call on line {} sets agentType from a "
-                            "variable. {}".format(line, how)), src
+                    return ("the agent() call on line {} sets agentType from a variable. "
+                            "{}".format(line, how)), src
                 typed.append(_strip(outside, ea + key.end(), eb))
         if not typed:
-            return ("the workflow's agent() call on line {} passes no agentType (it would run "
-                    "as the generic workflow subagent). {}".format(line, how)), src
+            return "the agent() call on line {} passes no agentType. {}".format(line, how), src
         if len(typed) > 1:
-            return ("the workflow's agent() call on line {} sets agentType more than "
-                    "once. {}".format(line, how)), src
+            return ("the agent() call on line {} sets agentType more than once. Keep "
+                    "one.".format(line)), src
         va, vb = typed[0]
         lit = by_start.get(va)
         if lit is not None and lit[1] == vb and not lit[3]:
             value = src[lit[0] + 1:lit[1] - 1]
             role = threadagents.base_role(value.strip())
             if role not in types:
-                return ("the workflow's agent() call on line {} sets agentType {!r}, "
-                        "not a plaude role. {}".format(line, value, how)), src
+                return ("the agent() call on line {} sets agentType {!r}, not a plaude role. Use "
+                        "one of {}.".format(line, clip(value, 40),
+                                            ", ".join(sorted(threadagents.ROLES)))), src
             if value != types[role]:
                 edits.append((lit[0] + 1, lit[1] - 1, types[role]))
             continue
@@ -575,19 +593,19 @@ def agent_types_in(src, types):
                 name = re.match(IDENT + r"(?:\s*\.\s*" + IDENT + r")*", outside[aa:vb])
                 arg_end = aa + name.end() if name else None
         if arg_end is None or not re.fullmatch(r"\s*\)", outside[arg_end:vb]):
-            return ("the workflow's agent() call on line {} sets agentType from an expression "
-                    "this hook cannot resolve; it must be a role literal or "
-                    "plaudeType(<a literal or a name>). {}".format(line, how)), src
+            return ("the agent() call on line {} sets agentType to a value this hook cannot "
+                    "resolve. {}".format(line, how)), src
         uses += 1
     named = len(_words(outside, "plaudeType"))
     if named and not helpers:
-        return ("the workflow uses plaudeType but does not define it as plaude's helper "
-                "does, byte for byte (workflows/plaude-step-loop.js). Paste this line at the top "
-                "level, right after the `export const meta = {{...}}` block: `{}`".format(PLAUDE_TYPE_HELPER)), src
+        return ("the workflow uses plaudeType but does not define it byte for byte as "
+                "plaude does. Copy the `const plaudeType = ...` line of "
+                "workflows/plaude-step-loop.js to the top level, right after the "
+                "`export const meta = {...}` block."), src
     if named != uses:
-        return ("the workflow names plaudeType other than in an agent() call's agentType "
-                "(a redefinition, a shadowing name or an alias); only plaude's helper line "
-                "may define it. {}".format(how)), src
+        return ("the workflow names plaudeType other than in an agent() call's agentType. Remove "
+                "the redefinition, shadowing name or alias; only the helper line defines "
+                "it."), src
     for a, b, text in sorted(edits, reverse=True):
         src = src[:a] + text + src[b:]
     return None, src
@@ -613,19 +631,18 @@ def workflow_input(data, n):
                 why, new = agent_types_in(with_helper(src) if how == "script" else src, types)
             except Exception as exc:  # fail closed: an unchecked script would run unnamed agents
                 return ("Workflow refused: the agent-type check of the workflow script could not "
-                        "run ({}: {}), so its agents' types are unknown.".format(
-                            type(exc).__name__, exc)), None
+                        "run ({}: {}). Try again; if it keeps failing, tell the user.".format(
+                            type(exc).__name__, clip(exc, 120))), None
             if why:
                 return "Workflow refused: " + why, None
             if new != src:
                 if how != "script":
-                    what = ("the saved workflow {!r}".format(tool_input.get("name")) if how == "name"
-                            else "the script at {}".format(tool_input.get("scriptPath")))
-                    return ("Workflow refused: {} sets literal agent types, which this hook can "
-                            "only rewrite in an inline script. Have it take them from "
-                            "plaudeType(role) with the helper line of "
-                            "workflows/plaude-step-loop.js, or pass the script inline."
-                            .format(what)), None
+                    what = ("the saved workflow {}".format(clip(tool_input.get("name"), 60))
+                            if how == "name" else "the script at {}".format(
+                                clip(tool_input.get("scriptPath"), 60, tail=True)))
+                    return ("Workflow refused: {} sets literal agent types. Pass it inline, or have "
+                            "it carry the helper line of workflows/plaude-step-loop.js and use "
+                            "plaudeType('<role>').".format(what)), None
             if how != "name":
                 shown = glyph_named(new, n)
                 if shown != src:
@@ -648,7 +665,7 @@ def workflow_input(data, n):
             kind = st.get("agentType") if isinstance(st, dict) else None
             if isinstance(kind, str) and threadagents.base_role(kind.strip()) not in types:
                 return ("Workflow refused: args.stages.{}.agentType {!r} is not a plaude role. "
-                        "{}".format(stage, kind, WORKFLOW_HOW.format(roles=", ".join(types)))), None
+                        "Use one of {}.".format(clip(stage, 40), clip(kind, 40), ", ".join(types))), None
     args = dict(args)
     args[TYPES_ARG] = types
     out["args"] = args
@@ -667,7 +684,7 @@ def name_launch(data):
             threads.finish(record, ended=over)
         n = threads.turn_thread(record, turn)
         if n is None:
-            return NO_THREAD + " " + LAUNCH_RULES, None
+            return NO_THREAD, None
         updated = None
         if data["tool_name"] == "Workflow":
             why, updated = workflow_input(data, n)
@@ -677,8 +694,7 @@ def name_launch(data):
                                       done_tools=done_tools,
                                       workflow=data["tool_name"] == "Workflow")
         if name is None:
-            return " ".join((busy(record, n, taken), current_note(record, n),
-                             LAUNCH_RULES)), None
+            return busy(record, n, taken) + " " + current_note(record, n), None
         threads.save(session, record)
     if data["tool_name"] == "Agent":
         return None, label(name, data["tool_input"], thread_type(n, role))
@@ -687,49 +703,33 @@ def name_launch(data):
 
 def busy(record, n, taken):
     """Why thread n takes no other agent: `taken` is live there, or has run there."""
+    workflow = (threads.parse_name(taken) or (n, ""))[1] == WORKFLOW_ROLE
     if taken in threads.live_names(record, n):
-        return ("{0} is live on thread {1}, and outside a Workflow a thread has one agent. "
-                "Give this work to {0} (SendMessage), or, once it has ended or you stopped it "
-                "(TaskStop), run the rest (implement, verify, fix, land) as one "
+        if workflow:
+            return ("{} is live on thread {}. Let it end or stop it (TaskStop), then run the next "
+                    "Workflow there.".format(taken, n))
+        return ("{} is live on thread {}: one agent per thread. Continue it with SendMessage, or "
+                "once it has ended or is stopped (TaskStop) run the rest as one "
                 "Workflow.".format(taken, n))
-    if (threads.parse_name(taken) or (n, ""))[1] == WORKFLOW_ROLE:
-        return ("{0} has run on thread {1}, so further work there is a Workflow again: run the "
-                "work (implement, verify, fix, land) as one Workflow, or resume that one "
-                "(resumeFromRunId).".format(taken, n))
-    return ("{0} has already run on thread {1}, and outside a Workflow a thread has one agent "
-            "for its piece of work, live or ended. Run the work (implement, verify, fix, land) "
-            "as one Workflow, or continue {0} itself (SendMessage). Rewording the thread's label "
-            "does not make it another piece of work.".format(taken, n))
+    if workflow:
+        return ("{} has run on thread {} and ended or failed. Run the Workflow again, or resume it "
+                "with resumeFromRunId, on the same thread.".format(taken, n))
+    return ("{} has already run on thread {}: one agent per thread, whatever its label. Continue it "
+            "with SendMessage, or run the work (implement, verify, fix, land) as one "
+            "Workflow.".format(taken, n))
 
 
-MODEL_REASON = ("Pick the model for this agent deliberately and pass it as `model`: "
-                "fable for writing, haiku or sonnet for simple tasks, opus for complex "
-                "work. A launch without one is refused.")
-NO_THREAD = ("Every agent launch belongs to a thread, and none is declared in this turn. "
-             "Run `plaude-thread N \"<label>\"` first (Bash; N 1..9, the thread this work "
-             "is for; `plaude-thread list` shows the live ones), then launch again.")
-# Every launch refusal ends with the whole rule, so one refusal teaches all of it.
-LAUNCH_RULES = (
-    "All launch requirements: (1) a named role as subagent_type, never general-purpose; "
-    "(2) `model` set deliberately (fable writing, haiku/sonnet simple, opus complex); "
-    "(3) the thread declared since the user's last message with `plaude-thread N \"<label>\"` "
-    "(or `plaude-thread <label>`) before the launch -- the latest declaration owns the "
-    "launch, and a bare `plaude-thread N --task`/`--close` (no label) does not change it; (4) one agent "
-    "per thread, live or ended: continue it with SendMessage; work that needs another "
-    "agent (implement, verify, fix, land) runs as one Workflow, which the user has asked "
-    "for as a standing rule; the same work under a reworded label is still that piece of "
-    "work, so never relabel a thread to launch another agent. Queue your own pending work with `plaude-thread N --task "
-    "\"<text>\"`, close it with `--close`/`--done`, and use `--wait \"<why>\"` when "
-    "you need the user.")
+MODEL_REASON = ("Pass `model`: fable for writing, haiku or sonnet for simple tasks, opus for "
+                "complex work.")
+NO_THREAD = ("A launch needs a thread and none is declared in this turn: run "
+             "`plaude-thread N \"<label>\"` first.")
 
 
 def current_note(record, n):
     """Which declaration made thread n the one this launch counts for."""
     label = ((record.get("threads") or {}).get(str(n)) or {}).get("label") or ""
-    call = "plaude-thread {}".format(n) + (" \"{}\"".format(label) if label else "")
-    return ("This launch counted for thread {0} because thread {0} is current: your "
-            "latest declaration, `{1}`, or the thread of the task that opened this turn. Declare the thread you mean "
-            "first.".format(n, call))
+    call = "plaude-thread {}".format(n) + (" \"{}\"".format(clip(label, 40)) if label else "")
+    return "Thread {} is current (`{}`); for other work declare its thread first.".format(n, call)
 
 
 def launch_problems(data):
@@ -740,7 +740,7 @@ def launch_problems(data):
     if why:
         problems.append(why)
     if not threaded(data) or not isinstance(data.get("tool_input"), dict):
-        return " ".join(problems) + " " + LAUNCH_RULES if problems else None
+        return " ".join(problems) or None
     why = no_model(data)
     if why:
         problems.append(why)
@@ -751,7 +751,7 @@ def launch_problems(data):
                 problems.append(NO_THREAD)
         except Exception:
             pass
-        return " ".join(problems) + " " + LAUNCH_RULES
+        return " ".join(problems)
     return None
 
 
@@ -779,11 +779,9 @@ def transcript_state(data):
 
 AGENT_ID = re.compile(r"a[0-9a-f]{16}")  # an agent id as Claude Code makes them
 UNKNOWN_AGENT = (
-    "plaude has no record of agent {0}, so it cannot tell a message to a running agent from a "
-    "resume of an ended one, which would put another agent on thread {1}, where {2} is live or "
-    "has run. If {0} is one of a Workflow's own agents, let that Workflow finish, or stop it "
-    "(TaskStop) and resume it (resumeFromRunId); else continue {2} or run the work as one "
-    "Workflow.")
+    "plaude has no record of agent {0}: resuming it could put a second agent on thread {1}, "
+    "{2}'s. If it is a Workflow's own agent, let that Workflow end, or stop it (TaskStop) and "
+    "resume it (resumeFromRunId); else continue {2} or run one Workflow.")
 
 
 def check_resume(data):
@@ -807,7 +805,7 @@ def check_resume(data):
             if not (last and last["id"] and isinstance(to, str)
                     and AGENT_ID.fullmatch(to.strip()) and to.strip() != last["id"]):
                 return None
-            return UNKNOWN_AGENT.format(to.strip(), n, last["name"]) + " " + LAUNCH_RULES
+            return UNKNOWN_AGENT.format(to.strip(), n, last["name"])
         else:
             n, taken = threads.reserve_resume(record, agent, threads.turn_thread(record, turn),
                                               data.get("tool_use_id"), done_tools=done_tools)
@@ -815,26 +813,26 @@ def check_resume(data):
             threads.save(session, record)
         if not taken:
             return None
-        return "Resuming {} would put another agent on thread {}. {} {}".format(
-            to, n, busy(record, n, taken), LAUNCH_RULES)
+        return "Resuming {} would put another agent on thread {}. {}".format(
+            clip(to, 40), n, busy(record, n, taken))
 
 
 # PreToolUse waits this long at most for the session record's lock, well inside the hook's
 # 10 s timeout (hooks/hooktable.py): Claude Code treats a killed hook as no answer and would
 # run the launch unrecorded, so a lock held longer refuses the launch instead (BUSY_REASON).
 LOCK_WAIT = 3.0
-BUSY_REASON = ("plaude's thread record for this session stayed locked for {:g} s (another "
-               "plaude hook is holding it), so this {} could not be recorded on its thread "
-               "and is refused: the band must list every running agent. Try the same call "
-               "again; if it keeps happening, tell the user.")
+BUSY_REASON = ("plaude's thread record stayed locked for {:g} s, so this {} could not be recorded on "
+               "its thread. Try the same call again; if it keeps happening, tell the user.")
 
 
 def pre(data):
+    """(the whole refusal, None) or (None, updatedInput or None) for a PreToolUse."""
     try:
-        return pre_checked(data)
+        why, updated = pre_checked(data)
     except threads.LockBusy:
         what = "message" if data.get("tool_name") == "SendMessage" else "launch"
-        return BUSY_REASON.format(LOCK_WAIT, what), None
+        why, updated = BUSY_REASON.format(LOCK_WAIT, what), None
+    return (refusal(why) if why else None), updated
 
 
 def pre_checked(data):
@@ -965,10 +963,9 @@ def failed(data, error):
             or data.get("hook_event_name") in ("PostToolUse", "PostToolUseFailure")
             or data.get("agent_id") or not data.get("session_id")):
         return None
-    why = ("plaude's agent-naming hook failed ({}: {}), so this launch could not be "
-           "recorded on its thread and is refused. Run `plaude-thread N \"<label>\"` and "
-           "launch again; if it keeps failing, tell the user.".format(
-               type(error).__name__, str(error)[:200]))
+    why = refusal("plaude's agent-naming hook failed ({}: {}), so this launch could not be recorded "
+                  "on its thread. Run `plaude-thread N \"<label>\"` and launch again; if it keeps "
+                  "failing, tell the user.".format(type(error).__name__, clip(error, 120)))
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                    "permissionDecision": "deny",
                                    "permissionDecisionReason": why}}

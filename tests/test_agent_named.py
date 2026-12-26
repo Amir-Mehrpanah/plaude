@@ -58,6 +58,7 @@ class AgentNamed(unittest.TestCase):
         if not r.stdout.strip():
             return "allow", ""
         out = json.loads(r.stdout)["hookSpecificOutput"]
+        self.assertLess(len(out["permissionDecisionReason"]), 400)
         return out["permissionDecision"], out["permissionDecisionReason"]
 
     def test_cases(self):
@@ -66,9 +67,11 @@ class AgentNamed(unittest.TestCase):
                 self.assertEqual(self.run_hook(payload)[0], want)
 
     def test_reason_lists_named_types(self):
+        for name in ("\u266a-implementer", "\u2801-verifier"):  # a thread's copies: never listed
+            open(os.path.join(self.config, "agents", name + ".md"), "w").close()
         decision, why = self.run_hook(agent(subagent_type="general-purpose"))
         self.assertEqual(decision, "deny")
-        self.assertIn("implementer, verifier", why)
+        self.assertIn("role: implementer, verifier, Explore or Plan.", why)
 
     def test_script_path_is_read(self):
         path = os.path.join(self.config, "wf.js")
