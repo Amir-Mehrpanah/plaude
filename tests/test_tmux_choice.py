@@ -1,10 +1,13 @@
 """install.sh asks which tmux runs plaude, and every call uses it. Stub tmux programs, a
-throwaway HOME and private socket directories; no real tmux runs."""
+throwaway HOME and private socket directories. Only test_a_quoted_path_reaches_hook_and_keys
+runs the real tmux, whichever is on PATH, on private sockets."""
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 import notifyguard  # noqa: F401
@@ -183,6 +186,71 @@ class TmuxChoice(base.InstallChoice):
         run = plantui.key_runner(self.tmp)
         self.assertTrue(run.startswith("env PLAUDE_TMUX='%s/my tmux/tmux' " % self.tmp), run)
         self.assertIn(os.path.join(TOOLS, "plantui.py"), plantui.run_paths(run))
+
+    @unittest.skipUnless(shutil.which("tmux"), "no tmux")
+    def test_a_quoted_path_reaches_hook_and_keys(self):
+        """The hook and the conf's bindings really run, each with the tmux's path intact."""
+        real = shutil.which("tmux")
+        for number, folder in enumerate(("plain", "my tmux", "it's #1 #{pid} \"$HOME\"")):
+            with self.subTest(folder):
+                self.hook_and_keys(real, os.path.join(self.tmp, folder, "tmux"), "t%d" % number)
+
+    def hook_and_keys(self, real, path, name):
+        os.mkdir(os.path.dirname(path))
+        os.symlink(real, path)
+        calls = os.path.join(self.tmp, name + ".calls")
+        runner = os.path.join(self.tmp, name + "-runner")
+        with open(runner, "w", encoding="utf-8") as handle:
+            handle.write('#!/bin/sh\nprintf \'%s|%s\\n\' "$PLAUDE_TMUX" "$*" >> "{}"\n'.format(calls))
+        os.chmod(runner, 0o755)
+        outer = [real, "-L", name + "-terminal", "-f", "/dev/null"]
+
+        def wait(ready, what):
+            end = time.time() + 10
+            while not ready():
+                self.assertLess(time.time(), end, what)
+                time.sleep(0.05)
+
+        def called(option):
+            wait(lambda: os.path.exists(calls) and option in self.read(calls), option + " never ran")
+            line = [line for line in self.read(calls).splitlines() if option in line][0]
+            self.assertEqual(line.split("|")[0], path)
+
+        def press(*keys):
+            subprocess.run(outer + ["send-keys", "-t", "t"] + list(keys), check=True)
+
+        def on():
+            return plantui.tmux("list-clients", "-F", "#{session_name}")[1].strip()
+
+        self.here(PLAUDE_TMUX=path, PATH=os.environ["PATH"], TERM="xterm")
+        with mock.patch.object(plantui, "_SOCKET", name), \
+                mock.patch.object(plantui, "_PLANS_DIR", self.tmp), \
+                mock.patch.object(plantui, "key_path_python", return_value=runner):
+            try:
+                for session in ("plaude", "plan-a", "plan-b"):
+                    self.assertEqual(plantui.tmux("new-session", "-d", "-s", session, "read x")[0], 0)
+                plantui.install_tmux_conf(self.tmp)
+                plantui.install_session_end_hook("plan-b")
+                # tmux 3.4 now and then loses a pane-died, whatever the hook: let the pane die again.
+                for _ in range(20):
+                    plantui.tmux("respawn-pane", "-k", "-t", "=plan-b:", "sleep 0.1")
+                    time.sleep(0.4)
+                    if os.path.exists(calls):
+                        break
+                called("--session-ended --session plan-b")
+                subprocess.run(outer + ["new-session", "-d", "-s", "t", "env", "-u", "TMUX", path, "-L", name,
+                                        "attach-session", "-t", "=plan-a"], check=True)
+                wait(lambda: on() == "plan-a", "no client")
+                press("Left")
+                called("--key Left")
+                press("Escape")
+                called("--key Escape")
+                time.sleep(0.6)  # past escape-time: <Esc> and C-b are two keys
+                press("C-b", "d")
+                wait(lambda: on() == "plaude", "<prefix> d did not reach the tree")
+            finally:
+                plantui.tmux("kill-server")
+                subprocess.run(outer + ["kill-server"], stderr=subprocess.DEVNULL)
 
     def test_doctor_names_a_server_of_another_version(self):
         self.server("plaude-demo")

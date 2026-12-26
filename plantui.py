@@ -3853,12 +3853,14 @@ def install_session_end_hook(name):
 
     `remain-on-exit` is the window's option, not the session's, hence
     `set-window-option`; a plan session has the one window to set it on.
-    `session_name` leaves nothing in `name` that a single-quoted shell word
-    would reinterpret."""
+    `session_name` leaves nothing in `name` that a shell word would reinterpret, but
+    the runner may hold quotes of its own, so the command is quoted as a whole: tmux
+    reads shlex.quote's form as sh does. `run-shell` expands formats, hence `##`."""
+    command = "{} --session-ended --session {}".format(key_runner(), name)
     tmux("set-window-option", "-t", window_target(name), "remain-on-exit", "on",
          must="set-window-option")
     tmux("set-hook", "-t", window_target(name), "pane-died",
-         "run-shell '{} --session-ended --session {}'".format(key_runner(), name),
+         "run-shell " + shlex.quote(command.replace("#", "##")),
          must="set-hook")
 
 
