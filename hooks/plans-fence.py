@@ -126,7 +126,8 @@ ALLOWED_LINK = ("This session is fenced to the plan tree {fence} (PLANS_DIR): {l
                 "command at a path that does not contain it.")
 SEARCH = ("This session is fenced to the plan tree {fence} (PLANS_DIR): {path} holds "
           "every project's plans, and this command reads it recursively. Search your "
-          "own tree ($PLANS_DIR) instead.")
+          "own tree ($PLANS_DIR) instead. For a repo's own files, drop the cd: use "
+          "git -C <repo> or absolute paths.")
 LINK = ("This session is fenced to the plan tree {fence} (PLANS_DIR): {link} is a "
         "symlink inside it to {target}, outside it, and this command reads {path} "
         "recursively and can follow that link out of the fence. Remove the link "

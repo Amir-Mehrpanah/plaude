@@ -67,10 +67,10 @@ LAUNCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
 INLINE_LIMIT = 10000
 BUDGET = 9000  # what the briefing aims for: a margin under INLINE_LIMIT
 TREE_MAX = 1500  # the live tree's share; `plans` prints the rest
-FENCE_RULE = ("**Plans fence** (`PLANS_DIR` is set): read and write this project's plan tree only; no "
+FENCE_RULE = ("**Plans fence**: read and write this project's plan tree only; no "
               "recursive search over a directory that holds every project's plans, nor through "
               "a link that leaves the tree; keep `PLANS_DIR`; only the user runs "
-              "`plaude --allow` and `--disallow`.\n")
+              "`plaude --allow` and `--disallow`. Use `git -C`, not `cd`.\n")
 GENERIC = ("general-purpose", "claude")  # the types hooks/agent-named.py refuses
 TIME_RULE = ("- **10 minutes.** Every agent and every workflow step must finish within 10 "
              "minutes: split longer work; a step that runs out "

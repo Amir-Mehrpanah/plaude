@@ -180,6 +180,10 @@ class Bypasses(FencedHome):
                           "git -C ~/.claude log -p",
                           "grep -r secret .", cwd=self.config)
         self.assertDenied("grep -r secret ~/.claude")
+        event = {"tool_name": "Bash", "tool_input": {"command": "grep -r secret ~/.claude"},
+                 "cwd": self.project}
+        with mock.patch.dict(os.environ, self.env):
+            self.assertIn("drop the cd: use git -C <repo> or absolute paths", hook.judge(event))
         self.assertEqual(self.decide("Grep", pattern="x", path=self.config), "deny")
         self.assertEqual(self.decide("Grep", pattern="x", cwd=self.config), "deny")
 

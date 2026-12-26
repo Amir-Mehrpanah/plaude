@@ -30,7 +30,8 @@ LAUNCH_RULES = ('plaude-thread N "<label>"', "One agent per thread", "`model`",
                 "It leaves no ready task")
 FENCE_PHRASES = ("this project's plan tree only", "no recursive search",
                  "a link that leaves the tree", "keep `PLANS_DIR`",
-                 "only the user runs `plaude --allow` and `--disallow`")
+                 "only the user runs `plaude --allow` and `--disallow`",
+                 "Use `git -C`, not `cd`")
 LAUNCH_MAX = 2000  # characters; launch-rules.md had 1,840 when this was written
 # The whole briefing, tree cut to fit, of the project() fixture when this was written (paths
 # vary it): 8,930 characters, 8,875 fenced.
