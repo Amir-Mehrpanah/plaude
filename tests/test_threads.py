@@ -139,6 +139,30 @@ class Command(Base):
         self.assertEqual(self.run_cmd("3", "--done", "--wait").returncode, 2)
         self.assertEqual(self.run_cmd("--done").returncode, 2)
 
+    def test_unknown_flag_refused(self):
+        for args in (("--lst",), ("-l",), ("3", "--dnoe"), ("3", "docs", "--bogus"),
+                     ("--list", "docs"), ("3", "--wait", "--bogus"),
+                     ("3", "--task", "text", "--bogus"), ("3", "--session", "other")):
+            with self.subTest(args=args):
+                done = self.run_cmd(*args)
+                self.assertEqual((done.returncode, done.stdout), (2, ""))
+                self.assertIn("unknown argument -", done.stderr)
+                self.assertIn("usage: plaude-thread", done.stderr)
+                self.assertEqual(threads.load("sess-1")["threads"], {})
+        # a flag's own text may start with a dash
+        self.assertEqual(self.run_cmd("3", "docs", "--task", "--list is broken").returncode, 0)
+        self.assertEqual(self.run_cmd("3", "--wait", "--force: approve it?").returncode, 0)
+        self.assertEqual(threads.load("sess-1")["threads"]["3"]["reason"],
+                         "--force: approve it?")
+
+    def test_dashed_list(self):
+        self.assertEqual(self.run_cmd("--list").stdout, "")
+        self.assertEqual(threads.load("sess-1")["threads"], {})
+        self.run_cmd("3", "the docs")
+        done = self.run_cmd("--list")
+        self.assertEqual((done.returncode, done.stdout), (0, self.run_cmd("list").stdout))
+        self.assertIn("the docs", done.stdout)
+
     def test_done_and_wait_flags(self):
         self.assertEqual(self.run_cmd("3", "the docs").stdout, "3\n")
         self.assertEqual(threads.load("sess-1")["threads"]["3"]["state"], threads.OPEN)

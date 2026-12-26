@@ -37,6 +37,7 @@ launched is for, the orchestrator's own pending tasks on it, or that it waits on
     plaude-thread list          the live numbering, most recently active first, each
                                 number with its band glyph (notes; braille dots while
                                 muted), then its live agents and own open tasks
+                                (--list is the same)
     plaude-thread cue           the status cue, e.g. [♪docs, ♫cleaning-tests]
     --session ID                the session (default: $CLAUDE_CODE_SESSION_ID)
 
@@ -55,7 +56,8 @@ Muted (~/.claude/plaude-muted) it still declares, silently: no needs-you pop-up 
 sound, and the band and agent names draw N as braille dots (hooks/threadsound.py glyph).
 No session id, or inside a plan autosync run (PLAUDE_AUTOSYNC_CHILD=1): a silent no-op
 (`cue` still prints, and `list` too, outside autosync).
-Always exits 0 except on a usage error (2).
+Always exits 0 except on a usage error (2), such as an unknown argument with a leading
+dash: it is never taken as a label.
 """
 import os
 import sys
@@ -77,6 +79,8 @@ def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         sys.stderr.write(USAGE)
         return 2
+    if argv == ["--list"]:
+        argv = ["list"]
     if argv == ["cue"]:
         print(threads.session_cue(session or None))
         return 0
@@ -97,13 +101,19 @@ def main(argv):
     value = ""
     if flag in ("--wait", "--task", "--close"):
         at = argv.index(flag)
-        if at + 1 < len(argv):
+        # --wait's reason is optional, so a lone dashed word after it is a mistyped flag
+        if at + 1 < len(argv) and not (flag == "--wait" and argv[at + 1].startswith("-")
+                                       and len(argv[at + 1].split()) == 1):
             value = argv[at + 1]
             del argv[at + 1]
         elif flag != "--wait":
             sys.stderr.write("plaude-thread: {} needs the task text\n".format(flag))
             return 2
     argv = [a for a in argv if a not in FLAGS]
+    unknown = [a for a in argv if a.startswith("-")]
+    if unknown:
+        sys.stderr.write("plaude-thread: unknown argument {}\n{}".format(unknown[0], USAGE))
+        return 2
     if not argv:
         sys.stderr.write(USAGE)
         return 2
