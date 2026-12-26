@@ -60,6 +60,7 @@ const SHELL = {
     held: { type: 'array', items: { type: 'string' }, description: 'direct children carrying last_attempt: fail' },
     tests: { type: 'boolean', description: 'an active same-cwd plan declares a check: on git:pre-push' },
     worktree: { type: ['string', 'null'], description: 'the worktree with uncommitted work of the next child, or null' },
+    next: { type: ['string', 'null'], description: 'only when the brief asks for it: the child set live, or null' },
     waiting: {
       type: 'array',
       description: 'children that need uncommitted work landed first',
@@ -295,7 +296,8 @@ const spawn = async (prompt, opts) => {
 
 // The shell pass is mechanical shell the loop owns. It judges nothing and re-verifies nothing: the verifier and the
 // judge already checked every claim in what it is handed. Its one failure is a command's own non-zero exit.
-const shellBrief = (decision, hand, verdict) => {
+// mayWait: some children may wait for uncommitted work, so the named one is checked before it is set live.
+const shellBrief = (decision, hand, verdict, mayWait) => {
   const flags = [
     decision.record ? `--${decision.record}` : '',
     decision.noHold ? '--no-hold' : '',
@@ -310,7 +312,12 @@ const shellBrief = (decision, hand, verdict) => {
       `observe it yourself. The only failure is that record command itself exiting non-zero: then return recorded false with ` +
       `its output in error, do not work around it, and run nothing more. `
     : 'There is nothing to record. '
-  const flip = decision.next ? `Then run exactly \`${PLANS} status live ${decision.next}\`. ` : ''
+  const pick = mayWait
+    ? `Then run \`${PLANS} round table ${parent} --json </dev/null\`. When an entry of its waiting array has the id ${decision.next}, use in place of ` +
+      `${decision.next} below the first id in tasks whose after and landed name no other task; with no such task set nothing live and return tests false, ` +
+      `worktree null. Return the id you used, or null, as next. `
+    : ''
+  const flip = decision.next ? `${pick}Then run exactly \`${PLANS} status live ${decision.next}\`. ` : ''
   const next = decision.next
     ? `tests is the \`tests\` of the table row whose id is ${decision.next}, worktree that row's \`worktree\` (null when it has none)`
     : 'tests is false and worktree null (there is no next child)'
@@ -324,9 +331,10 @@ const shellBrief = (decision, hand, verdict) => {
   )
 }
 
-// Folds a judge decision and its shell reading into the loop's pass.
+// Folds a judge decision and its shell reading into the loop's pass. A waiting child never starts: the shell's pick replaces it.
+const isWaiting = (shell, id) => (shell.waiting || []).some((w) => w.id === id)
 const fold = (decision, shell) => ({
-  next: decision.next,
+  next: !isWaiting(shell, decision.next) ? decision.next : isWaiting(shell, shell.next) ? null : shell.next || null,
   remaining: shell.remaining,
   held: shell.held,
   gate: shell.gate,
@@ -360,7 +368,7 @@ if (openJudge.unresolved) {
 }
 phase('shell')
 const openShell = await spawn(
-  shellBrief(openJudge, null, null),
+  shellBrief(openJudge, null, null, true),
   { agentType: 'implementer', model: shellModel, schema: SHELL, label: 'open shell', phase: 'shell' },
 )
 if (!openShell || !openShell.recorded) {
@@ -375,8 +383,6 @@ while (true) {
   if (pass.gate === 'NO-GO') return result('no-go')
   if (failedVerdict === null) {
     node = pass.next
-    // a waiting child never starts, even when a judge named it
-    if (pass.waiting.some((w) => w.id === node)) return result('uncommitted')
     if (node === null) return result(pass.held.length > 0 ? 'held' : pass.waiting.length > 0 ? 'uncommitted' : 'done')
     if (pass.worktree) kept[node] = pass.worktree
   }
@@ -455,7 +461,8 @@ while (true) {
       `You write no status and no Outcome; make any shape call yourself (on investigate, file a draft child under ${node}). A step must fit one agent's 10 minutes: any child you file is that small. ` +
       `Return the judge schema. On a pass: record is done, trial or live (live for a finished step on a multi-step node), ` +
       `note or null, noHold false, onFail null. On a fail: record null, onFail is retry, investigate, skip or stop ` +
-      `(reason at most 200 characters), noHold true only for retry. next is the child of ${parent} to run after this one, or null. ${NOT_WAITING}` +
+      `(reason at most 200 characters), noHold true only for retry. next is the child of ${parent} to run after this one, or null.` +
+      (pass.waiting.length ? ` ${NOT_WAITING}` : '') +
       (uncommitted ? ` This work is UNCOMMITTED, not landed: record is never done, and next is no child that needs ${node} \`landed\`.` : ''),
     { agentType: 'planner', schema: JUDGE, label: `judge ${node}`, phase: 'judge' },
   )
@@ -464,7 +471,7 @@ while (true) {
 
   phase('shell')
   const shell = await spawn(
-    shellBrief(decision, handoff, verdict),
+    shellBrief(decision, handoff, verdict, uncommitted || pass.waiting.length > 0),
     { agentType: 'implementer', model: shellModel, schema: SHELL, label: `shell ${node}`, phase: 'shell' },
   )
   if (!shell) return result('error', { error: 'shell returned nothing; node may be unrecorded', node })

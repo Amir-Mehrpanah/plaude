@@ -163,7 +163,7 @@ class ScriptRules(unittest.TestCase):
         self.assertIn("Object.assign({}, verdictRaw, { plan: node })", code)
         # verifier, judge and shell are all given the overwritten copies
         self.assertIn("JSON.stringify(handoff)", code)
-        self.assertIn("shellBrief(decision, handoff, verdict)", code)
+        self.assertIn("shellBrief(decision, handoff, verdict, ", code)
         self.assertNotIn("JSON.stringify(hand)", code)
         self.assertEqual(code.count("the script overwrites it with the id it knows"), 2)
 
@@ -302,6 +302,28 @@ class Continuations(unittest.TestCase):
             self.assertEqual((result["stoppedBecause"], result["commitFirst"]),
                              ("uncommitted", [{"plan": "n", "worktree": "/wt"}]))
             self.assertEqual(len(out["implement"]), 1)
+            self.assertNotIn("implement b", [c["label"] for c in out["calls"]])
+
+    def test_a_waiting_child_is_not_set_live_and_a_runnable_one_runs_instead(self):
+        waiting = [{"id": "b", "on": "n", "worktree": "/wt"}]
+        out = self.run_loop(0, 10, uncommitted=True, judges=[{"record": "trial", "next": "b"}, {"record": "trial"}],
+                            shells=[{"waiting": waiting, "next": "c", "remaining": 1}, {"waiting": waiting}])
+        labels = [c["label"] for c in out["calls"]]
+        self.assertIn("implement c", labels)
+        self.assertNotIn("implement b", labels)
+        self.assertEqual(out["result"]["stoppedBecause"], "uncommitted")
+        prompts = {c["label"]: c["prompt"] for c in out["calls"]}
+        shell = prompts["shell n"]
+        self.assertIn("waiting array has the id b, use in place of b", shell)
+        self.assertLess(shell.index("round table p"), shell.index("status live b"))
+        self.assertIn("`waiting`", prompts["judge c"])
+
+    def test_committed_work_leaves_the_judge_and_the_flip_as_they_were(self):
+        out = self.run_loop(0, 10, judges=[{"record": "done", "next": "b"}], shells=[{"remaining": 1}])
+        prompts = {c["label"]: c["prompt"] for c in out["calls"]}
+        self.assertNotIn("waiting", prompts["judge n"])
+        self.assertIn("status live b`", prompts["shell n"])
+        self.assertNotIn("in place of", prompts["shell n"])
 
     def test_committed_step_is_recorded_as_judged_at_the_landed_sha(self):
         out = self.run_loop(0, 6)

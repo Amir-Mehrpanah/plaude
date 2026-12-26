@@ -397,9 +397,12 @@ class Behaviour(unittest.TestCase):
         self.assertNotIn("worktree add", prompt)
 
     def test_only_waiting_children_left_ends_with_what_to_commit_first(self):
-        out = self.run_round(table([], waiting=[{"id": "b", "on": "a", "worktree": "/wt/a"}]))
-        self.assertEqual((out["result"]["stoppedBecause"], out["result"]["commitFirst"], out["calls"]),
-                         ("uncommitted", [{"plan": "a", "worktree": "/wt/a"}], []))
+        waiting = [{"id": "b", "on": "a", "worktree": "/wt/a"}]
+        for extra in ({}, {"maxAgents": 0}):  # 0 is this table's baseAgents
+            out = self.run_round(dict(table([], waiting=waiting), **extra))
+            self.assertEqual((out["result"]["stoppedBecause"], out["result"]["commitFirst"], out["calls"]),
+                             ("uncommitted", [{"plan": "a", "worktree": "/wt/a"}], []))
+        self.assertEqual(self.run_round(dict(table([]), maxAgents=0))["result"]["stoppedBecause"], "bad-args")
 
     def test_uncommitted_continuation_and_verifier_read_the_diff(self):
         out = self.run_round(table([task("a")]), uncommitted=["a"], partial={"a": 1})

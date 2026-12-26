@@ -226,7 +226,9 @@ const badArgs = (a) => {
   if (!Array.isArray(a.tasks)) return 'args.tasks is not a list'
   if (a.batch !== undefined) return 'args.batch is no longer accepted: records are the orchestrator\'s'
   if (!Number.isInteger(a.baseAgents) || a.baseAgents < 0) return 'args.baseAgents is not a non-negative integer'
-  if (a.maxAgents !== undefined && !isCount(a.maxAgents)) return 'args.maxAgents is not a positive integer'
+  // when every child waits for uncommitted work, baseAgents is 0 and so may maxAgents be
+  const allWait = Array.isArray(a.waiting) && a.waiting.length > 0 && a.tasks.length === 0
+  if (a.maxAgents !== undefined && !isCount(a.maxAgents) && !(allWait && a.maxAgents === 0)) return 'args.maxAgents is not a positive integer'
   if (!isText(a.land)) return 'args.land is not a command'
   if (!isText(a.afterLand)) return 'args.afterLand is not a command'
   if (a.gate !== undefined && !isGate(a.gate)) return 'args.gate is not GO or NO-GO'

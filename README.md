@@ -991,8 +991,11 @@ round starts from. Tasks are the runnable direct children of each parent: status
 `last_attempt: fail` is listed under `held`, a `draft` under `drafts`; neither is a
 task. Per task: `{id, cwd, after, landed, locks, tests}`, where `tests` is true when an
 active plan with the same `cwd:` declares a `git:pre-push` check (`plans gate`'s own
-selection). JSON (sorted keys): `{project, parents, tasks, held, drafts, stages: {stage:
-{role, agentType, model, effort}}, land, afterLand, roundId, baseAgents}`, with
+selection), and `worktree`, only when the task's last Outcome is `UNCOMMITTED` and that
+directory exists. JSON (sorted keys): `{project, parents, tasks, held, drafts, stages: {stage:
+{role, agentType, model, effort}}, land, afterLand, roundId, baseAgents}`, plus
+`waiting: [{id, on, worktree}]` when a child needs `on` landed first, whose work is
+uncommitted in `worktree` (see `plaude.land.mode`); with
 `baseAgents = N + T` (T = tasks with `tests`; a judged retry costs 1 + its tests); the
 text form states that count in its header. The stages are `implement` and `verify`
 (`verify` is required only when a task has tests; a `stage open|record|wait` item is
@@ -1000,7 +1003,8 @@ reported as an unknown round stage). `roundId` is `<project>-<UTC time>`, or the
 `--round-id` word. `--batch` is gone and refused. Exit 2, one
 line each, for: a parent unknown or in another project; a stage unbound, bound to an
 unknown role, or to a role with no `agent=`; an `after` / `landed` target neither in the
-table nor `done`; a dependency cycle within the table. A task with no `tests` is not
+table nor `done` (nor `trial` with uncommitted work, see `waiting`); a dependency cycle
+within the table. A task with no `tests` is not
 refused: it is implement-only (`tests: false`, counted once in `baseAgents`) and lands
 unverified; `plaude-land` itself refuses at land time without `plaude.land.test`.
 
@@ -1044,7 +1048,7 @@ project has none of its own.
   implement in a worktree, verify, then a planner judge pass and a cheap shell pass that
   runs `plans record`, the status flip, the gate (read from `plans gate`'s last line,
   `GATES GO` or `GATES NO-GO: ...`, and its exit code) and `plans round table <parent> --json`
-  for remaining, held and tests. `plans check` reports a `workflow:` node with no runnable
+  for remaining, held, tests, worktree and waiting. `plans check` reports a `workflow:` node with no runnable
   child, but not one whose children are all done (a finished loop); no children, or a
   held remainder, is still reported. Its args are `parent` (required),
   `maxAgents` (default 6; base `4N + 2`), `plansDir` (the absolute path of the plans tree
