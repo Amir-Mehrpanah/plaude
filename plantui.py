@@ -1367,22 +1367,42 @@ def config_suffix():
     return "-c" + hashlib.sha1(mine.encode("utf-8")).hexdigest()[:8]
 
 
+# Seconds one question to this tree's server may take, see `_server_ask`.
+SERVER_TIMEOUT = 5
+
+
 def _server_ask(*args):
-    """stdout of `tmux -L <this tree's socket> ARGS`, stripped; "" on any failure
-    (no server among them). Never starts a server."""
+    """stdout of `tmux -L <this tree's socket> ARGS` without its newline: "" for an
+    option or variable that is not set, None when no server is up. Never starts one.
+
+    Anything else -- a timeout, a tmux that cannot run, an error it does not know --
+    ends the start: a server that could not be asked is not an unmarked one. `-u`
+    because tmux otherwise prints a non-ASCII path as underscores under LANG=C."""
     try:
-        done = subprocess.run(["tmux", "-L", _SOCKET] + list(args),
+        done = subprocess.run(["tmux", "-u", "-L", _SOCKET] + list(args),
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, universal_newlines=True,
-                              timeout=5)
+                              stderr=subprocess.PIPE, encoding="utf-8",
+                              errors="surrogateescape", timeout=SERVER_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
+        no_answer()
+    if done.returncode == 0:
+        return done.stdout.rstrip("\n")
+    if "no server running" in done.stderr or (
+            "error connecting" in done.stderr
+            and ("No such file" in done.stderr or "refused" in done.stderr)):
+        return None
+    if "unknown variable" in done.stderr:
         return ""
-    return done.stdout.strip() if done.returncode == 0 else ""
+    no_answer()
+
+
+def no_answer():
+    sys.exit("tmux server {} did not answer".format(_SOCKET))
 
 
 def server_marks():
-    """This tree's server's (@plaude_config_dir, @plaude_tools_dir) -- empty strings
-    when unmarked or when no server is up. Asked without starting one."""
+    """This tree's server's (@plaude_config_dir, @plaude_tools_dir): "" for one that
+    is not set, None for both when no server is up. Asked without starting one."""
     return (_server_ask("show-options", "-gqv", "@plaude_config_dir"),
             _server_ask("show-options", "-gqv", "@plaude_tools_dir"))
 
@@ -1390,7 +1410,7 @@ def server_marks():
 def server_env(name):
     """NAME in this tree's server's global environment (the one it was started
     with); "" when unset, removed or no server is up."""
-    line = _server_ask("show-environment", "-g", name)
+    line = _server_ask("show-environment", "-g", name) or ""
     prefix = name + "="
     return line[len(prefix):] if line.startswith(prefix) else ""
 
@@ -1411,40 +1431,78 @@ def server_config_dir():
 
 
 def own_marks():
-    """The marks this run puts on its server (see install_tmux_conf)."""
+    """The marks this run puts on its server: whose config dir, which checkout."""
     return (os.path.realpath(plantree.claude_dir()),
             os.path.dirname(os.path.realpath(os.path.abspath(__file__))))
 
 
-def refuse_foreign_server():
-    """Exit, before attaching or re-marking anything, when this tree's socket is
-    another install's server (another config dir or checkout).
+def mark_commands():
+    """The tmux commands that mark a server as this run's, each ended by a `;` so the
+    caller's own command follows in the same call. `-o` keeps marks already there:
+    the first to mark a server owns it."""
+    config, tools = own_marks()
+    return ["set-option", "-goq", "@plaude_config_dir", config, ";",
+            "set-option", "-goq", "@plaude_tools_dir", tools, ";"]
 
-    A marked server must carry this run's marks. An unmarked one (started before
-    the marks existed) gets the rule `plaude-mute sync` adopts by (its `belongs`):
-    its @plaude_mute_bin, when set, must be this checkout's script, and the config
-    dir its own environment names must be this run's. Only then is it used -- and
-    marked by install_tmux_conf; else marking it would lock the install that
-    started it out of its own server. An unmarked server with no plaude options
-    and no conflicting environment is used as before."""
+
+def run_paths(run):
+    """The readings of `@plaude_run` that could be its plantui.py, longest first. It is
+    an unquoted command line whose paths may hold spaces, so it is not split into words."""
+    command = run.split(" --plans-dir ")[0]
+    return [command[at.start() + 1:] for at in re.finditer(" (?=/)", command)]
+
+
+def refuse_foreign_server():
+    """Exit, before attaching or marking anything, when this tree's socket is another
+    install's server (another config dir or checkout). No server up is no refusal.
+
+    Every mark that is set must be this run's. With one missing (an older plaude, one
+    stopped half-way, a server started by hand) the config dir in the server's own
+    environment must be this run's too, and `@plaude_run`, when set, must name this
+    file. `belongs` in bin/plaude-mute applies the same rule."""
     config, tools = server_marks()
+    if config is None or tools is None:
+        return
     want_config, want_tools = own_marks()
-    if config or tools:
-        if (os.path.realpath(config), os.path.realpath(tools)) == (want_config, want_tools):
-            return
-        sys.exit("tmux server {} belongs to another plaude install (config dir {}, "
-                 "checkout {}); this run is config dir {}, checkout {} -- not attaching "
-                 "to it".format(_SOCKET, config or "?", tools or "?", want_config, want_tools))
-    bin_ = _server_ask("show-options", "-gqv", "@plaude_mute_bin")
-    if bin_ and os.path.realpath(bin_) != os.path.realpath(MUTE_SCRIPT):
-        sys.exit("tmux server {} belongs to another plaude install (its plaude-mute is "
-                 "{}); this run's is {} -- not attaching to it".format(
-                     _SOCKET, bin_, os.path.realpath(MUTE_SCRIPT)))
+    if config and os.path.realpath(config) != want_config:
+        refuse_config(config, want_config)
+    if tools and os.path.realpath(tools) != want_tools:
+        refuse_checkout(tools, want_tools)
+    if config and tools:
+        return
     theirs = server_config_dir()
-    if theirs and os.path.realpath(theirs) != want_config:
-        sys.exit("tmux server {} belongs to another plaude install (started for config "
-                 "dir {}); this run is config dir {} -- not attaching to it".format(
-                     _SOCKET, theirs, want_config))
+    if not theirs or os.path.realpath(theirs) != want_config:
+        refuse_config(theirs or "unknown", want_config)
+    run = _server_ask("show-options", "-gqv", "@plaude_run")
+    if run:
+        paths = run_paths(run)
+        if os.path.realpath(os.path.abspath(__file__)) not in map(os.path.realpath, paths):
+            refuse_checkout(os.path.dirname(paths[-1]) if paths else run, want_tools)
+
+
+def refuse_config(theirs, mine):
+    sys.exit("tmux server {} belongs to another plaude install\n"
+             "its config dir: {}\nthis one's: {}".format(_SOCKET, theirs, mine))
+
+
+def refuse_checkout(theirs, mine):
+    """A moved checkout looks like another one; a symlink at its old path makes the
+    marks match again and ends no session."""
+    sys.exit("tmux server {} belongs to another plaude install\n"
+             "its checkout: {}\nthis one's: {}\n"
+             "If you moved it: ln -s {} {}".format(
+                 _SOCKET, theirs, mine, shlex.quote(mine), shlex.quote(theirs)))
+
+
+def claim_server():
+    """Make this tree's running server this run's, or exit: the rule, the marks, then
+    both read back, since another install may have marked it in between."""
+    refuse_foreign_server()
+    _server_ask(*mark_commands()[:-1])
+    config, tools = server_marks()
+    if not config or not tools:
+        no_answer()
+    refuse_foreign_server()
 
 
 def instance_dirs():
@@ -3398,11 +3456,14 @@ def new_session(name, cwd, argv, writing=False, fence=None):
     `abspath` because tmux resolves `-c` against its server, not against plaude.
     `fence` is the project directory exported as `PLANS_DIR` to the session (see
     `fenced`); None leaves it unfenced.
+    The one place a session is made on a plaude server. The call may start the server,
+    so it marks it first: no pane ever runs on a server that names no owner.
     Returns whether it started, and what to say if not."""
     if session_exists(name):
         return False, name + " is already running -- <CR> attaches to it"
-    code, _ = tmux(*(["new-session", "-d", "-s", name, "-c", os.path.abspath(cwd),
-                      "-x", DETACHED_SIZE[0], "-y", DETACHED_SIZE[1]]
+    code, _ = tmux(*(["start-server", ";"] + mark_commands()
+                     + ["new-session", "-d", "-s", name, "-c", os.path.abspath(cwd),
+                        "-x", DETACHED_SIZE[0], "-y", DETACHED_SIZE[1]]
                      + fenced(argv, fence)))
     if code == 0 and writing:
         # A second call because the option is a session's and the session has to
@@ -3509,14 +3570,19 @@ def hand_off_to_plaude_session(plans_dir, project):
     terminal on it instead of running a second tree locally. Reused as-is if one
     is already there -- the same rule `new_session` keeps for every `plan-*`
     session, so a prompt queued into the pane later finds the one durable session
-    rather than whichever of several happened to start first."""
+    rather than whichever of several happened to start first.
+
+    The server is claimed before the terminal goes onto it, whoever made the session,
+    so a refusal shows here and not in a pane that closes with it."""
     if not session_exists(PLAUDE_SESSION):
         argv = [key_path_python(), os.path.abspath(__file__), "--plans-dir", plans_dir]
         if project:
             argv += ["--project", project]
         started, problem = new_session(PLAUDE_SESSION, os.getcwd(), argv)
-        if not started:
+        # Another start may have made it since: then that one is used.
+        if not started and not session_exists(PLAUDE_SESSION):
             sys.exit(problem)
+    claim_server()
     if os.environ.get("TMUX") and on_instance_server():
         # Inside tmux already: tmux refuses to nest, so move this client instead.
         take_over_session(PLAUDE_SESSION)
@@ -3715,19 +3781,17 @@ def install_tmux_conf(plans_dir):
     touching this file; what they cannot know is which interpreter, which file
     and which tree to call back into, so that one fact is a server option they
     expand at press time. Re-read on every start because the server may predate
-    the last edit -- `-f` only reaches a server as it starts."""
+    the last edit -- `-f` only reaches a server as it starts.
+
+    Claimed first: nothing is written to a server that is another install's."""
+    claim_server()
     tmux("set-option", "-g", "@plaude_run", key_runner(plans_dir))
     # The status bar's label, led by the project; `plaude-mute` keeps it current.
     tmux("set-option", "-g", "@plaude_project", project_name(plans_dir))
-    # The plaude-mute the status bar calls back: this checkout's, not one on PATH.
-    tmux("set-option", "-g", "@plaude_mute_bin", MUTE_SCRIPT)
-    # Whose server this is: `plaude-mute sync` writes only to servers marked with its
-    # own config dir and checkout, so a run under another CLAUDE_CONFIG_DIR (a test,
-    # a sandbox) or from another checkout never reaches this one.
-    config, tools = own_marks()
-    tmux("set-option", "-g", "@plaude_config_dir", config)
-    tmux("set-option", "-g", "@plaude_tools_dir", tools)
     tmux("source-file", tmux_conf())
+    # The plaude-mute the status bar calls back: this checkout's, not one on PATH. After
+    # the source: the user's conf may source an older checkout's, which sets it too.
+    tmux("set-option", "-g", "@plaude_mute_bin", MUTE_SCRIPT)
     # After the source, whose options it reads: the band, its threads clickable.
     subprocess.run(["sh", MUTE_SCRIPT, "sync"], stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

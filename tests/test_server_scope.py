@@ -10,9 +10,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
+from unittest import mock
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS)
@@ -115,31 +117,100 @@ class ForeignServer(Saved):
         self.mark(self.dir, os.path.realpath(TOOLS))
         plantui.refuse_foreign_server()  # its own: no exit
 
-    def test_adopts_its_own_old_server(self):
-        # The upgrade path: an unmarked server this checkout's plaude started for
-        # this config dir is used (and install_tmux_conf then marks it).
-        self.tmux("set-option", "-g", "@plaude_mute_bin", plantui.MUTE_SCRIPT)
-        plantui.refuse_foreign_server()
-
-    def test_refuses_an_unmarked_server_of_another_checkout(self):
-        other_bin = os.path.join(self.other, "bin", "plaude-mute")
-        self.tmux("set-option", "-g", "@plaude_mute_bin", other_bin)
+    def refused(self):
         with self.assertRaises(SystemExit) as caught:
             plantui.refuse_foreign_server()
         self.assertIn("another plaude install", str(caught.exception))
+        return str(caught.exception)
+
+    def test_mute_bin_is_no_evidence(self):
+        self.tmux("set-option", "-g", "@plaude_mute_bin", "/bin/plaude-mute")
+        plantui.refuse_foreign_server()
+
+    def test_run_of_this_checkout_is_its_own(self):
+        link = os.path.join(self.other, "a link")
+        os.symlink(TOOLS, link)
+        here = os.path.join(TOOLS, "plantui.py")
+        for run in ("/usr/bin/python3 " + here,
+                    "/opt/my python/bin/python3 " + here,
+                    "/usr/bin/python3 " + os.path.join(link, "plantui.py"),
+                    "/usr/bin/python3 " + here + " --plans-dir /some /where/my plans"):
+            with self.subTest(run=run):
+                self.tmux("set-option", "-g", "@plaude_run", run)
+                plantui.refuse_foreign_server()
+
+    def test_run_of_another_checkout_is_refused_with_the_way_out(self):
+        old = os.path.join(self.other, "old place")
+        self.tmux("set-option", "-g", "@plaude_run",
+                  "/usr/bin/python3 " + os.path.join(old, "plantui.py"))
+        said = self.refused()
+        self.assertIn("ln -s {} '{}'".format(os.path.realpath(TOOLS), old), said)
         self.assertEqual(self.option("@plaude_config_dir"), "")
         self.assertEqual(self.option("@plaude_tools_dir"), "")
-        self.assertEqual(self.option("@plaude_mute_bin"), other_bin)
+        os.symlink(TOOLS, old)  # what it said to do
+        plantui.refuse_foreign_server()
+
+    def test_a_moved_checkout_is_accepted_through_a_symlink(self):
+        old = os.path.join(self.other, "old")
+        self.mark(self.dir, old)
+        self.assertIn("ln -s ", self.refused())
+        os.symlink(TOOLS, old)
+        plantui.refuse_foreign_server()
+        plantui.claim_server()
+
+    def test_one_mark(self):
+        self.tmux("set-option", "-g", "@plaude_config_dir", self.dir)
+        plantui.refuse_foreign_server()  # its own, with its own environment
+        self.tmux("set-environment", "-g", "CLAUDE_CONFIG_DIR", self.other)
+        self.refused()
+        self.tmux("set-environment", "-g", "CLAUDE_CONFIG_DIR", self.dir)
+        self.tmux("set-option", "-gu", "@plaude_config_dir")
+        self.tmux("set-option", "-g", "@plaude_tools_dir", self.other)
+        self.refused()
+
+    def test_environment_without_a_config_dir_is_refused(self):
+        self.tmux("set-environment", "-g", "-r", "CLAUDE_CONFIG_DIR")
+        self.tmux("set-environment", "-g", "-u", "HOME")
+        self.refused()
+
+    def test_tilde_is_the_servers_home(self):
+        self.tmux("set-environment", "-g", "HOME", os.path.dirname(self.dir))
+        self.tmux("set-environment", "-g", "CLAUDE_CONFIG_DIR",
+                  "~/" + os.path.basename(self.dir))
+        plantui.refuse_foreign_server()
+
+    def test_claim_marks_an_unmarked_server(self):
+        plantui.claim_server()
+        self.assertEqual(plantui.server_marks(), plantui.own_marks())
+
+    def test_claim_lost_to_another_install_is_refused(self):
+        # The other install marks between our look and our marks.
+        real = plantui.mark_commands
+
+        def beaten():
+            self.mark(self.other, self.other)
+            return real()
+
+        with mock.patch.object(plantui, "mark_commands", beaten), \
+                self.assertRaises(SystemExit) as caught:
+            plantui.claim_server()
+        self.assertIn("another plaude install", str(caught.exception))
+        self.assertEqual(plantui.server_marks(), (self.other, self.other))
+
+    def test_conf_install_writes_nothing_to_a_foreign_server(self):
+        self.mark(self.other, self.other)
+        before = self.tmux("show-options", "-g").stdout
+        with self.assertRaises(SystemExit):
+            plantui.install_tmux_conf(os.path.join(self.dir, "plans"))
+        self.assertEqual(self.tmux("show-options", "-g").stdout, before)
 
     def test_refuses_an_unmarked_server_started_for_another_config_dir(self):
-        self.tmux("set-option", "-g", "@plaude_mute_bin", plantui.MUTE_SCRIPT)
         self.tmux("set-environment", "-g", "CLAUDE_CONFIG_DIR", self.other)
         with self.assertRaises(SystemExit):
             plantui.refuse_foreign_server()
         self.assertEqual(self.option("@plaude_config_dir"), "")
 
     def test_unmarked_server_config_dir_falls_back_to_home(self):
-        self.tmux("set-option", "-g", "@plaude_mute_bin", plantui.MUTE_SCRIPT)
         self.tmux("set-environment", "-g", "-r", "CLAUDE_CONFIG_DIR")
         self.tmux("set-environment", "-g", "HOME", self.other)
         with self.assertRaises(SystemExit):
@@ -178,6 +249,116 @@ class ForeignServer(Saved):
         self.tmux("set-option", "-g", "@plaude_tick", "1")
         self.tick(env_tmux=False)
         self.assertEqual(self.option("@plaude_tick"), "1")
+
+
+@unittest.skipUnless(shutil.which("tmux"), "no tmux")
+class Start(Saved):
+    """The start path from no server at all."""
+
+    def setUp(self):
+        super().setUp()
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        self.tmpdir = tempfile.mkdtemp()
+        for path in (self.dir, self.tmpdir):
+            self.addCleanup(shutil.rmtree, path, True)
+        os.environ.update(CLAUDE_CONFIG_DIR=self.dir, TMUX_TMPDIR=self.tmpdir)
+        os.environ.pop("TMUX", None)
+        self.conf = os.path.join(TOOLS, "plaude.tmux.conf")
+        for name, value in (("_SOCKET", "plaude-start-" + uuid.uuid4().hex[:8]),
+                            ("tmux_conf", lambda: self.conf)):
+            patch = mock.patch.object(plantui, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(plantui.tmux, "kill-server")
+
+    def option(self, name):
+        return plantui._server_ask("show-options", "-gqv", name)
+
+    def wrong_conf(self):
+        """What an old tmux made of the conf: a @plaude_mute_bin that is nobody's."""
+        self.conf = os.path.join(self.dir, "wrong.conf")
+        with open(self.conf, "w", encoding="utf-8") as handle:
+            handle.write('source-file "{}"\nset-option -g @plaude_mute_bin '
+                         '"/bin/plaude-mute"\n'.format(os.path.join(TOOLS, "plaude.tmux.conf")))
+
+    def test_first_command_of_a_new_server_reads_the_marks(self):
+        out = os.path.join(self.dir, "out")
+        script = ("{{ tmux show-options -gqv @plaude_config_dir; "
+                  "tmux show-options -gqv @plaude_tools_dir; }} > {0}.part; "
+                  "mv {0}.part {0}; sleep 30").format(out)
+        self.assertEqual(plantui.new_session("t", self.dir, ["sh", "-c", script]), (True, None))
+        end = time.time() + 10
+        while not os.path.exists(out) and time.time() < end:
+            time.sleep(0.05)
+        with open(out, encoding="utf-8") as handle:
+            self.assertEqual(tuple(handle.read().splitlines()), plantui.own_marks())
+
+    def test_conf_computes_no_identity(self):
+        self.assertEqual(plantui.tmux("new-session", "-d", "-s", "t")[0], 0)
+        for name in ("@plaude_config_dir", "@plaude_tools_dir", "@plaude_mute_bin"):
+            self.assertEqual(self.option(name), "", name)
+        plantui.tmux("set-option", "-g", "@plaude_mute_bin", "/some/plaude-mute")
+        self.assertEqual(plantui.tmux("source-file", self.conf)[0], 0)
+        self.assertEqual(self.option("@plaude_mute_bin"), "/some/plaude-mute")
+
+    def test_wrong_mute_bin_is_not_refused_and_is_put_right(self):
+        self.wrong_conf()
+        plantui.refuse_foreign_server()  # no server: the normal first start
+        self.assertEqual(plantui.new_session(plantui.PLAUDE_SESSION, self.dir,
+                                             ["sleep", "30"]), (True, None))
+        self.assertEqual(self.option("@plaude_mute_bin"), "/bin/plaude-mute")
+        with mock.patch.object(plantui.os, "execvpe") as attach:
+            plantui.hand_off_to_plaude_session(self.dir, None)
+        self.assertTrue(attach.called)
+        plantui.install_tmux_conf(os.path.join(self.dir, "plans"))
+        self.assertEqual(os.path.realpath(self.option("@plaude_mute_bin")),
+                         os.path.realpath(plantui.MUTE_SCRIPT))
+        self.assertEqual(plantui.server_marks(), plantui.own_marks())
+
+    def test_hand_off_uses_the_session_another_start_just_made(self):
+        real = plantui.new_session
+
+        def beaten(name, cwd, argv, **kwargs):
+            real(name, cwd, ["sleep", "30"])
+            return False, "could not start " + name
+
+        with mock.patch.object(plantui, "new_session", beaten), \
+                mock.patch.object(plantui.os, "execvpe") as attach:
+            plantui.hand_off_to_plaude_session(self.dir, None)
+        self.assertTrue(attach.called)
+
+    def test_hand_off_never_attaches_to_another_install(self):
+        self.assertTrue(plantui.new_session(plantui.PLAUDE_SESSION, self.dir,
+                                            ["sleep", "30"])[0])
+        plantui.tmux("set-option", "-g", "@plaude_tools_dir", self.dir)
+        with mock.patch.object(plantui.os, "execvpe") as attach, \
+                self.assertRaises(SystemExit):
+            plantui.hand_off_to_plaude_session(self.dir, None)
+        self.assertFalse(attach.called)
+
+    def fake_tmux(self, body):
+        """A tmux first on PATH that logs its arguments, then does BODY."""
+        bin_ = os.path.join(self.dir, "bin")
+        os.makedirs(bin_, exist_ok=True)
+        path, log = os.path.join(bin_, "tmux"), os.path.join(self.dir, "log")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write('#!/bin/sh\necho "$*" >> "{}"\n{}\n'.format(log, body))
+        os.chmod(path, 0o755)
+        return mock.patch.dict(os.environ, PATH=bin_ + os.pathsep + os.environ["PATH"]), log
+
+    def test_a_tmux_that_does_not_answer_ends_the_start(self):
+        for body in ("exec sleep 5", "echo 'some new error' >&2; exit 1"):
+            patch, log = self.fake_tmux(body)
+            with self.subTest(body=body), patch, \
+                    mock.patch.object(plantui, "SERVER_TIMEOUT", 0.5), \
+                    mock.patch.object(plantui, "use_plans_dir"), \
+                    self.assertRaises(SystemExit) as caught:
+                plantui.run(self.dir)
+            self.assertIn("did not answer", str(caught.exception))
+            with open(log, encoding="utf-8") as handle:
+                sent = handle.read()
+            self.assertNotIn("new-session", sent)
+            self.assertNotIn("set-option", sent)
 
 
 if __name__ == "__main__":

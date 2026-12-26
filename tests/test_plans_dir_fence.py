@@ -20,7 +20,7 @@ def launched(call, *args, **kwargs):
                               side_effect=lambda *a, **k: (sent.append(a), (0, ""))[1]), \
             mock.patch.object(plantui.plantree, "take_claim"):
         call(*args, **kwargs)
-    return [a for a in sent if a and a[0] == "new-session"][0]
+    return [a for a in sent if "new-session" in a][0]
 
 
 def fence_of(argv):
