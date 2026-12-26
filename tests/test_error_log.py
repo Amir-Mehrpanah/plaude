@@ -101,6 +101,52 @@ class Module(Base):
         for hidden in ("secret", "text of a plan"):
             self.assertNotIn(hidden, said)
 
+    def test_refusals_that_name_another_tree_do_not_name_it_in_the_log(self):
+        other = os.path.join(self.plans, "hidden-tree")
+        os.mkdir(other)
+        missing = os.path.join(other, "gone")
+        for call, args in ((plantui.create_instance, ("hidden-tree",)),
+                           (plantui.allow_path, (missing, "hidden-tree")),
+                           (plantui.disallow_path, (missing, "hidden-tree"))):
+            with self.assertRaises(SystemExit) as caught:
+                plantui.logged(call, *args)
+            self.assertIn("hidden-tree", caught.exception.code)
+        with mock.patch.object(plantui, "instance_sessions", return_value=None), \
+                self.assertRaises(SystemExit):
+            plantui.logged(plantui.delete_instance, "hidden-tree")
+        with mock.patch.object(plantui, "instance_sessions", return_value=[]), \
+                mock.patch("builtins.input", return_value="y"), \
+                mock.patch.object(plantui.os, "rename",
+                                  side_effect=PermissionError(13, "denied", other)), \
+                self.assertRaises(SystemExit):
+            plantui.logged(plantui.delete_instance, "hidden-tree")
+        said = read(self.fallback)
+        self.assertEqual(said.count(" ERROR "), 5, said)
+        self.assertNotIn("hidden-tree", said)
+
+    def test_answering_no_to_a_delete_is_not_a_failure(self):
+        with mock.patch.object(plantui, "instance_sessions", return_value=[]), \
+                mock.patch("builtins.input", return_value="n"), \
+                self.assertRaises(SystemExit) as caught:
+            plantui.logged(plantui.delete_instance, "demo")
+        self.assertEqual(caught.exception.code, "kept demo")
+        self.assertEqual(read(self.fallback), "")
+
+    def test_a_failed_switch_and_failed_hooks_are_logged(self):
+        plantui.use_plans_dir(self.tree)
+        done = subprocess.CompletedProcess([], 1, "", "no current client\n")
+        with mock.patch.object(plantui.subprocess, "run", return_value=done), \
+                mock.patch.object(plantui, "session_exists", return_value=True), \
+                mock.patch.object(plantui, "claim_server"), \
+                mock.patch.object(plantui, "take_over_session"), \
+                mock.patch.object(plantui, "on_instance_server", return_value=True), \
+                mock.patch.dict(os.environ, TMUX="x,1,0"):
+            plantui.hand_off_to_plaude_session(self.tree, None)
+            plantui.install_session_end_hook("plan-x")
+        for name in ("switch-client", "set-window-option", "set-hook"):
+            self.assertRegex(read(self.log),
+                             RECORD + "tmux {} failed: no current client\n".format(name))
+
     def test_numeric_exits_are_not_failures(self):
         self.fails(SystemExit(1))
         self.fails(SystemExit(None))
@@ -312,6 +358,30 @@ class Start(Base):
         self.assertRegex(self.tmux("show-options", "-qv", "-t", "=plaude:",
                                    plantui.READY_OPTION).stdout, "^[0-9a-f]+$")
         self.assertEqual(plantui.error_records([self.log, self.fallback]), [])
+
+    def test_a_terminal_tmux_cannot_open(self):
+        # tmux refuses an unknown terminal at its first call, before the attach.
+        for term, why in (("dumb", "attach-session will fail: TERM=dumb does not support clear"),
+                          ("no-such-terminal", "new-session failed: missing or unsuitable")):
+            with self.subTest(term=term), mock.patch.dict(os.environ, TERM=term):
+                status, said = self.start()
+                self.assertEqual(status, 1, said)
+                self.assertIn("terminal", said)
+                shown = self.plaude("--log").stdout
+                self.assertRegex(shown, "ERROR .*tmux " + why)
+
+    def test_deleting_a_tree_with_sessions_tells_a_fenced_log_nothing_of_it(self):
+        self.assertEqual(self.tmux("new-session", "-d", "-s", "plan-private",
+                                   "sleep", "60").returncode, 0)
+        done = self.plaude("-d", "demo")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("plan-private", done.stderr)
+        fenced = os.path.join(self.plans, "fenced")
+        os.mkdir(fenced)
+        shown = self.plaude("--log", PLANS_DIR=fenced).stdout
+        self.assertIn("plaude -d: the tree has live sessions", shown)
+        for hidden in ("plan-private", self.socket, "demo"):
+            self.assertNotIn(hidden, shown)
 
     def test_read_only_tree_and_config_dir_still_start(self):
         for path in (self.tree, self.plans, self.config):

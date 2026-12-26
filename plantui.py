@@ -1669,9 +1669,11 @@ def resolve_instance(name):
         return dirs[name]
     known = ", ".join(sorted(dirs)) if dirs else "none yet"
     if name in tree_projects(plantree.PLANS_DIR):
-        sys.exit("{0} is a project, not an instance -- it groups roots inside a "
-                 "tree rather than being one.\ninstances: {1}\n"
-                 "for just that project's roots: plaude --project {0}".format(name, known))
+        raise Refused("{0} is a project, not an instance -- it groups roots inside a "
+                      "tree rather than being one.\ninstances: {1}\n"
+                      "for just that project's roots: plaude --project {0}"
+                      .format(name, known),
+                      "the name to open is a project, not an instance")
     sys.exit("no such instance: {0}\ninstances: {1}\n"
              "to start one: plaude -n {0} -- plaude opens trees, it does not "
              "create them".format(name, known))
@@ -1695,16 +1697,19 @@ def create_instance(name):
     if not name or name != os.path.basename(name) or name.startswith("."):
         sys.exit("not a usable project name: {!r}".format(name))
     if name in instance_dirs():
-        sys.exit("{0} already exists -- open it with: plaude {0}".format(name))
+        raise Refused("{0} already exists -- open it with: plaude {0}".format(name),
+                      "plaude -n: the tree already exists")
     if name in tree_projects(plantree.PLANS_DIR):
-        sys.exit("{0} is already a project, with its plans somewhere other than a "
-                 "directory of its own -- move them into {1} rather than starting "
-                 "a second {0}".format(name, os.path.join(plantree.PLANS_DIR, name)))
+        raise Refused("{0} is already a project, with its plans somewhere other than a "
+                      "directory of its own -- move them into {1} rather than starting "
+                      "a second {0}".format(name, os.path.join(plantree.PLANS_DIR, name)),
+                      "plaude -n: the name is already a project")
     path = os.path.join(plantree.PLANS_DIR, name)
     try:
         os.makedirs(path)
     except OSError as problem:
-        sys.exit("could not create {}: {}".format(path, problem))
+        raise Refused("could not create {}: {}".format(path, problem),
+                      "plaude -n: could not create the tree: {}".format(problem.strerror))
     return path
 
 
@@ -1794,7 +1799,7 @@ def allow_path(path, project):
     root = os.path.realpath(plantree.PLANS_DIR)
     real = os.path.realpath(os.path.expanduser(path))
     if not os.path.exists(real):
-        sys.exit("no such path: {}".format(path))
+        raise Refused("no such path: {}".format(path), "plaude --allow: no such path")
     if real == root or root.startswith(real.rstrip(os.sep) + os.sep):
         sys.exit("{} holds every project's plans: allow one project's tree, or a file "
                  "or folder in it".format(real))
@@ -1815,7 +1820,8 @@ def disallow_path(path, project):
     names = {os.path.abspath(path), os.path.realpath(path)}
     kept = [entry for entry in data.get(project, []) if entry not in names]
     if len(kept) == len(data.get(project, [])):
-        sys.exit("not allowed for {}: {}\nsee: plaude --allow {}".format(project, path, project))
+        raise Refused("not allowed for {}: {}\nsee: plaude --allow {}".format(
+            project, path, project), "plaude --disallow: the path was not allowed")
     if kept:
         data[project] = kept
     else:
@@ -1843,12 +1849,14 @@ def delete_instance(name):
     socket = instance_socket(path)
     sessions = instance_sessions(path)
     if sessions is None:
-        sys.exit("kept {0}: its tmux server {1} did not answer, so it may have live "
-                 "sessions -- plaude {0} says why".format(name, socket))
+        raise Refused("kept {0}: its tmux server {1} did not answer, so it may have live "
+                      "sessions -- plaude {0} says why".format(name, socket),
+                      "plaude -d: the tree's tmux server did not answer")
     if sessions:
-        sys.exit("{} has live sessions: {} -- quit them first (x in plaude {}, "
-                 "or: tmux -L {} kill-server)".format(
-                     name, ", ".join(sessions), name, socket))
+        raise Refused("{} has live sessions: {} -- quit them first (x in plaude {}, "
+                      "or: tmux -L {} kill-server)".format(
+                          name, ", ".join(sessions), name, socket),
+                      "plaude -d: the tree has live sessions")
     try:
         plans, progress, _unmarked = plantree.load(path)
     except OSError:
@@ -1861,7 +1869,7 @@ def delete_instance(name):
     except EOFError:
         answer = ""
     if answer.strip().lower() not in ("y", "yes"):
-        sys.exit("kept " + name)
+        raise Refused("kept " + name, None)
     trash_dir = os.path.join(plantree.PLANS_DIR, TRASH_DIR)
     target = os.path.join(trash_dir, "{}-{}".format(int(time.time()), name))
     try:
@@ -1871,7 +1879,8 @@ def delete_instance(name):
         planlock.unguard(path)
         os.rename(path, target)
     except OSError as problem:
-        sys.exit("could not move {}: {}".format(path, problem))
+        raise Refused("could not move {}: {}".format(path, problem),
+                      "plaude -d: could not move the tree: {}".format(problem.strerror))
     print("moved {} to {} -- mv it back to restore".format(path, target))
 
 
@@ -3214,6 +3223,15 @@ class Reported(SystemExit):
     """An exit whose cause already has its ERROR record."""
 
 
+class Refused(SystemExit):
+    """An exit whose message names another tree, which the fallback log must not: every
+    fenced session reads it. `record` is what is logged instead, None for nothing."""
+
+    def __init__(self, message, record):
+        super().__init__(message)
+        self.record = record
+
+
 def fallback_log():
     """The log of a run whose tree is not known or not writable."""
     return os.path.join(plantree.claude_dir(), "plaude-logs", LOG_NAME)
@@ -3318,6 +3336,10 @@ def logged(call, *args):
     try:
         return call(*args)
     except Reported:
+        raise
+    except Refused as leaving:
+        if leaving.record:
+            log_error(leaving.record)
         raise
     except SystemExit as leaving:
         if isinstance(leaving.code, str):
@@ -3807,9 +3829,11 @@ def install_session_end_hook(name):
     `set-window-option`; a plan session has the one window to set it on.
     `session_name` leaves nothing in `name` that a single-quoted shell word
     would reinterpret."""
-    tmux("set-window-option", "-t", window_target(name), "remain-on-exit", "on")
+    tmux("set-window-option", "-t", window_target(name), "remain-on-exit", "on",
+         must="set-window-option")
     tmux("set-hook", "-t", window_target(name), "pane-died",
-         "run-shell '{} --session-ended --session {}'".format(key_runner(), name))
+         "run-shell '{} --session-ended --session {}'".format(key_runner(), name),
+         must="set-hook")
 
 
 def install_session_end_hooks():
@@ -3901,7 +3925,7 @@ def hand_off_to_plaude_session(plans_dir, project):
     if os.environ.get("TMUX") and on_instance_server():
         # Inside tmux already: tmux refuses to nest, so move this client instead.
         take_over_session(PLAUDE_SESSION)
-        tmux("switch-client", "-t", EXACT + PLAUDE_SESSION)
+        tmux("switch-client", "-t", EXACT + PLAUDE_SESSION, must="switch-client")
     else:
         # Replaces this process outright -- there is no local tree loop to return
         # to once the user detaches, so there is nothing `run_detached` would buy.
@@ -3912,9 +3936,27 @@ def hand_off_to_plaude_session(plans_dir, project):
         # `$TMUX` is set no matter which server the variable names.
         env = plantree.detached_env()
         env.pop("TMUX", None)
+        problem = terminal_problem()
+        if problem:
+            log_error("tmux attach-session will fail: " + problem)
         os.execvpe("tmux",
                    tmux_argv("attach-session", "-d", "-t", EXACT + PLAUDE_SESSION),
                    env)
+
+
+def terminal_problem():
+    """Why tmux will not open this terminal, or "". Asked before the attach because
+    nothing of plaude is left to log its failure. Not a child process instead: tmux's
+    own suspend and `detach-client -P` act on the process the shell started."""
+    if not os.isatty(0):
+        return "not a terminal"
+    term = os.environ.get("TERM", "")
+    try:
+        curses.setupterm(term, 0)
+        missing = [name for name in ("clear", "cup") if not curses.tigetstr(name)]
+    except curses.error as problem:
+        return "TERM={}: {}".format(term, problem)
+    return "TERM={} does not support {}".format(term, missing[0]) if missing else ""
 
 
 def wait_for_start(start_id):
