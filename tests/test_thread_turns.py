@@ -312,6 +312,30 @@ class HarnessTurns(Session):
         self.assertEqual(self.launch(), 1)
 
 
+class InheritedAutosync(Session):
+    """PLAUDE_AUTOSYNC_CHILD in an attended session exempts it from nothing."""
+
+    def test_end_to_end(self):
+        self.env["PLAUDE_AUTOSYNC_CHILD"] = "1"
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "plantree.py"), "brief", "--hook"],
+                           input=json.dumps({"cwd": self.config}).encode(), env=self.env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertIn(b"additionalContext", p.stdout)
+        self.user("do it")
+        self.assertIn("none is declared", self.launch("w1"))
+        self.declare("1", "docs")
+        tool = self.call("Agent")
+        call = {"tool_name": "Agent", "tool_use_id": tool, "tool_input": {
+            "subagent_type": "implementer", "model": "opus", "description": "x", "prompt": "x"}}
+        self.assertIn("updatedInput", self.hook(NAMED, dict(call, hook_event_name="PreToolUse")))
+        self.hook(NAMED, dict(call, hook_event_name="PostToolUse", tool_response={
+            "status": "async_launched", "agentId": "a1"}))
+        self.assertEqual(threads.load(S)["tasks"], {"a1": 1})
+        self.hook(NOTIFY, {"hook_event_name": "SubagentStop", "agent_id": "a1",
+                           "background_tasks": []})
+        self.assertEqual(threads.load(S)["tasks"], {})
+
+
 class IdleReminder(Session):
     """The reminder about idle threads, at a prompt during a turn and after one."""
 

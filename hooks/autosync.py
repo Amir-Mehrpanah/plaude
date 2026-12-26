@@ -27,7 +27,7 @@ request() runs inside the hook and returns at once:
     plans fence (plantree.fence: PLANS_DIR, narrowed by the fences of the session's
     ancestors) is not exactly that directory;
   * nothing inside an autosync planner run itself (PLAUDE_AUTOSYNC_CHILD=1, the
-    recursion guard: notify.py also returns at once under it);
+    recursion guard; in an unattended session notify.py also returns at once under it);
   * nothing when no finished item has a report;
   * else one JSON line per reported item (thread, label, the report, session, event,
     cwd) is appended to the tree's queue, and a detached runner (`autosync.py run

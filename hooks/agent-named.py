@@ -14,10 +14,10 @@ PreToolUse, every session:
   Every refusal goes through refusal(): what failed, the fix for each, one pointer line to
   the rules (POINTER), under REASON_LIMIT characters.
 
-PreToolUse, the main session (a payload with a session_id and no agent_id), unless
-unattended (threads.unattended(), the same test hooks/notify.py uses:
-CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*) or inside the
-plan autosync run, where `plaude-thread` cannot declare:
+PreToolUse, every session but an unattended one (threads.unattended(), the same test
+hooks/notify.py uses: CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*; the
+plan autosync run is one). It is the one exemption. A payload with an agent_id (an agent
+launching) is refused, and so is one without a session_id or a readable tool_input:
   * Every launch belongs to a thread: the turn's latest `plaude-thread` declaration
     (hooks/threads.py turn_thread(), since the transcript's last user prompt). In a turn
     Claude Code opened itself (a task's notice, an agent's hand-back, a /loop fire) and
@@ -116,7 +116,8 @@ thread (threads.resume_target()). It is denied when another agent is live or lau
 that thread, or another agent or a workflow has run there for its current piece of work
 (threads.resume_conflict()): one agent per thread, more work is a Workflow. An agent id
 plaude never recorded (a workflow's own agent) counts as another agent on the declared
-thread. A message to a running agent, a resume of the thread's own agent or onto a thread
+thread, and is refused while no thread is declared, as is a recorded ended agent whose own
+thread is gone. An agent itself resumes none. A message to a running agent, a resume of the thread's own agent or onto a thread
 nothing ran on, or to any other unknown recipient passes; a resume that passes reserves its thread under the agent's name
 (threads.reserve_resume()), so a launch or another resume in the same message is refused,
 until its PostToolUse or PostToolUseFailure drops the reservation (or it lapses).
@@ -147,33 +148,33 @@ done is open again, unless the stopped task was a shell. A failed stop
 PreToolUse waits at most LOCK_WAIT (3 s) for the session record's lock, well inside the
 hook's 10 s timeout (a hook Claude Code kills counts as no answer, and the launch would run
 unrecorded): a lock held longer refuses the launch (or the SendMessage) with BUSY_REASON.
-Any other error in a main-session Agent or Workflow PreToolUse refuses the launch too
-(failed()): a launch this hook could not record never runs. Every other error fails open
-(exit 0, no output).
+Any other error in a PreToolUse refuses the call too (failed()), a failed import of plaude's
+own modules and a run past DEADLINE (8 s) included: a launch this hook could not record
+never runs. Only an unattended session passes then, when the test for one could be loaded.
+An error in the Post events fails open (exit 0, no output): the launch already ran.
 """
-import io
 import json
 import os
 import re
 import shlex
+import signal
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-import rules  # noqa: E402
-import threadagents  # noqa: E402
-import threads  # noqa: E402
-
-GLYPH_CHARS = threads.threadsound.GLYPH_CHARS  # notes and braille: a name's glyph
-
-GENERIC = ("general-purpose", "claude")
-SCRIPT_GENERIC = re.compile(r"""agentType\s*:\s*(['"`])(general-purpose|claude)\1""")
+# Up to the imports of plaude's own modules only the standard library is used: failed() must
+# refuse also when those modules do not load.
 TOOLS = ("Agent", "Workflow")
-WORKFLOW_ROLE = "workflow"
-
-
+MESSAGE = "SendMessage"
+POSTS = ("PostToolUse", "PostToolUseFailure")
+INSTALL = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "install.sh")
 # A refusal says what failed and its fix, then points here for the rest of the rules.
 POINTER = "Rules: templates/launch-rules.md"
 REASON_LIMIT = 399
+DEADLINE = 8.0  # seconds; Claude Code kills the hook at 10 (hooks/hooktable.py), unblocked
+PAYLOAD = [None]  # the call's payload once read, for a refusal at the deadline
+
+
+class BadPayload(Exception):
+    """The hook was given a payload it cannot check."""
 
 
 def clip(text, size, tail=False):
@@ -187,6 +188,65 @@ def clip(text, size, tail=False):
 def refusal(why):
     """`why` and the one pointer line, within REASON_LIMIT."""
     return clip(why, REASON_LIMIT - len(POINTER) - 1) + "\n" + POINTER
+
+
+def failed(data, error):
+    """The deny answer for a call this hook failed on, or None for one it does not hold
+    (a Post event, an unattended session, another tool)."""
+    if sys.argv[1:] == ["stop"]:  # the TaskStop row
+        return None
+    if isinstance(data, dict) and (
+            data.get("hook_event_name") in POSTS
+            or data.get("tool_name") and data["tool_name"] not in TOOLS + (MESSAGE,)):
+        return None
+    loaded = globals()
+    if "threads" in loaded and threads.unattended():
+        return None
+    why = refusal("plaude's agent-naming hook is broken ({}: {}), so this call was refused. Run {}, "
+                  "then try again.".format(type(error).__name__, clip(error, 120),
+                                           clip(INSTALL, 110, tail=True)))
+    if "rules" in loaded:
+        return rules.deny("hook", why)
+    return json.loads('{"hookSpecificOutput": {"hookEventName": "PreToolUse", '
+                      '"permissionDecision": "deny", "permissionDecisionReason": %s}}'
+                      % json.dumps(why))
+
+
+def out_of_time(*_):
+    """SIGALRM at DEADLINE: refuse and end here, whatever the hook is in."""
+    try:
+        answer = failed(PAYLOAD[0], TimeoutError("no answer within {:g} s".format(DEADLINE)))
+        if answer:
+            os.write(1, (json.dumps(answer) + "\n").encode())
+    finally:
+        os._exit(0)
+
+
+def set_deadline(seconds):
+    """Refuse `seconds` from now; 0 lifts it."""
+    if hasattr(signal, "setitimer"):
+        signal.signal(signal.SIGALRM, out_of_time)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+
+
+if __name__ == "__main__":
+    set_deadline(DEADLINE)
+
+IMPORT_ERROR = None
+try:
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import rules  # noqa: E402
+    import threadagents  # noqa: E402
+    import threads  # noqa: E402
+    GLYPH_CHARS = threads.threadsound.GLYPH_CHARS  # notes and braille: a name's glyph
+    IDENT = threadagents.IDENT
+    _split_top, _strip = threadagents.split_top, threadagents.strip_span
+except (Exception, SystemExit) as import_error:
+    IMPORT_ERROR = import_error
+
+GENERIC = ("general-purpose", "claude")
+SCRIPT_GENERIC = re.compile(r"""agentType\s*:\s*(['"`])(general-purpose|claude)\1""")
+WORKFLOW_ROLE = "workflow"
 
 
 def named_types():
@@ -230,8 +290,11 @@ def check(data):
             path = tool_input.get("scriptPath")
             if not isinstance(path, str) or not path:
                 return None
-            with open(os.path.expanduser(path), encoding="utf-8") as f:
-                script = f.read()
+            try:
+                with open(os.path.expanduser(path), encoding="utf-8") as f:
+                    script = f.read()
+            except (OSError, UnicodeDecodeError):
+                return None  # workflow_source() refuses it, and names the path
         m = SCRIPT_GENERIC.search(script)
         if m:
             return rules.tied("workflow", reason("the workflow script sets agentType "
@@ -240,11 +303,9 @@ def check(data):
 
 
 def threaded(data):
-    """True when this call is held to the thread rules (see the module doc)."""
+    """True for a main-session call held to the thread rules (see the module doc)."""
     if data.get("agent_id") or not data.get("session_id"):
-        return False
-    if os.environ.get("PLAUDE_AUTOSYNC_CHILD", "").strip() not in ("", "0"):
-        return False
+        return False  # before a launch, pre_checked() has refused these
     return not threads.unattended()  # the test hooks/notify.py uses
 
 
@@ -355,8 +416,6 @@ def workflow_source(data):
             clip(path, 100, tail=True), clip(getattr(exc, "strerror", None) or exc, 80))
 
 
-IDENT = threadagents.IDENT
-_split_top, _strip = threadagents.split_top, threadagents.strip_span
 # Identifiers a thread's workflow script may not use outside the plaudeType helper: a nested
 # workflow() runs a script this hook never reads, and these reach agent(), the helper or its
 # inputs by a way the text check cannot follow.
@@ -613,7 +672,6 @@ def workflow_input(data, n):
 
 TYPES_MISSING = ("Workflow refused: thread {}'s agent types are not all installed, so its agents "
                  "would show no thread. Run {}, then launch again.")
-INSTALL = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "install.sh")
 SOURCE_LIMIT = 180  # a longer path does not fit in a refusal
 
 
@@ -721,8 +779,6 @@ def launch_problems(data):
     why = check(data)
     if why:
         problems.append(why)
-    if not threaded(data) or not isinstance(data.get("tool_input"), dict):
-        return rules.joined(problems)
     why = no_model(data)
     if why:
         problems.append(why)
@@ -763,7 +819,44 @@ AGENT_ID = re.compile(r"a[0-9a-f]{16}")  # an agent id as Claude Code makes them
 UNKNOWN_AGENT = (
     "plaude has no record of agent {0}: resuming it could put a second agent on thread {1}, "
     "{2}'s. If it is a Workflow's own agent, let that Workflow end, or stop it (TaskStop) and "
-    "resume it (resumeFromRunId); else continue {2} or run one Workflow.")
+    "run `plaude-thread workflow {1} <run id> <task-name>`; else continue {2} or run one Workflow.")
+NO_RESUME_THREAD = ("Resuming agent {} needs a thread and none is declared in this turn: run "
+                    "`plaude-thread N \"<label>\"` first.")
+AGENT_LAUNCH = ("An agent launches no agents and no workflows, and resumes none. Report what you "
+                "need to the orchestrator, which launches it.")
+
+
+def names_agent(to):
+    """True when a SendMessage `to` has the form of an agent's id or thread name."""
+    return isinstance(to, str) and bool(AGENT_ID.fullmatch(to.strip())
+                                        or threads.parse_name(to.strip()))
+
+
+def agent_call(data):
+    """The refusal of a launch, or of a message that would resume an agent, made by an agent;
+    None for its ordinary message (to a running agent, `main`, another session)."""
+    if data["tool_name"] == MESSAGE:
+        record, to = threads.load(data["session_id"]), data["tool_input"].get("to")
+        agent = threads.find_agent(record, to)
+        if agent in record["tasks"] or (agent is None and not names_agent(to)):
+            return None
+    return rules.tied("nested", AGENT_LAUNCH)
+
+
+def bad_record(data):
+    """The refusal when the session's thread record is unreadable or cannot be written, so
+    a declaration in it does not count; None when it is fine or the message needs none."""
+    if data["tool_name"] == MESSAGE and not names_agent(data["tool_input"].get("to")):
+        return None
+    path = clip(threads.state_path(data["session_id"]), 130, tail=True)
+    kind, error = threads.record_problem(data["session_id"])
+    if kind == "read":
+        return rules.tied("hook", "plaude's thread record {} is broken ({}). Run `plaude-thread N "
+                          "\"<label>\"` to write a new one.".format(path, clip(error, 80)))
+    if kind == "write":
+        return rules.tied("hook", "plaude's thread record {} cannot be written ({}). Ask the user "
+                          "to make it writable.".format(path, clip(error, 80)))
+    return None
 
 
 def check_resume(data):
@@ -771,11 +864,7 @@ def check_resume(data):
     thread where another agent is live or has run, or None. An agent id plaude never
     recorded (a Workflow's own agent, say) is refused too while the declared thread is
     another's, for its own reason (UNKNOWN_AGENT)."""
-    if not threaded(data) or not isinstance(data.get("tool_input"), dict):
-        return None
     session = data["session_id"]
-    if not os.path.exists(threads.state_path(session)):
-        return None
     turn, done_tools = transcript_state(data)
     with threads.locked(session, LOCK_WAIT):
         record = threads.load(session)
@@ -784,13 +873,18 @@ def check_resume(data):
         if agent is None:
             n = threads.turn_thread(record, turn)
             last = threads.worker(record, n) if n else None
-            if not (last and last["id"] and isinstance(to, str)
-                    and AGENT_ID.fullmatch(to.strip()) and to.strip() != last["id"]):
+            if not (isinstance(to, str) and AGENT_ID.fullmatch(to.strip())):
+                return None
+            if not n:
+                return rules.tied("thread", NO_RESUME_THREAD.format(to.strip()))
+            if not (last and last["id"]):
                 return None
             return rules.tied("agent", UNKNOWN_AGENT.format(to.strip(), n, last["name"]))
         else:
             n, taken = threads.reserve_resume(record, agent, threads.turn_thread(record, turn),
                                               data.get("tool_use_id"), done_tools=done_tools)
+            if n is None and agent not in record["tasks"]:  # ended, and its thread is gone
+                return rules.tied("thread", NO_RESUME_THREAD.format(clip(to, 40)))
         if n and not taken:
             threads.save(session, record)
         if not taken:
@@ -818,10 +912,22 @@ def pre(data):
 
 
 def pre_checked(data):
-    if data.get("tool_name") == "SendMessage":
+    message = data["tool_name"] == MESSAGE
+    if threads.unattended():
+        return (None if message else check(data)), None
+    if not isinstance(data.get("tool_input"), dict):
+        raise BadPayload("the payload's tool_input is not an object")
+    if not isinstance(data.get("session_id"), str) or not data["session_id"].strip():
+        raise BadPayload("the payload has no session_id")
+    if data.get("agent_id"):
+        return agent_call(data), None
+    why = bad_record(data)
+    if why:
+        return why, None
+    if message:
         return check_resume(data), None
     why = launch_problems(data)
-    if why or not threaded(data) or not isinstance(data.get("tool_input"), dict):
+    if why:
         return why, None
     return name_launch(data)
 
@@ -917,46 +1023,39 @@ def post(data):
 
 
 def main():
+    """The hook's answer to print, or None."""
     data = json.load(sys.stdin)
-    if isinstance(data, dict) and data.get("tool_name") == "TaskStop":
+    if not isinstance(data, dict):
+        raise BadPayload("the payload is not an object")
+    PAYLOAD[0] = data
+    if data.get("tool_name") == "TaskStop" or data.get("hook_event_name") in POSTS:
+        set_deadline(0)  # nothing to refuse any more
+    if IMPORT_ERROR is not None:
+        raise IMPORT_ERROR
+    if data.get("tool_name") == "TaskStop":
         post_stop(data)
-        return
-    if not isinstance(data, dict) or data.get("tool_name") not in TOOLS + ("SendMessage",):
-        return
-    if data.get("hook_event_name") in ("PostToolUse", "PostToolUseFailure"):
+        return None
+    if not data.get("tool_name"):
+        raise BadPayload("the payload has no tool_name")
+    if data["tool_name"] not in TOOLS + (MESSAGE,):
+        return None
+    if data.get("hook_event_name") in POSTS:
         post(data)
-        return
+        return None
     why, updated = pre(data)
     if why:
-        print(json.dumps(rules.deny(why.rules, why)))
-    elif updated is not None:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                                 "updatedInput": updated}}))
-
-
-def failed(data, error):
-    """The deny answer for a main-session Agent or Workflow launch the hook failed on, or
-    None: a launch the hook could not record on its thread never runs (the band would
-    miss it)."""
-    if (not isinstance(data, dict) or data.get("tool_name") not in TOOLS
-            or data.get("hook_event_name") in ("PostToolUse", "PostToolUseFailure")
-            or data.get("agent_id") or not data.get("session_id")):
-        return None
-    why = refusal("plaude's agent-naming hook failed ({}: {}), so this launch could not be recorded "
-                  "on its thread. Run `plaude-thread N \"<label>\"` and launch again; if it keeps "
-                  "failing, tell the user.".format(type(error).__name__, clip(error, 120)))
-    return rules.deny("hook", why)
+        return rules.deny(why.rules, why)
+    if updated is not None:
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": updated}}
+    return None
 
 
 if __name__ == "__main__":
-    payload = None
     try:
-        raw = sys.stdin.read()
-        payload = json.loads(raw)
-        sys.stdin = io.StringIO(raw)
-        main()
-    except Exception as error:
-        answer = failed(payload, error)
-        if answer:
-            print(json.dumps(answer))
+        answer = main()
+    except (Exception, SystemExit) as error:
+        answer = failed(PAYLOAD[0], error)
+    set_deadline(0)
+    if answer:
+        print(json.dumps(answer))
     sys.exit(0)

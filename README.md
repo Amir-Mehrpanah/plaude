@@ -363,8 +363,9 @@ contract:
   are in `<cwd>/.claude/plaude-workflows/` (git-ignored, deleted after 7 days). A
   `Workflow(<name>)` permission rule, allow or deny, does not cover a copy, so outside auto
   mode its launch may ask; the command refuses a workflow such a deny rule names. `plaude-round`'s
-  `args.stages.*.agentType` must be plaude roles too. Exempt sessions (unattended,
-  subagents, autosync; mute exempts nothing) are left alone, and there `plaudeType` returns its argument.
+  `args.stages.*.agentType` must be plaude roles too. Unattended sessions
+  (autosync included) are the one exemption: there `plaudeType` returns its argument. An agent
+  launches nothing, and a payload the hook cannot read, or its own error, refuses the call.
 - The model is a deliberate pick: a main-session `Agent` call without `model` is refused
   (fable for writing, haiku or sonnet for simple tasks, opus for complex work). The model
   of an agent a Workflow script starts is not checked.

@@ -703,6 +703,31 @@ def load(session_id):
     return sanitize({})
 
 
+def record_problem(session_id):
+    """("read", why) when the session's record is there but load() finds nothing in it (so
+    does not count its declarations), ("write", why) when save() cannot write it, else
+    (None, None)."""
+    path = state_path(session_id)
+    folder = os.path.dirname(path)
+    while not os.path.lexists(folder) and os.path.dirname(folder) != folder:
+        folder = os.path.dirname(folder)
+    if not os.path.isdir(folder):
+        return "write", folder + " is not a directory"
+    if not os.access(folder, os.W_OK | os.X_OK):
+        return "write", "no write access to its directory"
+    if os.path.isdir(path):
+        return "write", "it is a directory"
+    try:
+        with open(path, encoding="utf-8") as handle:
+            if isinstance(json.load(handle), dict):
+                return None, None
+        return "read", "not a JSON object"
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError) as error:
+        return "read", str(getattr(error, "strerror", None) or error)
+
+
 def _number(value):
     """value as a float when it is a real number (not bool), else None."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):

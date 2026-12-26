@@ -100,7 +100,8 @@ that never declared a thread). A thread's report is built from its own record
 it since it opened (an agent's SubagentHandback, else its last message; a shell has
 none), then the last message of the turn that marked it done. `--wait`, an agent's end
 that empties no queue, blocks and short turns sync nothing. The outcome is the
-event log's `autosync` field. Inside the planner run (PLAUDE_AUTOSYNC_CHILD=1)
+event log's `autosync` field. Inside the planner run
+(threads.autosync_child(): PLAUDE_AUTOSYNC_CHILD=1 in an unattended session)
 this hook does nothing at all: no record, no sound, no sync.
 """
 import json
@@ -584,7 +585,7 @@ def on_seen(data):
 
 
 def main():
-    if autosync.is_child():  # the autosync planner run: never a record, sound or sync
+    if threads.autosync_child():  # the autosync planner run: never a record, sound or sync
         return
     # Muted: completions are still processed (tasks end, threads are marked rung and
     # freed), silently, so nothing rings late after unmuting; nothing blocks.

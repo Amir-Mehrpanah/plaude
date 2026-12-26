@@ -10,6 +10,7 @@ id there in a tied() text; deny() then takes its `.rules`.
 RULES = {
     "thread": "Each launch needs a thread declared since the user's last message",
     "agent": "**One agent per thread**, live or ended: continue it with SendMessage",
+    "nested": "launch no agents and no workflows",
     "role": "Launch a named role, never general-purpose",
     "model": "Set `model`: haiku or sonnet for simple tasks",
     "workflow": "a direct `agent()` call with a literal `agentType` from the declaration",

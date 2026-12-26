@@ -173,11 +173,14 @@ class Names(Base):
         self.assertEqual(threads.load(S)["names"], {"wf7": "\u266b\u266a-workflow"})
 
     def test_exempt_sessions(self):
-        for extra in ({"agent_id": "sub1"}, {"session_id": ""}):
+        for extra, words in (({"agent_id": "sub1"}, "Report what you need"),
+                             ({"session_id": ""}, "no session_id")):
             payload = {"hook_event_name": "PreToolUse", "session_id": S, "tool_name": "Agent",
                        "tool_use_id": "t1", "tool_input": {"subagent_type": "implementer"}}
             payload.update(extra)
-            self.assertIsNone(self.hook(NAMED, payload))
+            out = self.hook(NAMED, payload)
+            self.assertEqual(out["permissionDecision"], "deny")
+            self.assertIn(words, out["permissionDecisionReason"])
         open(os.path.join(self.config, "plaude-muted"), "w").close()
         self.assertEqual(self.launch()["permissionDecision"], "deny")  # muted is not exempt
 
@@ -620,9 +623,11 @@ class WorkflowAgentTypes(Base):
         script = "await agent('x', { label: 'no type' })"
         payload = {"hook_event_name": "PreToolUse", "session_id": S, "agent_id": "sub1",
                    "tool_name": "Workflow", "tool_use_id": "w1", "tool_input": {"script": script}}
-        self.assertIsNone(self.hook(NAMED, payload))
+        self.denied(self.hook(NAMED, payload), "launches no agents")
+        self.denied(self.run_wf({"script": script}, env={"PLAUDE_AUTOSYNC_CHILD": "1"}),
+                    "no agentType")  # inherited by an attended session: not exempt
         for env in ({"CLAUDE_CODE_SESSION_ATTENDED": "0"}, {"CLAUDE_CODE_ENTRYPOINT": "sdk-py"},
-                    {"PLAUDE_AUTOSYNC_CHILD": "1"}):
+                    {"PLAUDE_AUTOSYNC_CHILD": "1", "CLAUDE_CODE_SESSION_ATTENDED": "0"}):
             self.assertIsNone(self.run_wf({"script": script}, env=env), env)
         open(os.path.join(self.config, "plaude-muted"), "w").close()
         self.denied(self.run_wf({"script": script}), "no agentType")  # muted is not exempt
@@ -1269,8 +1274,152 @@ class OneAgent(Base):
         threads.declare(S, 2, "beta")
         self.workflow("w1", "wf1")
         out = self.message("a0123456789abcdef")
-        self.refused(out, "no record of agent a0123456789abcdef", "\u266b-workflow")
+        self.refused(out, "no record of agent a0123456789abcdef", "\u266b-workflow",
+                     "`plaude-thread workflow 2 <run id> <task-name>`")
         self.assertNotIn("Resuming", out["permissionDecisionReason"])
+
+    def denied(self, out, *words):
+        self.assertEqual(out["permissionDecision"], "deny")
+        for word in words:
+            self.assertIn(word, out["permissionDecisionReason"])
+
+    def test_an_unrecorded_agent_needs_a_declared_thread(self):
+        self.denied(self.message("a0123456789abcdef"), "none is declared", "plaude-thread N")
+        threads.declare(S, 2, "beta")
+        self.assertIsNone(self.message("a0123456789abcdef"))
+
+    def test_an_ended_agent_whose_thread_is_gone_needs_a_declared_one(self):
+        self.start(2, "beta", "t1", "a2")
+        with threads.locked(S):
+            record = threads.load(S)
+            threads.finish(record, ended={"a2"})
+            record["threads"], record["owners"], record["workers"] = {}, {}, {}
+            record.update(current=None, decls=[], carry=None)
+            threads.save(S, record)
+        self.denied(self.message("a2"), "none is declared", "plaude-thread N")
+
+    def test_ordinary_messages_pass(self):
+        for to in ("main", "another-session", "a9"):  # no record at all
+            self.assertIsNone(self.message(to))
+        self.start(2, "beta", "t1", "a2")
+        for extra in ({}, {"agent_id": "sub1"}):  # from the main session, from an agent
+            for to in ("a2", "\u266b-implementer", "main", "another-session"):
+                self.assertIsNone(self.hook(NAMED, dict(extra, **{
+                    "hook_event_name": "PreToolUse", "session_id": S, "tool_name": "SendMessage",
+                    "tool_use_id": "s1", "tool_input": {"to": to, "message": "go on"}})), to)
+
+    def test_an_agent_resumes_none(self):
+        self.start(2, "beta", "t1", "a2")
+        self.subagent_stop("a2")
+        for to in ("a2", "a0123456789abcdef"):
+            self.denied(self.hook(NAMED, {
+                "hook_event_name": "PreToolUse", "session_id": S, "agent_id": "sub1",
+                "tool_name": "SendMessage", "tool_use_id": "s1",
+                "tool_input": {"to": to, "message": "go"}}), "resumes none")
+
+
+class Broken(Base):
+    """A payload or a hook that is broken refuses the call, and says so."""
+
+    TOOLS = ("Agent", "Workflow", "SendMessage")
+
+    def raw(self, text, script=NAMED, args=(), **env):
+        p = subprocess.run([sys.executable, script] + list(args), input=text.encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=dict(self.env, **env))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else None
+
+    def payload(self, tool, **extra):
+        return json.dumps(dict({"hook_event_name": "PreToolUse", "session_id": S, "tool_name": tool,
+                                "tool_use_id": "t1", "tool_input": {
+                                    "subagent_type": "implementer", "model": "opus",
+                                    "to": "main"}}, **extra))
+
+    def broken(self, out, *words):
+        self.assertEqual(out["permissionDecision"], "deny")
+        why = out["permissionDecisionReason"]
+        self.assert_short(why)
+        for word in ("hook is broken", "install.sh") + words:
+            self.assertIn(word, why)
+
+    def copy(self, name, text):
+        """The hooks' folder copied, `text` added to its `name`."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        shutil.copytree(os.path.join(ROOT, "hooks"), os.path.join(root, "hooks"))
+        with open(os.path.join(root, "hooks", name), "a") as handle:
+            handle.write("\n" + text + "\n")
+        return os.path.join(root, "hooks", "agent-named.py")
+
+    def test_an_odd_payload(self):
+        threads.declare(S, 1, "alpha")
+        for text in ("{not json", "", "[1, 2]", "{}"):
+            self.broken(self.raw(text))
+        for tool in self.TOOLS:
+            for given in (None, "x", ["x"]):
+                self.broken(self.raw(self.payload(tool, tool_input=given)), "tool_input")
+            self.broken(self.raw(self.payload(tool, session_id=None)), "no session_id")
+        self.assertIsNone(self.raw("{not json", args=["stop"]))  # the TaskStop row
+        self.assertIsNone(self.raw("{not json", CLAUDE_CODE_SESSION_ATTENDED="0"))
+
+    def test_an_error_on_a_message(self):
+        script = self.copy("threads.py", "def find_agent(*a):\n    raise OSError('disk gone')")
+        self.broken(self.raw(self.payload("SendMessage"), script), "disk gone")
+
+    def test_a_failed_import(self):
+        for name in ("rules.py", "threadagents.py", "threads.py"):
+            for error in ("raise ImportError('gone')", "raise SystemExit('gone')", "def ("):
+                script = self.copy(name, error)
+                for tool in self.TOOLS:
+                    with self.subTest(name=name, error=error, tool=tool):
+                        self.broken(self.raw(self.payload(tool), script))
+                self.assertIsNone(self.raw(self.payload("Agent", hook_event_name="PostToolUse"),
+                                           script))
+
+    def test_a_slow_hook_refuses_before_its_timeout(self):
+        import importlib
+        self.assertEqual(importlib.import_module("agent-named").DEADLINE, 8)
+        for name, text in (("threads.py", "def load(*a):\n    time.sleep(60)"),
+                           ("rules.py", "import time; time.sleep(60)")):
+            script = self.copy(name, text)
+            with open(script) as handle:
+                source = handle.read()
+            with open(script, "w") as handle:
+                handle.write(source.replace("DEADLINE = 8.0", "DEADLINE = 1.0"))
+            began = time.monotonic()
+            self.broken(self.raw(self.payload("Agent"), script), "TimeoutError", "no answer")
+            self.assertLess(time.monotonic() - began, 8)
+
+    def test_a_bad_record_is_named(self):
+        threads.declare(S, 1, "alpha")
+        path = threads.state_path(S)
+        for text in ("{half", "[]"):
+            with open(path, "w") as handle:
+                handle.write(text)
+            out = self.launch()
+            self.assertEqual(out["permissionDecision"], "deny")
+            self.assertIn(os.path.basename(path) + " is broken", out["permissionDecisionReason"])
+        self.assertIsNone(self.raw(self.payload("SendMessage")))  # to main
+        threads.declare(S, 1, "alpha")  # the fix it names
+        self.assertIn("updatedInput", self.launch())
+        shutil.rmtree(os.path.dirname(path))
+        open(os.path.dirname(path), "w").close()
+        self.assertIn("cannot be written", self.launch()["permissionDecisionReason"])
+
+    def test_no_free_number_with_live_work_is_refused(self):
+        for n in range(1, 10):
+            threads.declare(S, n, "topic %d" % n, now=time.time() - 100 + n)
+        with threads.locked(S):
+            record = threads.load(S)
+            threads.attribute(record, ["a1"], 1)
+            record["names"]["a1"] = "\u266a-implementer"
+            record["threads"]["1"]["last"] = 1  # the least recently active
+            threads.save(S, record)
+        self.assertEqual(threads.declare(S, None, "new topic"), 1)
+        out = self.launch()
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("is live on thread 1", out["permissionDecisionReason"])
 
 
 class Slots(Base):

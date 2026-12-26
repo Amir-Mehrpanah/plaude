@@ -313,9 +313,11 @@ class Gates(Base):
         path = self.record(threads={"1": {"label": "docs", "last": 1.0, "state": "done"}}, tasks={"a1": 1})
         with open(path) as handle:
             before = handle.read()
-        self.hook(self.agent_done(last_assistant_message="Done."), PLAUDE_AUTOSYNC_CHILD="1")
+        self.hook(self.agent_done(last_assistant_message="Done."), PLAUDE_AUTOSYNC_CHILD="1",
+                  CLAUDE_CODE_SESSION_ATTENDED="0")
         self.hook({"hook_event_name": "Stop", "session_id": "s1", "cwd": self.project},
-                  PLAUDE_AUTOSYNC_CHILD="1", PLAUDE_NOTIFY_SOUND="1")
+                  PLAUDE_AUTOSYNC_CHILD="1", PLAUDE_NOTIFY_SOUND="1",
+                  CLAUDE_CODE_SESSION_ATTENDED="0")
         self.settle()
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.notify_log(), [])

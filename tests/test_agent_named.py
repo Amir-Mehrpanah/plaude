@@ -33,7 +33,7 @@ CASES = [
     ("workflow named", workflow("agent({ agentType: 'implementer' })"), "allow"),
     ("workflow no script", {"tool_name": "Workflow", "tool_input": {"name": "x"}}, "allow"),
     ("other tool", {"tool_name": "Bash", "tool_input": {"command": "ls"}}, "allow"),
-    ("malformed input", "{not json", "allow"),
+    ("malformed input", "{not json", "allow"),  # unattended: tests/test_thread_queue.py has the rest
     ("non-object input", "[1, 2]", "allow"),
     ("missing scriptPath file", {"tool_name": "Workflow",
                                  "tool_input": {"scriptPath": "/nonexistent/x.js"}}, "allow"),
@@ -51,7 +51,8 @@ class AgentNamed(unittest.TestCase):
 
     def run_hook(self, payload):
         stdin = payload if isinstance(payload, str) else json.dumps(payload)
-        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.config)
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.config,
+                   CLAUDE_CODE_SESSION_ATTENDED="0")  # held to the type check only
         r = subprocess.run([sys.executable, HOOK], input=stdin.encode(), stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
