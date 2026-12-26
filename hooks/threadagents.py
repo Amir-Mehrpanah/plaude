@@ -6,8 +6,7 @@ first column; the Agent tool cannot carry another name. So each role agent of th
 checkout (agents/<role>.md, ROLES) gets one copy per thread, its `name:` set to the
 thread glyph and role (♪-implementer, ♫-implementer, ♫♪-implementer, ...), the body
 unchanged; hooks/agent-named.py rewrites a launch's subagent_type to its thread's copy.
-Each also has a braille twin (⠁-implementer, ⠃-implementer, ⠇-implementer, ...): while
-muted the glyphs are braille dots everywhere (threadsound.glyph()), agent names too.
+The type is in notes, muted or not: mute changes only the glyphs plaude draws.
 Claude Code accepts these names (measured: a session given ♪-implementer.md lists it
 among its agent types).
 
@@ -43,8 +42,9 @@ def base_role(kind):
     return GLYPHED.sub("", kind or "")
 
 
-def variant(n, role, muted=False):
-    return threads.agent_name(n, role, muted)
+def variant(n, role):
+    """Thread n's own type for `role`: in notes, muted or not."""
+    return threads.agent_name(n, role, False)
 
 
 def body_for(source, name):
@@ -76,9 +76,8 @@ def write(directory, sources=None):
         if not os.path.isfile(source):
             continue
         for n in THREADS:
-            for muted in (False, True):
-                name = variant(n, role, muted)
-                wanted[name + ".md"] = body_for(source, name)
+            name = variant(n, role)
+            wanted[name + ".md"] = body_for(source, name)
     for entry in os.listdir(directory):
         path = os.path.join(directory, entry)
         if entry not in wanted and entry.endswith(".md") and GLYPHED.match(entry) and ours(path):

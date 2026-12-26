@@ -256,7 +256,7 @@ class Examples(test_thread_turns.Session):
         self.assertEqual(out[0], str(n))
         types = json.loads(out[2])
         for role, kind in types["plaudeTypes"].items():
-            self.assertEqual(kind, out[1] + "-" + role)
+            self.assertEqual(kind, test_thread_turns.threadagents.variant(n, role))
         return out[1], types, out[3]
 
     def passes(self, tool_name, tool_input, reply):

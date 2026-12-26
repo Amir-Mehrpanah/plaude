@@ -156,7 +156,7 @@ class Command(Base):
                     lines = self.launch(*args)
                     self.assertEqual((lines[0], lines[2:]), (glyph, [command]))
                     self.assertEqual(json.loads(lines[1]), {"plaudeTypes": {
-                        r: glyph + "-" + r for r in threadagents.ROLES}})
+                        r: "\u266b\u266b-" + r for r in threadagents.ROLES}})
         for flags in (("--task", "x"), ("--close", "x"), ("--wait", "x"), ("--done",)):
             self.assertEqual(self.launch("4", "docs", *flags), [], flags)
 

@@ -202,7 +202,7 @@ class MutedNames(Base):
         self.mute()
         self.assertEqual(threads.agent_name(3, "verifier"), "\u2807-verifier")
         self.assertEqual(threads.agent_name(3, "verifier", False), "\u266b\u266a-verifier")
-        self.assertEqual(threadagents.variant(3, "verifier", True), "\u2807-verifier")
+        self.assertEqual(threadagents.variant(3, "verifier"), "\u266b\u266a-verifier")
         for name in ("\u266b\u266a-verifier", "\u2807-verifier"):
             self.assertEqual(threadagents.base_role(name), "verifier")
             self.assertEqual(threads.parse_name(name), (3, "verifier"))
@@ -249,9 +249,9 @@ class MutedNames(Base):
                            stdout=subprocess.PIPE, universal_newlines=True)
         self.assertEqual(p.stdout.split("\n")[0], "2")  # declared while muted
         self.assertEqual(self.launch()["updatedInput"]["subagent_type"],
-                         "\u2803-implementer")
+                         "\u266b-implementer")
 
-    def test_muted_launch_runs_the_braille_type(self):
+    def test_muted_launch_runs_the_notes_type(self):
         import threadagents
         agents = os.path.join(self.config, "agents")
         threadagents.write(agents)
@@ -259,11 +259,11 @@ class MutedNames(Base):
         self.mute()
         out = self.launch("implementer", "t1")
         self.assertEqual((out["updatedInput"]["subagent_type"], out["updatedInput"]["description"]),
-                         ("\u2847-implementer", "fix the parser"))
+                         ("\u266b\u266b-implementer", "fix the parser"))
         threads.declare(S, 2, "beta")  # a typed type in either form is read as its role
         out = self.launch("\u266b-verifier", "t2", description="\u2803-verifier: x")
         self.assertEqual((out["updatedInput"]["subagent_type"], out["updatedInput"]["description"]),
-                         ("\u2803-verifier", "x"))
+                         ("\u266b-verifier", "x"))
         os.remove(os.path.join(self.config, "plaude-muted"))
         threads.declare(S, 1, "gamma")
         out = self.launch("\u2847-auditor", "t3")
@@ -367,8 +367,8 @@ class ThreadTypes(Base):
         import threadagents
         agents = os.path.join(self.config, "agents")
         written = threadagents.write(agents)
-        self.assertEqual(len(written), 18 * len(threadagents.ROLES))  # each role x threads 1..9 x notes and braille
-        for name in ("\u266b\u266a-verifier", "\u2807-verifier", "\u28ff-planner"):
+        self.assertEqual(len(written), 9 * len(threadagents.ROLES))  # each role x threads 1..9
+        for name in ("\u266b\u266a-verifier", "\u266a-planner"):
             with open(os.path.join(agents, name + ".md"), encoding="utf-8") as h:
                 text = h.read()
             self.assertIn("\nname: " + name + "\n", text)
@@ -404,8 +404,8 @@ class ThreadTypes(Base):
         # a refresh prunes its own stale copies and never touches the user's files
         own = os.path.join(agents, "\u266b\u266b\u266b\u266b\u266b-implementer.md")
         shutil.copy(os.path.join(agents, "\u266a-implementer.md"), own)
-        own_dots = os.path.join(agents, "\u28ff\u2803-implementer.md")
-        shutil.copy(os.path.join(agents, "\u2801-implementer.md"), own_dots)
+        own_dots = os.path.join(agents, "\u2801-implementer.md")  # an earlier install's
+        shutil.copy(os.path.join(agents, "\u266a-implementer.md"), own_dots)
         mine = os.path.join(agents, "\u266a-novelist.md")
         with open(mine, "w") as h:
             h.write("---\nname: x\n---\n")
@@ -632,16 +632,14 @@ class WorkflowAgentTypes(Base):
         open(os.path.join(self.config, "plaude-muted"), "w").close()
         self.denied(self.run_wf({"script": script}), "no agentType")  # muted is not exempt
 
-    def test_muted_workflow_takes_the_braille_types(self):
-        import threadagents
+    def test_muted_workflow_takes_the_notes_types(self):
         open(os.path.join(self.config, "plaude-muted"), "w").close()
-        dots = {r: "\u2847-" + r for r in threadagents.ROLES}
         script = (META + "await agent('x', { agentType: '\u2847-implementer' })\n"
                   "await agent('y', { agentType: 'writer' })\n")
         out = self.run_wf({"script": script})
-        self.assertEqual(out["updatedInput"]["args"], {"plaudeTypes": dots})
-        self.assertIn("agentType: '\u2847-implementer'", out["updatedInput"]["script"])
-        self.assertIn("agentType: '\u2847-writer'", out["updatedInput"]["script"])
+        self.assertEqual(out["updatedInput"]["args"], {"plaudeTypes": self.own})
+        self.assertIn("agentType: '\u266b\u266b-implementer'", out["updatedInput"]["script"])
+        self.assertIn("agentType: '\u266b\u266b-writer'", out["updatedInput"]["script"])
         if not shutil.which("node"):
             return
         # the shipped helper maps a role, a braille or a note type to the thread's own
@@ -649,12 +647,12 @@ class WorkflowAgentTypes(Base):
               "console.log(JSON.stringify(['critic', '\u2803-critic', '\u266b-critic']"
               ".map(plaudeType)));\n"
               "try { plaudeType('\u2803-novelist'); console.log('no throw') }"
-              " catch (e) { console.log('threw') }\n") % (json.dumps(dots),
+              " catch (e) { console.log('threw') }\n") % (json.dumps(self.own),
                                                          self.named.PLAUDE_TYPE_HELPER)
         p = subprocess.run(["node", "-e", js], stdout=subprocess.PIPE,
                            universal_newlines=True, env=self.env)
         lines = p.stdout.splitlines()
-        self.assertEqual((json.loads(lines[0]), lines[1:]), (["\u2847-critic"] * 3, ["threw"]))
+        self.assertEqual((json.loads(lines[0]), lines[1:]), (["\u266b\u266b-critic"] * 3, ["threw"]))
 
     def test_a_resume_without_a_script_is_refused(self):
         for given in ({}, {"name": "gone"}):

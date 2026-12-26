@@ -26,7 +26,8 @@ launching) is refused, and so is one without a session_id or a readable tool_inp
     `plaude-thread N "<label>"` first.
   * The agent's name is `<thread glyph>-<role>` (♪ 1, ♫ 2, ♫♪ 3, ♫♫ 4, ♫♫♪ 5 ...), the
     role being subagent_type, or "workflow" for a Workflow call: e.g. ♫♫-implementer.
-    Muted, the glyph is braille dots, as on the band (⠁ 1, ⠃ 2, ⠇ 3, ⡇ 4 ...): ⡇-implementer.
+    Muted, the glyph is braille dots, as on the band (⠁ 1, ⠃ 2, ⠇ 3, ⡇ 4 ...): ⡇-implementer;
+    the agent type (below) stays in notes.
   * Muted or not, the same: mute silences sounds and pop-ups only. A launch that passes
     is always reserved on its declared thread and recorded there (bind()), never as
     thread 0, so the band lists every running agent's thread; a launch this hook cannot
@@ -103,7 +104,7 @@ launching) is refused, and so is one without a session_id or a readable tool_inp
   * The thread's own agent type: when install.sh wrote <config dir>/agents/
     ♫♫-implementer.md (hooks/threadagents.py: one copy of each role per thread 1..9,
     marked as ours: threadagents.ours(); a user's unmarked file of that name is never
-    used; its braille twin ⡇-implementer.md while muted), subagent_type becomes it, so the agent list's first column, which shows the type,
+    used), subagent_type becomes it, muted or not, so the agent list's first column, which shows the type,
     reads ♫♫-implementer. Without the copy (another role) the type stays.
   * The model is a deliberate pick: an Agent call without `model` is refused (fable
     for writing, haiku or sonnet for simple tasks, opus for complex work). The model
@@ -320,8 +321,8 @@ def role_of(data):
 def thread_type(n, role):
     """The thread's own agent type for `role` (♫♫-implementer), when installed
     (hooks/threadagents.py wrote <config dir>/agents/<it>.md), else None."""
-    name = threads.agent_name(n, role)
-    path = os.path.join(threads.config_dir(), "agents", name + ".md")
+    name = threadagents.variant(n, role)
+    path =os.path.join(threads.config_dir(), "agents", name + ".md")
     return name if os.path.isfile(path) and threadagents.ours(path) else None
 
 

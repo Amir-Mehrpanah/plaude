@@ -518,10 +518,10 @@ never plays, so every id is drawn as braille dots instead, as many dots as its n
 | Muted | ⠁ | ⠃ | ⠇ | ⡇ | ⣇ | ⣧ | ⣷ | ⣿ | ⣿⠁ |
 
 e.g. `[⠁alpha, ⠃beta]`, `[⠁]`; unmuting brings the notes back at the toggle's sync. One
-table draws both (`hooks/threadsound.py` `glyph()`), and agent names too: an agent launched
-while muted is `⡇-implementer`, its installed type the braille twin of `♫♫-implementer`
-(install.sh writes both forms); an agent keeps the name it launched with, and either form
-addresses it (SendMessage). Ids stay numbers
+table draws both (`hooks/threadsound.py` `glyph()`), and the agent names plaude shows: an
+agent launched while muted is `⡇-implementer` there and keeps that name. Its type, which
+Claude's agent list shows, is `♫♫-implementer`, muted or not. Either form addresses it
+(SendMessage). Ids stay numbers
 everywhere else (`plaude-thread N`, the record). The cue is shown
 only on the plaude tmux band, never in Claude's own status line (`statusline-command.sh`):
 the band shows the most recently active session's that still runs (its Claude Code
