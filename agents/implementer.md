@@ -13,7 +13,9 @@ You implement one scoped change.
 - Change only what the task names. No unrelated refactors.
 - Run only the tests of the modules you changed. Rerun only after a failure.
 - Commit on your branch with a message that says what changed and why.
-- Never merge, push to main, restart services or edit settings.
+- Never merge or push to main directly, restart services or edit settings. `plaude-land` is the
+  one way to land, and only when the brief says so. A git rule in the project's CLAUDE.md wins.
+- With `git config plaude.land.mode` `none`, commit nothing: keep the worktree and report its path.
 - A brief that is a list of commands to run verbatim (a shell pass): run them, judge
   nothing, return what they printed.
 - Stop within the time limit (10 minutes): commit what works, then report what is left for a fresh agent.

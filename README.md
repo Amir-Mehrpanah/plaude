@@ -844,7 +844,8 @@ and `verify` (tasks with tests); labels are `<roundId> <stage> <task>`. Everythi
 is the orchestrator's shell: `plans round table`, `plans status live <ids>`, `plans gate
 PreToolUse:Agent </dev/null`, then start the workflow with that reading as `gate`. On
 return, record every `toRecord` entry (`plans record [--done|--trial|--live] --note ...`; an
-untested task has no verdict and is noted unverified). A `pause` (`gate`: NO-GO with a
+untested task has no verdict and is noted unverified; one whose `land.result` is `UNCOMMITTED`
+waits in `land.worktree` and is `--trial` or `--live`, never `--done`). A `pause` (`gate`: NO-GO with a
 start pending; `record`: a pending task waits on a finished, unrecorded one) is answered
 by appending `answers[pause.n] = {gate: <fresh reading>, records: {<plan>: {recorded,
 onFail}}}` and resuming with `resumeFromRunId`; on NO-GO wait in shell with `plans wait
@@ -1102,7 +1103,8 @@ fast-forward it themselves. `install.sh` links two plain-sh scripts into
   worktree top, then `git push <remote> HEAD:<target>` if green. Red tests, a
   rebase conflict (aborted) or a refused push instead push
   `HEAD:refs/heads/backup/<branch>` and exit non-zero. Last line:
-  `LANDED <sha> -> <remote>/<target>` or `LAND-FAIL <why>; backup at backup/<branch>`.
+  `LANDED <sha> -> <remote>/<target>` or `LAND-FAIL <why>; backup at backup/<branch>`,
+  or `UNCOMMITTED <worktree path>` with `plaude.land.mode none` (below).
   Refusals before anything is tested (unset test command, dirty tree, detached
   HEAD, lock timeout) say `no backup pushed`.
 - `plaude-ff`, run from any worktree or the main checkout: under the same lock,

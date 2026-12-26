@@ -121,17 +121,21 @@ const LAND = {
   },
 }
 
+// `plaude.land.mode none`: the work stays uncommitted in its worktree. The implementer says so in one typed field.
+const UNCOMMITTED = { type: 'boolean', description: 'true when the work was left uncommitted in the worktree because the repo or its CLAUDE.md says agents do not commit' }
+
 // The implementer's return: the hand-off, and the land command's outcome (`none` for a task with tests).
 const IMPLEMENTED = {
   type: 'object',
   additionalProperties: false,
-  required: ['handoff', 'land', 'worktree', 'unresolved', 'left'],
+  required: ['handoff', 'land', 'worktree', 'unresolved', 'left', 'uncommitted'],
   properties: {
     handoff: HANDOFF,
     land: LAND,
     worktree: { type: ['string', 'null'], description: 'absolute path of the worktree the implementer made in the task\'s repo; null when it removed it after landing or made none' },
     unresolved: { type: 'boolean', description: 'true when plans path did not resolve the task in the plans tree this round was given; then handoff and land are placeholders (finished false, land none)' },
     left: { type: ['string', 'null'], description: 'null when finished; else exactly what remains, for a fresh agent on the same worktree' },
+    uncommitted: UNCOMMITTED,
   },
 }
 
@@ -154,7 +158,7 @@ const unfinishedWork = (out) => !out.handoff.finished && !!out.left && !!out.wor
 const continuing = (more) =>
   more
     ? `An earlier agent ran out of time on this task. Do not make a new worktree: continue in ${more.worktree}, on its branch, ` +
-      `where its commits are. What is left: ${JSON.stringify(more.left)}. Your hand-off reports your own work. `
+      `where its ${more.uncommitted ? 'uncommitted changes' : 'commits'} are. What is left: ${JSON.stringify(more.left)}. Your hand-off reports your own work. `
     : ''
 // One hand-off for the whole step: the last agent's, with what the earlier ones reported.
 const joined = (a, b) =>
@@ -167,6 +171,21 @@ const joined = (a, b) =>
   })
 const severalCommits = (id) =>
   `Several agents did this work in several commits: compare files to \`git log --name-only --grep 'plan: ${id}' <commit>\`, not to the one commit. `
+
+const NO_GIT =
+  "If `git config plaude.land.mode` prints none in your worktree, or the project's CLAUDE.md forbids agents to commit or push, that wins over " +
+  'every git step here: do not commit, push or land, keep the worktree and return its path, uncommitted true and handoff.commit null. Otherwise uncommitted is false.'
+// The hand-off as recorded: no commit, and the worktree path where the node's Outcome shows it.
+const uncommittedHand = (hand, worktree) =>
+  Object.assign({}, hand, {
+    commit: null,
+    unverified: hand.unverified.concat([{ claim: 'UNCOMMITTED: the work is only in this worktree, not landed', basis: 'reported', where: worktree }]),
+  })
+const checkUncommitted = (worktree, tests) =>
+  `The work is uncommitted in ${worktree}, there is no commit: compare files to \`git -C ${worktree} status --porcelain -uall\`, read ` +
+  `\`git -C ${worktree} diff HEAD\` and the untracked files, and re-run each measured command. ` +
+  (tests ? `Tests are declared: run the git:pre-push command from the plan's check: entry in that worktree and report it in ran. ` : '') +
+  `Do not commit, push or land, and keep the worktree; landed is null. `
 
 const ACTIONS = ['retry', 'investigate', 'skip', 'stop']
 
@@ -294,6 +313,7 @@ const tasks = problem
       error: null,
       hand: null,
       worktree: null,
+      uncommitted: false,
       verdictFull: null,
       failed: null,
     }))
@@ -441,7 +461,7 @@ const implementBrief = (t, more) => {
   return (
     `Implement plan ${t.id}. ${continuing(more)}First run \`${PLANS} path ${t.id}\`: if it does not print the plan's path, the task is not in ` +
     `the plans tree this round was given; do nothing else and return unresolved true, handoff {plan: ${t.id}, finished: false, ` +
-    `commit: null, files: [], measured: [], decided: [], unverified: []}, land {result: none, sha: null, why: ""}, worktree null, left null. ` +
+    `commit: null, files: [], measured: [], decided: [], unverified: []}, land {result: none, sha: null, why: ""}, worktree null, left null, uncommitted false. ` +
     `Otherwise unresolved is false. ` +
     (more ? '' : `You are started in the launching session's repo, which may not be the task's: make your own ` +
     `worktree in the repo ${t.cwd}: toplevel is \`git -C ${t.cwd} rev-parse --show-toplevel\`, short is six hex characters you choose ` +
@@ -449,8 +469,8 @@ const implementBrief = (t, more) => {
     `-b plaude/${t.id}-<short>\`. `) +
     `Work only there. When you land, \`${land}\` runs from that worktree; after a successful land ` +
     `remove it (\`git -C ${t.cwd} worktree remove <worktree>\`) and return worktree null; otherwise leave it and return its absolute path. ` +
-    `Commit with a \`plan: ${t.id}\` trailer. ${landing}${retry} ${TIME_LIMIT} Return {handoff, land, worktree, unresolved, left}: the hand-off ` +
-    `schema, land, the worktree, unresolved and left. Put in measured only what you ran.`
+    `Commit with a \`plan: ${t.id}\` trailer. ${landing}${retry} ${TIME_LIMIT} ${NO_GIT} Return {handoff, land, worktree, unresolved, left, uncommitted}: the hand-off ` +
+    `schema, land, the worktree, unresolved, left and uncommitted. Put in measured only what you ran.`
   )
 }
 
@@ -462,11 +482,13 @@ const verifyEvents = (t) => {
 
 const verifyBrief = (t) =>
   `Verify the hand-off for plan ${t.id} (read it with \`${PLANS} path ${t.id}\`). You did not write the code. ` +
-  `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${t.continued ? severalCommits(t.id) : ''}Tests are declared: run the ` +
-  `git:pre-push command from the plan's check: entry inside the implementer's worktree (${t.worktree}) at the commit, ` +
-  `report it in ran. On pass run \`${land}\` there and, on LANDED, \`${afterLand}\`, then remove the worktree with ` +
-  `\`git worktree remove\`; on a failure leave it. ` +
-  `${verifyEvents(t)}Then run ` +
+  (t.uncommitted
+    ? checkUncommitted(t.worktree, true)
+    : `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${t.continued ? severalCommits(t.id) : ''}Tests are declared: run the ` +
+    `git:pre-push command from the plan's check: entry inside the implementer's worktree (${t.worktree}) at the commit, ` +
+    `report it in ran. On pass run \`${land}\` there and, on LANDED, \`${afterLand}\`, then remove the worktree with ` +
+    `\`git worktree remove\`; on a failure leave it. ${verifyEvents(t)}`) +
+  `Then run ` +
   `\`${PLANS} gate PreToolUse:Agent </dev/null\` and take gate from its last output line and its exit code, not from the ` +
   `absence of output: \`GATES GO\` with exit 0 is GO; any other last line, with exit 2, is the other value (the line names the reasons). Return verdict (the verdict schema), land {result: LANDED, LAND_FAIL or ` +
   `none, sha, why} and gate. Hand-off: ${JSON.stringify(t.hand)}`
@@ -520,7 +542,9 @@ const runTask = async (t) => {
     return unfinished(t, 'not finished', owes)
   }
   t.worktree = out.worktree
-  t.hand = fixPlan(t, 'handoff', out.handoff)
+  t.uncommitted = !!out.uncommitted
+  if (t.uncommitted && !t.worktree) return unfinished(t, 'uncommitted, but no worktree returned', owes)
+  t.hand = fixPlan(t, 'handoff', t.uncommitted ? uncommittedHand(out.handoff, t.worktree) : out.handoff)
   let land = out.land
   let verdict = null
   if (t.tests) {
@@ -540,8 +564,10 @@ const runTask = async (t) => {
     verdict = fixPlan(t, 'verdict', checked.verdict)
     land = checked.land
   }
+  // set here, not by an agent: not LANDED, so a `landed` dependent does not start
+  if (t.uncommitted) land = { result: 'UNCOMMITTED', sha: null, why: '', worktree: t.worktree }
   t.verdictFull = verdict
-  t.attempts.push({ commit: out.handoff.commit, verdict: verdict ? verdict.verdict : null, land, onFail: null })
+  t.attempts.push({ commit: t.hand.commit, verdict: verdict ? verdict.verdict : null, land, onFail: null })
   for (const l of t.locks) heldLocks.delete(l)
   t.state = 'finished'
 }

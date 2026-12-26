@@ -115,16 +115,20 @@ const HANDOFF = {
   },
 }
 
+// `plaude.land.mode none`: the work stays uncommitted in its worktree. The implementer says so in one typed field.
+const UNCOMMITTED = { type: 'boolean', description: 'true when the work was left uncommitted in the worktree because the repo or its CLAUDE.md says agents do not commit' }
+
 // The implementer's return: the hand-off, and the worktree it made in the node's repo (the verifier uses the
 // same one; null once it was removed after a successful land).
 const IMPLEMENTED = {
   type: 'object',
   additionalProperties: false,
-  required: ['handoff', 'worktree', 'left'],
+  required: ['handoff', 'worktree', 'left', 'uncommitted'],
   properties: {
     handoff: HANDOFF,
     worktree: { type: ['string', 'null'], description: 'absolute path of the worktree the implementer made; null when it removed it after landing' },
     left: { type: ['string', 'null'], description: 'null when finished; else exactly what remains, for a fresh agent on the same worktree' },
+    uncommitted: UNCOMMITTED,
   },
 }
 
@@ -172,7 +176,7 @@ const unfinishedWork = (out) => !out.handoff.finished && !!out.left && !!out.wor
 const continuing = (more) =>
   more
     ? `An earlier agent ran out of time on this task. Do not make a new worktree: continue in ${more.worktree}, on its branch, ` +
-      `where its commits are. What is left: ${JSON.stringify(more.left)}. Your hand-off reports your own work. `
+      `where its ${more.uncommitted ? 'uncommitted changes' : 'commits'} are. What is left: ${JSON.stringify(more.left)}. Your hand-off reports your own work. `
     : ''
 // One hand-off for the whole step: the last agent's, with what the earlier ones reported.
 const joined = (a, b) =>
@@ -185,6 +189,21 @@ const joined = (a, b) =>
   })
 const severalCommits = (id) =>
   `Several agents did this work in several commits: compare files to \`git log --name-only --grep 'plan: ${id}' <commit>\`, not to the one commit. `
+
+const NO_GIT =
+  "If `git config plaude.land.mode` prints none in your worktree, or the project's CLAUDE.md forbids agents to commit or push, that wins over " +
+  'every git step here: do not commit, push or land, keep the worktree and return its path, uncommitted true and handoff.commit null. Otherwise uncommitted is false.'
+// The hand-off as recorded: no commit, and the worktree path where the node's Outcome shows it.
+const uncommittedHand = (hand, worktree) =>
+  Object.assign({}, hand, {
+    commit: null,
+    unverified: hand.unverified.concat([{ claim: 'UNCOMMITTED: the work is only in this worktree, not landed', basis: 'reported', where: worktree }]),
+  })
+const checkUncommitted = (worktree, tests) =>
+  `The work is uncommitted in ${worktree}, there is no commit: compare files to \`git -C ${worktree} status --porcelain -uall\`, read ` +
+  `\`git -C ${worktree} diff HEAD\` and the untracked files, and re-run each measured command. ` +
+  (tests ? `Tests are declared: run the git:pre-push command from the plan's check: entry in that worktree and report it in ran. ` : '') +
+  `Do not commit, push or land, and keep the worktree; landed is null. `
 
 const parent = args && args.parent
 // The plans tree the parent lives in. The launching session's PLANS_DIR is its own fence, not necessarily the
@@ -358,39 +377,43 @@ while (true) {
     if (more) continuations += 1
     const out = await spawn(
       `Implement plan ${node}. ${continuing(more)}${nodeText}${more ? '' : makeText}${removeText} Commit with a ` +
-        `\`plan: ${node}\` trailer. ${landing}${retryNote} ${TIME_LIMIT} Return {handoff, worktree, left}: the hand-off schema, the worktree and left; put in measured only what you ran.`,
+        `\`plan: ${node}\` trailer. ${landing}${retryNote} ${TIME_LIMIT} ${NO_GIT} Return {handoff, worktree, left, uncommitted}: the hand-off schema, the worktree, left and uncommitted; put in measured only what you ran.`,
       { agentType: 'implementer', model: implementModel, schema: IMPLEMENTED, label: `implement ${node}`, phase: 'implement' },
     )
     if (!out) return result('error', { error: 'implementer returned nothing', node, worktree: more && more.worktree })
     implemented = more ? Object.assign({}, out, { handoff: joined(implemented.handoff, out.handoff) }) : out
     more = unfinishedWork(out) ? out : null
   } while (more && continued < CONTINUATIONS && ++continued)
-  const hand = implemented.handoff
   const worktree = implemented.worktree
+  const uncommitted = !!implemented.uncommitted
   // Still unfinished: no verifier, so nothing lands it; the result says what remains and where.
-  if (!hand.finished) return result('finished-false', { node, worktree, left: implemented.left })
+  if (!implemented.handoff.finished) return result('finished-false', { node, worktree, left: implemented.left })
+  if (uncommitted && !worktree) return result('error', { error: 'uncommitted, but no worktree returned', node })
+  const hand = uncommitted ? uncommittedHand(implemented.handoff, worktree) : implemented.handoff
   // Agents were measured filling plan with prose: the script fixes it to the id it knows.
   const handoff = Object.assign({}, hand, { plan: node })
 
   phase('verify')
-  const verifyBrief = pass.tests
+  const verifyBrief = uncommitted
+    ? checkUncommitted(worktree, pass.tests)
+    : `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${continued ? severalCommits(node) : ''}` + (pass.tests
     ? `Tests are declared: run the git:pre-push command from the plan's check: entry inside the implementer's worktree (${worktree}) at the commit, ` +
       `report it in ran. On pass run \`plaude-land </dev/null\` from that worktree, then \`plaude-ff </dev/null\`, and return the sha after LANDED in landed ` +
       `(null if not landed); after a successful land remove the worktree with \`git worktree remove\`, otherwise leave it. Never run git merge or commit in the main checkout.`
     : `No tests are declared; the implementer already landed: check its commit on origin/main. Return landed null.` +
-      (worktree ? ` The implementer left its worktree at ${worktree}; inspect it there.` : '')
+      (worktree ? ` The implementer left its worktree at ${worktree}; inspect it there.` : ''))
   const verdictRaw = await spawn(
     `Verify the hand-off for plan ${node} (read it with \`${PLANS} path ${node}\`). You did not write the code. ` +
-      `Compare files to \`git show --name-only <commit>\` and re-run each measured command. ${continued ? severalCommits(node) : ''}${verifyBrief} ` +
+      `${verifyBrief} ` +
       `Hand-off: ${JSON.stringify(handoff)}`,
     { agentType: 'verifier', model: verifyModel, schema: VERDICT, label: `verify ${node}`, phase: 'verify' },
   )
   if (!verdictRaw) return result('error', { error: 'verifier returned nothing', node })
   // plaude-land rebases, so the verifier's landed sha replaces the hand-off's commit; the verdict keeps
   // landed (string or null), which plans record accepts.
-  const { landed } = verdictRaw
   const verdict = Object.assign({}, verdictRaw, { plan: node })
-  if (landed) handoff.commit = landed
+  if (uncommitted) verdict.landed = null
+  if (verdict.landed) handoff.commit = verdict.landed
 
   phase('judge')
   const decision = await spawn(
@@ -399,10 +422,12 @@ while (true) {
       `You write no status and no Outcome; make any shape call yourself (on investigate, file a draft child under ${node}). A step must fit one agent's 10 minutes: any child you file is that small. ` +
       `Return the judge schema. On a pass: record is done, trial or live (live for a finished step on a multi-step node), ` +
       `note or null, noHold false, onFail null. On a fail: record null, onFail is retry, investigate, skip or stop ` +
-      `(reason at most 200 characters), noHold true only for retry. next is the child of ${parent} to run after this one, or null.`,
+      `(reason at most 200 characters), noHold true only for retry. next is the child of ${parent} to run after this one, or null.` +
+      (uncommitted ? ` This work is UNCOMMITTED, not landed: record is never done, and next is no child that needs ${node} \`landed\`.` : ''),
     { agentType: 'planner', schema: JUDGE, label: `judge ${node}`, phase: 'judge' },
   )
   if (!decision) return result('error', { error: 'judge returned nothing; node left as is', node })
+  if (uncommitted && decision.record === 'done') decision.record = 'trial'
 
   phase('shell')
   const shell = await spawn(
@@ -413,7 +438,7 @@ while (true) {
   if (!shell.recorded) return result('error', { error: shell.error || 'plans record failed', node })
   pass = fold(decision, shell)
   lastRecorded = node
-  steps.push({ plan: node, commit: handoff.commit, verdict: verdict.verdict, onFail: pass.onFail })
+  steps.push(Object.assign({ plan: node, commit: handoff.commit, verdict: verdict.verdict, onFail: pass.onFail }, uncommitted ? { uncommitted: worktree } : {}))
 
   if (pass.gate === 'NO-GO') return result('no-go')
 

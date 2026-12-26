@@ -141,6 +141,13 @@ class Structure(unittest.TestCase):
         for name in ("HANDOFF", "VERDICT"):
             self.assertEqual(const_text(read(SCRIPT), name), const_text(read(STEP_LOOP), name), name)
 
+    def test_no_git_text_byte_equal_to_step_loop(self):
+        def shared(path):
+            text = read(path)
+            start = text.index("const NO_GIT =")
+            return text[start:text.index("\n\n", start)]
+        self.assertEqual(shared(SCRIPT), shared(STEP_LOOP))
+
     def test_lint_is_clean(self):
         done = subprocess.run([sys.executable, PLANS, "round", "lint", SCRIPT], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
@@ -213,6 +220,7 @@ const agent = async (prompt, opts) => {
       : landFail ? { result: 'LAND_FAIL', sha: null, why: 'x' } : { result: 'LANDED', sha: 'abc1234', why: '' }
     out = (sc.implNull || []).indexOf(id) >= 0 ? null
       : { handoff: { plan: sc.prosePlan ? 'I implemented the thing' : id, finished: true, commit: 'abc1234', files: [], measured: [], decided: [], unverified: [] }, land }
+    if (out && (sc.uncommitted || []).indexOf(id) >= 0) Object.assign(out, { uncommitted: true, worktree: '/wt/' + id })
     // sc.partial[id]: how many of the task's first implementers run out of time
     runs[id] = (runs[id] || 0) + 1
     if (out && runs[id] <= ((sc.partial || {})[id] || 0)) {
@@ -357,6 +365,28 @@ class Behaviour(unittest.TestCase):
         out = self.run_round(table([task("a"), task("b")]), partial={"a": 2})
         self.assertEqual(self.recorded(out), ["a", "b"])
         self.assertEqual((out["result"]["stoppedBecause"], out["result"]["agents"]), ("done", 6))
+
+    def test_uncommitted_is_recorded_with_its_worktree_and_does_not_count_as_landed(self):
+        for tests in (True, False):
+            args = table([task("a", tests=tests), task("b", landed=["a"]), task("c", after=["a"])], answers=[rec("a")])
+            paused = self.run_round(dict(args, answers=[]), uncommitted=["a"])
+            (entry,) = paused["result"]["toRecord"]
+            self.assertEqual((entry["land"]["result"], entry["land"]["worktree"]), ("UNCOMMITTED", "/wt/a"))
+            self.assertIsNone(entry["handoff"]["commit"])
+            self.assertEqual(entry["handoff"]["unverified"][-1]["where"], "/wt/a")
+            out = self.run_round(args, uncommitted=["a"])
+            self.assertEqual(self.row(out, "b")["prereq"], "a")
+            self.assertEqual(self.recorded(out), ["c"])
+            self.assertEqual(out["result"]["stoppedBecause"], "done", "not a failure")
+
+    def test_uncommitted_continuation_and_verifier_read_the_diff(self):
+        out = self.run_round(table([task("a")]), uncommitted=["a"], partial={"a": 1})
+        self.assertIn("plaude.land.mode", out["by"]("implement")[0]["prompt"])
+        self.assertIn("where its uncommitted changes are", out["by"]("implement")[1]["prompt"])
+        verify = out["by"]("verify")[0]["prompt"]
+        self.assertIn("git -C /wt/a diff HEAD", verify)
+        for word in ("git show", "git log", "plaude-land"):
+            self.assertNotIn(word, verify)
 
     def test_no_go_in_args_spawns_nothing_and_pauses(self):
         out = self.run_round(table([task("a"), task("b")], gate="NO-GO"))

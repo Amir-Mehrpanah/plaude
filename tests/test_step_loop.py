@@ -196,14 +196,14 @@ const agent = async (prompt, opts) => {
   const stage = opts.label.split(' ')[0]
   if (stage === 'open' || stage === 'judge') {
     return opts.label === 'open judge' ? { next: 'n' } : stage === 'open'
-      ? { recorded: true, gate: 'GO', remaining: 1, held: [], tests: true }
+      ? { recorded: true, gate: 'GO', remaining: 1, held: [], tests: !sc.untested }
       : { record: 'done', note: null, noHold: false, onFail: null, next: null }
   }
   if (stage === 'shell') return { recorded: true, gate: 'GO', remaining: 0, held: [], tests: false }
-  if (stage === 'verify') return { plan: 'n', verdict: 'pass', ran: [], disagreements: [] }
+  if (stage === 'verify') return { plan: 'n', verdict: 'pass', landed: 'def5678', ran: [], disagreements: [] }
   runs += 1
   const finished = runs > sc.partial
-  return { worktree: '/wt', left: finished ? null : 'rest ' + runs,
+  return { worktree: '/wt', uncommitted: !!sc.uncommitted, left: finished ? null : 'rest ' + runs,
     handoff: { plan: 'n', finished, commit: finished ? null : 'abc1234', files: ['f' + runs], measured: [], decided: [], unverified: [] } }
 }
 new AsyncFunction('args', 'agent', 'phase', 'log', body)({ parent: 'p', maxAgents: sc.maxAgents === null ? undefined : sc.maxAgents, plansDir: sc.plansDir }, agent, () => {}, () => {})
@@ -213,8 +213,9 @@ new AsyncFunction('args', 'agent', 'phase', 'log', body)({ parent: 'p', maxAgent
 
 @unittest.skipUnless(shutil.which("node"), "node not on PATH")
 class Continuations(unittest.TestCase):
-    def run_loop(self, partial, max_agents, plans_dir=None):
-        done = subprocess.run(["node", "-e", DRIVER, SCRIPT, json.dumps({"partial": partial, "maxAgents": max_agents, "plansDir": plans_dir})],
+    def run_loop(self, partial, max_agents, plans_dir=None, **scenario):
+        done = subprocess.run(["node", "-e", DRIVER, SCRIPT,
+                               json.dumps(dict(scenario, partial=partial, maxAgents=max_agents, plansDir=plans_dir))],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               universal_newlines=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -251,6 +252,31 @@ class Continuations(unittest.TestCase):
             self.assertEqual(len(out["implement"]), 5, max_agents)
             self.assertEqual(out["result"]["stoppedBecause"], "finished-false")
             self.assertEqual((out["result"]["agents"], out["result"]["continuations"]), (7, 4))
+
+    def test_uncommitted_step_is_read_from_its_diff_and_recorded_as_trial_with_its_worktree(self):
+        for untested in (False, True):
+            out = self.run_loop(1, 6, uncommitted=True, untested=untested)
+            self.assertIn("plaude.land.mode", out["implement"][0])
+            self.assertIn("where its uncommitted changes are", out["implement"][1])
+            verify = out["verify"][0]
+            self.assertIn("git -C /wt diff HEAD", verify)
+            self.assertEqual("git:pre-push" in verify, not untested)
+            for word in ("git show", "git log", "plaude-land"):
+                self.assertNotIn(word, verify)
+            shell = [c["prompt"] for c in out["calls"] if c["label"] == "shell n"][0]
+            self.assertIn("record --trial`", shell)
+            self.assertIn('"where":"/wt"', shell)
+            self.assertIn('"commit":null', shell)
+            self.assertIn('"landed":null', shell)
+            (step,) = out["result"]["steps"]
+            self.assertEqual((step["uncommitted"], step["commit"]), ("/wt", None))
+            self.assertEqual(out["result"]["stoppedBecause"], "done")
+
+    def test_committed_step_is_recorded_as_judged_at_the_landed_sha(self):
+        out = self.run_loop(0, 6)
+        shell = [c["prompt"] for c in out["calls"] if c["label"] == "shell n"][0]
+        self.assertIn("record --done`", shell)
+        self.assertEqual(out["result"]["steps"][0]["commit"], "def5678")
 
     def test_last_left_is_returned_with_the_worktree(self):
         result = self.run_loop(99, 6)["result"]
