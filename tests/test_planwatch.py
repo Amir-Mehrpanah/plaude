@@ -316,7 +316,10 @@ class Events(Watch):
 
 class Running(Watch):
     """`plans watch --ensure | --run | --stop`, with short intervals. Every
-    test stops its watch in cleanup, through the lock, and checks it is gone."""
+    test stops its watch in cleanup, through the lock, and checks it is gone. A
+    killed test run does no cleanup, so each watch also gets a short lifetime."""
+
+    LIFETIME = "60"
 
     def setUp(self):
         super().setUp()
@@ -353,11 +356,9 @@ class Running(Watch):
     def kinds(self):
         return [line.split(" ")[1] for line in self.events()]
 
-    def ensure(self, interval="0.1", lifetime=None):
-        args = ["watch", "--ensure", "--interval", interval]
-        if lifetime:
-            args += ["--lifetime", lifetime]
-        result = self.run_plans(*args)
+    def ensure(self, *args, lifetime=LIFETIME, env=None):
+        result = self.run_plans("watch", "--ensure", "--interval", "0.1",
+                                "--lifetime", lifetime, *args, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
@@ -396,7 +397,7 @@ class Running(Watch):
     def test_parallel_ensures_leave_one_watch(self):
         procs = [subprocess.Popen(
             [sys.executable, os.path.join(TOOLS, "plantree.py"), "--plans-dir", self.plans,
-             "watch", "--ensure", "--interval", "0.1"],
+             "watch", "--ensure", "--interval", "0.1", "--lifetime", self.LIFETIME],
             stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, env=base.clean_environ())
             for _ in range(4)]
         for proc in procs:
@@ -434,8 +435,7 @@ class Running(Watch):
             return False
 
     def commit_wakes_wait(self, env=None):
-        result = self.run_plans("watch", "--ensure", "--interval", "0.1", env=env)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.ensure(env=env)
         self.assertTrue(self.until(lambda: "WATCH_START" in self.kinds()))
         # Not a sleep: under load the first sample took longer than any fixed pause,
         # the commit landed before the baseline, and no MAIN_MOVED ever came.
@@ -460,6 +460,16 @@ class Running(Watch):
         time.sleep(0.5)
         self.assertEqual(self.kinds().count("MAIN_MOVED"), 1)
 
+    def slow_git(self):
+        """An environment whose git takes 1.5 s."""
+        shim = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, shim, True)
+        path = os.path.join(shim, "git")
+        with open(path, "w") as handle:
+            handle.write('#!/bin/sh\nsleep 1.5\nexec {} "$@"\n'.format(shutil.which("git")))
+        os.chmod(path, 0o755)
+        return {"PATH": shim + os.pathsep + os.environ.get("PATH", "")}
+
     def test_commit_yields_one_main_moved_and_wakes_wait(self):
         self.commit_wakes_wait()
 
@@ -467,28 +477,14 @@ class Running(Watch):
         # A git that takes 1.5 s makes the first sample slower than the pause the
         # test used to rely on; this failed every time before the test waited for
         # the baseline.
-        shim = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, shim, True)
-        real = shutil.which("git")
-        path = os.path.join(shim, "git")
-        with open(path, "w") as handle:
-            handle.write('#!/bin/sh\nsleep 1.5\nexec {} "$@"\n'.format(real))
-        os.chmod(path, 0o755)
-        self.commit_wakes_wait(env={"PATH": shim + os.pathsep + os.environ.get("PATH", "")})
+        self.commit_wakes_wait(env=self.slow_git())
 
     def test_commit_right_after_watch_start_is_reported(self):
         # Deterministic: a git that takes 1.5 s, and a commit the moment WATCH_START
         # appears, before any loop sample could have run. The baseline used to be
         # taken after WATCH_START, so this commit became the baseline and no
         # MAIN_MOVED followed `plans wait --after <WATCH_START line>`.
-        shim = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, shim, True)
-        with open(os.path.join(shim, "git"), "w") as handle:
-            handle.write('#!/bin/sh\nsleep 1.5\nexec {} "$@"\n'.format(shutil.which("git")))
-        os.chmod(os.path.join(shim, "git"), 0o755)
-        env = {"PATH": shim + os.pathsep + os.environ.get("PATH", "")}
-        result = self.run_plans("watch", "--ensure", "--interval", "0.1", env=env)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.ensure(env=self.slow_git())
         self.assertTrue(self.until(lambda: "WATCH_START" in self.kinds(), patience=30.0))
         before = len(self.events())
         self.assertEqual(self.kinds()[before - 1], "WATCH_START")
@@ -531,6 +527,22 @@ class Running(Watch):
         self.assertTrue(self.until(lambda: not self.alive(pid)))
         self.assertRegex(self.events()[-1], r"WATCH_STOP {} SIGTERM$".format(pid))
 
+    def test_stop_during_a_slow_baseline_skips_the_first_sample(self):
+        self.ensure(env=self.slow_git())
+        pid = self.pid()
+        self.assertEqual(self.run_plans("watch", "--stop").stdout,
+                         "stopped watch {}\n".format(pid))
+
+    def test_stop_right_after_a_restart_finds_the_new_watch(self):
+        self.ensure()
+        old = self.pid()
+        self.run_plans("watch", "--stop")
+        # In process, so nothing but ensure itself gives the new watch time to start.
+        line = planwatch.ensure(self.plans, "t", 0.1, float(self.LIFETIME))
+        stopped = planwatch.stop(self.plans, "t")
+        self.assertNotIn("watch {} ".format(old), line)
+        self.assertEqual(stopped, "stopped " + " ".join(line.split(" ")[:2]))
+
     def test_run_exits_at_once_when_the_lock_is_held(self):
         self.ensure()
         pid = self.pid()
@@ -544,6 +556,9 @@ class Running(Watch):
 
     def test_wait_starts_the_watch_and_prints_only_its_contract(self):
         result = self.run_plans("wait", "--after", "0", "--timeout", "0")
+        # `wait` takes no --lifetime: age the keepalive to leave this watch LIFETIME too
+        aged = time.time() - planwatch.LIFETIME + float(self.LIFETIME)
+        os.utime(os.path.join(self.plans, ".plaude", "watch.keepalive"), (aged, aged))
         self.assertTrue(planwatch.lock_held(self.lock()))
         self.assertRegex(result.stdout, r"^TIMEOUT \d+\n$")
         self.assertEqual(result.returncode, 1)
@@ -632,8 +647,7 @@ class Running(Watch):
 
     def test_hanging_check_is_no_go_with_the_timeout_reason(self):
         self.gated('#!/bin/sh\nsleep 30\n')
-        result = self.run_plans("watch", "--ensure", "--interval", "0.1", "--timeout", "0.5")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.ensure("--timeout", "0.5")
         self.assertTrue(self.until(lambda: len(self.changes()) == 1, patience=10))
         self.assertRegex(self.changes()[0], r"^GATE_CHANGE Stop NO-GO .*timed out after 0\.5s")
 

@@ -93,6 +93,9 @@ class Watcher(Leaky):
             def __init__(self, argv, **kwargs):
                 started.append((argv, kwargs))
 
+            def poll(self):
+                return 0
+
         saved = subprocess.Popen
         subprocess.Popen = Recorder
         try:

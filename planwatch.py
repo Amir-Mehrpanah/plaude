@@ -333,7 +333,8 @@ def status_line(plans_dir, project):
 def ensure(plans_dir, project, interval=None, lifetime=None, timeout=None):
     """`plans watch --ensure`: touch the keepalive, start a watch unless the lock
     is held, and return the status line. Two concurrent calls may both spawn; the
-    loser of the `--run` lock exits at once."""
+    loser of the `--run` lock exits at once. Waits up to 5 s until the child holds
+    the lock or has exited, so a `--stop` after this call finds the watch."""
     import subprocess
     import sys
     touch(state_path(plans_dir, project, KEEPALIVE_FILE))
@@ -350,9 +351,13 @@ def ensure(plans_dir, project, interval=None, lifetime=None, timeout=None):
             command += ["--timeout", str(timeout)]
         with open(state_path(plans_dir, project, LOG_FILE), "ab") as log:
             # detached, it outlives its starter: no session-only variable goes with it
-            subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                             start_new_session=True, close_fds=True,
-                             env=plantree.detached_env())
+            child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                     start_new_session=True, close_fds=True,
+                                     env=plantree.detached_env())
+        deadline = time.monotonic() + 5.0
+        while (child.poll() is None and lock_pid(lock, patience=0) != child.pid
+               and time.monotonic() < deadline):
+            time.sleep(0.02)
     return status_line(plans_dir, project)
 
 
@@ -555,6 +560,8 @@ def run(plans_dir, project, interval, lifetime, timeout=GATE_TIMEOUT):
         sys.stderr.write("watch baseline failed: {!r}\n".format(error))
         sys.stderr.flush()
     append(events, format_line(time.gmtime(), "WATCH_START", str(pid)))
+    if stopping:  # during the baseline: no sample first
+        why = stopping[0]
     try:
         while why is None:
             try:
