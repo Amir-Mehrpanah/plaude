@@ -1752,7 +1752,7 @@ def instance_sessions(path):
     except subprocess.TimeoutExpired:
         return None
     except OSError:
-        return []
+        return None if tmuxpath.gone() else []
     return [] if listed.returncode == 0 and probe.stdout.strip() else None
 
 

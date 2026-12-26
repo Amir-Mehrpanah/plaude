@@ -6,7 +6,7 @@
 # distro package. The install is a few names on `$PATH`, a few files where
 # Claude Code looks for them, and one directory per skill in ~/.claude/skills,
 # and every one of those is a *symlink into this checkout*, so `git pull` is the update and nothing can drift from the tracked
-# copy (~/.local/bin/plaude-python, which names this machine's Python, is written). That is the whole of it, and it is why this is a shell script and not a
+# copy (~/.local/bin/plaude-python and plaude-tmux, which name this machine's Python and tmux, are written). That is the whole of it, and it is why this is a shell script and not a
 # build system.
 #
 # It also merges templates/settings.json (portable preferences) into your
@@ -382,7 +382,7 @@ if [ -n "$TMUX_BIN" ] && [ -n "$OLD" ] && [ "$(real_path "$OLD")" != "$(real_pat
     for sock in "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/plaude*; do
         [ -S "$sock" ] && [ -x "$OLD" ] || continue
         now="$(limited "$OLD" -S "$sock" display-message -p '#{version}')" || continue
-        [ "$now" != "$TMUX_VERSION" ] || continue
+        [ -n "$now" ] && [ "$now" != "$TMUX_VERSION" ] || continue
         name="$(limited "$OLD" -u -S "$sock" show-options -gqv @plaude_project)"
         RUNNING="$RUNNING${RUNNING:+, }${name:-${sock##*/}}"
     done

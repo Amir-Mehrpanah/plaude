@@ -13,8 +13,8 @@ That is the whole of it, and it is not a package in any sense — no pip, no ven
 no wheel, no distro package. `install.sh` creates two names on `$PATH`, a few
 files where Claude Code looks for them, and one link per skill in
 `~/.claude/skills` (see [Skills](#skills)), and **every one of them is a symlink
-into this checkout** (but `~/.local/bin/plaude-python`, which names this machine's
-Python: see [Live paths](#live-paths)), so `git pull` is the update and nothing can drift from the
+into this checkout** (but `~/.local/bin/plaude-python` and `plaude-tmux`, which name this
+machine's Python and tmux: see [Live paths](#live-paths)), so `git pull` is the update and nothing can drift from the
 tracked copy. It is idempotent: run it again and it says "already" to whatever it
 did last time.
 
@@ -607,6 +607,18 @@ is gone, it names it, says to run `install.sh` again and exits 127; it never pic
 another (`plans gate` still exits 0). It searches only when there is no wrapper.
 The search is in `bin/plaude-findpython`. `$PLAUDE_TOOLS` points at a checkout
 somewhere other than `~/.claude/tools`.
+
+The tmux is chosen the same way: a second menu, `$PLAUDE_TMUX`, and the wrapper
+`~/.local/bin/plaude-tmux`, which every tmux call goes by. The plain `tmux` on `$PATH` is
+used only when there is no wrapper. With no tmux at all the installer warns and goes on:
+`plans` works without one. When the chosen tmux is gone, `plaude` names it and stops; the
+hooks and `plaude-mute` skip their tmux work.
+
+A server that is running keeps its tmux until it exits, and plaude never ends one. When the
+choice changes, `install.sh` names the projects still running under the old tmux. If the new
+one cannot talk to such a server, `plaude` stops and says how to go on: open it with
+`PLAUDE_TMUX=<old path> plaude`, or end it and start again. `plans doctor` lists the servers
+whose version differs. No minimum tmux version is known; 2.7 runs plaude.
 
 ## Mods
 
