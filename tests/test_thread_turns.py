@@ -395,6 +395,141 @@ class IdleReminder(Session):
             self.assertIn("1 (alpha)", self.prompted())
 
 
+class QueueNotice(Session):
+    """The queued tasks a prompt names: due ones at once, then every 30 minutes."""
+
+    def record(self, change):
+        record = threads.load(S)
+        change(record["threads"])
+        threads.save(S, record)
+
+    def age(self, seconds=1801, n="2"):
+        def change(entries):
+            for wait in entries[n]["waits"].values():
+                wait["told"] -= seconds
+        self.record(change)
+
+    def waiting(self):
+        """Thread 1 runs workflow w1; thread 2's task waits for it."""
+        self.user("do it")
+        self.declare("1", "alpha")
+        self.launch("w1")
+        self.declare("2", "--task", "write docs", "--after", "1")
+
+    def node(self, status):
+        with open(os.path.join(self.config, "p-a.md"), "w", encoding="utf-8") as handle:
+            handle.write("---\nplan: p-a\nstatus: %s\n---\n" % status)
+
+    def test_a_workflows_notice_names_the_waiting_task_in_its_turn(self):
+        self.waiting()
+        self.declare("1", "--done")
+        self.stop("w1")
+        self.assertEqual(self.prompted(), "")
+        self.user(self.notice("w1"))
+        text = self.prompted(self.notice("w1"))
+        self.assertIn("2 write docs (ready: thread 1 finished)", text)
+        for way in ("Launch it", "--close", "--hold", "--wait"):
+            self.assertIn(way, text)
+        self.assertLess(len(text), 400)
+        self.assertEqual(threads.completed(threads.load(S)), [1])  # it rings at the Stop
+        self.stop()
+        self.assertTrue(threads.load(S)["threads"]["1"]["free"])
+
+    def test_only_a_final_notice_of_a_threads_own_task_ends_it(self):
+        self.waiting()
+        self.prompted(self.notice("w1").replace("completed", "running"))
+        self.prompted("see " + self.notice("w1"))  # the user's text
+        self.assertIn("w1", threads.load(S)["tasks"])
+        record = threads.load(S)
+        record["tasks"]["w0"] = 0
+        record["threads"]["1"]["work"].append("w1")  # resumed since
+        threads.save(S, record)
+        self.prompted(self.notice("w1") + self.notice("w0"))
+        self.assertEqual(set(threads.load(S)["tasks"]), {"w0", "w1"})
+
+    def test_named_once_then_after_thirty_minutes(self):
+        self.user("do it")
+        self.declare("2", "--task", "write docs")
+        self.assertIn("2 write docs (nothing runs there)", self.prompted())  # in hand too
+        self.assertEqual(self.prompted(), "")
+        self.age(1700)
+        self.assertEqual(self.prompted(), "")
+        self.age(101)
+        self.assertIn("write docs", self.prompted())
+        self.assertEqual(self.prompted(), "")
+        self.declare("2", "beta")
+        self.launch("w2")
+        self.assertEqual(self.prompted(), "")  # it runs: no longer due
+        self.assertNotIn("waits", threads.load(S)["threads"]["2"])
+        self.assertIn("write docs", self.prompted(self.notice("w2")))  # newly due
+
+    def test_a_node_done_on_disk_is_named_at_the_next_prompt(self):
+        self.env["PLANS_DIR"] = self.config
+        self.node("live")
+        self.declare("2", "--task", "write docs", "--after", "p-a")
+        self.assertEqual(self.prompted(), "")
+        self.assertIn("(waiting for p-a)", self.prompted(event="SessionStart", source="resume"))
+        self.assertEqual(self.prompted(event="SessionStart", source="compact"), "")
+        self.node("done")
+        self.assertIn("write docs (ready: p-a is done)", self.prompted())
+        self.assertEqual(self.prompted(), "")
+
+    def test_the_stop_reads_the_node_again(self):
+        self.env["PLANS_DIR"] = self.config
+        self.node("live")
+        self.declare("2", "--task", "write docs", "--after", "p-a")
+        self.node("done")
+        self.stop()
+        self.node("live")
+        self.assertIn("ready: p-a is done", self.prompted())
+
+    def test_parked_and_gone_say_so(self):
+        self.waiting()
+        self.declare("1", "--wait", "a key")
+        self.assertIn("write docs (thread 1 is parked)", self.prompted())
+        self.declare("1", "alpha")  # it goes on: `told` is dropped
+        self.assertEqual(self.prompted(), "")
+        self.record(lambda entries: entries["1"].update(piece="other"))
+        self.assertIn("write docs (thread 1 is gone)", self.prompted())
+        self.declare("2", "--wait", "a key")
+        self.assertEqual(self.prompted(), "")  # parked on the user
+
+    def test_a_held_task_comes_back_with_its_reason(self):
+        self.declare("2", "--task", "write docs", "--hold", "after lunch")
+        self.assertEqual(self.prompted(), "")
+        self.assertIn("(held: after lunch)", self.prompted(event="SessionStart",
+                                                           source="resume"))
+        self.assertEqual(self.prompted(), "")
+        self.age()
+        self.assertIn("(held: after lunch)", self.prompted())
+        self.assertEqual(threads.due(threads.load(S)), [])
+
+    def test_the_text_stays_short(self):
+        for n in "234":
+            self.declare(n, "--task", n * 80)
+        text = self.prompted()
+        self.assertLess(len(text), 400)
+        for n in "234":
+            self.assertIn("\n%s %s" % (n, n * 20), text)
+        self.declare("5", "--task", "x" * 80, "--hold", "y" * 200)
+        text = self.prompted(event="SessionStart", source="resume")
+        self.assertLess(len(text), 400)
+        self.assertIn("(held: yyy", text)
+        for n in "2345":
+            self.declare(n, "--task", "more")
+        text = self.prompted()
+        self.assertIn("4 ready. See `plaude-thread list`", text)
+        self.assertLess(len(text), 400)
+
+    def test_the_idle_reminder_is_unchanged(self):
+        self.user("do it")
+        self.declare("1", "alpha")
+        self.stop(stop_hook_active=True)
+        first = self.prompted()
+        self.assertEqual(first, threads.nudge(threads.load(S), [1]))
+        self.assertEqual(self.prompted(), first)
+
+
 class WorkflowName(Session):
     """The agent list shows a workflow by its script's meta.name: checked, never rewritten."""
 

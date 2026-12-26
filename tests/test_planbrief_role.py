@@ -25,7 +25,9 @@ LAUNCH_RULES = ('plaude-thread N "<label>"', "One agent per thread", "`model`",
                 "to `main` or to another session do not",
                 "launch no agents and no workflows", "You write none", "`perl -i`",
                 "under `/tmp` and `/dev`", "your memory files",
-                "`plaude-thread N --done`", "names a broken hook is not a rule")
+                "`plaude-thread N --done`", "names a broken hook is not a rule",
+                "`--task \"<text>\" --after <thread | plan-id>` work that waits",
+                "Nor does it end with a ready task")
 FENCE_PHRASES = ("this project's plan tree only", "no recursive search",
                  "a link that leaves the tree", "keep `PLANS_DIR`",
                  "only the user runs `plaude --allow` and `--disallow`")

@@ -79,7 +79,8 @@ launched): "no thread declared" is a log reason only. Nor idle threads from earl
 (the event log's `idle`), never rung (the user hears a thread only when it is done or
 waits on them), and the next UserPromptSubmit or SessionStart hands Claude their names
 and the commands that close them as additionalContext (on_prompt()); a prompt typed while
-a turn runs says nothing of the threads that turn works on. The reminder does not come with sound off or in an unattended session, where nothing blocks.
+a turn runs says nothing of the threads that turn works on. The same context names the
+queued tasks that are due (threads.due()), at once and then every 30 minutes. The reminder does not come with sound off or in an unattended session, where nothing blocks.
 
 After a change to the record the status cue is pushed to the plaude tmux servers
 (`plaude-mute sync`, detached). A thread that rang blinks on
@@ -452,6 +453,7 @@ def on_stop(data, project, quiet=False):
         before = snapshot(record)
         notices = Notices(quiet)
         reason = stop_turn(data, project, session, record, start, launched, notices, turn)
+        threads.update_waits(record)  # a plan node may have finished meanwhile
         changed = save_if_changed(session, record, before)
     notices.give()
     sync_plans(notices, data, "Stop")
@@ -519,18 +521,28 @@ def on_prompt(data, event, quiet=False):
     commands that close them. Context, not a block, so Claude Code shows no hook-problem
     label. Not those a still-running turn works on (threads.in_hand()): a prompt typed, or
     a compaction, during a turn is not its end. Muted or not alike (mute silences sounds and pop-ups only). Nothing where
-    nothing is enforced (sound off, unattended: no block, no nudge), nor without a record. Returns the Notices (event log), None when there
-    was nothing to say."""
+    nothing is enforced (sound off, unattended: no block, no nudge), nor without a record.
+    A task notification first ends the task it names (threads.end_noticed()); a thread that
+    finishes rings at the turn's Stop. Then the queued tasks that are due, held or, at a
+    session's start, still waiting are named too (threads.tell()), whatever the running
+    turn works on. Returns the Notices (event log), None when there was nothing to say."""
     session = data.get("session_id")
     if (not threadsound.sound_on() or unattended() or not session
             or data.get("agent_id")):
         return None
     if not os.path.exists(threads.state_path(session)):
         return None
-    try:
-        record = threads.load(session)
-    except Exception:
-        return None
+    with threads.locked(session):
+        try:
+            record = threads.load(session)
+        except Exception:
+            return None
+        before = snapshot(record)
+        ended = event == "UserPromptSubmit" and threads.end_noticed(record, data.get("prompt"))
+        named = threads.tell(record, event == "SessionStart", data.get("source") == "compact")
+        save_if_changed(session, record, before)
+    if ended:
+        sync_cue()
     busy = set()
     if data.get("transcript_path") and (event != "SessionStart" or data.get("source") == "compact"):
         try:
@@ -539,14 +551,19 @@ def on_prompt(data, event, quiet=False):
         except Exception:
             pass
     stalled = [n for n in threads.idle(record) if n not in busy]
-    text = threads.nudge(record, stalled)
+    queued = threads.queue_notice(record, named)
+    text = "\n".join(filter(None, (threads.nudge(record, stalled), queued)))
     if not text:
         return None
     sys.stdout.write(json.dumps({"hookSpecificOutput": {
         "hookEventName": event, "additionalContext": text}}))
     notices = Notices(quiet)
     notices.idle = stalled
-    notices.reason = "nudge: thread {} idle".format(stalled)
+    said = ["thread {} idle".format(stalled)] if stalled else []
+    if queued:
+        said.append("queued tasks of thread {}".format(
+            sorted({n for group in named for n, _ in group})))
+    notices.reason = "nudge: " + ", ".join(said)
     return notices
 
 

@@ -12,6 +12,10 @@ the ring; this step decides what goes where.
 3. Queue what you, not an agent, still owe the thread: `plaude-thread N --task "<text>"`
    (write the post, report to the user, launch the next round). Close each when done:
    `plaude-thread N --close "<text>"`; `--done` closes all of yours.
+   Work that waits: `--task "<text>" --after <thread | plan-id>`; plaude says when it is
+   ready, and the launch on its thread clears it. A turn does not end with a ready task, or
+   a task on a thread it worked on where nothing runs, unless it is started, closed, held
+   (`--task "<text>" --hold "<why>"`) or the thread waits on the user.
 4. One agent per thread at a time. Parallel work inside a thread is a Workflow. A piece sorted
    to a thread whose agent still runs goes to that agent with SendMessage; a finished one is
    resumed or relaunched per the rules here.

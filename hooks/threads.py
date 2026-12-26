@@ -34,7 +34,7 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             "state", "hold", "told"}} for the queued tasks that wait: `after` is what for,
             {"thread": N, "piece", "label"} or {"plan": id, "path": its file}; `state` as
             update_waits() last worked it out; `hold` why the task is not started now;
-            `told` when it was last named (epoch). A launch on the thread takes the oldest
+            `told` when it was last named (epoch, tell()). A launch on the thread takes the oldest
             task whose wait is over (start_task()). `piece`: the id of the thread's piece
             of work, new whenever the number goes to another one (new_piece(), save()).
             `pending`: agent launches
@@ -153,6 +153,9 @@ MAX_WORK = 50        # task ids a thread's `work` keeps
 MAX_QUEUE = 20       # own tasks, and pending launches, a thread keeps
 TASK_MAX = 80        # a stored own task text
 HOLD_MAX = 200       # a stored --hold reason
+TOLD_SECONDS = 30 * 60  # a due or held task is named again after this long (tell())
+NOTICE_MAX = 400     # queue_notice() stays under this many characters
+NOTICE_TASKS = 3     # more tasks than this are only counted
 LABEL_MAX = 40       # a stored label
 CUE_WIDTH = 60       # the cue's width (cells) when the caller gives none
 CUE_FRESH_SECONDS = 12 * 3600  # the tmux cue ignores records older than this
@@ -1129,6 +1132,104 @@ def wait_note(data, wait):
     label = "" if "path" in after else (
         data["threads"][str(after["thread"])].get("label") or after.get("label"))
     return " (waiting for {}{})".format(who, ", " + label if label else "")
+
+
+def due(data):
+    """[(thread, task)] of the queued tasks to act on now, by thread, oldest first: not
+    held, waiting for nothing or for something over (update_waits() keeps that state), on a
+    live thread not parked on the user where nothing runs. THE definition of "due"."""
+    out = []
+    running = set((data.get("tasks") or {}).values())
+    for n in live(data):
+        info = data["threads"][str(n)]
+        if info.get("state") == WAIT or n in running or kept(data, n):
+            continue
+        waits = info.get("waits") or {}
+        for text in info.get("queue") or ():
+            wait = waits.get(text) or {}
+            if not wait.get("hold") and not (wait.get("after")
+                                             and wait.get("state") == WAITING):
+                out.append((n, text))
+    return out
+
+
+def tell(data, starting=False, compacted=False, now=None):
+    """What queue_notice() names now, as (due, held, open waits), each [(thread, task)];
+    marks it `told`. A due task is named at once, then every TOLD_SECONDS; a held one
+    TOLD_SECONDS after it was first seen here and when a session starts (`starting`); an
+    open wait only then, not after a compaction (`compacted`)."""
+    now = time.time() if now is None else now
+    update_waits(data)
+    ready = due(data)
+    named = ([], [], [])
+    for n in live(data):
+        info = data["threads"][str(n)]
+        for text in info.get("queue") or ():
+            wait = info.setdefault("waits", {}).setdefault(text, {})
+            told = wait.get("told")
+            again = told is not None and not 0 <= now - told < TOLD_SECONDS
+            if (n, text) in ready:
+                if told is None or again:
+                    named[0].append((n, text))
+                    wait["told"] = now
+            elif wait.get("hold"):
+                if again or starting:
+                    named[1].append((n, text))
+                if again or starting or told is None:
+                    wait["told"] = now
+            else:
+                wait.pop("told", None)
+                if starting and not compacted and wait.get("state") == WAITING:
+                    named[2].append((n, text))
+        prune_waits(info)
+    return named
+
+
+def clip(text, size):
+    return text if len(text) <= size else text[:max(0, size - 1)].rstrip() + "\u2026"
+
+
+def queue_notice(data, named):
+    """The context line for the queued tasks tell() picked, under NOTICE_MAX characters:
+    thread, task, why, and what to do. None when there are none."""
+    tasks = [item for group in named for item in group]
+    if not tasks:
+        return None
+    if len(tasks) > NOTICE_TASKS:
+        counts = ", ".join("{} {}".format(len(group), word) for group, word in
+                           zip(named, ("ready", "held", "waiting")) if group)
+        lines = ["Queued tasks: {}. See `plaude-thread list`.".format(counts)]
+    else:
+        lines = ["Queued tasks not started:"]
+    ways = ("Launch it on its thread, or run `plaude-thread N` with `--close \"<task>\"`, "
+            "`--task \"<task>\" --hold \"<why>\"`, or `--wait \"<what you need>\"` for the user.")
+    if len(tasks) <= NOTICE_TASKS:
+        room = (NOTICE_MAX - 1 - len(MARKER) - len(lines[0]) - len(ways) - 2) // len(tasks)
+        for n, text in tasks:
+            wait = (data["threads"][str(n)].get("waits") or {}).get(text) or {}
+            why = wait_note(data, wait) or " (nothing runs there)"
+            head = "\n{} ".format(n)
+            why = clip(why, room - len(head) - min(len(text), 24))
+            lines.append(head[1:] + clip(text, room - len(head) - len(why)) + why)
+    return MARKER + " " + "\n".join(lines + [ways])
+
+
+def end_noticed(data, prompt):
+    """End the tasks whose end `prompt`, a task notification, reports (no hook fires for a
+    workflow's own end). Only a task that has a thread, and not an agent resumed since: the
+    Stop syncs the rest. Returns their ids."""
+    if not isinstance(prompt, str) or not harness_text(prompt):
+        return []
+    over = set()
+    for part in prompt.split("<task-notification>")[1:]:
+        found = NOTICE.match("<task-notification>" + part)
+        n = (data.get("tasks") or {}).get(found.group(1)) if found else None
+        if n and NOTICE_OVER.search(part) and (
+                (data["threads"].get(str(n)) or {}).get("work") or []).count(found.group(1)) < 2:
+            over.add(found.group(1))
+    if over:
+        finish(data, ended=over)
+    return sorted(over)
 
 
 # --- numbering -------------------------------------------------------------------------
