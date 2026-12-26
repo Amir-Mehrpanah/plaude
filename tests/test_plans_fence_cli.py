@@ -25,10 +25,12 @@ def plan(pid, project, parent=None):
 
 
 class Base(unittest.TestCase):
+    CONFIG = "cfg"
+
     def setUp(self):
         self.home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.home)
-        self.config = os.path.join(self.home, "cfg")
+        self.config = os.path.join(self.home, self.CONFIG)
         self.root = os.path.join(self.config, "plans")
         self.demo = os.path.join(self.root, "demo")
         self.other = os.path.join(self.root, "other")
@@ -195,7 +197,13 @@ class Unfenced(Base):
 class AncestorFence(Base):
     """A child cannot lift the fence: plans also takes it from the processes it
     runs under (/proc/<pid>/environ), which a child cannot change. Each command
-    runs inside a `sh` started with PLANS_DIR=demo, so the sh is the ancestor."""
+    runs inside a `sh` started with PLANS_DIR=demo, so the sh is the ancestor.
+
+    When the suite itself runs in a fenced session, that session's fence is an
+    ancestor too, and one spelled with a literal $HOME resolves into this test's
+    HOME. plans falls back to the longest ancestor fence, so the long directory
+    name here makes that always the test's own."""
+    CONFIG = "cfg-" + "x" * 200
 
     def under_fence(self, inner, script=PLANS):
         env = dict(os.environ, HOME=self.home, CLAUDE_CONFIG_DIR=self.config,
