@@ -611,10 +611,13 @@ def command(tree):
 def child_env(tree):
     """The hook's environment plus the recursion guard and PLANS_DIR. No
     CLAUDE_ALLOW_DIRECT_EDITS (dropped even when inherited): orchestrator-no-edits lets
-    this run's file tools through inside PLANS_DIR only (see that hook)."""
+    this run's file tools through inside PLANS_DIR only (see that hook).
+    CLAUDE_CODE_SESSION_ATTENDED is "0": the parent may be an attended session, and with its
+    value inherited threads.autosync_child() would be false in the run."""
     env = dict(os.environ)
     env.pop("CLAUDE_ALLOW_DIRECT_EDITS", None)
     env[CHILD_ENV] = "1"
+    env["CLAUDE_CODE_SESSION_ATTENDED"] = "0"
     env["PLANS_DIR"] = tree
     return env
 

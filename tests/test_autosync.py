@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -25,12 +26,15 @@ sys.path.insert(0, os.path.join(ROOT, "hooks"))
 sys.path.insert(0, ROOT)
 import autosync  # noqa: E402
 import plantree  # noqa: E402
+import threads  # noqa: E402
 
 CLAUDE_STUB = r'''#!/usr/bin/env python3
 import json, os, sys, time
 record = {"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": sys.stdin.read(),
           "env": {k: os.environ.get(k) for k in ("PLAUDE_AUTOSYNC_CHILD", "PLANS_DIR",
-                                                  "CLAUDE_ALLOW_DIRECT_EDITS")},
+                                                  "CLAUDE_ALLOW_DIRECT_EDITS",
+                                                  "CLAUDE_CODE_SESSION_ATTENDED",
+                                                  "CLAUDE_CODE_ENTRYPOINT")},
           "start": time.time()}
 calls = os.environ["STUB_CLAUDE_CALLS"]
 path = os.path.join(calls, "call-{}-{}.json".format(time.time(), os.getpid()))
@@ -179,9 +183,11 @@ def lock_free(path):
 class Ring(Base):
     def test_a_ring_launches_one_sync_with_the_inputs(self):
         self.record(threads={"2": {"label": "docs", "last": 1.0, "state": "done"}}, tasks={"a1": 2})
-        # CLAUDE_ALLOW_DIRECT_EDITS in the hook's environment never reaches the run
+        # CLAUDE_ALLOW_DIRECT_EDITS in the hook's environment never reaches the run, and
+        # the run is unattended whatever the parent is
         self.hook(self.agent_done(last_assistant_message="Wrote the docs page; tests pass."),
-                  CLAUDE_ALLOW_DIRECT_EDITS="1")
+                  CLAUDE_ALLOW_DIRECT_EDITS="1", CLAUDE_CODE_SESSION_ATTENDED="1",
+                  CLAUDE_CODE_ENTRYPOINT="cli")
         ends = self.wait_ends(1)
         self.settle()
         calls = self.calls()
@@ -191,7 +197,11 @@ class Ring(Base):
         self.assertEqual(call["argv"][call["argv"].index("--add-dir") + 1], self.tree)
         self.assertNotIn("Agent", call["argv"][call["argv"].index("--tools") + 1])
         self.assertEqual(call["env"], {"PLAUDE_AUTOSYNC_CHILD": "1", "PLANS_DIR": self.tree,
-                                       "CLAUDE_ALLOW_DIRECT_EDITS": None})
+                                       "CLAUDE_ALLOW_DIRECT_EDITS": None,
+                                       "CLAUDE_CODE_SESSION_ATTENDED": "0",
+                                       "CLAUDE_CODE_ENTRYPOINT": "cli"})
+        with mock.patch.dict(os.environ, {k: v for k, v in call["env"].items() if v}):
+            self.assertTrue(threads.autosync_child())
         self.assertEqual(call["cwd"], self.tree)  # the tree, never the session's project
         self.assertIn('Report 1: thread 2, label "docs"', call["stdin"])
         self.assertIn("Wrote the docs page; tests pass.", call["stdin"])

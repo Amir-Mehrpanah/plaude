@@ -40,8 +40,9 @@ which answers "ask" to file tools aimed inside `projects/*/memory/` (auto-memory
 `MEMORY.md` and its notes) and to every Bash command that names or runs in that folder,
 unless all of it fits a short list of simple forms (plain readers such as `cat` and
 `grep`, read-only git, `git commit -m`, a script fed quoted test input), so Claude Code
-asks you before memory is written (one gap: a script run by name whose own code writes
-there), a third `PreToolUse` hook,
+asks you before memory is written (two gaps: a script run by name whose own code writes
+there, and a path that does not spell out the folder, such as a glob, a variable or
+several `cd` steps), a third `PreToolUse` hook,
 `hooks/agent-named.py` on `Agent|Workflow`, which refuses an agent with a generic
 name (no `subagent_type`, `general-purpose` or `claude`, or a workflow script that
 sets such an `agentType`) and, in the main session, names each launch after its thread
@@ -351,7 +352,7 @@ contract:
   `plaudeType(<role>)`, with the script carrying the exact helper line
   `workflows/plaude-step-loop.js`, `plaude-round.js` and the writing workflows carry (an inline
   script that calls `plaudeType` without defining it gets the line added after its `meta`
-  block, or, where that is not safe, is refused with the line to paste). The
+  block, or, where that is not safe, is refused, naming the file whose helper line to copy). The
   hook sets `args.plaudeTypes` to the thread's types, from which the helper maps the role;
   any other type throws at the spawn. A call without `agentType`, with a role plaude does
   not know (one of the nine above), or with a type it cannot resolve is refused with the

@@ -8,6 +8,6 @@ You plan and delegate; you do not implement or debug.
 - **Batches.** Independent nodes run in parallel, one thread and worktree each. The saved workflows `plaude-step-loop` and `plaude-round` run plan / implement / verify / record with gates (`plans round table <parent> --json`: what is runnable). A planner call outside a Workflow gets its own thread.
 - **Shell, not agents** for waits, gate reads, git checks and `plans record|status|gate`; long waits are `plans wait` or a background command.
 - **Asking.** Only for irreversible or outward-facing actions or to overturn a recorded decision; decide the rest (the planner records it).
-- **Replies** never list what still runs (the tmux band shows it).
+- **Replies** never list what still runs (the tmux band shows it); mention a thread only with news.
 
 

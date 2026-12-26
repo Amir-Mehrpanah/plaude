@@ -39,7 +39,7 @@ class Role(unittest.TestCase):
         self.root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.root)
 
-    def run_hook(self, skills=True, cwd=None, args=(), **extra):
+    def run_hook(self, skills=True, cwd=None, args=(), tools=TOOLS, **extra):
         if skills:
             os.makedirs(os.path.join(self.root, "skills"))
             for name in ("orchestrator", "relay"):
@@ -50,7 +50,7 @@ class Role(unittest.TestCase):
                     "CLAUDE_CODE_ENTRYPOINT"):
             env.pop(key, None)
         env.update(extra)
-        return subprocess.run([sys.executable, os.path.join(TOOLS, "plantree.py"), "brief",
+        return subprocess.run([sys.executable, os.path.join(tools, "plantree.py"), "brief",
                                "--hook"] + list(args),
                               input=json.dumps({"cwd": cwd or self.root}),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
@@ -84,6 +84,19 @@ class Role(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout), (0, ""))
         done = self.run_hook(skills=False, PLAUDE_AUTOSYNC_CHILD="1")
         self.assertIn("One agent per thread", done.stdout)
+
+    def test_a_broken_threads_module_keeps_the_briefing(self):
+        tools = os.path.join(self.root, "tools")
+        shutil.copytree(TOOLS, tools, ignore=shutil.ignore_patterns(".git", ".claude", "tests",
+                                                                    "__pycache__"))
+        with open(os.path.join(tools, "hooks", "threads.py"), "w") as handle:
+            handle.write("def broken(:\n")
+        done = self.run_hook(skills=False, tools=tools)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("One agent per thread", json.loads(done.stdout)[
+            "hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(len(done.stderr.splitlines()), 1, done.stderr)
+        self.assertIn("hooks/threads.py", done.stderr)
 
     def test_workflow_pointer_names_the_helper_line(self):
         text = planbrief.references()

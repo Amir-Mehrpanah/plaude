@@ -65,8 +65,8 @@ Enforced, for the threads a turn worked on only: a Stop with sound on, from a se
 with an id, is blocked once ({"decision": "block"}) when a thread this turn touched
 (threads.stuck(): declared since the turn's start, or one of its tasks ended during the
 turn) is idle (threads.idle(): open, nothing of it running, no own task open, neither done
-nor `--wait`: it would stall silently). The reason carries the rule, those threads and the live
-numbering; a blocked Stop rings nothing (the turn goes on). The Stop that follows
+nor `--wait`: it would stall silently). The reason (threads.block_reason) names those
+threads, the command that fixes it and a pointer to the rule; a blocked Stop rings nothing (the turn goes on). The Stop that follows
 (stop_hook_active) never blocks. Mute does not change it (mute silences sounds and
 pop-ups only). Subagents, PLAUDE_NOTIFY_SOUND=0 and unattended
 sessions (CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT sdk-*, where a block

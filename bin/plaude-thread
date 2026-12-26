@@ -43,7 +43,7 @@ launched is for, the orchestrator's own pending tasks on it, or that it waits on
 
 A declaration prints N, then what the next launch on it needs, a line each: N's glyph; its
 agent types as {"plaudeTypes": {<role>: <type>}}, the args of an inline Workflow (an Agent
-call takes the plain role); its `plaude-thread workflow` command. A last line says to run
+call uses the printed type too); its `plaude-thread workflow` command. A last line says to run
 install.sh when a type is not installed. With --done, --wait, --task or --close it prints
 only N.
 

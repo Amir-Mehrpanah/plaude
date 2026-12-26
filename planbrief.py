@@ -304,10 +304,16 @@ def fence_rule():
 
 
 def in_autosync_run():
-    """threads.autosync_child(), the test plaude-thread uses too."""
+    """threads.autosync_child(), the test plaude-thread uses too. False, with a line on
+    stderr, when hooks/threads.py fails: that must not cost a session its briefing."""
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks"))
-    import threads as record  # this module has a threads() of its own
-    return record.autosync_child()
+    try:
+        import threads as record  # this module has a threads() of its own
+        return record.autosync_child()
+    except Exception as problem:
+        sys.stderr.write("plans brief: hooks/threads.py: {}\n".format(
+            " ".join(str(problem).split())))
+        return False
 
 
 def fit(parts, budget=BUDGET, save=None):

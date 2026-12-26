@@ -18,8 +18,9 @@ Such a Bash command passes without a question only when all of it, split at |, &
     piped into it.
 Words are literal: an expansion, a glob, a comment or an output redirection (except
 to /dev/null, or 2>&1) asks, like all else that is not listed. To allow more, add a
-form; there is no list of dangerous commands. One gap: a script run by name whose
-own code writes to memory is not seen.
+form; there is no list of dangerous commands. Two gaps: a script run by name whose
+own code writes to memory is not seen, nor is a path that does not spell out the folder
+(a glob, a variable, several cd steps).
 """
 import json
 import re
