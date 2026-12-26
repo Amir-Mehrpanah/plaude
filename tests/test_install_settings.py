@@ -16,13 +16,18 @@ import notifyguard  # noqa: F401  (stub notifier and sound player for every test
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RULES = ["Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)",
          "Bash(plaude-thread:*)"]
+WRAPPER = "~/.local/bin/plaude-python"
 HOOKS = ["planner-owns-plans.py", "plans-fence.py", "orchestrator-no-edits.py", "memory-gate.py", "agent-named.py", "agent-time-limit.py", "strays.py"]
 
 
 def guarded(script, args=""):
     """The fail-open command install.sh writes for `script` (relative to TOOLS)."""
     path = os.path.join(TOOLS, script)
-    return "[ -f {0} ] || exit 0; python3 {0}{1}".format(path, args)
+    return "[ -f {0} ] || exit 0; [ -x {2} ] || exit 0; {2} {0}{1}".format(path, args, WRAPPER)
+
+
+def old_guarded(script, args="", tools=TOOLS):
+    return "[ -f {0}/{1} ] || exit 0; python3 {0}/{1}{2}".format(tools, script, args)
 
 
 class InstallSettings(unittest.TestCase):
@@ -161,9 +166,70 @@ class InstallSettings(unittest.TestCase):
         with open(self.path, "w", encoding="utf-8") as handle:
             json.dump(original, handle)
         out = self.install()
-        self.assertIn("guarded        hook orchestrator-no-edits.py on PreToolUse", out)
+        self.assertIn("updated        hook orchestrator-no-edits.py on PreToolUse", out)
         self.assertEqual(self.commands()[:2],
                          [guarded("hooks/orchestrator-no-edits.py"), edited])
+
+    def test_an_earlier_install_is_migrated_in_place(self):
+        # a fresh install, its commands turned back into the old ones, alternately plain
+        # and guarded, beside the user's own hooks: one install restores it
+        self.install()
+        fresh = json.loads(self.read())
+        old, number = json.loads(self.read()), 0
+        prefix = "[ -x {0} ] || exit 0; {0} ".format(WRAPPER)
+        for groups in old["hooks"].values():
+            for group in groups:
+                for entry in group["hooks"]:
+                    command = entry["command"].replace(prefix, "python3 ")
+                    self.assertNotEqual(command, entry["command"])
+                    number += 1
+                    entry["command"] = command.split("exit 0; ")[-1] if number % 2 else command
+        mine = [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+                for command in ("python3 /srv/mine.py",
+                                old_guarded("hooks/notify.py") + " --mine")]
+        for data in (old, fresh):
+            data["hooks"]["PreToolUse"] = mine[:1] + data["hooks"]["PreToolUse"] + mine[1:]
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump(old, handle)
+        out = self.install()
+        self.assertNotIn("added  ", out)
+        self.assertEqual(json.loads(self.read()), fresh)
+        before, mtime = self.read(), os.stat(self.path).st_mtime_ns
+        self.install()
+        self.assertEqual((self.read(), os.stat(self.path).st_mtime_ns), (before, mtime))
+
+    def test_a_repeated_old_entry_is_not_kept_twice(self):
+        script = "hooks/memory-gate.py"
+        entry = lambda command: {"type": "command", "command": command}
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump({"hooks": {"PreToolUse": [
+                {"matcher": "Edit", "hooks": [entry("python3 {}/{}".format(TOOLS, script))]},
+                {"matcher": "Edit", "hooks": [entry("mine.sh"), entry(old_guarded(script))]},
+                {"matcher": "Edit", "hooks": [entry(old_guarded(script))]}]}}, handle)
+        self.install()
+        groups = json.loads(self.read())["hooks"]["PreToolUse"]
+        self.assertEqual(groups[:2], [
+            {"matcher": "Edit", "hooks": [entry(guarded(script))]},
+            {"matcher": "Edit", "hooks": [entry("mine.sh")]}])
+        self.assertEqual(self.commands().count(guarded(script)), 1)
+
+    def test_commands_run_the_wrapper_and_pass_without_it(self):
+        self.install()
+        wrapper = os.path.join(self.home, ".local", "bin", "plaude-python")
+        ran = os.path.join(self.home, "ran")
+        with open(wrapper, "w", encoding="utf-8") as handle:
+            handle.write('#!/bin/sh\necho "$*" >> "{}"\n'.format(ran))
+        commands = [entry["command"] for groups in json.loads(self.read())["hooks"].values()
+                    for group in groups for entry in group["hooks"]]
+        for command in commands:
+            self.run_command(command, {})
+        with open(ran, encoding="utf-8") as handle:
+            self.assertEqual(handle.read().splitlines(),
+                             [command.split(WRAPPER + " ")[-1] for command in commands])
+        os.remove(wrapper)
+        for command in commands:
+            done = self.run_command(command, {})
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), command)
 
     def run_command(self, command, event, tools=TOOLS):
         """Run a settings command as Claude Code does: a shell, the event on stdin."""
@@ -316,12 +382,14 @@ class RemovedInterface(unittest.TestCase):
 
     def test_hook_and_leftovers_go_and_nothing_else(self):
         script = "~/.claude/tools/hooks/tabhint.py"
+        absolute = os.path.join(self.tools, "hooks", "notify.py")
         run = lambda command: {"type": "command", "command": command, "timeout": 10}
         mine = run("echo tabhint.py")
         edited = run("python3.11 " + script)
         self.settings([{"hooks": [run("[ -f {0} ] || exit 0; python3 {0}".format(script))]},
                        {"hooks": [mine, run("python3 " + script)]},
-                       {"hooks": [edited]}])
+                       {"hooks": [edited]},
+                       {"hooks": [run("python3 " + absolute)]}])
         pyc = [self.put(self.tools, name) for name in (
             "__pycache__/tuidrift.cpython-310.pyc", "hooks/__pycache__/tabhint.cpython-310.pyc")]
         other = [self.put(self.tools, name) for name in (
@@ -333,7 +401,11 @@ class RemovedInterface(unittest.TestCase):
         self.assertIn("removed        {}/node_modules".format(self.tui), out)
         prompts = self.settings()
         self.assertEqual(prompts[:2], [{"hooks": [mine]}, {"hooks": [edited]}])
-        self.assertEqual(len(prompts), 5)  # and strays.py, kwmatch.py, notify.py
+        self.assertEqual(len(prompts), 5)  # and notify.py, strays.py, kwmatch.py
+        # an old entry with `~` spelled out is plaude's too
+        notify = "~/.claude/tools/hooks/notify.py"
+        self.assertEqual(prompts[2]["hooks"][0]["command"],
+                         "[ -f {0} ] || exit 0; [ -x {1} ] || exit 0; {1} {0}".format(notify, WRAPPER))
         self.assertFalse(os.path.lexists(self.tui))
         self.assertEqual([p for p in pyc if os.path.exists(p)], [])
         for path in other + [os.path.join(self.outside, "sdk.js")]:

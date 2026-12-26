@@ -499,7 +499,7 @@ class Confinement(Base):
         ]
 
     def installed_hooks(self):
-        """The hooks install.sh writes into a fresh settings.json, `~` expanded."""
+        """The hooks install.sh writes into a fresh settings.json."""
         home = os.path.join(self.tmp, "install-home")
         config = os.path.join(home, "cfg")
         os.makedirs(config)
@@ -508,9 +508,7 @@ class Confinement(Base):
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL)
         with open(os.path.join(config, "settings.json")) as handle:
-            text = handle.read().replace('"~/', '"{}/'.format(home)).replace(
-                " ~/", " {}/".format(home))
-        return json.loads(text)["hooks"]
+            return json.load(handle)["hooks"]
 
     def child_argv(self):
         self.record(threads={"1": {"label": "docs", "last": 1.0, "state": "done"}}, tasks={"a1": 1})

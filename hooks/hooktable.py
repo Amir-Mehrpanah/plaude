@@ -3,11 +3,14 @@ gives the planner run (hooks/autosync.py child_settings).
 
 Each row is one group: (event, script relative to the checkout, args, timeout, matcher,
 statusMessage, label). The label is how install.sh names the hook in its output. Every
-command fails open: a missing script exits 0 with no output (python's own exit 2 would
-read as "block" to Claude Code).
+command fails open: a missing script or Python wrapper exits 0 with no output (python's own
+exit 2 would read as "block" to Claude Code).
 """
 import collections
 import os
+
+# The wrapper install.sh writes (FP_WRAPPER in bin/plaude-findpython).
+PYTHON = "~/.local/bin/plaude-python"
 
 EDITS = "Edit|Write|NotebookEdit|MultiEdit|Bash"
 
@@ -102,14 +105,21 @@ def needle(hook):
     return os.path.basename(hook.script) + (" " + words[0] if words else "")
 
 
-def plain_for(tools, script, args=""):
-    """plaude's earlier, unguarded command for `script`."""
-    return "python3 {}/{}{}".format(tools, script, args)
+def old_commands(tools, script, args=""):
+    """Every command an earlier install.sh wrote for `script`, unguarded and fail-open,
+    with `tools` as given and with its `~` expanded: install.sh rewrites these."""
+    out = []
+    for base in (tools, os.path.expanduser(tools)):
+        run = "python3 {}/{}{}".format(base, script, args)
+        out += [run, "[ -f {}/{} ] || exit 0; {}".format(base, script, run)]
+    return out
 
 
 def command_for(tools, script, args=""):
-    """The fail-open command for `script` under `tools`."""
-    return "[ -f {0}/{1} ] || exit 0; python3 {0}/{1}{2}".format(tools, script, args)
+    """The fail-open command for `script` under `tools`, run by the installed wrapper. It
+    never names the Python behind the wrapper, so changing that edits no settings."""
+    return ("[ -f {0}/{1} ] || exit 0; [ -x {2} ] || exit 0; {2} {0}/{1}{3}"
+            .format(tools, script, PYTHON, args))
 
 
 def entry(tools, hook):

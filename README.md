@@ -85,7 +85,7 @@ when a branch checkout or `git bisect` leaves it off `main`. It cannot stop a
 checkout or bisect (git has no hook before them), `--no-verify` or `--no-ff`
 on the command line, or a conflicting `cherry-pick`, `revert`, `am` or
 `stash pop`. Every hook command it writes into `settings.json` fails open: a
-missing script file exits 0 with no output, and `plans gate` exits 0 when it
+missing script file or `plaude-python` exits 0 with no output, and `plans gate` exits 0 when it
 cannot run at all, so a broken checkout never blocks tool calls.
 
 ## Skills
@@ -569,6 +569,10 @@ that is 3.10 or newer, preferring one that can `import curses` (`plaude` needs i
 
 When none qualifies it says what it tried and exits 2, having written nothing. To
 change the Python, rerun `install.sh`, with `PLAUDE_PYTHON` set to choose one.
+
+The hook commands in `settings.json` run the wrapper and nothing else, so changing the
+Python edits no settings. Rerunning `install.sh` rewrites the `python3` commands an
+earlier version wrote and leaves your own hooks, and any you edited, as they are.
 
 A command tries `$PLAUDE_PYTHON`, then the wrapper, then the same search, so it still
 starts when the installer was not rerun after an update or the wrapper's Python is
