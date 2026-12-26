@@ -53,7 +53,7 @@ class OrchestratorNoEdits(unittest.TestCase):
         self.config = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.config)
 
-    def run_hook(self, payload, env=None):
+    def run_hook(self, payload, env=None, field="permissionDecision"):
         stdin = payload if isinstance(payload, str) else json.dumps(payload)
         full = {k: v for k, v in os.environ.items() if k != "CLAUDE_ALLOW_DIRECT_EDITS"}
         full["CLAUDE_CONFIG_DIR"] = self.config
@@ -63,7 +63,7 @@ class OrchestratorNoEdits(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         if not r.stdout:
             return "allow"
-        return json.loads(r.stdout.decode())["hookSpecificOutput"]["permissionDecision"]
+        return json.loads(r.stdout.decode())["hookSpecificOutput"][field]
 
     def test_cases(self):
         for name, payload, env, want in CASES:
@@ -78,6 +78,20 @@ class OrchestratorNoEdits(unittest.TestCase):
         other = os.path.join(self.config, "projects", "-home-u-proj", "x.md")
         write["tool_input"]["file_path"] = other
         self.assertEqual(self.run_hook(write), "deny")
+
+    def test_bash_write_to_memory_names_the_tool(self):
+        # text only, never created; outside /tmp, where the hook allows writes
+        memory = "/home/u/.claude/projects/-home-u-proj/memory"
+        hint, field = "auto-memory: use Write or Edit", "permissionDecisionReason"
+        for command in ("echo x >> @/MEMORY.md", 'echo x > "@/n.md"', "echo x | tee -a @/n.md",
+                        "sed -i 's/a/b/' @/n.md", "sed -n -i.bak 's/a/b/p' @/n.md",
+                        "perl -i -pe 's/a/b/' @/n.md", "cd @ && echo x > n.md"):
+            with self.subTest(command):
+                self.assertIn(hint, self.run_hook(bash(command.replace("@", memory)), field=field))
+        for command in ("echo x > notes.txt", "cat @/n.md > notes.txt",
+                        "sed 's/a/b/' @/n.md > notes.txt"):
+            with self.subTest(command):
+                self.assertNotIn(hint, self.run_hook(bash(command.replace("@", memory)), field=field))
 
     def test_autosync_run_edits_its_tree_only(self):
         # the plan autosync run (a main session): file tools inside PLANS_DIR, nothing else

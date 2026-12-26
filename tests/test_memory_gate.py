@@ -3,17 +3,21 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "memory-gate.py")
-MEMORY = "/home/u/.claude/projects/-home-u-proj/memory/"
+# a config dir that is never created: the hook only reads the command's text
+CONFIG = os.path.join(tempfile.gettempdir(), "memory-gate-test", ".claude")
+MEMORY = CONFIG + "/projects/-home-u-proj/memory/"
 
 
-def run_hook(tool, **tool_input):
-    event = {"tool_name": tool, "tool_input": tool_input}
+def run_hook(tool, cwd="/home/u/proj", **tool_input):
+    event = {"tool_name": tool, "tool_input": tool_input, "cwd": cwd}
     r = subprocess.run([sys.executable, HOOK], input=json.dumps(event).encode(),
-                       stdout=subprocess.PIPE)
+                       stdout=subprocess.PIPE, env=dict(os.environ, CLAUDE_CONFIG_DIR=CONFIG))
+    r.check_returncode()
     if not r.stdout:
         return "pass"
     return json.loads(r.stdout.decode())["hookSpecificOutput"]["permissionDecision"]
@@ -45,6 +49,79 @@ class MemoryGate(unittest.TestCase):
                         "echo x > /tmp/notes.md"):
             with self.subTest(command):
                 self.assertEqual(run_hook("Bash", command=command), "pass")
+
+    def check(self, want, *commands):
+        """Each command, with @ standing for the memory directory, gets `want`."""
+        for command in commands:
+            command = command.replace("@", MEMORY)
+            with self.subTest(command):
+                self.assertEqual(run_hook("Bash", command=command), want)
+
+    def test_every_real_write_asks(self):
+        self.check(
+            "ask",
+            "echo x > @n.md", "echo x >> '@n.md'", "echo x >| @n.md", "make &> @n.md",
+            "echo x | tee -a @n.md", "sed -i.bak s/a/b/ @n.md", "sed -n 'w @n.md' f",
+            "cp /tmp/n.md @", "cp -t @ /tmp/n.md", "mv /tmp/n.md @n.md", "mv @n.md /tmp/",
+            "touch @n.md", "ln -s /tmp/x @n.md", "sort -o @n.md f", "find @ -delete",
+            "sudo tee @n.md < /tmp/x", "ls @ && rm @n.md", "awk '{print > \"@n.md\"}' f",
+            "echo \"$(echo x > @n.md)\"", "echo `rm @n.md`", "(cat /tmp/x) > @n.md",
+            "if true; then echo x > @n.md; fi", "cat /tmp/x |& tee @n.md")
+
+    def test_script_that_writes_there_asks(self):
+        self.check(
+            "ask",
+            "python3 -c \"open('@n.md', 'w').write('x')\"",
+            "python3 - <<'EOF'\nopen('@n.md', 'w').write('x')\nEOF",
+            "bash -c 'echo x > @n.md'", "echo 'rm @n.md' | bash", "bash <<< 'rm @n.md'",
+            "echo 'rm @n.md' | (bash)", "python3 save.py @n.md", "OUT=@n.md python3 save.py",
+            "cat > /tmp/w.py <<'EOF'\nopen('@n.md', 'w')\nEOF\npython3 /tmp/w.py",
+            "echo 'rm @n.md' > /tmp/w.txt; bash /tmp/w.txt")
+
+    def test_indirect_write_asks(self):
+        self.check(
+            "ask",
+            "F=@n.md; echo x > $F", "F=@n.md; rm \"$F\"", "cd @ && echo x > n.md",
+            "D=@; cd $D; rm n.md", "ls @ | xargs rm", "for f in @*; do rm $f; done",
+            "ls @* | while read f; do rm $f; done", "cd @.. && echo x > memory/n.md",
+            "f() { echo x > $1; }; f @n.md", "cat x > @'n.md")
+        self.assertEqual(run_hook("Bash", cwd=MEMORY, command="echo x > MEMORY.md"), "ask")
+
+    def test_git_inside_memory_only_reads(self):
+        self.check(
+            "ask",
+            "cd @ && git add -A && git commit -m x", "cd @ && git push", "cd @ && git checkout .",
+            "git -C @ commit -am x", "git -C @ reset --hard", "git -C /repo -C @ add n.md",
+            "D=@; git -C $D commit -am x", "GIT_DIR=@.git git commit -m x",
+            "git -C @ diff --output=n.md")
+        self.check(
+            "pass",
+            "cd @ && git status && git log -3", "git -C @ diff", "git -C @ show HEAD",
+            "cd @ && git -C /repo commit -m x", "git -C /repo commit -m 'rm @n.md'",
+            "git -C ../repo commit -m 'rm @n.md'", "M='rm @n.md'; git commit -m \"$M\"")
+        for command, want in (("git commit -am x", "ask"), ("git clean -fd", "ask"),
+                              ("git status", "pass"), ("git log", "pass")):
+            with self.subTest(command):
+                self.assertEqual(run_hook("Bash", cwd=MEMORY, command=command), want)
+
+    def test_path_as_text_or_test_input_passes(self):
+        self.check(
+            "pass",
+            "echo '{\"file_path\": \"@n.md\"}' | python3 hooks/memory-gate.py > /tmp/out",
+            "python3 hooks/memory-gate.py <<'EOF' > /tmp/out\n{\"command\": \"rm @n.md\"}\nEOF",
+            "E='{\"p\": \"@n.md\"}'; echo \"$E\" | python3 hooks/memory-gate.py > /tmp/out",
+            "git commit -m 'ask on > @n.md'", "git add -A && git commit -m 'rm @n.md' && git push",
+            "git commit -m \"$(cat <<'EOF'\nit's asked on > @n.md\nEOF\n)\"",
+            "grep -rn 'tee @' hooks > /tmp/hits", "echo 'echo x > @n.md'",
+            "cat > /tmp/notes.md <<'EOF'\nmemory is in @\nEOF",
+            "make > build.log 2>&1 # not @")
+
+    def test_reading_memory_while_writing_elsewhere_passes(self):
+        self.check(
+            "pass",
+            "cat @n.md > /tmp/copy.md", "cat @n.md | tee /tmp/copy.md", "cp @n.md /tmp/n.md",
+            "cat @n.md; rm /tmp/x", "cd @ && ls -la && cat n.md 2>/dev/null",
+            "sed -n 1,5p @n.md > /tmp/x", "grep -l x @* | xargs cat")
 
 
 if __name__ == "__main__":

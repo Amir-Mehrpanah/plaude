@@ -24,7 +24,8 @@ Denied in the main session:
       - `tee` with a file argument other than /dev/* or /tmp/*.
     A here-doc into a file is caught by its redirection or tee. Everything else
     passes (git, systemctl, scripts, tests, reads); the patterns do not try to
-    catch every program that can write a file.
+    catch every program that can write a file. The denial of a write aimed at
+    auto-memory adds that Write or Edit is the tool for it.
 Unparseable input passes (fail open).
 """
 import json
@@ -39,6 +40,10 @@ PROJECTS = os.path.realpath(os.path.join(
 REASON = ("The orchestrator never edits files itself, mechanical edits included. "
           "Brief an agent through a workflow to make this edit (a fully specified "
           "edit runs on sonnet); the orchestrator only runs commands.")
+MEMORY_HINT = " auto-memory: use Write or Edit"
+# a shell write aimed at projects/<project>/memory, or a cd into it
+MEMORY_WRITE = re.compile(r"(?:>|\b(?:tee|cd)\s|\b(?:sed|perl)(?:\s[^;&|<>\n]*?)?\s-(?:[a-zA-Z]*i|-in-place))"
+                          r"[^;&|<>\n]*?/projects/[^/\s]+/memory(?![\w.-])")
 
 OK_TARGET = re.compile(r"^(/dev/|/tmp/)")
 START = r"(?:^|[\s;&|(])"
@@ -121,9 +126,13 @@ def main():
     except ValueError:
         return
     if isinstance(event, dict) and decide(event):
+        reason = REASON
+        if event.get("tool_name") == "Bash" and MEMORY_WRITE.search(
+                re.sub(r"['\"]", "", event["tool_input"]["command"])):
+            reason += MEMORY_HINT
         json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                           "permissionDecision": "deny",
-                                          "permissionDecisionReason": REASON}},
+                                          "permissionDecisionReason": reason}},
                   sys.stdout)
 
 
