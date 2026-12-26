@@ -104,8 +104,9 @@ launching) is refused, and so is one without a session_id or a readable tool_inp
   * The thread's own agent type: when install.sh wrote <config dir>/agents/
     ♫♫-implementer.md (hooks/threadagents.py: one copy of each role per thread 1..9,
     marked as ours: threadagents.ours(); a user's unmarked file of that name is never
-    used), subagent_type becomes it, muted or not, so the agent list's first column, which shows the type,
-    reads ♫♫-implementer. Without the copy (another role) the type stays.
+    used), subagent_type becomes it, muted or not, so the agent list's first column,
+    which shows the type, reads ♫♫-implementer. Without the copy (another role) the type
+    stays.
   * The model is a deliberate pick: an Agent call without `model` is refused (fable
     for writing, haiku or sonnet for simple tasks, opus for complex work). The model
     of an agent a Workflow script starts is not checked here (only its type, above).
@@ -322,7 +323,7 @@ def thread_type(n, role):
     """The thread's own agent type for `role` (♫♫-implementer), when installed
     (hooks/threadagents.py wrote <config dir>/agents/<it>.md), else None."""
     name = threadagents.variant(n, role)
-    path =os.path.join(threads.config_dir(), "agents", name + ".md")
+    path = os.path.join(threads.config_dir(), "agents", name + ".md")
     return name if os.path.isfile(path) and threadagents.ours(path) else None
 
 
