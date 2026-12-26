@@ -15,7 +15,7 @@ import notifyguard  # noqa: F401
 import test_install_python as base
 
 ASK = "Number or path"
-YES_NO = "[y/N]"  # a question on denies or preferences
+YES_NO = "[y/N]"  # a question on the statusLine, denies or preferences
 
 
 class InstallChoice(base.InstallPython):
@@ -122,6 +122,26 @@ class InstallChoice(base.InstallPython):
         self.assertIn("plaude suggests these preferences (1): skillOverrides.new\n", out)
         data["skillOverrides"] = {"new": "off"}
         self.assertEqual(self.settings(), data)
+
+    def test_another_statusline_is_asked_about_once(self):
+        self.stub("a/python3", (3, 12, 0))
+        path = os.path.join(self.home, ".claude", "settings.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+
+        def other(command):
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump({"statusLine": {"type": "command", "command": command}}, handle)
+
+        other("npx one")
+        out = self.ask("")
+        self.assertIn("Your statusLine is not plaude's (1): npx one\nReplace it? [y/N]", out)
+        self.assertEqual(self.settings()["statusLine"]["command"], "npx one")
+        out = self.ask("")
+        self.assertNotIn(YES_NO, out)
+        self.assertIn("your statusLine: plaude cannot show", out)
+        other("npx two")
+        self.assertEqual(self.ask("", consent=["y"]).count(YES_NO), 1)
+        self.assertIn("statusline-command.sh", self.settings()["statusLine"]["command"])
 
     def test_an_end_of_input_is_no_answer(self):
         self.stub("a/python3", (3, 12, 0))

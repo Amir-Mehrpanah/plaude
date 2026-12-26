@@ -431,6 +431,66 @@ class InstallSettings(unittest.TestCase):
         for name in ("deny " + gone, "theme", "skillOverrides.docs"):
             self.assertIn("added          " + name + " in ", out)
 
+    def status(self, line=None):
+        """The statusLine in settings.json, after writing `line` as all of it."""
+        if line is not None:
+            with open(self.path, "w", encoding="utf-8") as handle:
+                json.dump({"statusLine": line}, handle)
+        return json.loads(self.read())["statusLine"]
+
+    def test_another_statusline_is_replaced_only_with_the_flag(self):
+        other = self.status({"type": "command", "command": "npx other", "padding": 1})
+        for _ in range(2):
+            out = self.install()
+            self.assertEqual(out.count("kept           your statusLine: plaude cannot show"), 1)
+            self.assertIn("install.sh --with-statusline", out)
+            self.assertEqual(self.status(), other)
+        self.install("--with-statusline")
+        script = os.path.join(self.config, "statusline-command.sh").replace(self.home, "~", 1)
+        self.assertEqual(self.status(), {"type": "command", "command": "bash " + script})
+        self.assertIn("already        statusLine", self.install())
+
+    def test_plaudes_older_statusline_is_updated(self):
+        self.install()
+        now = self.status()
+        path = os.path.join(self.config, "statusline-command.sh")
+        for old in (path, "bash " + path, "sh $HOME/cfg/statusline-command.sh",
+                    "bash " + os.path.join(TOOLS, "statusline-command.sh")):
+            self.status({"type": "command", "command": old, "padding": 0})
+            self.assertIn("set            statusLine", self.install())
+            self.assertEqual(self.status(), dict(now, padding=0))
+        edited = self.status({"type": "command", "command": "bash " + path + " | tr a b"})
+        self.assertIn("kept           your edited statusLine", self.install("--with-statusline"))
+        self.assertEqual(self.status(), edited)
+
+    def test_a_script_of_the_users_under_plaudes_name_stays(self):
+        path = os.path.join(self.config, "statusline-command.sh")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("echo mine\n")
+        other = self.status({"type": "command", "command": "bash " + path})
+        self.assertIn("kept           your statusLine", self.install())
+        self.assertEqual(self.status(), other)
+        self.install("--with-statusline")
+        self.assertEqual(self.status()["command"],
+                         "bash " + os.path.join(TOOLS, "statusline-command.sh"))
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "echo mine\n")
+        self.assertIn("already        statusLine", self.install())
+
+    def test_each_changing_install_keeps_its_own_copy(self):
+        self.status({"type": "command", "command": "npx other"})
+        texts = []
+        for flags in ((), (), ("--with-denies",), ("--with-statusline",)):
+            before = self.read()
+            self.install(*flags)
+            if self.read() != before:
+                texts.append(before)
+        self.assertEqual(len(texts), 3)
+        for text, end in zip(texts, ("", "-2", "-3")):
+            with open(self.path + ".before-plaude-install" + end, encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), text)
+        self.assertFalse(os.path.exists(self.path + ".before-plaude-install-4"))
+
     def test_template_added_to_empty_settings(self):
         out = self.install("--with-denies", "--with-preferences")
         template = self.template()

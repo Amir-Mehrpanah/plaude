@@ -12,6 +12,7 @@
 # It also offers the denied tools and the preferences of templates/settings.json, one
 # question each: --with-denies and --with-preferences answer yes. Only what is missing is
 # added, your values are never overwritten, and the answers are kept in plaude-offered.json.
+# A statusLine that is not plaude's is replaced only on a yes or --with-statusline.
 #
 # What it deliberately does not do:
 #
@@ -28,8 +29,8 @@ set -u
 
 for flag in "$@"; do
     case "$flag" in
-        --with-denies|--with-preferences) ;;
-        *) printf 'usage: install.sh [--with-denies] [--with-preferences]\n' >&2; exit 2 ;;
+        --with-denies|--with-preferences|--with-statusline) ;;
+        *) printf 'usage: install.sh [--with-denies] [--with-preferences] [--with-statusline]\n' >&2; exit 2 ;;
     esac
 done
 FLAGS="$*"
@@ -456,8 +457,16 @@ done
 # copy. Written, not linked (the name differs); refreshed and pruned on every install.
 "$PY" "$TOOLS/hooks/threadagents.py" "$CONFIG/agents" || exit 1
 # The contract `STATUS_LINE_RE` and friends parse, and the writer of the
-# per-session JSON that plaude prefers over scraping a pane.
-link "$TOOLS/statusline-command.sh" "$CONFIG/statusline-command.sh" || exit 1
+# per-session JSON that plaude prefers over scraping a pane. The name is a common one: a
+# script there that is not plaude's (every copy of plaude's names it) stays, and plaude's
+# is then run from the checkout.
+STATUSLINE_PATH="$CONFIG/statusline-command.sh"
+if [ -e "$STATUSLINE_PATH" ] && ! grep -q plaude "$STATUSLINE_PATH"; then
+    say "kept" "your $STATUSLINE_PATH"
+    STATUSLINE_PATH="$TOOLS/statusline-command.sh"
+else
+    link "$TOOLS/statusline-command.sh" "$STATUSLINE_PATH" || exit 1
+fi
 # Claude Code finds a saved workflow by name in ~/.claude/workflows/ when the project has
 # none of its own (measured); one shared script serves every project.
 link "$TOOLS/workflows/plaude-step-loop.js" "$CONFIG/workflows/plaude-step-loop.js" || exit 1
@@ -656,7 +665,7 @@ if [ -n "$GIT_DIR_HERE" ] && [ "$GIT_DIR_HERE" = "$GIT_COMMON" ] \
     fi
 fi
 
-# These entries, each only if it is not already what it should be: `statusLine`;
+# These entries, each only if it is not already what it should be: `statusLine` (another tool's only on a yes);
 # the planner hook on PreToolUse, PostToolUse and PostToolUseFailure -- the guard
 # that keeps plan-tree edits with the planner agent and holds a locked tree open
 # for its writes; a UserPromptSubmit hook that hands Claude any /kw keyword found
@@ -680,7 +689,6 @@ fi
 # tool call would be refused). One exception: the thread check before a launch
 # (agent-named.py on PreToolUse) blocks when it cannot run. The entries plaude wrote before
 # are rewritten in place to the current command and matcher (hooks/hooktable.py). statusline-command.sh runs no Python.
-STATUSLINE_PATH="$CONFIG/statusline-command.sh"
 case "$STATUSLINE_PATH" in
     "$HOME"/*) STATUSLINE_PATH="~${STATUSLINE_PATH#$HOME}" ;;
 esac
@@ -693,6 +701,7 @@ esac
 import collections
 import json
 import os
+import shlex
 import shutil
 import signal
 import sys
@@ -714,14 +723,6 @@ def say(verb, what):
 
 
 changed = False
-want = collections.OrderedDict((("type", "command"), ("command", statusline)))
-if settings.get("statusLine") == want:
-    say("already", "statusLine")
-else:
-    settings["statusLine"] = want
-    say("set", "statusLine")
-    changed = True
-
 hooks = settings.setdefault("hooks", collections.OrderedDict())
 
 
@@ -853,7 +854,8 @@ for rule in ("Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-l
         say("added", "allow " + rule)
         changed = True
 
-# Denies and preferences from templates/settings.json, each group added only on a yes.
+# What is the user's to decide, each group changed only on a yes: another tool's statusLine,
+# and the denies and preferences from templates/settings.json.
 # offered: the names already asked about or found present, so none is asked about twice.
 try:
     with open(offered_path, encoding="utf-8") as handle:
@@ -872,8 +874,8 @@ def short(names):
             name.split(".")[0], count[name.split(".")[0]]) for name in names))
 
 
-def consent(kind, what, names, present):
-    """The names to add: with the flag every missing one, else the never offered ones when
+def consent(kind, names, present, lead, ask, no):
+    """The names to add (or replace): with the flag every missing one, else the never offered ones when
     the user says yes. Enter is a no; without an answer nothing is remembered."""
     known = offered.setdefault(kind, [])
     known += [name for name in present if name not in known]
@@ -888,8 +890,8 @@ def consent(kind, what, names, present):
     reply = ""
     if tty:
         signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl-C ends install.sh too
-        print("\nplaude suggests these {} ({}): {}".format(what, len(new), short(new)))
-        print("Add them? [y/N] ", end="", flush=True)
+        print("\n{} ({}): {}".format(lead, len(new), short(new)))
+        print(ask + " [y/N] ", end="", flush=True)
         reply = tty.readline()
         if reply:
             known += new
@@ -897,8 +899,49 @@ def consent(kind, what, names, present):
             print()
         if reply.strip().lower() in ("y", "yes"):
             return new
-    print("  {:<14} {} ({}); to add them: install.sh {}".format("not added", what, len(new), flag))
+    if no:
+        print("  {:<14} {} ({}); to add them: install.sh {}".format("not added", no, len(new), flag))
     return []
+
+
+def suggest(kind, what, names, present):
+    return consent(kind, names, present, "plaude suggests these " + what, "Add them?", what)
+
+
+def runs_plaude(command):
+    """"plain" when the command only runs plaude's status line script, by any path to it,
+    "wrapped" when it does more with it, else None."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    script = os.path.realpath(os.path.join(here, "statusline-command.sh"))
+    paths = [os.path.realpath(os.path.expanduser(os.path.expandvars(word))) for word in words]
+    if script not in paths:
+        return None
+    shell = [os.path.basename(word) for word in words[:-1]]
+    return "plain" if paths[-1] == script and shell in ([], ["bash"], ["sh"]) else "wrapped"
+
+
+line = settings.get("statusLine")
+command = str(line.get("command", "")) if isinstance(line, dict) else str(line or "")
+owner = "plain" if not line or command == statusline else runs_plaude(command)
+name = " ".join(command.split()) or json.dumps(line)
+if owner == "wrapped":
+    say("kept", "your edited statusLine")
+elif owner or consent("statusline", [name], [], "Your statusLine is not plaude's", "Replace it?", ""):
+    # plaude's own keeps what the user set beside the command, such as `padding`
+    want = collections.OrderedDict(line if owner and isinstance(line, dict) else {},
+                                   type="command", command=statusline)
+    if line == want:
+        say("already", "statusLine")
+    else:
+        settings["statusLine"] = want
+        say("set", "statusLine")
+        changed = True
+else:
+    print("  {:<14} {}".format("kept", "your statusLine: plaude cannot show a session's model, "
+          "context left and usage limits; to replace it: install.sh --with-statusline"))
 
 
 try:
@@ -912,7 +955,7 @@ have = settings["permissions"].get("deny", [])
 present = [rule for rule in want if rule in have]
 for rule in present:
     say("already", "deny " + rule)
-for rule in consent("denies", "denied tools", want, present):
+for rule in suggest("denies", "denied tools", want, present):
     settings["permissions"].setdefault("deny", []).append(rule)
     say("added", "deny " + rule)
     changed = True
@@ -926,7 +969,7 @@ present = [name for name, (key, item) in prefs.items() if key in settings and (
     item is None or not isinstance(settings[key], dict) or item in settings[key])]
 for name in present:
     say("already", name)
-for name in consent("preferences", "preferences", list(prefs), present):
+for name in suggest("preferences", "preferences", list(prefs), present):
     key, item = prefs[name]
     if item is None:
         settings[key] = template[key]
@@ -945,9 +988,13 @@ def write(target, data):
 
 
 if changed:
-    if os.path.exists(path) and not os.path.exists(path + suffix):
-        shutil.copy2(path, path + suffix)
-        print("  {:<14} {}".format("kept a copy", path + suffix))
+    if os.path.exists(path):
+        copy, number = path + suffix, 1
+        while os.path.lexists(copy):  # an earlier copy is never overwritten
+            number += 1
+            copy = "{}-{}".format(path + suffix, number)
+        shutil.copy2(path, copy)
+        print("  {:<14} {}".format("kept a copy", copy))
     write(path, settings)
 if json.dumps(offered) != before:
     write(offered_path, offered)
