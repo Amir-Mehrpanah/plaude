@@ -37,9 +37,11 @@ and file-writing Bash in the main session: calls with `agent_id` pass, as does a
 session started with `CLAUDE_ALLOW_DIRECT_EDITS=1` (and the plan autosync run's file tools
 inside its own `PLANS_DIR`), the memory gate (`hooks/memory-gate.py`, `PreToolUse`),
 which answers "ask" to file tools aimed inside `projects/*/memory/` (auto-memory:
-`MEMORY.md` and its notes) and to Bash commands that may write there (a command that
-only reads memory or mentions its path passes, an unclear one asks), so Claude Code
-asks you before memory is written, a third `PreToolUse` hook,
+`MEMORY.md` and its notes) and to every Bash command that names or runs in that folder,
+unless all of it fits a short list of simple forms (plain readers such as `cat` and
+`grep`, read-only git, `git commit -m`, a script fed quoted test input), so Claude Code
+asks you before memory is written (one gap: a script run by name whose own code writes
+there), a third `PreToolUse` hook,
 `hooks/agent-named.py` on `Agent|Workflow`, which refuses an agent with a generic
 name (no `subagent_type`, `general-purpose` or `claude`, or a workflow script that
 sets such an `agentType`) and, in the main session, names each launch after its thread
