@@ -193,6 +193,14 @@ class Resolved(Roles):
         self.assertEqual(planroles.scope_for(map_, "nobody"), (None, []))
         self.assertEqual(planroles.scope_for(map_, None), (None, []))
 
+    def test_scope_for_strips_the_thread_glyph(self):
+        """Notes, and the braille a muted (or old) session names its agents with."""
+        map_ = {"builder": {"agent": "implementer", "edit": ["cwd"]}}
+        for glyph in ("\u266a", "\u266b\u266a", "\u2801", "\u2803", "\u28ff\u2801"):
+            with self.subTest(glyph=glyph):
+                self.assertEqual(planroles.scope_for(map_, glyph + "-implementer"),
+                                 (["cwd"], ["builder"]))
+
 
 class Command(Roles):
 
