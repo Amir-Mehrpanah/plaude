@@ -932,6 +932,7 @@ def poll_sessions(plans, progress):
     A record hosts a session of its own once a hand-off has landed on it, so the
     ids polled are the plans' and their records' -- which are exactly the row
     keys `flatten` emits."""
+    close_dead_panes()
     # The flag comes back in the listing that was already being asked for, so a
     # session's kind costs no extra tmux call. An unset option formats as empty.
     _, listing = tmux("list-sessions", "-F",
@@ -3925,6 +3926,19 @@ def session_ended(name):
     tmux("kill-session", "-t", EXACT + name)
     log("ended {} clients {} status {}".format(
         name, ",".join(clients) or "none", status.strip() or "?"))
+
+
+def close_dead_panes():
+    """What the hook does, for a dead pane whose `pane-died` never ran; every poll.
+
+    tmux 3.4 sometimes misses the SIGCHLD of a pane's process: the pane is listed as
+    dead, the process stays a zombie, and the hook waits until some other child of the
+    server exits. If the hook runs too, the second `session_ended` finds nothing."""
+    _, listing = tmux("list-panes", "-a", "-F", "#{pane_dead} #{session_name}")
+    names = {name for dead, _, name in (line.partition(" ") for line in listing.splitlines())
+             if dead == "1" and name.startswith(SESSION_PREFIX)}
+    for name in sorted(names):
+        session_ended(name)
 
 
 def hand_off_to_plaude_session(plans_dir, project):

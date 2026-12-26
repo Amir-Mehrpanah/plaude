@@ -1,6 +1,6 @@
 """install.sh asks which tmux runs plaude, and every call uses it. Stub tmux programs, a
 throwaway HOME and private socket directories. Only test_a_quoted_path_reaches_hook_and_keys
-runs the real tmux, whichever is on PATH, on private sockets."""
+and test_a_poll_closes_dead_panes run the real tmux, whichever is on PATH, on private sockets."""
 import os
 import re
 import shutil
@@ -251,6 +251,33 @@ class TmuxChoice(base.InstallChoice):
             finally:
                 plantui.tmux("kill-server")
                 subprocess.run(outer + ["kill-server"], stderr=subprocess.DEVNULL)
+
+    @unittest.skipUnless(shutil.which("tmux"), "no tmux")
+    def test_a_poll_closes_dead_panes(self):
+        """No hook is set here, so to plaude every `pane-died` is lost."""
+        self.here(PLAUDE_TMUX=shutil.which("tmux"), PATH=os.environ["PATH"])
+
+        def panes():
+            return sorted(plantui.tmux("list-panes", "-a", "-F",
+                                       "#{session_name} #{pane_dead}")[1].splitlines())
+
+        with mock.patch.object(plantui, "_SOCKET", "dead"), \
+                mock.patch.object(plantui, "TMUX_CONF", os.devnull):
+            try:
+                for name in ("plaude", "plan-done", "plan-split", "other"):
+                    self.assertEqual(plantui.tmux("new-session", "-d", "-s", name, "sleep 60")[0], 0)
+                    plantui.tmux("set-window-option", "-t", "=%s:" % name, "remain-on-exit", "on")
+                plantui.tmux("split-window", "-t", "=plan-split:", "true")
+                for name in ("plan-done", "other"):
+                    plantui.tmux("respawn-pane", "-k", "-t", "=%s:" % name, "true")
+                end = time.time() + 10
+                while len([pane for pane in panes() if pane.endswith(" 1")]) < 3:
+                    self.assertLess(time.time(), end, panes())
+                    time.sleep(0.05)
+                plantui.poll_sessions({}, {})
+                self.assertEqual(panes(), ["other 1", "plan-split 0", "plaude 0"])
+            finally:
+                plantui.tmux("kill-server")
 
     def test_doctor_names_a_server_of_another_version(self):
         self.server("plaude-demo")
