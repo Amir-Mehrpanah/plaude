@@ -414,6 +414,8 @@ def read_turn(path, submitted=None):
       opened    epoch of the entry that opened it
       tasks     the task ids its notices and hand-backs name, `over` those reported ended
                 (and not started again since)
+      shells    (id, epoch) of the background shells it started that nothing in it reports
+                ended or stopped, oldest first
       typed     whether the user typed a message during the turn
       said      epoch of the user's last text, one typed during a turn included (at the
                 time Claude got it)
@@ -422,8 +424,9 @@ def read_turn(path, submitted=None):
     `submitted`: a UserPromptSubmit's prompt; its own entry, when already written last,
     is not part of the turn it follows."""
     turn = {"prompt": None, "harness": False, "opened": None, "tasks": set(), "over": set(),
-            "typed": False, "said": None, "running": None}
+            "shells": [], "typed": False, "said": None, "running": None}
     again, waiting, opening, newest = set(), None, False, True
+    halted = set()  # ids a TaskStop stopped
 
     def notice(text):
         found = (SENDER if text.startswith((PEER, "<agent-message")) else NOTICE).search(text)
@@ -487,6 +490,13 @@ def read_turn(path, submitted=None):
             if not turn["harness"]:
                 again.update(launched_ids(entry))
                 again.update(item[0] for item in resumes(entry))
+                reply = entry.get("toolUseResult")
+                reply = reply if isinstance(reply, dict) else {}
+                shell, stop = reply.get("backgroundTaskId"), reply.get("task_id")
+                if isinstance(stop, str) and "stopped" in str(reply.get("message")):
+                    halted.add(stop)
+                if isinstance(shell, str) and shell and shell not in turn["over"] | halted:
+                    turn["shells"].insert(0, (shell, when))
         elif text.startswith(OPENERS) or any(p.match(text) for p in HARNESS_PATTERNS):
             if not turn["harness"]:
                 turn["harness"], turn["opened"], opening = True, when, True
@@ -799,6 +809,8 @@ def clean_wait(wait):
         out["hold"] = wait["hold"]
     if _number(wait.get("told")) is not None:
         out["told"] = _number(wait["told"])
+    if wait.get("sent") is True:  # the Stop has sent a turn back for it (send_back())
+        out["sent"] = True
     return out
 
 
@@ -1156,13 +1168,33 @@ def due(data):
 
 def drop_told(data):
     """A task neither due nor held loses its `told`, so it is named at once when it is due
-    again. At every save(): it may be due, not due and due again between two prompts."""
+    again; one not due loses its `sent`, so the Stop asks again. At every save(): it may be
+    due, not due and due again between two prompts."""
     ready = due(data)
     for key, info in data["threads"].items():
         for text, wait in (info.get("waits") or {}).items():
-            if not wait.get("hold") and (int(key), text) not in ready:
-                wait.pop("told", None)
+            if (int(key), text) not in ready:
+                wait.pop("sent", None)
+                if not wait.get("hold"):
+                    wait.pop("told", None)
         prune_waits(info)
+
+
+def send_back(data, since=None, extra=()):
+    """[(thread, task)] of the due tasks the Stop sends this turn back for, marked `sent`:
+    each once while it stays due. One that had a wait counts whatever the turn worked on;
+    a plain one only on a thread the turn touched (touched())."""
+    update_waits(data)
+    mine = set(touched(data, since, extra))
+    out = []
+    for n, text in due(data):
+        wait = data["threads"][str(n)].setdefault("waits", {}).setdefault(text, {})
+        if not wait.get("sent") and (wait.get("after") or n in mine):
+            wait["sent"] = True
+            out.append((n, text))
+    for info in data["threads"].values():
+        prune_waits(info)
+    return out
 
 
 def tell(data, starting=False, compacted=False, now=None):
@@ -1200,6 +1232,18 @@ def clip(text, size):
     return text if len(text) <= size else text[:max(0, size - 1)].rstrip() + "\u2026"
 
 
+def task_lines(data, tasks, room):
+    """A line `<thread> <task> (<why>)` per queued task, each at most `room` characters."""
+    lines = []
+    for n, text in tasks:
+        wait = (data["threads"][str(n)].get("waits") or {}).get(text) or {}
+        head = "{} ".format(n)
+        why = clip(wait_note(data, wait) or " (nothing runs there)",
+                   room - len(head) - min(len(text), 24))
+        lines.append(head + clip(text, room - len(head) - len(why)) + why)
+    return lines
+
+
 def queue_notice(data, named):
     """The context line for the queued tasks tell() picked, under NOTICE_MAX characters:
     thread, task, why, and what to do. None when there are none."""
@@ -1216,12 +1260,7 @@ def queue_notice(data, named):
             "`--task \"<task>\" --hold \"<why>\"`, or `--wait \"<what you need>\"` for the user.")
     if len(tasks) <= NOTICE_TASKS:
         room = (NOTICE_MAX - 1 - len(MARKER) - len(lines[0]) - len(ways) - 2) // len(tasks)
-        for n, text in tasks:
-            wait = (data["threads"][str(n)].get("waits") or {}).get(text) or {}
-            why = wait_note(data, wait) or " (nothing runs there)"
-            head = "\n{} ".format(n)
-            why = clip(why, room - len(head) - min(len(text), 24))
-            lines.append(head[1:] + clip(text, room - len(head) - len(why)) + why)
+        lines += task_lines(data, tasks, room - 1)  # and its newline
     return MARKER + " " + "\n".join(lines + [ways])
 
 
@@ -1239,8 +1278,21 @@ def end_noticed(data, prompt):
                 (data["threads"].get(str(n)) or {}).get("work") or []).count(found.group(1)) < 2:
             over.add(found.group(1))
     if over:
+        now = time.time()  # this turn works on them, also when its Stop finds no prompt
+        data.setdefault("touches", []).extend(
+            [n, now] for n in sorted({data["tasks"][i] for i in over}))
         finish(data, ended=over)
     return sorted(over)
+
+
+def track_shells(data, turn):
+    """Track the background shells turn `turn` (read_turn()) has started so far, as its Stop
+    will: until then their thread would look as if nothing runs there. Not one that has no
+    thread yet: a later declaration may name it."""
+    last = turn_thread(data, turn)
+    for i, when in turn["shells"]:
+        if _thread_no(thread_at(data, when, turn["opened"], last)):
+            attribute(data, [(i, when)], last, turn["opened"])
 
 
 # --- numbering -------------------------------------------------------------------------
@@ -1977,10 +2029,14 @@ def idle_names(data, numbers):
                      for n in numbers)
 
 
-def block_reason(data, stalled=()):
+def block_reason(data, stalled=(), queued=()):
     """The Stop hook's block reason, under BLOCK_MAX characters: the idle threads this turn
     touched (`stalled`; none: the turn declared no thread), the command that fixes it, and
-    one line pointing at the rule. Labels are dropped when they would not fit."""
+    one line pointing at the rule. Labels are dropped when they would not fit. `queued`:
+    the due tasks (send_back()) it is sent back for too, or only; when their texts would not
+    fit, just their threads."""
+    if queued:
+        return queued_reason(data, stalled, queued)
     if not stalled:
         return ("{} This turn declared no thread. Run `plaude-thread <N> <short label>`.\n{}"
                 .format(MARKER, RULE_POINTER))
@@ -1990,6 +2046,22 @@ def block_reason(data, stalled=()):
             "its next step.\n{}").format(MARKER, n, n, RULE_POINTER)
     named = text.format(idle_names(data, stalled))
     return named if len(named) < BLOCK_MAX else text.format(", ".join(map(str, stalled)))
+
+
+def queued_reason(data, stalled, queued):
+    """block_reason() of a turn that leaves the due tasks `queued` unstarted."""
+    on = sorted(set(stalled) | {n for n, _ in queued})
+    ways = ("Launch the next step, or `plaude-thread {}` with {}`--close \"<task>\"`, `--task "
+            "\"<task>\" --hold \"<why>\"` or `--wait \"<what you need>\"`.\n{}").format(
+                on[0] if len(on) == 1 else "<N>", "`--done`, " if stalled else "", RULE_POINTER)
+    for names in (idle_names(data, stalled), ", ".join(map(str, stalled))):
+        head = MARKER + " Not ended: " + ("thread(s) {}. ".format(names) if stalled else "")
+        lines = head + "Task(s) not started:\n"
+        room = (BLOCK_MAX - 1 - len(lines) - len(ways)) // len(queued) - 1
+        if room >= 40:
+            return lines + "\n".join(task_lines(data, queued, room)) + "\n" + ways
+    return "{}{} ready task(s) on thread(s) {}. {}".format(
+        head, len(queued), ", ".join(map(str, sorted({n for n, _ in queued}))), ways)
 
 
 def nudge(data, stalled):

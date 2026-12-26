@@ -17,6 +17,7 @@ RULES = {
     "workflow": "a direct `agent()` call with a literal `agentType` from the declaration",
     "name": "Run `plaude-thread workflow N <saved name | path | run id> <task-name>`",
     "ending": "A turn that worked on a thread ends it with `plaude-thread N --done`",
+    "queue": "It leaves no ready task, nor one on such a thread",
     "files": "You write none, with Edit/Write (except your memory files) or with Bash",
     "hook": "A refusal that names a broken hook is not a rule",
     "fence": "read and write this project's plan tree only",

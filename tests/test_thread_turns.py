@@ -125,11 +125,12 @@ class Session(unittest.TestCase):
 
     def stop_task(self, task):
         tool = self.call("TaskStop")
+        reply = {"message": "Successfully stopped task: " + task, "task_id": task,
+                 "task_type": "local_workflow"}
         self.hook(NAMED, {"hook_event_name": "PostToolUse", "tool_name": "TaskStop",
                           "tool_use_id": tool, "tool_input": {"task_id": task},
-                          "tool_response": {"message": "Successfully stopped task: " + task,
-                                            "task_id": task, "task_type": "local_workflow"}})
-        self.result(tool)
+                          "tool_response": reply})
+        self.result(tool, **reply)
 
     def stop(self, *running, **payload):
         self.says()
@@ -432,7 +433,8 @@ class QueueNotice(Session):
             self.assertIn(way, text)
         self.assertLess(len(text), 400)
         self.assertEqual(threads.completed(threads.load(S)), [1])  # it rings at the Stop
-        self.stop()
+        self.assertEqual(self.stop()["decision"], "block")  # for the ready task
+        self.stop(stop_hook_active=True)
         self.assertTrue(threads.load(S)["threads"]["1"]["free"])
 
     def test_only_a_final_notice_of_a_threads_own_task_ends_it(self):
@@ -559,6 +561,154 @@ class QueueNotice(Session):
         first = self.prompted()
         self.assertEqual(first, threads.nudge(threads.load(S), [1]))
         self.assertEqual(self.prompted(), first)
+
+
+class QueueStop(QueueNotice):
+    """The Stop sends a turn that leaves a due task unstarted back, once per task."""
+
+    def blocked(self, *says, running=()):
+        out = self.stop(*running)
+        self.assertEqual(out.get("decision"), "block")
+        self.assertLess(len(out["reason"]), 400)
+        for text in says + (threads.RULE_POINTER,):
+            self.assertIn(text, out["reason"])
+        self.assertEqual(self.stop(*running, stop_hook_active=True), {})  # the second Stop
+        self.user("something else")
+        self.assertEqual(self.stop(*running), {})  # a later turn, the same task
+
+    def passes(self, *running):
+        self.assertEqual(self.stop(*running), {})
+
+    def ready(self):
+        """Thread 2's task waits for thread 1, which this turn closes."""
+        self.user("do it")
+        self.declare("1", "alpha")
+        self.declare("2", "--task", "write docs", "--after", "1")
+        self.declare("1", "--done")
+
+    def test_blocked_for_a_finished_thread(self):
+        self.ready()
+        self.user("next")  # whichever thread the turn worked on
+        self.blocked("2 write docs (ready: thread 1 finished)", "`plaude-thread 2`", "--close",
+                     "--hold", "--wait")
+        self.assertTrue(threads.load(S)["threads"]["1"]["free"])  # rung by the next Stop
+
+    def test_blocked_for_a_parked_thread(self):
+        self.user("do it")
+        self.declare("1", "alpha")
+        self.declare("2", "--task", "write docs", "--after", "1")
+        self.declare("1", "--wait", "a key")
+        self.blocked("2 write docs (thread 1 is parked)")
+
+    def test_blocked_for_a_thread_that_is_gone(self):
+        self.waiting()
+        self.record(lambda entries: entries["1"].update(piece="other"))
+        self.blocked("2 write docs (thread 1 is gone)", running=("w1",))
+
+    def test_blocked_for_a_node_that_is_done(self):
+        self.env["PLANS_DIR"] = self.config
+        self.node("live")
+        self.user("do it")
+        self.declare("2", "--task", "write docs", "--after", "p-a")
+        self.node("done")
+        self.user("next")
+        self.blocked("2 write docs (ready: p-a is done)")
+
+    def test_blocked_for_a_plain_task_on_a_touched_thread_only(self):
+        self.user("do it")
+        self.declare("2", "--task", "write docs")
+        self.user("something else")
+        self.passes()
+        self.declare("2", "beta")
+        self.blocked("2 write docs (nothing runs there)")
+
+    def test_idle_threads_and_due_tasks_share_one_block(self):
+        self.ready()
+        self.declare("3", "gamma")
+        self.blocked("thread(s) 3 (gamma)", "2 write docs (ready", "`--done`")
+
+    def test_every_way_to_pass(self):
+        ways = {"started": lambda: (self.declare("2", "beta"), self.launch("w2")),
+                "closed": lambda: self.declare("2", "--close", "write docs"),
+                "held": lambda: self.declare("2", "--task", "write docs", "--hold", "later"),
+                "parked": lambda: self.declare("2", "--wait", "a key"),
+                "waits": lambda: (self.declare("4", "delta"), self.launch("w4"), self.declare(
+                    "2", "--task", "write docs", "--after", "4"))}
+        for name, way in ways.items():
+            with self.subTest(name):
+                if os.path.exists(threads.state_path(S)):
+                    os.remove(threads.state_path(S))
+                self.ready()
+                way()
+                self.passes(*{"started": ["w2"], "waits": ["w4"]}.get(name, []))
+
+    def test_not_blocked_while_the_wait_is_open_or_its_thread_works(self):
+        self.waiting()
+        self.passes("w1")
+        self.user("next")
+        self.declare("2", "beta")
+        self.shell("b1")
+        self.declare("1", "--done")
+        self.passes("b1")  # thread 1 is finished, but a shell runs on 2
+
+    def test_due_again_is_sent_back_again(self):
+        self.ready()
+        self.blocked()
+        self.declare("2", "--wait", "a key")
+        self.declare("2", "beta")
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_not_enforced_with_sound_off_or_nobody_there(self):
+        self.ready()
+        for more in ({"PLAUDE_NOTIFY_SOUND": "0"}, {"CLAUDE_CODE_SESSION_ATTENDED": "0"}):
+            saved, self.env = self.env, dict(self.env, **more)
+            self.assertEqual(self.stop(), {})
+            self.env = saved
+        self.assertNotIn("sent", str(threads.load(S)["threads"]["2"]))
+
+    def test_the_block_stays_short(self):
+        for label in ("x", "w" * 40):
+            for tasks in range(1, 10):
+                for idle in range(10 - tasks):
+                    record = threads.sanitize({"threads": {str(n): {
+                        "label": label, "state": "open", "queue": [str(n) * 80] if n <= tasks
+                        else []} for n in range(1, tasks + idle + 1)}})
+                    queued = threads.send_back(record, extra=range(1, 10))
+                    self.assertEqual(len(queued), tasks)
+                    text = threads.block_reason(record, threads.idle(record), queued)
+                    self.assertLess(len(text), 400, (label, tasks, idle))
+                    for n in range(1, tasks + idle + 1):
+                        self.assertRegex(text, r"(?m)(^|[ ,]){}\b".format(n))
+
+    def test_a_workflow_ended_by_its_notice_is_missed_by_no_stop(self):
+        self.declare("1", "alpha")  # no user prompt in what the hook reads
+        self.launch("w1")
+        self.passes("w1")
+        self.prompted(self.notice("w1"))
+        self.user(self.notice("w1"))
+        self.assertIn("thread(s) 1 (alpha)", self.stop().get("reason", ""))
+
+    def test_a_shell_of_the_running_turn_runs_on_its_thread(self):
+        self.user("do it")
+        self.declare("2", "beta")
+        self.declare("2", "--task", "write docs")
+        self.shell("b1")
+        self.assertEqual(self.prompted(), "")
+        self.assertEqual(threads.load(S)["tasks"], {"b1": 2})
+        self.passes("b1")
+        self.assertIn("write docs (nothing runs there)", self.prompted(self.notice("b1")))
+
+    def test_a_shell_that_was_stopped_does_not(self):
+        self.user("do it")
+        self.declare("2", "beta")
+        self.declare("2", "--task", "write docs")
+        self.shell("b1")
+        self.stop_task("b1")
+        self.assertIn("write docs (nothing runs there)", self.prompted())
+
+
+for _name in [n for n in dir(QueueNotice) if n.startswith("test_")]:
+    setattr(QueueStop, _name, None)  # the parent's own tests run there
 
 
 class WorkflowName(Session):

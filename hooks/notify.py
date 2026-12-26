@@ -387,10 +387,12 @@ def stop_turn(data, project, session, record, start, launched, notices, turn=Non
         # Only the idle threads this turn worked on send it back; older ones are logged
         # and named to Claude at the next prompt (on_prompt()), never rung: the user hears
         # a thread only when it is done or waits on them.
-        stalled = threads.stuck(record, start, [owners[i] for i in ended if owners[i]])
+        over = [owners[i] for i in ended if owners[i]]
+        stalled = threads.stuck(record, start, over)
         older = [n for n in threads.idle(record) if n not in stalled]
     except Exception:
         thread_now, new, stalled, older = None, [item[0] for item in launched], [], []
+        over = []
     ended = [i for i in owners if i not in (record.get("tasks") or {})]
     report = lazy(lambda: autosync.stop_report(data))
     for i in ended:  # undeclared work: an agent tracked under no thread is synced alone
@@ -404,11 +406,17 @@ def stop_turn(data, project, session, record, start, launched, notices, turn=Non
     undeclared = (thread_now is None and not short
                   and not threads.own_running(running, new))
     notices.idle = older
-    if (threadsound.sound_on() and session and not reentered and not unattended()
-            and stalled):  # muted or not: mute only silences
-        record["blocked"] = time.time()  # enforced, not asked: back once
-        notices.reason = "blocked: thread {} idle".format(stalled)
-        return threads.block_reason(record, stalled)
+    if threadsound.sound_on() and session and not reentered and not unattended():
+        # muted or not: mute only silences
+        queued = threads.send_back(record, start, over)
+        if stalled or queued:
+            record["blocked"] = time.time()  # enforced, not asked: back once
+            said = ["thread {} idle".format(stalled)] if stalled else []
+            if queued:
+                said.append("queued tasks of thread {}".format(sorted({n for n, _ in queued})))
+            notices.reason = "blocked: " + ", ".join(said)
+            text = threads.block_reason(record, stalled, queued)
+            return rules.tied("ending", text) if stalled else rules.tied("queue", text)
     closed = time.time()
     threads.close(record, closed)  # this turn's end closes the threads it marked done
     done = threads.completed(record)
@@ -458,7 +466,7 @@ def on_stop(data, project, quiet=False):
     notices.give()
     sync_plans(notices, data, "Stop")
     if reason is not None:
-        sys.stdout.write(json.dumps(rules.block("ending", reason)))
+        sys.stdout.write(json.dumps(rules.block(reason.rules, reason)))
     if changed:
         sync_cue()
     return notices
@@ -522,7 +530,8 @@ def on_prompt(data, event, quiet=False):
     label. Not those a still-running turn works on (threads.in_hand()): a prompt typed, or
     a compaction, during a turn is not its end. Muted or not alike (mute silences sounds and pop-ups only). Nothing where
     nothing is enforced (sound off, unattended: no block, no nudge), nor without a record.
-    A task notification first ends the task it names (threads.end_noticed()); a thread that
+    The shells the running turn started are tracked first (threads.track_shells()).
+    A task notification then ends the task it names (threads.end_noticed()); a thread that
     finishes rings at the turn's Stop. Then the queued tasks that are due, held or, at a
     session's start, still waiting are named too (threads.tell()), whatever the running
     turn works on. Returns the Notices (event log), None when there was nothing to say."""
@@ -532,24 +541,26 @@ def on_prompt(data, event, quiet=False):
         return None
     if not os.path.exists(threads.state_path(session)):
         return None
+    turn = None
+    if data.get("transcript_path") and (event != "SessionStart" or data.get("source") == "compact"):
+        try:
+            turn = threads.read_turn(data["transcript_path"], data.get("prompt"))
+        except Exception:
+            pass
     with threads.locked(session):
         try:
             record = threads.load(session)
         except Exception:
             return None
         before = snapshot(record)
+        if turn:
+            threads.track_shells(record, turn)
         ended = event == "UserPromptSubmit" and threads.end_noticed(record, data.get("prompt"))
         named = threads.tell(record, event == "SessionStart", data.get("source") == "compact")
         save_if_changed(session, record, before)
     if ended:
         sync_cue()
-    busy = set()
-    if data.get("transcript_path") and (event != "SessionStart" or data.get("source") == "compact"):
-        try:
-            busy = threads.in_hand(record, threads.read_turn(data["transcript_path"],
-                                                             data.get("prompt")))
-        except Exception:
-            pass
+    busy = threads.in_hand(record, turn)
     stalled = [n for n in threads.idle(record) if n not in busy]
     queued = threads.queue_notice(record, named)
     text = "\n".join(filter(None, (threads.nudge(record, stalled), queued)))

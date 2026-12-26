@@ -303,7 +303,8 @@ contract:
   "<text>"`; `--done` closes them all, the declaration counting as one). `--task "<text>"
   --after <M | plan-id>` queues a task that waits for thread M or a plan node, `--hold
   "<why>"` one not to be started now; `list` shows both, and a prompt
-  or session start names each task that is ready or held (again after 30 minutes). When the queue goes
+  or session start names each task that is ready or held (again after 30 minutes); the
+  `Stop` sends a turn that leaves one ready back, once per task. When the queue goes
   from non-empty to empty, N's done sound plays once, N times in the order of its glyph,
   pairs first and the single copy last (3 = 2+1 ♫♪, 5 = 2+2+1 ♫♫♪, 7 = 2+2+2+1 ♫♫♫♪, an
   even N all pairs): at the `SubagentStop` of the agent whose end emptied it, or at the
