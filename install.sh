@@ -3,10 +3,10 @@
 # will say "already linked" to everything it did last time.
 #
 # There is no packaging format here on purpose -- no pip, no venv, no wheel, no
-# distro package. The install is two names on `$PATH`, a few files where
+# distro package. The install is a few names on `$PATH`, a few files where
 # Claude Code looks for them, and one directory per skill in ~/.claude/skills,
 # and every one of those is a *symlink into this checkout*, so `git pull` is the update and nothing can drift from the tracked
-# copy. That is the whole of it, and it is why this is a shell script and not a
+# copy (~/.local/bin/plaude-python, which names this machine's Python, is written). That is the whole of it, and it is why this is a shell script and not a
 # build system.
 #
 # It also merges templates/settings.json (portable preferences) into your
@@ -69,26 +69,54 @@ link() {
     ln -sfn "$target" "$path" && say "linked" "$path"
 }
 
-# Any python3 will do for one JSON edit -- this is not the question of which
-# interpreter plaude runs under, which the shim answers per exec and `plans
-# doctor` reports. Keeping the two apart is the point: an installer that picked
-# the interpreter would be a second policy to keep in step with the first.
-PY=""
-for candidate in $(type -a -P python3 2>/dev/null) /usr/bin/python3; do
-    if [ -x "$candidate" ]; then
-        PY="$candidate"
-        break
-    fi
-done
-if [ -z "$PY" ]; then
-    printf 'No python3 found, and plaude is a python program.\n' >&2
+# One Python for plaude, 3.10 or newer: chosen here, before anything is written, and
+# named in the plaude-python wrapper every command runs through. The search is
+# bin/plaude-findpython's, which the commands repeat when there is no wrapper.
+. "$HERE/bin/plaude-findpython" || exit 2
+if ! fp_install; then
+    printf 'plaude needs Python 3.10 or newer, and none was found. Tried:\n' >&2
+    fp_report >&2
+    printf 'Install one, or set $PLAUDE_PYTHON to its path, and rerun. Nothing was written.\n' >&2
     exit 2
 fi
+PY="$FP_PYTHON"
+# A version manager's shim (pyenv, asdf) picks its Python by the current directory, so
+# the wrapper names the interpreter behind it.
+case "$PY" in
+    */shims/*)
+        real="$("$PY" -c 'import sys; print(sys.executable or "")' </dev/null 2>/dev/null)"
+        fp_ok "$real" && PY="$real"
+        ;;
+esac
+
+write_wrapper() {
+    # A script, not a symlink: Python finds a venv by the path it was started as, so a
+    # link to a venv's python would run without the venv. Replaced by a rename, never
+    # written through: the path may be such a link.
+    quoted="$(printf '%s\n' "$PY" | sed "s/'/'\\\\''/g")"
+    text="#!/bin/sh
+# Written by plaude's install.sh: the Python every plaude command runs. Rerun it to change.
+exec '$quoted' \"\$@\""
+    if [ ! -L "$FP_WRAPPER" ] && [ -x "$FP_WRAPPER" ] && [ "$(cat "$FP_WRAPPER")" = "$text" ]; then
+        say "already" "$FP_WRAPPER -> $PY"
+        return
+    fi
+    if [ -e "$FP_WRAPPER" ] && ! grep -q "^# Written by plaude's install.sh" "$FP_WRAPPER"; then
+        mv -f "$FP_WRAPPER" "$FP_WRAPPER$BACKUP_SUFFIX" || return 1
+        say "kept a copy" "$FP_WRAPPER$BACKUP_SUFFIX"
+    fi
+    printf '%s\n' "$text" > "$FP_WRAPPER.tmp" && chmod 755 "$FP_WRAPPER.tmp" \
+        && mv -f "$FP_WRAPPER.tmp" "$FP_WRAPPER" && say "wrote" "$FP_WRAPPER -> $PY"
+}
 
 printf 'plaude -> %s\n\n' "$TOOLS"
 
 mkdir -p "$BIN" "$CONFIG/agents" "$CONFIG/plans" "$CONFIG/workflows" || exit 1
 
+write_wrapper || exit 1
+if [ "$FP_CURSES" = 0 ]; then
+    say "warning" "$PY has no curses, and no other Python >= 3.10 found has it: \`plaude\` will not start"
+fi
 link "$TOOLS/bin/plaude-shim"      "$BIN/plaude"           || exit 1
 link "$TOOLS/bin/plaude-shim"      "$BIN/plans"            || exit 1
 # The landing scripts worktree agents use; plain sh, so linked directly.

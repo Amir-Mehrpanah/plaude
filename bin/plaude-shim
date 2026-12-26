@@ -49,91 +49,37 @@ if [ ! -f "$TOOLS/$MODULE" ]; then
     exit 2
 fi
 
-# The floor is 3.6 and it is real: the code is written to compile under it (no
-# f-strings, no walrus, `universal_newlines=` rather than `text=`).
-FLOOR='import sys
-if sys.version_info[:2] < (3, 6):
-    raise SystemExit(1)'
-if [ "$NEEDS_CURSES" = 1 ]; then
-    FLOOR="$FLOOR
-import curses"
+# The interpreter: $PLAUDE_PYTHON, the wrapper install.sh wrote, or a search, each with
+# the 3.10 floor. The search is the checkout's own, beside this file.
+SELF="$(readlink -f "$0" 2>/dev/null)" || SELF="$0"
+FIND="${SELF%/*}/plaude-findpython"
+[ -f "$FIND" ] || FIND="$TOOLS/bin/plaude-findpython"
+if [ ! -f "$FIND" ]; then
+    [ "$GATE" = 1 ] && exit 0
+    printf '%s: %s is missing.\n' "${0##*/}" "$FIND" >&2
+    exit 2
 fi
+. "$FIND"
 
-# Every `python3` on `$PATH` in `$PATH` order, then `/usr/bin/python3` in case
-# `$PATH` carries none at all. Resolved on every run rather than written into
-# this file at install time, because one machine answers `python3` two ways: with
-# a conda env active it is that env's interpreter, and without one it is
-# `/usr/bin/python3`. A pinned answer is right only for the shell it was pinned
-# from.
-candidates() {
-    if [ -n "${PLAUDE_PYTHON:-}" ]; then
-        printf '%s\n' "$PLAUDE_PYTHON"
-        return
-    fi
-    type -a -P python3 2>/dev/null
-    printf '%s\n' /usr/bin/python3
-}
-
-usable() {
-    [ -x "$1" ] && "$1" -c "$FLOOR" >/dev/null 2>&1
-}
-
-# `TRIED` accumulates the deduped candidates in the order they were tried, so the
-# failure message below reports exactly what this run looked at -- no second
-# dedup pass to get subtly wrong.
-SEEN=""
-TRIED=""
-PYTHON=""
-while IFS= read -r candidate; do
-    [ -n "$candidate" ] || continue
-    case "$SEEN" in *"<$candidate>"*) continue ;; esac
-    SEEN="$SEEN<$candidate>"
-    TRIED="$TRIED$candidate
-"
-    if usable "$candidate"; then
-        PYTHON="$candidate"
-        break
-    fi
-done <<< "$(candidates)"
-
-if [ -n "$PYTHON" ]; then
-    exec "$PYTHON" "$TOOLS/$MODULE" "$@"
+CURSES=""
+[ "$NEEDS_CURSES" = 1 ] && CURSES=curses
+if fp_run "$CURSES"; then
+    exec "$FP_PYTHON" "$TOOLS/$MODULE" "$@"
 fi
 
 [ "$GATE" = 1 ] && exit 0
 
-# Cold path, so it can afford a second pass: a bare "no python found" would send
-# someone hunting for a missing interpreter when what they have is a present one
-# built without curses.
+# A bare "no python found" would send someone hunting for a missing interpreter when
+# what they have is a present one that is too old or built without curses.
 {
-    if [ -n "${PLAUDE_PYTHON:-}" ]; then
-        printf '%s: $PLAUDE_PYTHON does not meet the requirements.\n' "${0##*/}"
-    else
-        printf '%s: no python3 meets the requirements.\n' "${0##*/}"
-    fi
+    printf '%s: no Python meets the requirements.\n' "${0##*/}"
     if [ "$NEEDS_CURSES" = 1 ]; then
-        printf 'Needs python 3.6 or newer, with curses.\n'
+        printf 'Needs Python 3.10 or newer, with curses.\n'
     else
-        printf 'Needs python 3.6 or newer.\n'
+        printf 'Needs Python 3.10 or newer.\n'
     fi
     printf 'Tried:\n'
-    while IFS= read -r candidate; do
-        [ -n "$candidate" ] || continue
-        if [ ! -x "$candidate" ]; then
-            printf '  %-28s not there\n' "$candidate"
-            continue
-        fi
-        version="$("$candidate" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null)"
-        if [ -z "$version" ]; then
-            printf '  %-28s will not run\n' "$candidate"
-        elif ! "$candidate" -c 'import sys
-if sys.version_info[:2] < (3, 6):
-    raise SystemExit(1)' >/dev/null 2>&1; then
-            printf '  %-28s %s, below the 3.6 floor\n' "$candidate" "$version"
-        else
-            printf '  %-28s %s, but no curses\n' "$candidate" "$version"
-        fi
-    done <<< "$TRIED"
+    fp_report
     printf 'Set $PLAUDE_PYTHON to name one explicitly.\n'
 } >&2
 exit 2

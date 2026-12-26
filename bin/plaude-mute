@@ -81,9 +81,18 @@ flag="$config/plaude-muted"
 
 self=$(readlink -f "$0" 2>/dev/null) || self=$0
 threads_py="$(dirname "$(dirname "$self")")/hooks/threads.py"
+find_py="$(dirname "$self")/plaude-findpython"
+FP_TRIED=""
 
+# hooks/threads.py is there and so is a Python for it, FP_PYTHON (looked for once).
 have_threads() {
-    [ -f "$threads_py" ] && command -v python3 >/dev/null 2>&1
+    [ -f "$threads_py" ] || return 1
+    if [ -z "${FP_TRIED:-}" ]; then
+        [ -f "$find_py" ] || return 1
+        . "$find_py"
+        fp_run
+    fi
+    [ -n "$FP_PYTHON" ]
 }
 
 # The cue when hooks/threads.py cannot draw it: what runs is unknown, so never the empty
@@ -102,7 +111,7 @@ literal() {
 
 # label [WIDTH [PROJECT [LABEL_WIDTH]]]: the plain cue.
 label() {
-    if have_threads && python3 "$threads_py" cue ${1:+--width "$1"} ${2:+--project "$2"} \
+    if have_threads && "$FP_PYTHON" "$threads_py" cue ${1:+--width "$1"} ${2:+--project "$2"} \
         ${3:+--label-width "$3"} 2>/dev/null; then
         return 0
     fi
@@ -190,7 +199,7 @@ push() {
                 if (n) printf "%s=%s ", $1, n }')
         out=""
         if have_threads; then
-            out=$(python3 "$threads_py" band --width "$room" --project "$project" \
+            out=$("$FP_PYTHON" "$threads_py" band --width "$room" --project "$project" \
                 ${width:+--label-width "$width"} ${style:+--style "$style"} \
                 ${sel:+--sel-style "$sel"} ${shown:+--shown "$shown"} 2>/dev/null) || out=""
         fi
@@ -325,7 +334,7 @@ seen() {
     session=$1
     shift
     if have_threads; then
-        for n in "$@"; do python3 "$threads_py" seen "$n" --session "$session" >/dev/null 2>&1; done
+        for n in "$@"; do "$FP_PYTHON" "$threads_py" seen "$n" --session "$session" >/dev/null 2>&1; done
     fi
     sync
 }
@@ -392,7 +401,7 @@ click() {
             fi
             # Going back to main, the mod redraws the band once it has left the chat
             # (seen, below): a sync here would only draw the thread it is leaving.
-            if have_threads && [ "$(python3 "$threads_py" seen "$n" 2>/dev/null)" = 1 ] \
+            if have_threads && [ "$("$FP_PYTHON" "$threads_py" seen "$n" 2>/dev/null)" = 1 ] \
                     && [ -z "$back" ]; then
                 sync
             fi ;;

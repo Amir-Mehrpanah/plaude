@@ -10,7 +10,7 @@ Every test builds a throwaway plans tree under `tempfile.mkdtemp()`. Parsing is
 asserted on `plantree.parse_frontmatter` directly; drift is asserted by running
 `plantree.py` as a subprocess, the way `plans check` is run, under the same
 interpreter running the tests -- so `/usr/bin/python3 -m unittest ...` exercises
-the 3.6 floor.
+the 3.10 floor.
 """
 
 import collections

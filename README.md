@@ -1,7 +1,7 @@
 # plaude
 
 A terminal UI (`plantui.py`) and CLI (`plantree.py`) for a hierarchical plan tree
-kept as markdown files under `~/.claude/plans`. Stdlib-only Python (3.6 floor),
+kept as markdown files under `~/.claude/plans`. Stdlib-only Python (3.10 or newer),
 plus `tmux` for the `plan-<id>` sessions the TUI opens.
 
 ## Install
@@ -13,7 +13,8 @@ That is the whole of it, and it is not a package in any sense — no pip, no ven
 no wheel, no distro package. `install.sh` creates two names on `$PATH`, a few
 files where Claude Code looks for them, and one link per skill in
 `~/.claude/skills` (see [Skills](#skills)), and **every one of them is a symlink
-into this checkout**, so `git pull` is the update and nothing can drift from the
+into this checkout** (but `~/.local/bin/plaude-python`, which names this machine's
+Python: see [Live paths](#live-paths)), so `git pull` is the update and nothing can drift from the
 tracked copy. It is idempotent: run it again and it says "already" to whatever it
 did last time.
 
@@ -554,14 +555,25 @@ already an update.
 `plantui.py` inserts its own directory onto `sys.path` before importing
 `plantree`, so the two `.py` files must stay co-located.
 
-The shim resolves the interpreter **on every run**, taking the first `python3`
-on `$PATH` that meets the 3.6 floor — and, for `plaude` only, can `import
-curses`. Nothing is written into the shim at install time, because one machine
-answers `python3` two ways: with a conda env active it is that env's
-interpreter, without one it is `/usr/bin/python3`. `$PLAUDE_PYTHON` names one
-explicitly; `$PLAUDE_TOOLS` points at a checkout somewhere other than
-`~/.claude/tools`. When nothing qualifies, the shim says what it tried and why
-each candidate was rejected rather than failing as a traceback.
+plaude needs Python 3.10 or newer, and every command (`plaude`, `plans`,
+`plaude-thread`, `plaude-mute`) runs the same one. `install.sh` picks it and writes
+`~/.local/bin/plaude-python`, a small `sh` script that execs it by absolute path. It
+is not a symlink, which would lose a venv. The installer takes the first of these
+that is 3.10 or newer, preferring one that can `import curses` (`plaude` needs it,
+`plans` does not) and warning when none can:
+
+1. `$PLAUDE_PYTHON`
+2. each `python3` on `$PATH`
+3. `python3.10` and later on `$PATH`
+4. `/usr/bin/python3`
+
+When none qualifies it says what it tried and exits 2, having written nothing. To
+change the Python, rerun `install.sh`, with `PLAUDE_PYTHON` set to choose one.
+
+A command tries `$PLAUDE_PYTHON`, then the wrapper, then the same search, so it still
+starts when the installer was not rerun after an update or the wrapper's Python is
+gone. The search is in `bin/plaude-findpython`. `$PLAUDE_TOOLS` points at a checkout
+somewhere other than `~/.claude/tools`.
 
 ## Mods
 

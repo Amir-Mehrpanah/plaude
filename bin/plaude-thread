@@ -1,4 +1,16 @@
-#!/usr/bin/env python3
+#!/bin/sh
+''':'
+# sh runs this block, which starts the Python plaude uses on this same file; Python reads
+# it as a string and goes on below.
+self=$(readlink -f "$0" 2>/dev/null) || self=$0
+find="${self%/*}/plaude-findpython"
+if [ -f "$find" ]; then
+    . "$find"
+    fp_run && exec "$FP_PYTHON" "$self" "$@"
+fi
+echo 'plaude-thread: no Python 3.10 or newer found; set $PLAUDE_PYTHON to one' >&2
+exit 2
+'''
 """Declare a conversation thread and keep its task queue: the thread the work about to be
 launched is for, the orchestrator's own pending tasks on it, or that it waits on the user.
 

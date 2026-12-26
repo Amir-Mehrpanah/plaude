@@ -30,7 +30,7 @@ import plantree
 
 OK, WARN, FAIL = "ok", "warn", "FAIL"
 STYLE = {OK: "32", WARN: "33", FAIL: "1;31"}
-FLOOR = (3, 6)
+FLOOR = (3, 10)
 
 # Deliberately not a real session id: it is written into the status line's own
 # directory, where plaude reads one file per live session, and a plausible id
@@ -75,7 +75,7 @@ def check_entry_points():
     """Both names on `$PATH`, and whether `plaude` actually starts.
 
     `plaude --help` is the whole interpreter probe end to end -- the shim's
-    candidate walk, the 3.6 floor and the `import curses` requirement -- so this
+    candidate walk, the 3.10 floor and the `import curses` requirement -- so this
     asks the shim rather than reimplementing its policy here and letting the two
     drift, which is the failure the shim itself exists to prevent."""
     found = []

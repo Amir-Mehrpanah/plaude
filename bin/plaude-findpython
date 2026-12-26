@@ -1,0 +1,119 @@
+# Which Python runs plaude: 3.10 or newer. Sourced (POSIX sh) by install.sh, plaude-shim,
+# plaude-thread and plaude-mute, so the floor and the search are written once.
+#
+# install.sh picks one (fp_install) and writes $FP_WRAPPER, an sh script that execs it by
+# absolute path. The commands (fp_run) try $PLAUDE_PYTHON, then that wrapper, then the
+# installer's own search: a checkout updated without rerunning the installer has no
+# wrapper, and a wrapper's interpreter may since have been removed.
+#
+# Only builtins are used, so it works with any $PATH.
+
+FP_WRAPPER="${HOME:-}/.local/bin/plaude-python"
+FP_NEEDS='import sys
+if sys.version_info[:2] < (3, 10):
+    raise SystemExit(1)'
+
+# The search, one path a line: $PLAUDE_PYTHON, each python3 on $PATH, each python3.10 and
+# later on $PATH, /usr/bin/python3. Relative $PATH entries are skipped. With `wrapper` as
+# $1 the installed wrapper comes right after $PLAUDE_PYTHON.
+fp_candidates() (
+    if [ -n "${PLAUDE_PYTHON:-}" ]; then
+        case "$PLAUDE_PYTHON" in
+            /*) printf '%s\n' "$PLAUDE_PYTHON" ;;
+            */*) printf '%s\n' "$PWD/$PLAUDE_PYTHON" ;;
+            *) command -v "$PLAUDE_PYTHON" || printf '%s\n' "$PLAUDE_PYTHON" ;;
+        esac
+    fi
+    [ "${1:-}" = wrapper ] && [ -f "$FP_WRAPPER" ] && printf '%s\n' "$FP_WRAPPER"
+    IFS=:
+    set -f
+    set -- $PATH
+    set +f
+    unset IFS
+    for dir in "$@"; do
+        case "$dir" in /*) ;; *) continue ;; esac
+        [ -f "$dir/python3" ] && printf '%s\n' "$dir/python3"
+    done
+    for dir in "$@"; do
+        case "$dir" in /*) ;; *) continue ;; esac
+        for path in "$dir"/python3.[1-9][0-9]; do
+            [ -f "$path" ] && printf '%s\n' "$path"
+        done
+    done
+    printf '%s\n' /usr/bin/python3
+)
+
+# fp_ok PYTHON [curses]: it runs, is 3.10 or newer and, when asked, imports curses.
+fp_ok() {
+    [ -f "$1" ] && [ -x "$1" ] || return 1
+    "$1" -c "$FP_NEEDS${2:+
+import $2}" </dev/null >/dev/null 2>&1
+}
+
+# fp_first LIST [curses]: FP_PYTHON is the first of LIST that is fp_ok ("" and status 1
+# when none is); FP_TRIED is what was looked at, each once.
+fp_first() {
+    FP_PYTHON=""
+    FP_TRIED=""
+    while IFS= read -r fp_path; do
+        [ -n "$fp_path" ] || continue
+        case "
+$FP_TRIED" in *"
+$fp_path
+"*) continue ;; esac
+        FP_TRIED="$FP_TRIED$fp_path
+"
+        if fp_ok "$fp_path" "${2:-}"; then
+            FP_PYTHON=$fp_path
+            return 0
+        fi
+    done <<FP_END
+$1
+FP_END
+    return 1
+}
+
+# fp_run [curses]: the interpreter for a command.
+fp_run() {
+    fp_first "$(fp_candidates wrapper)" "${1:-}"
+}
+
+# fp_install: the interpreter the wrapper will name, one with curses if there is any.
+# FP_CURSES is 1 when it has it. The wrapper itself is never a candidate: it would exec
+# itself.
+fp_install() {
+    fp_list=""
+    while IFS= read -r fp_path; do
+        [ -e "$FP_WRAPPER" ] && [ "$fp_path" -ef "$FP_WRAPPER" ] && continue
+        fp_list="$fp_list$fp_path
+"
+    done <<FP_END
+$(fp_candidates)
+FP_END
+    FP_CURSES=1
+    fp_first "$fp_list" curses && return 0
+    FP_CURSES=0
+    fp_first "$fp_list"
+}
+
+# fp_report: each path in FP_TRIED and why it was refused.
+fp_report() {
+    while IFS= read -r fp_path; do
+        [ -n "$fp_path" ] || continue
+        if [ ! -x "$fp_path" ]; then
+            printf '  %-28s not there\n' "$fp_path"
+            continue
+        fi
+        fp_version=$("$fp_path" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' \
+            </dev/null 2>/dev/null)
+        if [ -z "$fp_version" ]; then
+            printf '  %-28s will not run\n' "$fp_path"
+        elif ! fp_ok "$fp_path"; then
+            printf '  %-28s %s, below the 3.10 floor\n' "$fp_path" "$fp_version"
+        else
+            printf '  %-28s %s, but no curses\n' "$fp_path" "$fp_version"
+        fi
+    done <<FP_END
+$FP_TRIED
+FP_END
+}
