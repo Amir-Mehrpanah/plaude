@@ -218,6 +218,43 @@ class NoAnswer(unittest.TestCase):
         self.assertIn("tmux said: some new error\nnext: ", said)
         self.assertNotIn("and more", said)
 
+    def test_a_server_that_does_not_keep_the_marks(self):
+        with mock.patch.object(plantui, "refuse_foreign_server"), \
+                mock.patch.object(plantui, "_server_ask", return_value=""), \
+                mock.patch.object(plantui, "server_marks", return_value=("", "")):
+            said = self.said(plantui.claim_server)
+        self.assertIn("it did not keep plaude's marks\nnext: see its options: "
+                      "tmux -L {} show-options -g".format(self.socket), said)
+
+    def test_sessions_that_cannot_be_listed_are_not_none(self):
+        """`-l` says so, and `-d` keeps the project: it may have live sessions."""
+        plans = os.path.join(self.base, "plans")
+        tree = os.path.join(plans, "demo")
+        os.makedirs(tree)
+        answers = (subprocess.CompletedProcess([], 0, "", ""),
+                   subprocess.CompletedProcess([], 1, "", "server version is too old for client"),
+                   subprocess.TimeoutExpired("tmux", 5))
+        for answer in answers:
+            with self.subTest(answer=answer), \
+                    mock.patch.object(plantui.plantree, "PLANS_DIR", plans), \
+                    mock.patch.object(plantui, "_ask_tmux", side_effect=[answer, answer]), \
+                    mock.patch("builtins.input", return_value="y"):
+                with self.assertRaises(SystemExit) as caught:
+                    plantui.delete_instance("demo")
+                self.assertIn("did not answer", str(caught.exception))
+                self.assertTrue(os.path.isdir(tree))
+        with mock.patch.object(plantui.plantree, "PLANS_DIR", plans), \
+                mock.patch.object(plantui, "instance_sessions", return_value=None), \
+                mock.patch("builtins.print") as shown:
+            plantui.list_instances()
+        self.assertIn("sessions unknown", str(shown.call_args_list))
+
+    def test_sessions_of_a_server_that_answers_or_is_not_up(self):
+        with mock.patch.object(plantui, "instance_socket", return_value=self.socket):
+            self.assertEqual(plantui.instance_sessions("any"), [])
+            self.start_server(TMUX)
+            self.assertEqual(plantui.instance_sessions("any"), ["t"])
+
     def test_an_empty_answer_of_a_server_that_can_be_heard_is_unset(self):
         self.start_server(TMUX)
         self.assertEqual(plantui.server_marks(), ("", ""))

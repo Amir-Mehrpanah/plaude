@@ -270,6 +270,32 @@ class SyncScope(unittest.TestCase):
         self.sync()
         self.assertEqual({s: self.options(s) for s in (theirs, elsewhere)}, before)
 
+    def test_marks_lost_between_tmux_versions_are_not_unset(self):
+        """A client that cannot read an older server's text answers empty, status 0. Then
+        neither a plain server passes for unmarked, nor our own for another's (whose
+        ticks would be stopped). Once the client can read them, both are written."""
+        stubs = os.path.join(self.tmpdir, "lossy")
+        os.mkdir(stubs)
+        with open(os.path.join(stubs, "tmux"), "w") as handle:
+            handle.write('#!/bin/sh\ncase "$*" in *show-*) exit 0 ;; esac\nexec "%s" "$@"\n'
+                         % shutil.which("tmux"))
+        os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
+        plain = "plain-" + self.tag
+        self.assertEqual(self.tmux(plain, "new-session", "-d", "-s", "t").returncode, 0)
+        self.addCleanup(self.tmux, plain, "kill-server")
+        for socket in (plain, self.server("own")):
+            with self.subTest(socket=socket):
+                self.tmux(socket, "set-option", "-g", "@plaude_tick", "1")
+                path = self.tmux(socket, "display", "-p", "#{socket_path}").stdout.strip()
+                before = self.options(socket)
+                lossy = {"PATH": stubs + os.pathsep + os.environ["PATH"], "TMUX": path + ",1,0"}
+                self.sync(**lossy)
+                subprocess.run(["sh", plantui.MUTE_SCRIPT, "tick", path],
+                               env=dict(os.environ, **lossy), stdin=subprocess.DEVNULL)
+                self.assertEqual(self.options(socket), before)
+                self.sync(TMUX=path + ",1,0")
+                self.assertEqual(self.options(socket)["@plaude_mute"], "[\u266a]")
+
     def test_server_that_cannot_be_read_is_skipped(self):
         # Its own unmarked server, but one question fails or hangs: neither sync nor a
         # tick inside it writes anything, not even the end of the ticks.

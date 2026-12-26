@@ -270,16 +270,28 @@ owner_ask() {
     LC_ALL=C.UTF-8 $run tmux -S "$asked" "$@" </dev/null
 }
 
+# heard SOCKET: whether this tmux can read that server's text. A client that cannot read
+# an older server's prints none of it and may still exit 0, so an empty answer counts only
+# when a question that always has one is answered (plantui's _server_ask does the same).
+heard() {
+    [ -n "$(owner_ask "$1" show-options -gv base-index 2>/dev/null)" ]
+}
+
 # owner_option SOCKET NAME: as option, but fails when the server could not be asked.
 owner_option() {
-    owner_ask "$1" show-options -gqv "$2" 2>/dev/null
+    answer=$(owner_ask "$1" show-options -gqv "$2" 2>/dev/null) || return 1
+    [ -n "$answer" ] || heard "$1" || return 1
+    printf '%s\n' "$answer"
 }
 
 # server_env SOCKET NAME: NAME in the server's global environment (the one it was
 # started with); empty when unset or removed. Fails when the server could not be asked.
 server_env() {
     if line=$(owner_ask "$1" show-environment -g "$2" 2>&1); then
-        case "$line" in "$2="*) printf '%s\n' "${line#*=}" ;; esac
+        case "$line" in
+            "$2="*) printf '%s\n' "${line#*=}" ;;
+            *) heard "$1" || return 1 ;;
+        esac
         return 0
     fi
     case "$line" in *"unknown variable"*) return 0 ;; esac

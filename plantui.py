@@ -1375,10 +1375,10 @@ def config_suffix():
 SERVER_TIMEOUT = 5
 
 
-def _ask_tmux(binary, *args):
-    """`BINARY -L <this tree's socket> ARGS`, run to its end. `-u` because tmux otherwise
+def _ask_tmux(binary, *args, server=None):
+    """`BINARY -L SERVER ARGS` (default this tree's socket), run to its end. `-u` because tmux otherwise
     prints a non-ASCII path as underscores under LANG=C."""
-    return subprocess.run([binary, "-u", "-L", _SOCKET] + list(args),
+    return subprocess.run([binary, "-u", "-L", server or _SOCKET] + list(args),
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, encoding="utf-8",
                           errors="surrogateescape", timeout=SERVER_TIMEOUT)
@@ -1388,6 +1388,12 @@ def _ask_tmux(binary, *args):
 SERVER_PROBE = ("show-options", "-gv", "base-index")
 # What a client says of a server whose version it cannot talk to.
 OTHER_TMUX = ("protocol version mismatch", "server version is too old")
+
+
+def no_server(said):
+    """Whether tmux's error text SAID means that no server is up."""
+    return "no server running" in said or (
+        "error connecting" in said and ("No such file" in said or "refused" in said))
 
 
 def _server_ask(*args):
@@ -1414,8 +1420,7 @@ def _server_ask(*args):
     if done.returncode == 0 and heard:
         return done.stdout.rstrip("\n")
     said = done.stderr.strip()
-    if "no server running" in said or (
-            "error connecting" in said and ("No such file" in said or "refused" in said)):
+    if no_server(said):
         return None
     if "unknown variable" in said:
         return ""
@@ -1693,14 +1698,21 @@ def create_instance(name):
 def instance_sessions(path):
     """The tmux sessions up on a tree's own server -- asked of that server
     directly rather than through `tmux()`, which answers for the tree this
-    process serves."""
+    process serves. None when a server is up but could not be asked, which is not
+    "no sessions": see `_server_ask`."""
+    server = instance_socket(path)
     try:
-        listed = subprocess.run(["tmux", "-L", instance_socket(path), "list-sessions",
-                                 "-F", "#{session_name}"], stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, universal_newlines=True)
+        listed = _ask_tmux("tmux", "list-sessions", "-F", "#{session_name}", server=server)
+        if listed.returncode == 0 and listed.stdout.strip():
+            return listed.stdout.split()
+        if no_server(listed.stderr):
+            return []
+        probe = _ask_tmux("tmux", *SERVER_PROBE, server=server)
+    except subprocess.TimeoutExpired:
+        return None
     except OSError:
         return []
-    return listed.stdout.split() if listed.returncode == 0 else []
+    return [] if listed.returncode == 0 and probe.stdout.strip() else None
 
 
 def list_instances():
@@ -1723,6 +1735,8 @@ def list_instances():
             plans = {}
         sessions = instance_sessions(path)
         live = ("  live: " + ", ".join(sessions)) if sessions else ""
+        if sessions is None:
+            live = "  sessions unknown: its tmux server did not answer"
         print("{}  {:>3} plan(s){}".format(name.ljust(width), len(plans), live))
         for entry in (allowed or {}).get(name, []):
             print("    {}".format(describe_allowed(entry)))
@@ -1815,6 +1829,9 @@ def delete_instance(name):
     path = dirs[name]
     socket = instance_socket(path)
     sessions = instance_sessions(path)
+    if sessions is None:
+        sys.exit("kept {0}: its tmux server {1} did not answer, so it may have live "
+                 "sessions -- plaude {0} says why".format(name, socket))
     if sessions:
         sys.exit("{} has live sessions: {} -- quit them first (x in plaude {}, "
                  "or: tmux -L {} kill-server)".format(
