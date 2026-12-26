@@ -40,6 +40,8 @@ import re
 import shlex
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -1373,33 +1375,135 @@ def config_suffix():
 SERVER_TIMEOUT = 5
 
 
+def _ask_tmux(binary, *args):
+    """`BINARY -L <this tree's socket> ARGS`, run to its end. `-u` because tmux otherwise
+    prints a non-ASCII path as underscores under LANG=C."""
+    return subprocess.run([binary, "-u", "-L", _SOCKET] + list(args),
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, encoding="utf-8",
+                          errors="surrogateescape", timeout=SERVER_TIMEOUT)
+
+
+# A question every tmux answers with some text, whatever the server's state.
+SERVER_PROBE = ("show-options", "-gv", "base-index")
+# What a client says of a server whose version it cannot talk to.
+OTHER_TMUX = ("protocol version mismatch", "server version is too old")
+
+
 def _server_ask(*args):
     """stdout of `tmux -L <this tree's socket> ARGS` without its newline: "" for an
     option or variable that is not set, None when no server is up. Never starts one.
 
     Anything else -- a timeout, a tmux that cannot run, an error it does not know --
-    ends the start: a server that could not be asked is not an unmarked one. `-u`
-    because tmux otherwise prints a non-ASCII path as underscores under LANG=C."""
+    ends the start: a server that could not be asked is not an unmarked one. Nor is
+    one whose words are lost: a client that cannot read an older server's text prints
+    none of it and may still exit 0, so an empty answer counts only once the probe has
+    come back with text."""
+    heard = True
     try:
-        done = subprocess.run(["tmux", "-u", "-L", _SOCKET] + list(args),
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, encoding="utf-8",
-                              errors="surrogateescape", timeout=SERVER_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
-        no_answer()
-    if done.returncode == 0:
+        done = _ask_tmux("tmux", *args)
+        if not done.stdout.strip() and (done.returncode == 0 or not done.stderr.strip()):
+            probe = _ask_tmux("tmux", *SERVER_PROBE)
+            if not probe.stdout.strip():
+                done, heard = probe, False
+    except subprocess.TimeoutExpired:
+        no_answer_in_time()
+    except OSError as problem:
+        no_answer("tmux cannot run ({})".format(problem.strerror or problem),
+                  "next: check the tmux on your PATH: tmux -V")
+    if done.returncode == 0 and heard:
         return done.stdout.rstrip("\n")
-    if "no server running" in done.stderr or (
-            "error connecting" in done.stderr
-            and ("No such file" in done.stderr or "refused" in done.stderr)):
+    said = done.stderr.strip()
+    if "no server running" in said or (
+            "error connecting" in said and ("No such file" in said or "refused" in said)):
         return None
-    if "unknown variable" in done.stderr:
+    if "unknown variable" in said:
         return ""
-    no_answer()
+    if not said and not heard or any(text in said for text in OTHER_TMUX):
+        no_answer_other_tmux()
+    if "Permission denied" in said:
+        no_answer("no permission to use its socket",
+                  "next: see who owns it: ls -ld " + shlex.quote(server_socket_path()))
+    no_answer("tmux said: " + said.splitlines()[0] if said
+              else "tmux failed with status {}".format(done.returncode),
+              "next: try it by hand: tmux -L {} list-sessions".format(shlex.quote(_SOCKET)))
 
 
-def no_answer():
-    sys.exit("tmux server {} did not answer".format(_SOCKET))
+def no_answer(cause, *steps):
+    """End the start: why the server could not be asked, then what to do about it."""
+    sys.exit("\n".join(("tmux server {} did not answer: {}".format(_SOCKET, cause),) + steps))
+
+
+def no_answer_in_time():
+    """No reply in time. Some pairs of versions hang rather than lose the text, so the
+    server is asked once more with its own binary, when that is not the one on PATH."""
+    binary = server_binary(server_pid())
+    if binary and not same_file(binary, shutil.which("tmux")):
+        try:
+            answered = _ask_tmux(binary, *SERVER_PROBE).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            answered = ""
+        if answered:
+            no_answer_other_tmux()
+    no_answer("no reply in {} s".format(SERVER_TIMEOUT),
+              "next: run plaude again; if it repeats, the server is stuck or the machine "
+              "overloaded")
+
+
+def no_answer_other_tmux():
+    """The server runs under a tmux that the one on PATH cannot talk to. Only its own
+    binary can still attach to it; ending it is the user's choice, never plaude's."""
+    pid = server_pid()
+    binary = server_binary(pid)
+    if not binary:
+        no_answer("it runs under another tmux version, whose binary could not be found",
+                  "next: run plaude with the tmux that started it first on your PATH"
+                  + (" (server process {})".format(pid) if pid else ""))
+    call = "{} -L {} ".format(shlex.quote(binary), shlex.quote(_SOCKET))
+    no_answer("it runs under another tmux version, " + binary,
+              "next: finish its sessions: {}attach".format(call),
+              "then end the server, which ends all its sessions: {}kill-server".format(call))
+
+
+def server_socket_path():
+    """Where tmux keeps this tree's socket."""
+    return os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp",
+                        "tmux-{}".format(os.getuid()), _SOCKET)
+
+
+def server_pid():
+    """The process listening on this tree's socket, as the kernel names it; None when
+    it cannot be told (no server, or a system without SO_PEERCRED)."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as link:
+            link.settimeout(1)
+            link.connect(server_socket_path())
+            found = link.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                    struct.calcsize("3i"))
+    except (OSError, AttributeError):
+        return None
+    return struct.unpack("3i", found)[0] or None
+
+
+def server_binary(pid):
+    """A path that runs the binary of process PID, or None. One deleted or replaced
+    since still runs through its `/proc` link for as long as the process lives."""
+    link = "/proc/{}/exe".format(pid)
+    try:
+        path = os.readlink(link)
+    except OSError:
+        return None
+    for path in (path, link):
+        if same_file(path, link) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def same_file(one, other):
+    try:
+        return os.path.samefile(one, other)
+    except (OSError, TypeError):
+        return False
 
 
 def server_marks():
@@ -1503,7 +1607,9 @@ def claim_server():
     _server_ask(*mark_commands()[:-1])
     config, tools = server_marks()
     if not config or not tools:
-        no_answer()
+        no_answer("it did not keep plaude's marks",
+                  "next: see its options: tmux -L {} show-options -g".format(
+                      shlex.quote(_SOCKET)))
     refuse_foreign_server()
 
 
