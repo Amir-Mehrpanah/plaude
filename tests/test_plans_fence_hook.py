@@ -376,5 +376,52 @@ class Causes(FencedHome):
                           "env -u PLANS_DIR plans check")
 
 
+class FromHome(FencedHome):
+    """Paths read from home without a `cd`: `env -C`, and code that names home."""
+
+    def denied(self, *commands, cwd=None):
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertDenied(command, cwd=cwd)
+
+    def test_env_chdir(self):
+        b1 = " cat .claude/plans/beta/b1.md"
+        self.denied("env -C ~" + b1, "env -C~" + b1, "env --chdir=$HOME" + b1,
+                    "env --chdir ~" + b1, "env --ch ~" + b1,
+                    "timeout -s KILL 5 /usr/bin/env FOO=1 -vC ~" + b1,
+                    "bash -c 'env -C ~" + b1 + "'",
+                    "env -C ~/.claude grep -r secret",
+                    "env -C $PLANS_DIR cat ../beta/b1.md")
+        # a plain read that only mentions `env -C` is judged from where it runs
+        self.denied("grep env -C /tmp ../beta/b1.md", cwd=self.alpha)
+        self.assertPasses("env -C /tmp make", "env -C ~/work grep -rn foo .",
+                          "env --chdir=/tmp FOO=1 python3 -m unittest -q",
+                          "env -C $PLANS_DIR cat a1.md", "env FOO=1 grep -C 3 x README.md")
+
+    def test_code(self):
+        self.denied(
+            "python3 -c \"import os; "
+            "open(os.path.expanduser('~') + '/.claude/plans/beta/b1.md')\"",
+            "python3 -c \"print((Path.home() / '.claude' / 'plans' / 'beta').stat())\"",
+            "python3 -c 'os.listdir(os.path.join(os.environ[\"HOME\"], \".claude\", \"plans\"))'",
+            "python3 -c \"open(f'{Path.home()}/.claude/plans/beta/b1.md')\"",
+            "python3 - <<'EOF'\nroot = Path.home() / '.claude'\n"
+            "print(list(root.rglob('*.md')))\nEOF",
+            "node -e 'fs.readFileSync(`${os.homedir()}/.claude/plans/beta/b1.md`)'",
+            "perl -e 'open F, \"$ENV{HOME}/.claude/plans/beta/b1.md\"'",
+            "timeout -s KILL 5 python3.11 -c \"open(Path.home() / '.claude/plans/beta/b1.md')\"")
+        self.assertPasses(
+            "python3 -c 'print(1)'", "python3 -m unittest -v", "python3 build.py --home /tmp",
+            "python3 -c \"print(Path.home() / 'work' / 'alpha')\"",
+            "python3 -c \"json.load(open(os.path.join(os.path.expanduser('~'), "
+            "'.claude', 'settings.json')))\"",
+            "python3 -c \"(Path.home() / '.claude' / 'plans' / 'alpha' / 'a1.md').read_text()\"",
+            "python3 - <<'EOF'\nprint(Path.home() / 'work')\nEOF",
+            "node -e 'console.log(require(\"os\").homedir())'",
+            "git commit -m \"python3: Path.home() / '.claude' / 'plans' / 'beta'\"",
+            "cat > x.py <<'EOF'\nprint(Path.home() / '.claude' / 'plans' / 'beta')\nEOF",
+            "grep -rn \"Path.home() / '.claude'\" python")
+
+
 if __name__ == "__main__":
     unittest.main()

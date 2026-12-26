@@ -1193,7 +1193,8 @@ instruction:
   the plans root stay readable. Everything else passes, and an unfenced session is
   unchanged. Bash is judged on its path-like words (comments, `$'...'`, braces,
   globs and extglobs understood, values attached to options such as `-o../x`, and
-  relative words from every directory a `cd` or `pushd` on the line may leave it in),
+  relative words from every directory a `cd`, `pushd` or `env -C` on the line may
+  leave it in, and `python -c`-like code that joins home with quoted parts),
   so `cat`, `grep` and `plans --plans-dir` alike
   are covered; so is a recursive reader with no path run in `~/.claude`
   (`grep -r x`, `rg x`, `ls -R`), and Grep rooted at `~` or above, since Claude
@@ -1249,7 +1250,9 @@ The hook is a wall against reaching another project by accident or by a plain
 command, not a sandbox. Accepted gaps:
 
 - paths computed at run time (`$(...)` output, a `$VAR` set earlier in the same
-  command, decoding, string building in `python -c`, `sh script.sh`);
+  command, decoding, `sh script.sh`). In `python -c`-like code only home joined
+  with quoted parts side by side is seen, not a path built in steps;
+- another command's own directory option (`tar -C ~`, `sudo -D ~`);
 - a process outside the session's process tree (`sudo`, `ssh localhost`,
   `tmux new-window`, `systemd-run`, cron, `at`) has no ancestor fence, and
   without `/proc` nothing stops `env -u PLANS_DIR plans` but the hook's text check;

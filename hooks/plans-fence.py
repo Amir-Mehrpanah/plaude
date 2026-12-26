@@ -19,9 +19,12 @@ What a Bash command is read for:
   word could split (`-o../x`, `-ro../x`, `-t../dir`), what follows the `=` of a
   long one, each part after a `,`, and what follows a leading `@`;
 - relative words against every directory the line may be in: the one it starts
-  in and each a `cd`/`pushd` in it names, since a subshell, a pipe, a failed
+  in and each a `cd`/`pushd`/`env -C` in it names, since a subshell, a pipe, a failed
   `cd`, `popd` or `cd -` leaves or brings back another one (a plain read, below,
   is judged from the one directory its leading `cd` names);
+- in code handed to an interpreter (`python3 -c`, `node -e`, a heredoc) that names
+  home, the configuration directory's name and the quoted parts joined to it
+  (`Path.home() / '.claude' / 'plans'`), as a path of their own;
 - glob and brace patterns (`plan?`, `*`, `**`, `{a,b}`) by what they can match: the
   pattern is matched component by component against the plans root by name, and
   on disk inside the root or when it has a single wildcard component (a
@@ -77,8 +80,11 @@ Known, accepted gaps -- this is a wall against reaching another project by
 accident or by a plain command, not a sandbox:
 
 - paths computed at run time: `$(...)` output, `$VAR` set earlier in the same
-  command, `printf`/`base64`/`xxd` decoding, string building in python/perl/node
-  `-c` scripts, files of commands run with `sh script.sh`;
+  command, `printf`/`base64`/`xxd` decoding, a path that python/perl/node code
+  builds any other way than from home and quoted parts side by side, files of
+  commands run with `sh script.sh`;
+- another command's own directory option (`tar -C ~`, `sudo -D ~`): the words
+  after it are not read from there;
 - a process started outside the session's process tree (`sudo`, `ssh
   localhost`, `systemd-run`, `tmux new-window`, cron, `at`);
 - Bash recursive searches rooted at `$HOME` or above (`grep -r x ~`, `find /`):
@@ -168,6 +174,11 @@ VARIABLES = ("HOME", "PLANS_DIR", "CLAUDE_CONFIG_DIR")
 VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 # what besides letters and digits can be a short option (`curl -#`, `zip -@`)
 FLAGS = "#@?%!"
+INTERPRETER = re.compile(r"^(python|pypy|perl|ruby|node|nodejs|deno|bun|php|lua)[\d.]*$")
+NAMES_HOME = re.compile(r"home|expanduser|~", re.I)
+# between two quoted parts of one path: `'a' / 'b'`, `"a", "b"`, `'a' + '/b'`
+JOINT = re.compile(r"['\"`]\s*[,/+.]\s*['\"`]")
+CHDIR = re.compile(r"^(?:-[A-Za-z0-9]*?C|--ch[dir]*(?:=|$))(.*)", re.S)
 MAX_SCAN = 50000
 MAX_DEPTH = 4
 MAX_ALTERNATIVES = 64
@@ -639,14 +650,29 @@ class Check:
         if depth == 0:
             self.plain = parsed is not None
         command, bodies = heredocs(command) if parsed is None else ("", [])
+        coded = False
         for segment in segments(command) if parsed is None else parsed:
             tick()
+            coded = coded or interprets(segment)
             reason = self.segment(segment, dirs, depth, lifts)
             if reason:
                 return reason
         # after the line, so that a body is judged from where its `cd`s lead
         for body in bodies:
-            reason = self.command(body, dirs, depth + 1)
+            reason = (coded and self.code(body)) or self.command(body, dirs, depth + 1)
+            if reason:
+                return reason
+        return None
+
+    def code(self, text):
+        """The refusal for interpreter code that names home and, in quoted parts
+        side by side, a path under the configuration directory."""
+        if not NAMES_HOME.search(text):
+            return None
+        parent, name = os.path.split(os.path.normpath(plantree.claude_dir()))
+        for part in re.findall(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])[^'\"`\n]*",
+                               JOINT.sub("/", text)):
+            reason = self.path(os.path.join(parent, part), parent, recursive=True, follows=True)
             if reason:
                 return reason
         return None
@@ -674,6 +700,9 @@ class Check:
 
     def segment(self, tokens, dirs, depth, lifts=True):
         """The refusal for one simple command, or None."""
+        if not self.plain:
+            for target in env_chdirs(tokens):
+                self.move([target], dirs)
         # the environment: assignments, wrappers and `env`'s own options
         i, name, assigned = self.program(tokens)
         for token in assigned:
@@ -715,9 +744,13 @@ class Check:
                 reason = self.anywhere(tokens[i], dirs)
                 if reason:
                     return reason
+        coded = not self.plain and interprets(tokens)
         for k, token in enumerate(tokens):
             if k in skip:
                 continue
+            reason = coded and self.code(token)
+            if reason:
+                return reason
             if META.search(token):
                 # a `cd` in a string a shell runs (`eval`) moves this line too
                 inner = dirs if runs and not self.plain else list(dirs)
@@ -742,6 +775,23 @@ class Check:
 RUNNERS = {"su", "ssh", "watch", "xargs", "parallel", "tmux", "screen", "script",
            "nohup", "timeout", "setsid", "env", "sudo", "doas", "find", "exec", "flock",
            "systemd-run", "chroot", "unshare", "nice", "stdbuf", "time", "command"}
+
+
+def interprets(tokens):
+    """Whether one simple command runs a language whose code it may carry."""
+    return any(INTERPRETER.match(os.path.basename(t)) for t in tokens)
+
+
+def env_chdirs(tokens):
+    """The directories `env -C DIR`/`--chdir=DIR` may name. Any `-C` after an `env`
+    counts: one directory too many only denies more."""
+    k = next((k for k, t in enumerate(tokens) if os.path.basename(t) == "env"), len(tokens))
+    found = []
+    for token, after in zip(tokens[k + 1:], tokens[k + 2:] + [""]):
+        match = CHDIR.match(token)
+        if match:
+            found.append(match.group(1) or after)
+    return found
 
 
 def reads_cwd(name, args):
