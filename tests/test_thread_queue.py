@@ -1706,9 +1706,11 @@ class BandShowsRunning(Base):
 
     def normal(self, value):
         """A record with times zeroed and agent names reduced to (thread, role), and
-        without `braille` (the glyph form each name launched in: glyphs only)."""
+        without `braille` (the glyph form each name launched in: glyphs only) and the
+        random `piece`."""
         if isinstance(value, dict):
-            return {k: self.normal(v) for k, v in value.items() if k != "braille"}
+            return {k: self.normal(v) for k, v in value.items()
+                    if k not in ("braille", "piece")}
         if isinstance(value, list):
             return [self.normal(v) for v in value]
         if isinstance(value, float):
@@ -1944,9 +1946,9 @@ class Waits(Base):
         self.two()
         self.change(lambda d: threads.played(d, 5))
         self.assertEqual(self.state(), "finished")
-        threads.declare(S, 5, "something else")  # the number is reused after its ring
+        threads.declare(S, 5, "else", since=time.time() + 1)  # the number is reused
+        self.assertNotIn("free", threads.load(S)["threads"]["5"])
         self.assertEqual(self.state(), "finished")
-        threads.declare(S, 5, "parser")
         self.wait_on({"thread": 5, "piece": threads.load(S)["threads"]["5"]["piece"]}, "b")
         self.assertEqual(self.state("b"), "waiting")
         threads.declare(S, 5, mark=threads.DONE)
