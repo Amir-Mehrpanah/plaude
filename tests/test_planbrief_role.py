@@ -26,14 +26,14 @@ LAUNCH_RULES = ('plaude-thread N "<label>"', "One agent per thread", "`model`",
                 "launch no agents and no workflows", "You write none", "`perl -i`",
                 "under `/tmp` and `/dev`", "your memory files",
                 "`plaude-thread N --done`", "names a broken hook is not a rule",
-                "`--task \"<text>\" --after <thread | plan-id>` work that waits",
-                "Nor does it end with a ready task")
+                "add `--after <thread | plan-id>`: plaude says when it is ready",
+                "It leaves no ready task")
 FENCE_PHRASES = ("this project's plan tree only", "no recursive search",
                  "a link that leaves the tree", "keep `PLANS_DIR`",
                  "only the user runs `plaude --allow` and `--disallow`")
-LAUNCH_MAX = 2000  # characters; launch-rules.md had 1,749 when this was written
+LAUNCH_MAX = 2000  # characters; launch-rules.md had 1,838 when this was written
 # The whole briefing, tree cut to fit, of the project() fixture when this was written (paths
-# vary it): 8,910 characters, 8,855 fenced.
+# vary it): 8,928 characters, 8,873 fenced.
 
 
 class Role(unittest.TestCase):
