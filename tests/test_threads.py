@@ -2239,6 +2239,7 @@ class BandClickOnTmux(Base):
         lone = os.path.join(self.tmp, "lone")
         os.makedirs(os.path.join(lone, "bin"))
         shutil.copy(MUTE, os.path.join(lone, "bin"))
+        shutil.copy(os.path.join(os.path.dirname(MUTE), "plaude-findpython"), os.path.join(lone, "bin"))
         self.tmux(self.inner, "set-option", "-g", "@plaude_tools_dir", os.path.realpath(lone))
         subprocess.run(["sh", os.path.join(lone, "bin", "plaude-mute"), "sync"], env=self.env)
         self.assertTrue(self.option("@plaude_mute").endswith(": ?]"), self.option("@plaude_mute"))
