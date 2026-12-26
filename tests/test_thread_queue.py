@@ -116,8 +116,7 @@ class Names(Base):
             "description": "\u266b\u266b-implementer: fix the parser"})
         threads.declare(S, 3, "beta")
         out = self.launch(description="\u266b\u266a-implementer: fix the lexer", tool="t2")
-        self.assertEqual(out["updatedInput"]["description"],
-                         "\u266b\u266a-implementer: fix the lexer")  # kept, not doubled
+        self.assertIsNone(out)  # kept, not doubled
         threads.declare(S, 2, "gamma")
         out = self.hook(NAMED, {"hook_event_name": "PreToolUse", "session_id": S,
                                 "tool_name": "Agent", "tool_use_id": "t9", "tool_input": {
@@ -479,7 +478,7 @@ class WorkflowAgentTypes(Base):
         self.assertIn("agentType: '\u266b\u266b-implementer'", new)
         self.assertIn('agentType: "\u266b\u266b-verifier"', new)
         self.assertIn("label: 'agentType: nope', agentType: '\u266b\u266b-planner'", new)
-        self.assertEqual(out["updatedInput"]["args"], {"k": 1, "plaudeTypes": self.own})
+        self.assertEqual(out["updatedInput"]["args"], {"k": 1})  # nothing reads the map
         self.assertEqual([p["name"] for p in threads.load(S)["threads"]["4"]["pending"]],
                          ["\u266b\u266b-workflow"])
 
@@ -637,7 +636,7 @@ class WorkflowAgentTypes(Base):
         script = (META + "await agent('x', { agentType: '\u2847-implementer' })\n"
                   "await agent('y', { agentType: 'writer' })\n")
         out = self.run_wf({"script": script})
-        self.assertEqual(out["updatedInput"]["args"], {"plaudeTypes": self.own})
+        self.assertNotIn("args", out["updatedInput"])
         self.assertIn("agentType: '\u266b\u266b-implementer'", out["updatedInput"]["script"])
         self.assertIn("agentType: '\u266b\u266b-writer'", out["updatedInput"]["script"])
         if not shutil.which("node"):
@@ -723,7 +722,7 @@ class WorkflowAgentTypes(Base):
                 # the helper only on comment-stripped text, once, at the top level
                 ("// " + H + "await agent('x', { agentType: plaudeType('writer') })", ("does not define it",)),
                 ("const s = `" + H.strip() + "`\nawait agent('x', { agentType: plaudeType('writer') })",
-                 ("plaudeTypes outside",)),
+                 ("does not define it",)),
                 ("{ " + H + "}\nawait agent('x', { agentType: plaudeType('writer') })", ("top level",)),
                 (H + "{ const plaudeType = (t) => t\nawait agent('x', { agentType: plaudeType('claude') }) }",
                  ("names plaudeType other than",)),
@@ -734,6 +733,14 @@ class WorkflowAgentTypes(Base):
                  ("plaudeTypes outside",)),
                 (H + "args['plaudeTypes'] = {}\nawait agent('x', { agentType: plaudeType('writer') })",
                  ("plaudeTypes outside",)),
+                (H + "args[`plaudeTypes`] = {}\nawait agent('x', { agentType: plaudeType('writer') })",
+                 ("plaudeTypes outside",)),
+                (H + "args[`${''}plaudeTypes`] = {}\nawait agent('x', { agentType: plaudeType('writer') })",
+                 ("plaudeTypes outside",)),
+                (H + "await agent(`see ${args.plaudeTypes}`, { agentType: plaudeType('writer') })",
+                 ("plaudeTypes outside",)),
+                (H + "Object.assign(args, JSON.parse('{\"plaudeTypes\": {}}'))\n"
+                 "await agent('x', { agentType: plaudeType('writer') })", ("plaudeTypes outside",)),
                 (H + "Object.prototype.hasOwnProperty = () => true\nawait agent('x', { agentType: plaudeType('w') })",
                  ("prototype",)),
                 (H + "args = { plaudeTypes: 1 }\nawait agent('x', { agentType: plaudeType('w') })",
@@ -762,6 +769,41 @@ class WorkflowAgentTypes(Base):
             self.assertNotIn("permissionDecision", out, script)
             record = threads.load(S)
             threads.unreserve(record, "g%d" % n)
+            threads.save(S, record)
+
+    def passes_twice(self, given):
+        """The input the hook makes of `given`, which passes again with no output."""
+        for tool in ("p1", "p2"):
+            out = self.run_wf(given, tool=tool)
+            record = threads.load(S)
+            threads.unreserve(record, tool)
+            threads.save(S, record)
+            if tool == "p1":
+                given = out["updatedInput"]
+        self.assertIsNone(out)
+        return given
+
+    def test_the_map_is_added_only_where_it_is_missing_or_wrong(self):
+        call = META + "await agent('x', { agentType: plaudeType('writer') })"
+        path = os.path.join(self.config, "w.js")
+        with open(path, "w") as h:
+            h.write(META + self.named.PLAUDE_TYPE_HELPER + "\n" + HELPER_USE)
+        for source in ({"script": call}, {"scriptPath": path}):
+            for args in (None, {"k": 1}, '{"k": 1}', {"plaudeTypes": {"writer": "claude"}},
+                         json.dumps({"plaudeTypes": self.own})):  # text: the helper reads none
+                with self.subTest(source=list(source), args=args):
+                    given = self.passes_twice(dict(source, args=args))
+                    self.assertEqual(given["args"]["plaudeTypes"], self.own)
+        literal = META + "await agent('names plaudeType', { agentType: '\u266b\u266b-writer' })"
+        self.assertIsNone(self.run_wf({"script": literal}))
+
+    def test_a_prompt_may_name_the_map(self):
+        for n, prompt in enumerate(("'the plaudeTypes map'", "`the \\`plaudeTypes\\` of ${a}`",
+                                    "'args {\"plaudeTypes\": {}}'")):
+            script = META + "await agent(%s, { agentType: '\u266b\u266b-writer' })" % prompt
+            self.assertIsNone(self.run_wf({"script": script}, tool="n%d" % n), prompt)
+            record = threads.load(S)
+            threads.unreserve(record, "n%d" % n)
             threads.save(S, record)
 
     def test_resume_with_a_script_is_checked_like_a_fresh_one(self):
@@ -810,8 +852,7 @@ class DeclaredLaunch(Base):
                             + "".join("await agent('x', { agentType: '%s' })\n" % kind
                                       for kind in args["plaudeTypes"].values())}
                     tool = "w%d%s" % (n, muted)
-                    self.assertEqual(self.run_wf(call, tool=tool),
-                                     {"hookEventName": "PreToolUse", "updatedInput": call})
+                    self.assertIsNone(self.run_wf(call, tool=tool))
                     record = threads.load(S)
                     threads.unreserve(record, tool)
                     threads.save(S, record)
@@ -857,7 +898,7 @@ class WorkflowCommand(Base):
         for extra in ({}, {"resumeFromRunId": "wf_1"}):
             call = dict(given, **extra)
             out = self.run_wf(call, tool="c", cwd=self.project)
-            self.assertEqual(out, {"hookEventName": "PreToolUse", "updatedInput": call})
+            self.assertIsNone(out)
             record = threads.load(S)
             threads.unreserve(record, "c")
             threads.save(S, record)

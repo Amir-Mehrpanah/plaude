@@ -42,9 +42,11 @@ launching) is refused, and so is one without a session_id or a readable tool_inp
     its resume). A thread that rang (`--done`, freed), or whose number goes to another
     label, starts clean. A launch refused, or failed before it started an agent, does not
     count. So live names are unique: the glyph names the thread, and a thread holds one.
-  * Agent: the call goes on with updatedInput (no permissionDecision, so the permission
-    flow is unchanged). With the thread's own agent type (below), whose name the agent
-    list's first column already shows, `description` is the task only: a leading
+  * A call that is already right passes with no output: auto mode gives no verdict on a
+    call whose input a hook changed after its review.
+  * Agent: a call that needs a change goes on with updatedInput (no permissionDecision, so
+    the permission flow is unchanged). With the thread's own agent type (below), whose
+    name the agent list's first column already shows, `description` is the task only: a leading
     `<glyph>-<role>` the caller typed is removed (an empty one becomes the role).
     Without that type (another role, not installed) the name shows nowhere else, so
     `description` is led by it, `♫♫-implementer: <short task>` (one already led by it is
@@ -78,9 +80,9 @@ launching) is refused, and so is one without a session_id or a readable tool_inp
         (workflows/plaude-step-loop.js and plaude-round.js do). It maps a role, or another
         thread's type, through args.plaudeTypes and throws on any other type; without
         args.plaudeTypes (an exempt session) it returns the type unchanged. plaudeType may
-        appear nowhere else (no redefinition, shadowing or alias), the text plaudeTypes
-        nowhere outside the helper (strings included), and `args` is never assigned or
-        declared. An inline script that calls plaudeType without defining it gets the
+        appear nowhere else (no redefinition, shadowing or alias), plaudeTypes nowhere
+        outside the helper but in longer text such as a prompt (names_map()), and
+        `args` is never assigned or declared. An inline script that calls plaudeType without defining it gets the
         helper added right after its opening `export const meta = {...}` (with_helper());
         where that is not safe, and in a saved script, it is refused, naming the file
         whose helper line to copy.
@@ -88,10 +90,10 @@ launching) is refused, and so is one without a session_id or a readable tool_inp
     read is refused too, and so is every Workflow when the check itself fails (the
     planround import or the scan raises): it fails closed, unlike the rest of this hook.
     It is a text check, not a JavaScript evaluator: it keeps plaude's own scripts honest
-    and refuses the evasions above, not every one a determined script could write. Every
-    passing call gets args.plaudeTypes = {role: the thread's own
-    type, or the bare role where none is installed} (a caller's own value is replaced),
-    and args.stages.*.agentType (plaude-round's role map) must be plaude roles. Several
+    and refuses the evasions above, not every one a determined script could write.
+    args.plaudeTypes = {role: the thread's own type} is added where it is missing or wrong,
+    to an inline script only when it calls plaudeType;
+    args.stages.*.agentType (plaude-round's role map) must be plaude roles. Several
     agents of one role in one workflow are fine: they all show as ♫♫-<role>. A thread
     whose copies of the types are missing takes no Workflow (install.sh writes them). The
     Workflow's own name, ♫♫-workflow, is held on the thread.
@@ -468,6 +470,29 @@ def with_helper(src):
     return src[:at] + "; " + PLAUDE_TYPE_HELPER + ";" + src[at:]
 
 
+def calls_type(src):
+    """True when a script agent_types_in() passed calls plaudeType: its code names it past
+    the helper's own definition."""
+    import planround  # agent_types_in() put it on the path
+    return len(_words(planround.scan(src)[1], "plaudeType")) > 1
+
+
+def names_map(nc, code, literals):
+    """The offset where a script (planround.scan()'s texts, the helper blanked) names
+    plaudeTypes as code, as a whole string (args['plaudeTypes']) or as a key of JSON text it
+    could parse; None when it is only words in longer text, such as a prompt."""
+    for m in re.finditer(TYPES_ARG, nc):
+        at = m.start()
+        text = max((lit for lit in literals if lit[0] < at < lit[1]), default=None)
+        if text is None or code[at] != " ":
+            return at
+        whole = re.sub(r"\$\{[^}]*\}", "", nc[text[0] + 1:text[1] - 1])
+        if threadagents.js_text(whole) == TYPES_ARG or (
+                _words(code, "parse") and re.match(r"""\\*"\s*:""", nc[m.end():])):
+            return at
+    return None
+
+
 def agent_types_in(src, types):
     """(deny reason, rewritten src) for a workflow script: every agent() call passes, as its
     second and last argument, one plain object literal whose single agentType entry is a
@@ -512,11 +537,10 @@ def agent_types_in(src, types):
                 why = ("uses `{}`, which can reach agent() or the plaudeType helper unchecked. "
                        "Remove it".format(word))
             return "the script, line {}, {}.".format(planround.line_of(src, off), why), src
-    m = re.search(r"plaudeTypes", nc_outside)
-    if m:
+    at = names_map(nc_outside, outside, literals)
+    if at is not None:
         return ("the script, line {}, names plaudeTypes outside the plaudeType helper; only the "
-                "hook sets args.plaudeTypes. Remove it.".format(
-                    planround.line_of(src, m.start()))), src
+                "hook sets args.plaudeTypes. Remove it.".format(planround.line_of(src, at))), src
     for m in re.finditer(r"(?<![A-Za-z0-9_$.])args\s*(?:=(?![=>])|[-+*/%&|^]=|\+\+|--)|"
                          r"(?:const|let|var|function|class)\s+args(?![A-Za-z0-9_$])|"
                          r"(?:\+\+|--)\s*args(?![A-Za-z0-9_$])", outside):
@@ -615,14 +639,14 @@ def agent_types_in(src, types):
 
 
 def workflow_input(data, n):
-    """(deny reason, updatedInput) for a main-session Workflow call on thread n: the
+    """(deny reason, the input to run) for a main-session Workflow call on thread n: the
     script's agent() calls are checked, literal role types become the thread's own, and
-    args.plaudeTypes carries the thread's types for plaudeType()."""
+    args.plaudeTypes carries the thread's types where plaudeType() may read them."""
     tool_input = data["tool_input"]
     types = thread_types(n)
     if any(role == kind for role, kind in types.items()):
         return TYPES_MISSING.format(n, INSTALL), None
-    out = dict(tool_input)
+    out, needs_map = dict(tool_input), True
     resume = tool_input.get("resumeFromRunId")
     # A resume without a script or scriptPath has none to check: row_refusal() refuses it.
     if not (isinstance(resume, str) and resume) or any(
@@ -648,6 +672,7 @@ def workflow_input(data, n):
                             "it carry the helper line of workflows/plaude-step-loop.js and use "
                             "plaudeType('<role>').".format(what)), None
                 out["script"] = new
+            needs_map = how != "script" or calls_type(new)
     args = out.get("args")
     if isinstance(args, str) and args.strip():
         try:
@@ -666,9 +691,8 @@ def workflow_input(data, n):
             if isinstance(kind, str) and threadagents.base_role(kind.strip()) not in types:
                 return ("Workflow refused: args.stages.{}.agentType {!r} is not a plaude role. "
                         "Use one of {}.".format(clip(stage, 40), clip(kind, 40), ", ".join(types))), None
-    args = dict(args)
-    args[TYPES_ARG] = types
-    out["args"] = args
+    if needs_map:
+        out["args"] = dict(args, **{TYPES_ARG: types})
     return None, out
 
 
@@ -739,8 +763,8 @@ def name_launch(data):
                               + current_note(record, n)), None
         threads.save(session, record)
     if data["tool_name"] == "Agent":
-        return None, label(name, data["tool_input"], thread_type(n, role))
-    return None, updated
+        updated = label(name, data["tool_input"], thread_type(n, role))
+    return None, updated if updated != data["tool_input"] else None
 
 
 def busy(record, n, taken):

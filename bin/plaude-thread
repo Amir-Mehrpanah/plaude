@@ -310,7 +310,7 @@ def workflow_copy(session, number, source, task):
     why = agents.name_problem(out["script"], n, cwd)
     if why:
         raise ValueError(why)
-    return out["script"], out["args"]
+    return out["script"], {named.TYPES_ARG: named.thread_types(n)}
 
 
 def naming_hook():

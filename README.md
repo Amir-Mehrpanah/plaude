@@ -337,8 +337,9 @@ contract:
   the agent list's first column shows the name, so the Agent call's `description` is the
   task only (a leading name the caller typed is removed); otherwise the hook leads
   `description` with the name (`♫♫-implementer: <task>`; one already led by it is kept).
-  It does this through `updatedInput`, leaving the permission flow alone. It adds no other key, since the Agent
-  tool's schema refuses unknown ones; `PLAUDE_AGENT_SET_NAME=1` also sets `name`, for a
+  It does this through `updatedInput`, leaving the permission flow alone; a call that is
+  already right passes unchanged, as auto mode gives no verdict on one a hook rewrote. It adds
+  no other key, since the Agent tool's schema refuses unknown ones; `PLAUDE_AGENT_SET_NAME=1` also sets `name`, for a
   Claude Code whose Agent schema has it. Outside a Workflow a thread has one agent for its
   current piece of work: once one has run there, live or ended, launching another is refused,
   and the work (implement, verify, fix, land) runs as one Workflow, which is one task on the
@@ -379,7 +380,8 @@ contract:
   `workflows/plaude-step-loop.js`, `plaude-round.js` and the writing workflows carry (an inline
   script that calls `plaudeType` without defining it gets the line added after its `meta`
   block, or, where that is not safe, is refused, naming the file whose helper line to copy). The
-  hook sets `args.plaudeTypes` to the thread's types, from which the helper maps the role;
+  helper maps the role from `args.plaudeTypes`, the thread's types, which the hook adds where
+  missing or wrong (to an inline script only when it calls `plaudeType`);
   any other type throws at the spawn. A thread whose types are not installed takes no Workflow
   (run `install.sh`). A call without `agentType`, with a role plaude does
   not know (one of the nine above), or with a type it cannot resolve is refused with the

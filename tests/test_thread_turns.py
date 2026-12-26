@@ -732,7 +732,7 @@ class WorkflowName(Session):
                         continue
                     self.assertEqual(got, want)
                     self.stop_task(task)
-                    updated = self.out["updatedInput"]
+                    updated = self.out.get("updatedInput", given)
                     self.assertIn("name: '%s-docs-check'" % TWO, updated.get("script", good))
                     self.assertEqual(updated.get("scriptPath"), given.get("scriptPath"))
 

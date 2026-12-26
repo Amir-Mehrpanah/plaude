@@ -263,8 +263,7 @@ class Examples(test_thread_turns.Session):
         tool = self.call(tool_name)
         call = {"tool_name": tool_name, "tool_use_id": tool, "tool_input": tool_input}
         out = self.hook(test_thread_turns.NAMED, dict(call, hook_event_name="PreToolUse"))
-        self.assertNotIn("permissionDecision", out, out)
-        self.assertEqual(out.get("updatedInput", tool_input), tool_input)
+        self.assertEqual(out, {})
         self.hook(test_thread_turns.NAMED, dict(call, hook_event_name="PostToolUse",
                                                 tool_response=reply))
         self.result(tool, **reply)
