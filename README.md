@@ -268,7 +268,7 @@ meanwhile run next, merged. The run's process group is killed when it exits, and
 session has no `PLANS_DIR`, or the plans fence is not exactly that directory. Inside the run
 (`PLAUDE_AUTOSYNC_CHILD=1`) the notify hook, `plaude-thread` and the SessionStart briefing do
 nothing, so the planner session never rings, declares threads or syncs itself (in an attended
-session that inherits the variable, `plaude-thread` still declares); plaude's tmux
+session that inherits the variable, `plaude-thread` still declares and the briefing loads); plaude's tmux
 server and sessions and the detached `plans watch` never inherit `PLAUDE_AUTOSYNC_CHILD` or
 `CLAUDE_ALLOW_DIRECT_EDITS`, whoever starts them.
 `PLAUDE_PLAN_AUTOSYNC=0` turns it off (on by default). Logs: `plaude-logs/autosync.jsonl`
@@ -278,8 +278,9 @@ gets a `start` and an `end` line per run (tree, threads with labels and sessions
 `autosync` field of a `notify.jsonl` line says whether that ring was queued or why not.
 
 Thread sounds: one chat often runs several threads (topics). Muted or not, the
-SessionStart hook (`plans brief --hook`) loads a micro skill,
-`templates/thread-sounds.md`, with the contract:
+SessionStart hook (`plans brief --hook`) loads the launch rules
+(`templates/launch-rules.md`) and names `templates/thread-sounds.md` for the rest of the
+contract:
 
 - `plaude-thread <N> <label>` declares (opens) thread N; run it before launching N's
   background work, which then belongs to N (`plaude-thread <label>` alone picks the label's
@@ -1077,8 +1078,9 @@ that was not checked. Verify with `/permissions`.
 
 `install.sh` adds a SessionStart hook (`plans brief --hook`) to the user settings,
 the one SessionStart mechanism plaude has. Every session gets, first, the launch rules
-(`templates/launch-rules.md`: declare the thread, one agent per thread outside a Workflow, a named role and a
-deliberate `model`), then the orchestrator role: the relay's `orchestrator
+(`templates/launch-rules.md`: every rule a plaude hook refuses on, so no agent has to find one
+by trial; in a session fenced by `PLANS_DIR` one more line states the fence, and a fence that
+does not resolve costs only the project's part, with the error reported), then the orchestrator role: the relay's `orchestrator
 agents=subagents` rules (the main session is the orchestrator everywhere, since
 `orchestrator-no-edits.py` keeps its edits with agents everywhere), and a list of
 reference files -- the `orchestrator` and `relay` skills, the `step=fix` rules, the

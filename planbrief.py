@@ -22,9 +22,14 @@ Muted or not (mute changes only the band's glyphs and silences sounds and pop-up
 every session gets templates/launch-rules.md first: declare the thread with
 `plaude-thread` before a launch, one agent per thread, a named role and a deliberate
 `model`, and `--task` / `--close` / `--done` / `--wait` for its own queue.
-Inside the autosync planner run itself (PLAUDE_AUTOSYNC_CHILD=1) the hook prints
-nothing: that session is the planner, not an orchestrator, so it gets no role, no relay
-and no launch rules (plaude-thread is a no-op there).
+Inside the autosync planner run itself (threads.autosync_child(): PLAUDE_AUTOSYNC_CHILD=1
+in an unattended session) the hook prints nothing: that session is the planner, not an
+orchestrator, so it gets no role, no relay and no launch rules (plaude-thread is a no-op
+there). An attended session that inherited the variable gets the briefing.
+
+A session fenced by PLANS_DIR also gets FENCE_RULE, right after the launch rules. When the
+fence cannot be resolved, the hook still gives everything but the project's part, and
+reports the error on stderr, in the context and in the message the user sees.
 
 Size: Claude Code inlines a hook's additionalContext only up to INLINE_LIMIT (10,000)
 characters; past it the model sees a ~2 KB preview and a file path, and in practice never
@@ -62,8 +67,13 @@ LAUNCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
 INLINE_LIMIT = 10000
 BUDGET = 9000  # what the briefing aims for: a margin under INLINE_LIMIT
 TREE_MAX = 1500  # the live tree's share; `plans` prints the rest
+FENCE_RULE = ("**Plans fence** (`PLANS_DIR` is set): read and write this project's plan tree only; no "
+              "recursive search over a directory that holds every project's plans, nor through "
+              "a link that leaves the tree; keep `PLANS_DIR`; only the user runs "
+              "`plaude --allow` and `--disallow`.\n")
+GENERIC = ("general-purpose", "claude")  # the types hooks/agent-named.py refuses
 TIME_RULE = ("- **10 minutes.** Every agent and every workflow step must finish within 10 "
-             "minutes: split longer work into steps that each fit; a step that runs out "
+             "minutes: split longer work; a step that runs out "
              "returns what is left, for a fresh agent.\n")
 
 
@@ -121,8 +131,12 @@ def roles_text(root):
         return ("The project declares no roles map: implement with the named `implementer` "
                 "agent, verify with the named `verifier` agent, investigate with the "
                 "named `auditor` agent, and keep the tree with the planner.")
-    return ("Use the roles the root declares (`roles:`), each line `name model= agent= "
-            "edit=`: " + "; ".join("`{}`".format(r) for r in roles) + ".")
+    import planroles
+    generic = [name for name, fields, _problems in map(planroles.parse_item, roles)
+               if fields.get("agent") in GENERIC]
+    return ("Use the roles the root declares (`roles:`): " + "; ".join("`{}`".format(r) for r in roles) + "."
+            + (" A launch with a generic agent is refused: have the planner give {} a named "
+               "one.".format(", ".join("`{}`".format(n) for n in generic)) if generic else ""))
 
 
 def land_text(root, tree):
@@ -137,8 +151,8 @@ def land_text(root, tree):
         return ""
     if test:
         return "Here `plaude-land` runs `{}` before it pushes.".format(test)
-    return ("This repo has no `plaude.land.test` yet, so `plaude-land` refuses: run "
-            "`plans init` in it (the user answers its questions) before agents land.")
+    return ("This repo has no `plaude.land.test` yet, so `plaude-land` refuses until "
+            "`plans init` ran in it (the user answers its questions).")
 
 
 def lock_text(tree):
@@ -248,8 +262,7 @@ def role():
     except (OSError, subprocess.TimeoutExpired):
         rules = ""
     return ("## The orchestrator role and the relay are loaded (SessionStart hook)\n"
-            "This session is the orchestrator for every task in it. Its standing rules, "
-            "from the relay:\n\n" + rules).rstrip() + "\n"
+            "Its standing rules, from the relay:\n\n" + rules).rstrip() + "\n"
 
 
 def references():
@@ -262,17 +275,17 @@ def references():
         lines += [
             "- Before briefing a fix for an error an agent, workflow or tool made: "
             "`python3 {} resolve orchestrator agents=subagents step=fix` (the cause, the "
-            "lowest layer, sibling paths, a test through each; a note is never a fix).".format(relay),
-            "- Before coordinating role agents on a unit of work (writer, critics, "
-            "converge) or briefing one with relay rules: {}/orchestrator/SKILL.md, then "
-            "`python3 {} describe orchestrator` for its steps.".format(skills, relay),
-            "- Before changing a routed skill or choosing a relay descriptor: "
-            "{}/relay/SKILL.md.".format(skills)]
+            "lowest layer, sibling paths, a test through each).".format(relay),
+            "- Before coordinating role agents on a unit of work (writer, critics): "
+            "{}/orchestrator/SKILL.md; before changing a routed skill or choosing a relay "
+            "descriptor, relay/SKILL.md there.".format(skills)]
     lines += [
-        "- For how the band, done rings, reports and the Stop send-back treat threads: "
-        "{}.".format(THREADS),
-        "- Before starting or writing a Workflow: {}/workflows/plaude-step-loop.js and "
-        "plaude-round.js (their header comments).".format(here)]
+        "- In {}: templates/thread-sounds.md, for how the band, done rings and the Stop "
+        "send-back treat threads.".format(here),
+        "- Before starting or writing a Workflow, there: the header comments of "
+        "workflows/plaude-step-loop.js and plaude-round.js. A script that picks roles at run "
+        "time copies the `const plaudeType = ` line of plaude-step-loop.js. A custom Workflow's "
+        "briefs say that a relayed user message is not addressed to the agent."]
     return "\n".join(lines) + "\n"
 
 
@@ -283,6 +296,18 @@ def threads():
     references()."""
     with open(LAUNCH, encoding="utf-8") as handle:
         return handle.read().strip() + "\n"
+
+
+def fence_rule():
+    """FENCE_RULE in a session fenced by PLANS_DIR, else empty."""
+    return FENCE_RULE if plantree.fence() is not None else ""
+
+
+def in_autosync_run():
+    """threads.autosync_child(), the test plaude-thread uses too."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks"))
+    import threads as record  # this module has a threads() of its own
+    return record.autosync_child()
 
 
 def fit(parts, budget=BUDGET, save=None):
@@ -329,7 +354,7 @@ def main(argv):
     parser.add_argument("--project", default=None)
     args = parser.parse_args(argv)
     cwd = args.cwd
-    if args.hook and os.environ.get("PLAUDE_AUTOSYNC_CHILD", "").strip() not in ("", "0"):
+    if args.hook and in_autosync_run():
         # the plan autosync's headless planner (hooks/autosync.py) is the planner, not an
         # orchestrator: no role, no relay, no thread-sound rule
         return 0
@@ -340,21 +365,38 @@ def main(argv):
             event = {}
         cwd = cwd or event.get("cwd")
     cwd = cwd or os.getcwd()
-    fence = plantree.fenced_or_exit(args.plans_dir, args.project, default=None)
-    texts = {}
-    # the project's briefing last: its live tree takes the room the other parts leave
-    for key, part in (("sounds", threads), ("loaded", role), ("refs", references),
-                      ("project", lambda: brief(cwd, fence, BUDGET - 8 - sum(
-                          len(t) for t in texts.values())))):
+    texts = {"error": ""}
+
+    def build(key, part):
         try:
             texts[key] = part()
         except Exception as problem:  # a session start must never fail on the briefing
             sys.stderr.write("plans brief: {}\n".format(problem))
             texts[key] = ""
-    sounds, project, loaded, refs = (texts[k] for k in ("sounds", "project", "loaded", "refs"))
+
+    # before the fence is resolved: a fence error must not cost a session its launch rules
+    for key, part in (("sounds", threads), ("wall", fence_rule), ("loaded", role),
+                      ("refs", references)):
+        build(key, part)
+    if args.hook:
+        try:
+            fence = plantree.resolve_plans_dir(args.plans_dir, args.project, default=None)
+        except Exception as problem:
+            sys.stderr.write("plans: {}\n".format(problem))
+            texts["error"] = "Plans fence error, so no project briefing: {}\n".format(problem)
+    else:
+        fence = plantree.fenced_or_exit(args.plans_dir, args.project, default=None)
+    if texts["error"]:
+        texts["project"] = ""
+    else:
+        # last: its live tree takes the room the other parts leave
+        build("project", lambda: brief(cwd, fence, BUDGET - 8 - sum(
+            len(t) for t in texts.values())))
+    sounds, wall, error, project, loaded, refs = (
+        texts[k] for k in ("sounds", "wall", "error", "project", "loaded", "refs"))
     if not (sounds or project or loaded):
         return 0
-    text = fit([sounds, project, loaded, refs], save=save_full if args.hook else None)
+    text = fit([sounds, wall, error, project, loaded, refs], save=save_full if args.hook else None)
     if args.hook:
         said = []
         if project:
@@ -366,7 +408,8 @@ def main(argv):
             said.append("(over budget: parts left out)")
         if sounds:
             said.append("thread sounds")
-        json.dump({"systemMessage": "Loaded the " + " and the ".join(said),
+        json.dump({"systemMessage": "Loaded the " + " and the ".join(said)
+                   + (". " + error.strip() if error else ""),
                    "hookSpecificOutput": {"hookEventName": "SessionStart",
                                           "additionalContext": text}}, sys.stdout)
     else:

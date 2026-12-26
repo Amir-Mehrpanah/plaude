@@ -15,7 +15,23 @@ sys.path.insert(0, TOOLS)
 import planbrief  # noqa: E402
 
 LAUNCH_RULES = ('plaude-thread N "<label>"', "One agent per thread", "`model`",
-                "never general-purpose", "--task", "SendMessage")
+                "never general-purpose", "--task", "SendMessage",
+                "declared since the user's last message",
+                "the type the declaration printed",
+                "`plaude-thread workflow N <saved name | path | run id> <task-name>`",
+                "merge its `args` into yours", "resume on the same thread",
+                "`<glyph>-<task-name>` as `meta.name`", "literal `agentType`",
+                "`plaudeTypes` map in `args`", "resumes an agent needs a thread too",
+                "to `main` or to another session do not",
+                "launch no agents and no workflows", "You write none", "`perl -i`",
+                "under `/tmp` and `/dev`", "your memory files",
+                "`plaude-thread N --done`", "names a broken hook is not a rule")
+FENCE_PHRASES = ("this project's plan tree only", "no recursive search",
+                 "a link that leaves the tree", "keep `PLANS_DIR`",
+                 "only the user runs `plaude --allow` and `--disallow`")
+LAUNCH_MAX = 2000  # characters; launch-rules.md had 1,749 when this was written
+# The whole briefing, tree cut to fit, of the project() fixture when this was written (paths
+# vary it): 8,910 characters, 8,855 fenced.
 
 
 class Role(unittest.TestCase):
@@ -23,17 +39,21 @@ class Role(unittest.TestCase):
         self.root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.root)
 
-    def run_hook(self, skills=True, cwd=None):
+    def run_hook(self, skills=True, cwd=None, args=(), **extra):
         if skills:
             os.makedirs(os.path.join(self.root, "skills"))
             for name in ("orchestrator", "relay"):
                 os.symlink(os.path.join(TOOLS, "skills", name),
                            os.path.join(self.root, "skills", name))
         env = dict(os.environ, CLAUDE_CONFIG_DIR=self.root)
-        env.pop("PLANS_DIR", None)
+        for key in ("PLANS_DIR", "PLAUDE_AUTOSYNC_CHILD", "CLAUDE_CODE_SESSION_ATTENDED",
+                    "CLAUDE_CODE_ENTRYPOINT"):
+            env.pop(key, None)
+        env.update(extra)
         return subprocess.run([sys.executable, os.path.join(TOOLS, "plantree.py"), "brief",
-                               "--hook"], input=json.dumps({"cwd": cwd or self.root}),
-                              stdout=subprocess.PIPE, universal_newlines=True, env=env)
+                               "--hook"] + list(args),
+                              input=json.dumps({"cwd": cwd or self.root}),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
 
     def test_role_outside_a_project(self):
         done = self.run_hook()
@@ -57,6 +77,27 @@ class Role(unittest.TestCase):
         answer = json.loads(done.stdout)
         self.assertEqual(answer["systemMessage"], "Loaded the thread sounds")
         self.assertNotIn("orchestrator role", answer["hookSpecificOutput"]["additionalContext"])
+
+
+    def test_autosync_variable_silences_only_an_unattended_session(self):
+        done = self.run_hook(PLAUDE_AUTOSYNC_CHILD="1", CLAUDE_CODE_SESSION_ATTENDED="0")
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        done = self.run_hook(skills=False, PLAUDE_AUTOSYNC_CHILD="1")
+        self.assertIn("One agent per thread", done.stdout)
+
+    def test_workflow_pointer_names_the_helper_line(self):
+        text = planbrief.references()
+        self.assertIn("`const plaudeType = ` line of plaude-step-loop.js", text)
+        self.assertIn("a relayed user message is not addressed to the agent", text)
+        with open(os.path.join(TOOLS, "workflows", "plaude-step-loop.js"),
+                  encoding="utf-8") as handle:
+            self.assertEqual(sum(line.startswith("const plaudeType = ") for line in handle), 1)
+
+    def test_roles_text_flags_a_generic_agent(self):
+        text = planbrief.roles_text({"roles": ["build agent=general-purpose", "misc agent=claude",
+                                               "check agent=verifier", "ship model=sonnet"]})
+        self.assertIn("generic agent is refused: have the planner give `build`, `misc` a", text)
+        self.assertNotIn("generic", planbrief.roles_text({"roles": ["check agent=verifier"]}))
 
 
 class Size(Role):
@@ -97,6 +138,37 @@ class Size(Role):
         # Claude Code shows even when the context is persisted to a file
         for rule in LAUNCH_RULES:
             self.assertIn(rule, text[:2000])
+        for phrase in FENCE_PHRASES:
+            self.assertNotIn(phrase, text)
+        with open(planbrief.LAUNCH, encoding="utf-8") as handle:
+            self.assertLess(len(handle.read()), LAUNCH_MAX)
+
+    def test_fenced_project_fits_and_states_the_fence(self):
+        work = self.project()
+        done = self.run_hook(cwd=work, PLANS_DIR=os.path.join(self.root, "plans", "p"))
+        text = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertFalse(text.startswith("WARNING"))
+        self.assertLess(len(text), planbrief.BUDGET)
+        for phrase in FENCE_PHRASES:
+            self.assertEqual(text.count(phrase), 1, phrase)
+        for part in ("Live plan tree for p", "Read when needed", "# Subagents"):
+            self.assertIn(part, text)
+        for rule in LAUNCH_RULES:
+            self.assertIn(rule, text[:2000])
+
+    def test_fence_error_keeps_the_rules_and_shows_no_plan(self):
+        work = self.project()
+        done = self.run_hook(cwd=work, args=("--plans-dir", os.path.join(self.root, "plans")),
+                             PLANS_DIR=os.path.join(self.root, "plans", "p"))
+        self.assertEqual(done.returncode, 0)
+        self.assertIn("outside this session's plans fence", done.stderr)
+        answer = json.loads(done.stdout)
+        text = answer["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("outside this session's plans fence", answer["systemMessage"])
+        for phrase in LAUNCH_RULES + FENCE_PHRASES + ("Plans fence error",):
+            self.assertIn(phrase, text)
+        for shown in ("a node title", "orchestrator of project", "Live plan tree"):
+            self.assertNotIn(shown, text)
 
     def test_over_budget_warns_first_and_saves_the_full_text(self):
         saved = []

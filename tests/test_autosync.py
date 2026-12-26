@@ -327,11 +327,18 @@ class Gates(Base):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual((p.returncode, p.stdout), (0, b""))
         self.assertFalse(os.path.exists(os.path.join(self.config, "plaude-threads", "s9.json")))
-        p = subprocess.run([sys.executable, os.path.join(ROOT, "planbrief.py"), "--hook"],
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "plantree.py"), "brief", "--hook"],
                            input=json.dumps({"cwd": self.project}), env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            universal_newlines=True)
         self.assertEqual((p.returncode, p.stdout), (0, ""))
+        env.pop("CLAUDE_CODE_SESSION_ATTENDED")
+        env.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "plantree.py"), "brief", "--hook"],
+                           input=json.dumps({"cwd": self.project}), env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True)
+        self.assertIn("One agent per thread", p.stdout)  # attended: it gets the briefing
 
     def test_outside_the_fence(self):
         saved = (plantree.fence, os.environ.get("PLANS_DIR"))

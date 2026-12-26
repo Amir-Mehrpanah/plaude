@@ -1104,7 +1104,8 @@ def main():
     # `gate` alone is exempt: it is what a project's settings run as a hook, naming
     # its tree, and a refusal there would block every tool call. Instead a gate
     # naming a tree outside the fence exits 0 having read and run nothing (below).
-    if word != "gate":
+    # `brief --hook` checks it itself: a refusal there would cost a session its launch rules.
+    if word != "gate" and not (word == "brief" and "--hook" in argv):
         explicit = option_values(argv, "--plans-dir")
         projects = option_values(argv, "--project")
         for value in explicit or [None]:
