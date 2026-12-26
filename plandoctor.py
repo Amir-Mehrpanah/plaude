@@ -110,6 +110,7 @@ def check_curses():
 
 
 RERUN = "run install.sh again"
+WRAPPER = "~/.local/bin/plaude-python"
 # The interpreter and the script in a hook command install.sh wrote (hooks/hooktable.py).
 HOOK_RE = re.compile(r"(?<!\S)([^\s\-]\S*) ([~/$]\S*/(?:hooks/[\w-]+|plantree)\.py)(?=[\s;]|$)")
 
@@ -159,7 +160,9 @@ def installed_hooks():
             base = os.path.dirname(script)
             if os.path.basename(base) == "hooks":
                 base = os.path.dirname(base)
-            if os.path.isdir(base) and not os.path.isfile(os.path.join(base, "plantree.py")):
+            # plaude's checkout has plantree.py; where the checkout is gone, only the wrapper tells
+            if not (os.path.isfile(os.path.join(base, "plantree.py")) if os.path.isdir(base)
+                    else python == os.path.expanduser(WRAPPER)):
                 continue  # someone else's hook
             scripts = found.setdefault(python, [])
             if script not in scripts:
@@ -185,6 +188,11 @@ def probe_python(name, python):
 
 
 def probe_hooks(python, scripts):
+    for folder in map(os.path.dirname, scripts):
+        if not os.path.isdir(folder):
+            # install.sh keeps an entry that names plaude's script, whatever its folder
+            return (FAIL, "hooks", "{} is gone -- remove its hooks from settings.json, then {}"
+                    .format(folder, RERUN))
     code, out, err = capture([python, "-c", IMPORT_HOOKS] + scripts, stdin="", timeout=60)
     said = out.splitlines()
     if code != 0 or not said or not said[-1].startswith("done "):
@@ -202,7 +210,7 @@ def check_binding_python(ui):
     modules are imported here with it."""
     hooks = installed_hooks()
     chosen = ui.key_path_python() if ui else None
-    wrapper = os.path.expanduser("~/.local/bin/plaude-python")
+    wrapper = os.path.expanduser(WRAPPER)
     found, pythons = [], list(hooks)
     if ui is None:
         found.append((WARN, "binding python", "unknown -- plantui would not import"))
@@ -370,7 +378,9 @@ def check_screen():
         code, _, err = capture(terminal + ["new-session", "-d", "-x", "120", "-y", "40", line],
                                env=env)
         if code != 0:
-            return [(FAIL, "screen", "tmux: " + (err.strip().splitlines() or ["no output"])[0])]
+            return [(FAIL, "screen", "not checked, tmux does not start: {} -- fix tmux, then run "
+                                     "plans doctor again".format(
+                                         (err.strip().splitlines() or ["no output"])[0][:200]))]
         deadline, seen = time.time() + SCREEN_SECONDS, []
         while time.time() < deadline:
             _, out, _ = capture(terminal + ["capture-pane", "-p"], env=env)

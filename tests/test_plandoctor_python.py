@@ -11,6 +11,9 @@ import notifyguard  # noqa: F401  (stub notifier and sound player for every test
 
 import test_install_python as base
 
+sys.path.insert(0, base.TOOLS)
+import plandoctor  # noqa: E402
+
 
 class Doctor(base.InstallPython):
 
@@ -42,8 +45,16 @@ class Doctor(base.InstallPython):
             handle.write(text)
 
     def files(self):
-        return sorted(os.path.join(folder, name) for folder, _, names in os.walk(self.home)
-                      for name in names if "__pycache__" not in folder)
+        """{path: content} of the throwaway HOME, which holds the config directory."""
+        return {os.path.join(folder, name): self.read(os.path.join(folder, name))
+                for folder, _, names in os.walk(self.home)
+                for name in names if "__pycache__" not in folder}
+
+    def settings(self, change):
+        path = os.path.join(self.home, ".claude", "settings.json")
+        text = change(self.read(path))
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
 
     def test_good_install(self):
         before = self.files()
@@ -81,22 +92,76 @@ class Doctor(base.InstallPython):
 
     def test_hooks_on_another_python(self):
         """The interpreter is read from the commands, not assumed to be the wrapper."""
-        path = os.path.join(self.home, ".claude", "settings.json")
         old = self.stub("old/python3", (3, 6, 8), on_path=False)
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read()
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(text.replace("~/.local/bin/plaude-python", old))
+        self.settings(lambda text: text.replace("~/.local/bin/plaude-python", old))
         self.one_failure(old, "3.6.8")
+
+    def test_hook_of_another_tool(self):
+        """Not plaude's, whether its folder is there or gone."""
+        there = os.path.join(self.tmp, "other", "hooks")
+        os.makedirs(there)
+
+        def add(text):
+            found = json.loads(text)
+            for folder in (there, "/no/such/tool/hooks"):
+                found["hooks"]["Stop"].append({"hooks": [
+                    {"type": "command", "command": "python3 {}/notify.py".format(folder)}]})
+            return json.dumps(found)
+
+        self.settings(add)
+        found = self.ask("check_binding_python(plantui)")
+        self.assertEqual([line[:2] for line in found], [["ok", "binding python"], ["ok", "hooks"]])
+
+    def test_checkout_that_is_gone(self):
+        """An install leaves its entries, so the line says to remove them."""
+        self.settings(lambda text: text.replace(self.copy, "/no/such/plaude"))
+        self.one_failure("/no/such/plaude/hooks is gone", "remove its hooks from settings.json")
+
+    def test_imports_do_no_work(self):
+        """No module in hooks/ writes, deletes, connects or starts a program when imported."""
+        audit = """
+import sys
+def audit(event, args):
+    if (event == "open" and isinstance(args[1], str) and set(args[1]) & set("wax+")
+            or event in ("os.mkdir", "os.remove", "os.rename", "os.rmdir", "os.kill", "os.fork",
+                         "os.system", "os.exec", "os.posix_spawn", "subprocess.Popen",
+                         "socket.connect", "socket.bind")):
+        raise RuntimeError("work at import: " + event)
+sys.addaudithook(audit)
+"""
+        scripts = sorted(glob.glob(os.path.join(self.copy, "hooks", "*.py")))
+
+        def run():
+            return subprocess.run([sys.executable, "-c", audit + plandoctor.IMPORT_HOOKS] + scripts,
+                                  env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  universal_newlines=True, check=True).stdout
+
+        self.assertEqual(run(), "done {}\n".format(len(scripts)))
+        self.hook("kwmatch.py", "\nopen({!r}, 'w')\n".format(os.path.join(self.tmp, "ran")))
+        self.assertIn("kwmatch.py: RuntimeError: work at import", run())
 
     def test_screen_without_tmux(self):
         self.assertEqual(self.ask("check_screen()"), [["warn", "screen", "skipped -- no tmux"]])
 
+    def test_screen_when_tmux_fails(self):
+        path = os.path.join(self.tmp, "a", "tmux")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\necho 'no server here' >&2\nexit 1\n")
+        os.chmod(path, 0o755)
+        self.assertEqual(self.screen(), [
+            "FAIL", "screen", "not checked, tmux does not start: no server here -- fix tmux, "
+                              "then run plans doctor again"])
+
     def screen(self):
         self.env["PATH"] = os.pathsep.join((os.path.dirname(self.wrapper), self.env["PATH"],
                                             os.environ["PATH"]))
-        before = set(glob.glob("/tmp/plans-doctor-*"))
+        # an older plaude's state, which only a run on the default tree may move
+        with open(os.path.join(self.home, ".claude", "plaude-collapsed.json"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("[]")
+        files, before = self.files(), set(glob.glob("/tmp/plans-doctor-*"))
         found = self.ask("check_screen()")
+        self.assertEqual(self.files(), files)
         self.assertEqual(set(glob.glob("/tmp/plans-doctor-*")) - before, set())
         self.assertEqual(len(found), 1)
         return found[0]
@@ -104,6 +169,17 @@ class Doctor(base.InstallPython):
     @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
     def test_screen_opens(self):
         self.assertEqual(self.screen(), ["ok", "screen", "plaude opens"])
+
+    @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
+    def test_whole_doctor(self):
+        """The installed `plans doctor`, with a stub claude: no failure."""
+        self.stub("a/claude", (3, 12, 0))
+        found = self.run_(os.path.join(os.path.dirname(self.wrapper), "plans"), "doctor",
+                          TMUX_TMPDIR=self.tmp, PATH=os.pathsep.join(
+                              (os.path.dirname(self.wrapper), self.env["PATH"], os.environ["PATH"])))
+        self.assertEqual(found.returncode, 0, found.stdout)
+        for words in (r"ok +binding python ", r"ok +hooks +all ", r"ok +screen +plaude opens"):
+            self.assertRegex(found.stdout, words)
 
     @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
     def test_screen_that_closes(self):
