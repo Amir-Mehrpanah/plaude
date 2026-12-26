@@ -129,9 +129,20 @@ class Command(Base):
         self.assertEqual(threads.load("sess-1")["current"], 5)
         self.assertEqual(self.run_cmd("list").stdout, "5  \u28c7 x\n")
 
-    def test_no_session_noop(self):
+    def test_no_session_says_so(self):
         done = self.run_cmd("5", CLAUDE_CODE_SESSION_ID="")
-        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("no session id", done.stderr)
+        self.assertEqual(self.run_cmd("list", CLAUDE_CODE_SESSION_ID="").returncode, 0)
+        done = self.run_cmd("5", CLAUDE_CODE_SESSION_ID="", PLAUDE_AUTOSYNC_CHILD="1")
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def test_an_unwritable_record_says_so(self):
+        with open(os.path.join(self.config, "plaude-threads"), "w"):
+            pass  # a file where the records' directory goes
+        done = self.run_cmd("5", "x")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("cannot write the thread record", done.stderr)
 
     def test_usage_errors(self):
         self.assertEqual(self.run_cmd().returncode, 2)

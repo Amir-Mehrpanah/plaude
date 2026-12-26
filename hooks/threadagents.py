@@ -16,7 +16,11 @@ among its agent types).
                                     longer wanted; never touches another file
 
 Each copy carries MARKER on its last line, which is how a refresh recognises its own.
+
+Also the one check of a workflow's name, name_problem(): its script's meta.name is
+`<thread glyph>-<task name>`.
 """
+import glob
 import os
 import re
 import sys
@@ -88,6 +92,130 @@ def write(directory, sources=None):
             handle.write(text)
         os.replace(tmp, path)
     return sorted(wanted)
+
+
+IDENT = r"[A-Za-z_$][A-Za-z0-9_$]*"
+
+
+def split_top(code, a, b):
+    """[(start, end)] of the comma-separated parts of code[a:b] at bracket depth 0."""
+    parts, depth, start = [], 0, a
+    for i in range(a, b):
+        ch = code[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append((start, i))
+            start = i + 1
+    parts.append((start, b))
+    if len(parts) > 1 and not code[parts[-1][0]:parts[-1][1]].strip():
+        parts.pop()  # a trailing comma
+    return parts
+
+
+def strip_span(code, a, b):
+    """(a, b) narrowed past the whitespace at both ends of code[a:b]."""
+    while a < b and code[a].isspace():
+        a += 1
+    while b > a and code[b - 1].isspace():
+        b -= 1
+    return a, b
+
+
+JS_ESCAPE = re.compile(r"\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([\s\S]))")
+
+
+def js_text(raw):
+    """The value of a JavaScript string literal's inner text `raw`, its escapes decoded."""
+    def one(m):
+        code = m.group(1) or m.group(2) or m.group(3)
+        if code:
+            return chr(min(int(code, 16), 0x10ffff))
+        return {"n": "\n", "t": "\t", "r": "\r", "\n": ""}.get(m.group(4), m.group(4))
+    return JS_ESCAPE.sub(one, raw)
+
+
+def meta_names(src):
+    """Each `name` entry of the script's opening `export const meta = {...}`: (start, end)
+    of the text inside its string literal, or None for a value that is not one literal."""
+    sys.path.insert(0, os.path.dirname(HERE))
+    import planround  # the Workflow round lint's JavaScript scanner
+    _, code, literals = planround.scan(src)
+    meta = re.match(r"\s*export\s+const\s+meta\s*=\s*\{", code)
+    end = planround.match_close(code, meta.end() - 1, "{", "}") if meta else -1
+    if end < 0:
+        return []
+    by_start = {lit[0]: lit for lit in literals}
+    names = []
+    for a, b in split_top(code, meta.end(), end):
+        a, b = strip_span(code, a, b)
+        key = by_start.get(a)
+        word = re.match(IDENT, code[a:b])
+        if not key and not word:
+            continue
+        after = key[1] if key else a + word.end()
+        if (js_text(src[a + 1:after - 1]) if key else src[a:after]) != "name":
+            continue
+        colon = re.match(r"\s*:\s*", code[after:b])
+        value = by_start.get(after + colon.end()) if colon else None
+        names.append((value[0] + 1, value[1] - 1)
+                     if value and value[1] == b and not value[3] else None)
+    return names
+
+
+TASK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,59}")
+
+
+def workflow_names(cwd):
+    """The own names (file name and meta.name, lower case) of the saved workflows of `cwd`
+    and the config directory, and of the ones plaude ships."""
+    root = os.path.dirname(HERE)
+    names = {"workflow"}  # the role every Workflow has
+    for base in (os.path.join(cwd, ".claude", "workflows"),
+                 os.path.join(threads.config_dir(), "workflows"),
+                 os.path.join(root, "workflows"),
+                 os.path.join(root, "skills", "orchestrator", "workflows")):
+        for path in glob.glob(os.path.join(glob.escape(base), "*.js")):
+            names.add(os.path.basename(path)[:-3].lower())
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    head = handle.read(4000)
+            except (OSError, UnicodeDecodeError):
+                continue
+            m = re.search(r"""\bmeta\s*=\s*\{[^{}]*?\bname['"]?\s*:\s*(['"`])(.*?)\1""", head)
+            if m:
+                names.add(base_role(js_text(m.group(2))).lower())
+    return names
+
+
+def task_problem(task, cwd):
+    """Why `task` is not a task name, and what to pass instead; or None."""
+    if not TASK_NAME.fullmatch(task):
+        return ("{!r} is not a task name: use up to 60 letters, digits, - and _, such as "
+                "fix-login".format(task[:60]))
+    if task.lower() in workflow_names(cwd):
+        return ("{!r} is a workflow's own name: name the task it does, such as "
+                "fix-login".format(task))
+    return None
+
+
+def name_problem(src, n, cwd):
+    """Why the script's meta.name is not `<thread n's glyph>-<task name>` (the glyph in
+    notes or braille), and what to write instead; or None."""
+    names = meta_names(src)
+    if not names:
+        return "the script has no name: open it with export const meta = { name: '...' }"
+    if len(names) > 1:
+        return "the script's meta has {} name keys: keep one".format(len(names))
+    if names[0] is None:
+        return "the script's meta.name is not one plain string: write it as a literal"
+    head, dash, task = js_text(src[names[0][0]:names[0][1]]).partition("-")
+    glyphs = [threads.threadsound.glyph(n, muted) for muted in (False, True)]
+    if not dash or head not in glyphs:
+        return "the script's meta.name must be {}-<task name>".format(glyphs[0])
+    return task_problem(task, cwd)
 
 
 def main(argv):

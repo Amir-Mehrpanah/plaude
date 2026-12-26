@@ -7,6 +7,10 @@ Workflow({ scriptPath: '/home/amir/.claude/skills/orchestrator/workflows/write-s
                    desk: { project: 'paper', config: '/abs/review-desk.json' }, nonce: '<anything new>' } })
 ```
 
+To show the run under its task's name, run `plaude-thread workflow <N> <this script's path> <task-name>` first
+and launch the `scriptPath` it prints, with the args above added to its `args`. To resume, pass the run id in
+place of the path.
+
 Common args: `root` (absolute project root, git; snapshots go to `root/writing/wf-run`), `plansDir` (the plan
 tree, required), `texRoot` (the LaTeX root every `file` is relative to, as in the plan tree; default `root`),
 `desk` (`{project, config, cmd, unitPrefix}`; `unitPrefix` defaults to `plan:`; `project` is required for the

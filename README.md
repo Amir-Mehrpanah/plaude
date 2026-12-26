@@ -298,7 +298,9 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
   session each launch is named `<glyph>-<role>`, the role being `subagent_type` (`workflow`
   for a Workflow), e.g. `♫♫-implementer`. Claude Code's list shows a workflow by its script's
   `meta.name`, so the hook puts the glyph there too (`♫♫-docs-check`) for a `script` or
-  `scriptPath` launch; a workflow launched by its saved name keeps its plain row. When the thread's own agent type exists (below),
+  `scriptPath` launch; a workflow launched by its saved name keeps its plain row,
+  unless `plaude-thread workflow <N> <saved name | path | run id> <task-name>` first writes a
+  copy named `♫♫-<task-name>` and prints the `scriptPath` and `args` to launch it with. When the thread's own agent type exists (below),
   the agent list's first column shows the name, so the Agent call's `description` is the
   task only (a leading name the caller typed is removed); otherwise the hook leads
   `description` with the name (`♫♫-implementer: <task>`; one already led by it is kept).
@@ -348,7 +350,11 @@ SessionStart hook (`plans brief --hook`) loads a micro skill,
   any other type throws at the spawn. A call without `agentType`, with a role plaude does
   not know (one of the nine above), or with a type it cannot resolve is refused with the
   call's line, as is a script it cannot find, and every Workflow when the check itself
-  cannot run (it fails closed); `plaude-round`'s
+  cannot run (it fails closed). `plaude-thread workflow` writes a copy that passes: the
+  thread's types in place of literal roles, and the helper where the script needs it. Copies
+  are in `<cwd>/.claude/plaude-workflows/` (git-ignored, deleted after 7 days). A
+  `Workflow(<name>)` permission rule, allow or deny, does not cover a copy, so outside auto
+  mode its launch may ask; the command refuses a workflow such a deny rule names. `plaude-round`'s
   `args.stages.*.agentType` must be plaude roles too. Exempt sessions (unattended,
   subagents, autosync; mute exempts nothing) are left alone, and there `plaudeType` returns its argument.
 - The model is a deliberate pick: a main-session `Agent` call without `model` is refused
@@ -1008,6 +1014,9 @@ latest user message, which workflow subagents are relayed, is not addressed to i
 Both take every spawn's type through `plaudeType(...)` (one exact helper line), which maps a
 role to the launching thread's own type from `args.plaudeTypes`, filled by the naming hook
 (see Desktop notifications, thread agent types); without it the type passes unchanged.
+To show a run under its task's name, launch what `plaude-thread workflow <N> plaude-round
+<task-name>` prints, with your own args added. To resume,
+pass the run id in place of the name and launch with `resumeFromRunId`.
 
 ## Round script lint
 

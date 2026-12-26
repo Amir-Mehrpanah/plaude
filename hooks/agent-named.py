@@ -352,7 +352,8 @@ def workflow_source(data):
             clip(path, 100, tail=True), clip(getattr(exc, "strerror", None) or exc, 80))
 
 
-IDENT = r"[A-Za-z_$][A-Za-z0-9_$]*"
+IDENT = threadagents.IDENT
+_split_top, _strip = threadagents.split_top, threadagents.strip_span
 # Identifiers a thread's workflow script may not use outside the plaudeType helper: a nested
 # workflow() runs a script this hook never reads, and these reach agent(), the helper or its
 # inputs by a way the text check cannot follow.
@@ -363,33 +364,6 @@ FORBIDDEN_WORDS = ("workflow", "globalThis", "eval", "Function", "Reflect", "Pro
 
 def _words(code, word):
     return list(re.finditer(r"(?<![A-Za-z0-9_$])" + re.escape(word) + r"(?![A-Za-z0-9_$])", code))
-
-
-def _split_top(code, a, b):
-    """[(start, end)] of the comma-separated parts of code[a:b] at bracket depth 0."""
-    parts, depth, start = [], 0, a
-    for i in range(a, b):
-        ch = code[i]
-        if ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            depth -= 1
-        elif ch == "," and depth == 0:
-            parts.append((start, i))
-            start = i + 1
-    parts.append((start, b))
-    if len(parts) > 1 and not code[parts[-1][0]:parts[-1][1]].strip():
-        parts.pop()  # a trailing comma
-    return parts
-
-
-def _strip(code, a, b):
-    """(a, b) narrowed past the whitespace at both ends of code[a:b]."""
-    while a < b and code[a].isspace():
-        a += 1
-    while b > a and code[b - 1].isspace():
-        b -= 1
-    return a, b
 
 
 def _depth0(code, at):
@@ -437,32 +411,13 @@ def glyph_named(src, n):
     """`src` with thread n's glyph in front of the `name` string of its opening `export
     const meta = {...}` (replacing one already there): the name Claude Code's agent list
     shows. Only the text inside that one literal changes; src unchanged when there is none."""
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-    import planround
-    _, code, literals = planround.scan(src)
-    meta = re.match(r"\s*export\s+const\s+meta\s*=\s*\{", code)
-    end = planround.match_close(code, meta.end() - 1, "{", "}") if meta else -1
-    if end < 0:
+    names = threadagents.meta_names(src)
+    if not names or names[0] is None:
         return src
-    by_start = {lit[0]: lit for lit in literals}
-    for a, b in _split_top(code, meta.end(), end):
-        a, b = _strip(code, a, b)
-        key = by_start.get(a)
-        word = re.match(IDENT, code[a:b])
-        if not key and not word:
-            continue
-        after = key[1] if key else a + word.end()
-        if src[a:after].strip("'\"") != "name":
-            continue
-        colon = re.match(r"\s*:\s*", code[after:b])
-        value = by_start.get(after + colon.end()) if colon else None
-        if value and value[1] == b and not value[3]:
-            at = value[0] + 1
-            old = GLYPH_PREFIX.match(src[at:b - 1])
-            glyph = threads.threadsound.glyph(n, threads.muted())
-            return src[:at] + glyph + "-" + src[at + (old.end() if old else 0):]
-        break
-    return src
+    at, end = names[0]
+    old = GLYPH_PREFIX.match(src[at:end])
+    glyph = threads.threadsound.glyph(n, threads.muted())
+    return src[:at] + glyph + "-" + src[at + (old.end() if old else 0):]
 
 
 def agent_types_in(src, types):

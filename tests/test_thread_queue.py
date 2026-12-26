@@ -429,7 +429,7 @@ class WorkflowAgentTypes(Base):
     own type (hooks/agent-named.py workflow_input())."""
 
     def setUp(self):
-        super().setUp()
+        Base.setUp(self)
         import threadagents
         threadagents.write(os.path.join(self.config, "agents"))
         sys.path.insert(0, os.path.join(ROOT, "hooks"))
@@ -748,6 +748,126 @@ class WorkflowAgentTypes(Base):
         import planroles
         roles = {"impl": {"agent": "implementer", "edit": ["src"]}}
         self.assertEqual(planroles.scope_for(roles, "\u266b\u266b-implementer"), (["src"], ["impl"]))
+
+
+class WorkflowCommand(Base):
+    """`plaude-thread workflow`: what it prints passes the hook unchanged."""
+
+    def setUp(self):
+        WorkflowAgentTypes.setUp(self)
+        self.project = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.project, True)
+        self.copies = os.path.join(self.project, ".claude", "plaude-workflows")
+        os.makedirs(os.path.join(self.config, "workflows"))
+        shutil.copy(os.path.join(ROOT, "workflows", "plaude-round.js"),
+                    os.path.join(self.config, "workflows"))
+        self.path = os.path.join(self.project, "wf.js")
+        self.script()
+
+    run_wf = WorkflowAgentTypes.run_wf
+
+    def script(self, meta="name: 'docs', description: 'd'", kind="'implementer'"):
+        with open(self.path, "w") as h:
+            h.write("export const meta = { %s }\nawait agent('x', { agentType: %s })\n" % (meta, kind))
+
+    def cmd(self, *args, cwd=None):
+        return subprocess.run([sys.executable, THREAD, "workflow"] + list(args),
+                              env=dict(self.env, CLAUDE_CODE_SESSION_ID=S), cwd=cwd or self.project,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True)
+
+    def prepared(self, source, task="fix-login"):
+        before = threads.load(S)
+        done = self.cmd("4", source, task)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(threads.load(S), before)  # it declares nothing
+        out = json.loads(done.stdout)
+        self.assertEqual(sorted(out), ["args", "scriptPath"])
+        self.assertEqual(os.path.dirname(out["scriptPath"]), self.copies)
+        return out
+
+    def passes(self, given, name="\u266b\u266b-fix-login"):
+        for extra in ({}, {"resumeFromRunId": "wf_1"}):
+            call = dict(given, **extra)
+            out = self.run_wf(call, tool="c", cwd=self.project)
+            self.assertEqual(out, {"hookEventName": "PreToolUse", "updatedInput": call})
+            record = threads.load(S)
+            threads.unreserve(record, "c")
+            threads.save(S, record)
+        with open(given["scriptPath"], encoding="utf-8") as h:
+            self.assertIn("name: '%s'" % name, h.read())
+
+    def refused(self, *args, words=(), cwd=None):
+        done = self.cmd(*args, cwd=cwd)
+        self.assertEqual((done.returncode, done.stdout), (2, ""), args)
+        for word in words:
+            self.assertIn(word, done.stderr)
+        self.assertFalse(os.path.exists(self.copies), args)
+
+    def test_a_name_a_path_and_a_run_id_pass_the_hook(self):
+        kept = os.path.join(self.config, "projects", "-p", S, "workflows", "scripts")
+        os.makedirs(kept)
+        shutil.copy(self.path, os.path.join(kept, "docs-wf_e74c3078-83b.js"))
+        for source in ("plaude-round", self.path, "wf.js", "wf_e74c3078-83b"):
+            with self.subTest(source=source):
+                self.passes(self.prepared(source))
+        self.script(kind="plaudeType('auditor')")  # the helper is added
+        self.passes(self.prepared(self.path))
+        with open(os.path.join(self.copies, ".gitignore")) as h:
+            self.assertEqual(h.read(), "*\n")
+
+    def test_muted_the_copy_is_in_braille(self):
+        open(os.path.join(self.config, "plaude-muted"), "w").close()
+        self.passes(self.prepared(self.path), "\u2847-fix-login")
+
+    def test_refusals_write_nothing(self):
+        self.refused(words=["usage"])
+        self.refused("4", self.path, words=["usage"])
+        for n in ("0", "10", "x"):
+            self.refused(n, self.path, "fix-login", words=["1..9"])
+        for source in ("nowhere", "nowhere.js", "wf_none"):
+            self.refused("4", source, "fix-login", words=["Pass"])
+        for task in ("plaude-round", "Plaude-Step-Loop", "write-section", "workflow", "a b", "../x"):
+            self.refused("4", self.path, task, words=["fix-login"])
+        self.refused("4", self.path, "fix-login", cwd=self.config, words=["project's directory"])
+        for meta, kind, word in (("name: 'a', name: 'b'", "'planner'", "keep one"),
+                                 ("title: 'a'", "'planner'", "no name"),
+                                 ("name: x", "'planner'", "literal"),
+                                 ("name: 'a'", "'novelist'", "not a plaude role"),
+                                 ("name: 'a'", "'claude'", "Generic"),
+                                 ("name: 'a'", "kind", "cannot resolve")):
+            self.script(meta, kind)
+            self.refused("4", self.path, "fix-login", words=[word])
+
+    def test_a_deny_rule_on_the_name_holds(self):
+        with open(os.path.join(self.config, "settings.json"), "w") as h:
+            json.dump({"permissions": {"deny": ["Bash(x)", "Workflow(plaude-round)"]}}, h)
+        self.refused("4", "plaude-round", "fix-login", words=["Workflow(plaude-round)"])
+        self.prepared(self.path)
+
+    def test_old_copies_go(self):
+        old = self.prepared(self.path, "old-task")["scriptPath"]
+        new = self.prepared(self.path, "new-task")["scriptPath"]
+        os.utime(old, (1, 1))
+        self.prepared(self.path)
+        self.assertEqual([os.path.exists(p) for p in (old, new)], [False, True])
+
+    def test_an_unwritable_copy_exits_1(self):
+        with open(os.path.join(self.project, ".claude"), "w"):
+            pass
+        done = self.cmd("4", self.path, "fix-login")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("cannot write the copy", done.stderr)
+
+    def test_the_name_check(self):
+        import threadagents
+        for name, good in (("\u266b\u266b-fix", True), ("\u2847-fix", True),
+                           ("\\u266b\\u266B-fix", True), ("\\u{2847}-fix", True),
+                           ("\u266b-fix", False), ("fix", False), ("\u266b\u266b-", False),
+                           ("\u266b\u266b-plaude-round", False), ("\u266b\u2847-fix", False)):
+            why = threadagents.name_problem("export const meta = { name: '%s' }\n" % name, 4,
+                                            self.project)
+            self.assertEqual(why is None, good, (name, why))
 
 
 class Resumes(Base):

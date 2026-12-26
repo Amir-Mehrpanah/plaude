@@ -54,13 +54,28 @@ stays free and does not ring again; the prompt time comes from the session trans
 (<config dir>/projects/*/<session id>.jsonl). The state is hooks/threads.py's.
 Muted (~/.claude/plaude-muted) it still declares, silently: no needs-you pop-up or
 sound, and the band and agent names draw N as braille dots (hooks/threadsound.py glyph).
-No session id, or inside a plan autosync run (PLAUDE_AUTOSYNC_CHILD=1): a silent no-op
-(`cue` still prints, and `list` too, outside autosync).
-Always exits 0 except on a usage error (2), such as an unknown argument with a leading
-dash: it is never taken as a label.
+
+    plaude-thread workflow <N> <saved name | path | run id> <task-name>
+                                write a copy of that workflow script named
+                                `<N's glyph>-<task-name>`, with N's agent types, and
+                                print {"scriptPath", "args"} for the Workflow call (add
+                                your own args). It declares nothing. Copies are in
+                                <cwd>/.claude/plaude-workflows; each call deletes the
+                                ones older than 7 days
+
+Inside a plan autosync run (PLAUDE_AUTOSYNC_CHILD=1): a silent no-op (`cue` still prints).
+Exits 1, saying why, with no session id (`cue` and `list` need none) or when the record or
+the copy cannot be written; 2 on a usage error, such as an unknown argument with a leading
+dash (it is never taken as a label), or a workflow that cannot be launched.
 """
+import fnmatch
+import glob
+import hashlib
+import json
 import os
+import re
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
                                 "hooks"))
@@ -68,7 +83,8 @@ import threads  # noqa: E402
 
 USAGE = ("usage: plaude-thread [--session ID] (<N> [label] | <label>) "
          "[--done | --wait [reason] | --task TEXT | --close TEXT]\n"
-         "       plaude-thread [--session ID] (list | cue)\n")
+         "       plaude-thread [--session ID] (list | cue)\n"
+         "       plaude-thread workflow <N> <saved name | path | run id> <task-name>\n")
 FLAGS = ("--done", "--wait", "--task", "--close")
 
 
@@ -92,7 +108,11 @@ def main(argv):
                 print(line)
         return 0
     if not session:
-        return 0
+        sys.stderr.write("plaude-thread: no session id: run it inside Claude Code, or pass "
+                         "--session ID\n")
+        return 1
+    if argv[0] == "workflow":
+        return workflow(session, argv[1:])
     given = [a for a in argv if a in FLAGS]
     if len(given) > 1:
         sys.stderr.write("plaude-thread: use one of --done, --wait, --task, --close\n")
@@ -136,8 +156,9 @@ def main(argv):
                             reason=reason, changed=changed,
                             task=value if flag == "--task" else None,
                             close=value if flag == "--close" else None, missing=missing)
-    except OSError:
-        return 0
+    except OSError as error:
+        sys.stderr.write("plaude-thread: cannot write the thread record: {}\n".format(error))
+        return 1
     print(n)
     if missing:
         sys.stderr.write("plaude-thread: no open task {!r} on thread {}\n".format(missing[0], n))
@@ -151,6 +172,157 @@ def main(argv):
             pass
     sync()
     return 0
+
+
+COPIES = os.path.join(".claude", "plaude-workflows")
+COPY_NAME = re.compile(r"[A-Za-z0-9_-]+-[0-9a-f]{12}\.js")
+COPY_DAYS = 7
+RUN_ID = re.compile(r"wf_[A-Za-z0-9-]+")
+
+
+def workflow(session, argv):
+    """`plaude-thread workflow`: 0 with the launch input printed, 2 (nothing written) on
+    what cannot be launched, 1 when the copy cannot be written."""
+    if len(argv) != 3 or any(a.startswith("-") for a in argv):
+        sys.stderr.write("usage: plaude-thread workflow <N> <saved name | path | run id> "
+                         "<task-name>\n")
+        return 2
+    try:
+        text, args = workflow_copy(session, *argv)
+        directory = copies_dir()
+    except ValueError as error:
+        sys.stderr.write("plaude-thread: {}\n".format(str(error).rstrip(".")))
+        return 2
+    path = os.path.join(directory, "{}-{}.js".format(
+        argv[2], hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]))
+    try:
+        os.makedirs(directory, exist_ok=True)
+        write(os.path.join(directory, ".gitignore"), "*\n")
+        write(path, text)
+    except OSError as error:
+        sys.stderr.write("plaude-thread: cannot write the copy: {}\n".format(error))
+        return 1
+    prune(directory)
+    print(json.dumps({"scriptPath": path, "args": args}, ensure_ascii=False))
+    return 0
+
+
+def workflow_copy(session, number, source, task):
+    """(script text, args) of thread `number`'s copy of `source`; ValueError says why not."""
+    if not re.fullmatch("[1-9]", number):
+        raise ValueError("N is 1..9, not {!r}".format(number))
+    n, cwd = int(number), os.getcwd()
+    named = naming_hook()
+    agents = named.threadagents
+    why = agents.task_problem(task, cwd)
+    if why:
+        raise ValueError(why)
+    if RUN_ID.fullmatch(source):
+        given = {"scriptPath": run_script(session, source)}
+    elif "/" in source or source.endswith(".js"):
+        given = {"scriptPath": source}
+    else:
+        given = {"name": source}
+    _, text, why = named.workflow_source({"tool_input": given, "cwd": cwd})
+    if text is None:
+        raise ValueError((why or "no workflow given").rstrip(".")
+                         + ". Pass a saved workflow's name, a script's path or a run id")
+    names = agents.meta_names(text)
+    if len(names) != 1 or names[0] is None:
+        raise ValueError(agents.name_problem(text, n, cwd))
+    a, b = names[0]
+    own = agents.base_role(agents.js_text(text[a:b]))
+    # the copy runs under another name, which a Workflow(<name>) deny rule would not stop
+    for name in {own, source if "name" in given else os.path.basename(given["scriptPath"])[:-3]}:
+        if denied(name, cwd):
+            raise ValueError("a permission rule denies Workflow({}): run another "
+                             "workflow".format(name))
+    text = text[:a] + threads.glyph(n, threads.muted()) + "-" + task + text[b:]
+    # the hook's own pass over the script: N's types, the helper, every refusal
+    call = {"tool_name": "Workflow", "tool_input": {"script": text}}
+    why = named.check(call)
+    if not why:
+        why, out = named.workflow_input(call, n)
+    if why:
+        raise ValueError(why)
+    why = agents.name_problem(out["script"], n, cwd)
+    if why:
+        raise ValueError(why)
+    return out["script"], out["args"]
+
+
+def naming_hook():
+    """hooks/agent-named.py as a module."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "agent_named", os.path.join(os.path.dirname(os.path.realpath(threads.__file__)),
+                                    "agent-named.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def run_script(session, run):
+    """The script Claude Code kept of the run, this session's first."""
+    for owner in (glob.escape(session), "*"):
+        found = glob.glob(os.path.join(glob.escape(threads.config_dir()), "projects", "*", owner,
+                                       "workflows", "scripts", "*-" + run + ".js"))
+        if found:
+            return found[0]
+    raise ValueError("no script of run {} is kept. Pass the workflow's name or its script's "
+                     "path".format(run))
+
+
+def denied(name, cwd):
+    """True when a deny rule of the settings Claude Code reads names Workflow(<name>)."""
+    files = [os.path.join(threads.config_dir(), "settings.json"),
+             "/etc/claude-code/managed-settings.json"]
+    folder = cwd
+    while True:
+        files += [os.path.join(folder, ".claude", f)
+                  for f in ("settings.json", "settings.local.json")]
+        if os.path.dirname(folder) == folder:
+            break
+        folder = os.path.dirname(folder)
+    for path in files:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                rules = json.load(handle)["permissions"]["deny"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        for rule in rules if isinstance(rules, list) else ():
+            m = re.fullmatch(r"\s*Workflow\((.*)\)\s*", rule) if isinstance(rule, str) else None
+            if m and fnmatch.fnmatchcase(name, re.sub(r":\*$", "*", m.group(1).strip())):
+                return True
+    return False
+
+
+def copies_dir():
+    """Where the copies go. Claude Code refuses to run a script under its config directory."""
+    directory = os.path.join(os.getcwd(), COPIES)
+    config = os.path.realpath(threads.config_dir())
+    if os.path.realpath(directory).startswith(config + os.sep):
+        raise ValueError("Claude Code runs no script under {}. Run this from the project's "
+                         "directory".format(config))
+    return directory
+
+
+def write(path, text):
+    tmp = "{}.tmp{}".format(path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
+
+
+def prune(directory):
+    """Delete the copies older than COPY_DAYS."""
+    for name in os.listdir(directory):
+        path = os.path.join(directory, name)
+        try:
+            if COPY_NAME.fullmatch(name) and time.time() - os.path.getmtime(path) > COPY_DAYS * 86400:
+                os.remove(path)
+        except OSError:
+            pass
 
 
 def sync():
