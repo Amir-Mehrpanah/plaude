@@ -358,8 +358,9 @@ fi
 # job, so the role is not loaded twice. Every hook command runs the plaude-python
 # wrapper and fails open: a missing script (a checkout mid-rebase, a moved checkout) or
 # wrapper exits 0 with no output (python's own exit 2 would read as "block", and every
-# tool call would be refused). The `python3` entries plaude wrote before are rewritten to
-# that form in place. statusline-command.sh runs no Python.
+# tool call would be refused). One exception: the thread check before a launch
+# (agent-named.py on PreToolUse) blocks when it cannot run. The entries plaude wrote before
+# are rewritten in place to the current command and matcher (hooks/hooktable.py). statusline-command.sh runs no Python.
 STATUSLINE_PATH="$CONFIG/statusline-command.sh"
 case "$STATUSLINE_PATH" in
     "$HOME"/*) STATUSLINE_PATH="~${STATUSLINE_PATH#$HOME}" ;;
@@ -408,31 +409,48 @@ sys.path.insert(0, os.path.join(here, "hooks"))
 import hooktable  # noqa: E402
 
 
-def migrate(event, script, args=""):
-    """Rewrite in place what an earlier plaude wrote for `script` (hooktable.old_commands)
-    to the current command, dropping one that would then repeat an entry of the same
-    matcher; an entry the user edited (any other command) is left as written."""
+def migrate(hook):
+    """Bring plaude's own entry of one row to the table's command and matcher, in place.
+    Own is an entry whose command plaude wrote, now or earlier (hooktable.old_commands);
+    an entry the user edited (any other command) is left as written. A repeat is dropped,
+    and an entry in a group with the user's hooks moves out before its matcher changes."""
     global changed
-    new = hooktable.command_for(tools, script, args)
-    old = hooktable.old_commands(tools, script, args)
-    name = "hook " + os.path.basename(script) + args + " on " + event
-    groups = hooks.get(event, [])
-    seen = {group.get("matcher") for group in groups for entry in group.get("hooks", [])
-            if entry.get("command") == new}
+    new = hooktable.command_for(tools, hook.script, hook.args, hook.closed)
+    own = [new] + hooktable.old_commands(tools, hook.script, hook.args, hook.closed)
+    name = "hook " + os.path.basename(hook.script) + hook.args + " on " + hook.event
+    groups = hooks.get(hook.event, [])
+    seen = False
     for group in list(groups):
         for entry in list(group.get("hooks", [])):
-            if entry.get("command") not in old:
+            if entry.get("command") not in own:
                 continue
-            changed = True
-            if group.get("matcher") in seen:
+            if seen:
                 group["hooks"].remove(entry)
                 say("removed", name + " (a duplicate)")
+                changed = True
                 if not group["hooks"]:
                     groups.remove(group)
                 continue
-            entry["command"] = new
-            seen.add(group.get("matcher"))
-            say("updated", name + " (runs plaude-python)")
+            seen = True
+            if entry["command"] != new:
+                entry["command"] = new
+                say("updated", name + " (command)")
+                changed = True
+            if (group.get("matcher") or None) == hook.matcher:
+                continue
+            say("updated", name + " (matcher)")
+            changed = True
+            mine = group
+            if len(group["hooks"]) > 1:
+                group["hooks"].remove(entry)
+                mine = collections.OrderedDict(hooks=[entry])
+                at = [item is group for item in groups].index(True)
+                groups.insert(at + 1, mine)
+            if hook.matcher:
+                mine["matcher"] = hook.matcher
+                mine.move_to_end("matcher", last=False)
+            else:
+                mine.pop("matcher", None)
 
 
 def entries(event, needle):
@@ -483,7 +501,7 @@ drop_tabhint()
 for hook in hooktable.HOOKS:
     if hook.event == "SessionStart":
         drop_old_session_start()
-    migrate(hook.event, hook.script, hook.args)
+    migrate(hook)
     ours = entries(hook.event, hooktable.needle(hook))
     if hook.script == "hooks/planner-owns-plans.py" and any(
             entry.get("timeout") == 10 for entry in ours):

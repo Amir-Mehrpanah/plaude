@@ -2,19 +2,24 @@
 gives the planner run (hooks/autosync.py child_settings).
 
 Each row is one group: (event, script relative to the checkout, args, timeout, matcher,
-statusMessage, label). The label is how install.sh names the hook in its output. Every
-command fails open: a missing script or Python wrapper exits 0 with no output (python's own
-exit 2 would read as "block" to Claude Code).
+statusMessage, label, closed). The label is how install.sh names the hook in its output.
+Every command fails open: a missing script or Python wrapper exits 0 with no output
+(python's own exit 2 would read as "block" to Claude Code). The one `closed` row, the thread
+check before a launch, does the opposite: a script that is missing or does not exit 0 blocks
+the call (exit 2) with one line on stderr. Keep it closed whatever changes in the commands.
 """
 import collections
 import os
+
+import rules
 
 # The wrapper install.sh writes (FP_WRAPPER in bin/plaude-findpython).
 PYTHON = "~/.local/bin/plaude-python"
 
 EDITS = "Edit|Write|NotebookEdit|MultiEdit|Bash"
 
-Hook = collections.namedtuple("Hook", "event script args timeout matcher status label")
+Hook = collections.namedtuple("Hook", "event script args timeout matcher status label closed",
+                              defaults=(False,))
 
 HOOKS = (
     # The planner hook: PreToolUse refuses and holds a guarded tree open; the two Post
@@ -44,7 +49,7 @@ HOOKS = (
     # agent onto a thread where another one is live or has run is refused too). Its Post events put the launched (or, by
     # SendMessage, resumed) agent on its thread's queue.
     Hook("PreToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow|SendMessage", None,
-         "hook agent-named.py"),
+         "hook agent-named.py", closed=True),
     Hook("PostToolUse", "hooks/agent-named.py", "", 10, "Agent|Workflow|SendMessage", None,
          "hook agent-named.py on PostToolUse"),
     Hook("PostToolUseFailure", "hooks/agent-named.py", "", 10, "Agent|Workflow|SendMessage", None,
@@ -105,19 +110,35 @@ def needle(hook):
     return os.path.basename(hook.script) + (" " + words[0] if words else "")
 
 
-def old_commands(tools, script, args=""):
+def old_commands(tools, script, args="", closed=False):
     """Every command an earlier install.sh wrote for `script`, unguarded and fail-open,
-    with `tools` as given and with its `~` expanded: install.sh rewrites these."""
+    with `tools` as given and with its `~` expanded: install.sh rewrites these. For a
+    `closed` row the fail-open wrapper command is an old one too."""
     out = []
     for base in (tools, os.path.expanduser(tools)):
         run = "python3 {}/{}{}".format(base, script, args)
         out += [run, "[ -f {}/{} ] || exit 0; {}".format(base, script, run)]
+        if closed:
+            out.append(command_for(base, script, args))
     return out
 
 
-def command_for(tools, script, args=""):
-    """The fail-open command for `script` under `tools`, run by the installed wrapper. It
-    never names the Python behind the wrapper, so changing that edits no settings."""
+# What a closed row's command says; the shell fills in $e, the cause.
+BROKEN = rules.tied("hook", "plaude's broken hook: $e. Run plaude's install.sh, or remove this "
+                            "row from settings.json to uninstall.")
+
+
+def command_for(tools, script, args="", closed=False):
+    """The command for `script` under `tools`, run by the installed wrapper: fail-open, or
+    for a `closed` row blocking when the script cannot answer. It never names the Python
+    behind the wrapper, so changing that edits no settings."""
+    if closed:
+        # the script's own stderr (a traceback) is dropped: the refusal is one line
+        return ('if [ ! -f {0}/{1} ]; then e="{0}/{1} is missing"; '
+                'elif [ ! -x {2} ]; then e="{2} is missing"; '
+                'elif {2} {0}/{1}{3} 2>/dev/null; then exit 0; '
+                'else e="{0}/{1} failed (exit $?)"; fi; echo "{4}" >&2; exit 2'
+                .format(tools, script, PYTHON, args, BROKEN))
     return ("[ -f {0}/{1} ] || exit 0; [ -x {2} ] || exit 0; {2} {0}/{1}{3}"
             .format(tools, script, PYTHON, args))
 
@@ -125,7 +146,8 @@ def command_for(tools, script, args=""):
 def entry(tools, hook):
     """The settings group for one row, as install.sh appends it."""
     item = collections.OrderedDict((("type", "command"),
-                                    ("command", command_for(tools, hook.script, hook.args)),
+                                    ("command", command_for(
+                                        tools, hook.script, hook.args, hook.closed)),
                                     ("timeout", hook.timeout)))
     if hook.status:
         item["statusMessage"] = hook.status

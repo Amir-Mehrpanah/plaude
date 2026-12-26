@@ -600,11 +600,17 @@ class Confinement(Base):
                      "/usr/local/bin", "/srv/alpha"):
             self.assertNotIn(leak, whole, leak)
         settings = argv[argv.index("--settings") + 1]
+        import hooktable
+        for h in hooktable.HOOKS:  # the closed row's own command has redirections
+            if h.closed:
+                own = json.dumps(hooktable.command_for(ROOT, h.script, h.args, True))
+                self.assertIn(own, settings)
+                settings = settings.replace(own, '""')
         for leak in ("IFS", "$(", "`", ">", "&&", ";demo", "|demo"):
             self.assertNotIn(leak, settings, leak)
         # every hook command is exactly a generated one, for a script that exists
-        import hooktable
-        allowed = {hooktable.command_for(ROOT, h.script, h.args) for h in hooktable.HOOKS}
+        allowed = {hooktable.command_for(ROOT, h.script, h.args, h.closed)
+                   for h in hooktable.HOOKS}
         hooks = json.loads(argv[argv.index("--settings") + 1])["hooks"]
         for groups in hooks.values():
             for group in groups:

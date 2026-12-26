@@ -4,7 +4,8 @@ and block of the hooks names an id of RULES, every id is used, and its phrase is
 briefing. The id never shows in the text the agent reads.
 
 A hook writes its refusal with deny() or block(). A refusal made further down carries its
-id there in a tied() text; deny() then takes its `.rules`.
+id there in a tied() text; deny() then takes its `.rules`. The one refusal the shell writes,
+for a hook that cannot run, is the tied() text BROKEN of hooktable.py.
 """
 
 RULES = {

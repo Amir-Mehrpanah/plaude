@@ -43,7 +43,7 @@ unless all of it fits a short list of simple forms (plain readers such as `cat` 
 asks you before memory is written (two gaps: a script run by name whose own code writes
 there, and a path that does not spell out the folder, such as a glob, a variable or
 several `cd` steps), a third `PreToolUse` hook,
-`hooks/agent-named.py` on `Agent|Workflow`, which refuses an agent with a generic
+`hooks/agent-named.py` on `Agent|Workflow|SendMessage`, which refuses an agent with a generic
 name (no `subagent_type`, `general-purpose` or `claude`, or a workflow script that
 sets such an `agentType`) and, in the main session, names each launch after its thread
 (a workflow's agents too) and allows one agent per thread outside a Workflow, live or ended (on `PostToolUse` and `PostToolUseFailure` too: it
@@ -89,7 +89,11 @@ checkout or bisect (git has no hook before them), `--no-verify` or `--no-ff`
 on the command line, or a conflicting `cherry-pick`, `revert`, `am` or
 `stash pop`. Every hook command it writes into `settings.json` fails open: a
 missing script file or `plaude-python` exits 0 with no output, and `plans gate` exits 0 when it
-cannot run at all, so a broken checkout never blocks tool calls.
+cannot run at all, so a broken checkout never blocks tool calls. One exception: the thread
+check before a launch or a SendMessage (`hooks/agent-named.py` on `PreToolUse`) blocks when it
+is missing or fails, naming the cause and the fix: run `install.sh`, or remove that row to
+uninstall. A rerun of `install.sh` also brings the command and matcher of plaude's own rows up
+to date; a hook you wrote or whose command you edited stays as it is.
 
 ## Skills
 
@@ -1023,9 +1027,9 @@ latest user message, which workflow subagents are relayed, is not addressed to i
 Both take every spawn's type through `plaudeType(...)` (one exact helper line), which maps a
 role to the launching thread's own type from `args.plaudeTypes`, filled by the naming hook
 (see Desktop notifications, thread agent types); without it the type passes unchanged.
-To show a run under its task's name, launch what `plaude-thread workflow <N> plaude-round
-<task-name>` prints, with your own args added. To resume,
-pass the run id in place of the name and launch with `resumeFromRunId`.
+A session cannot launch either script directly (the hook refuses it): launch what
+`plaude-thread workflow <N> plaude-round <task-name>` prints, with your own args added. To
+resume, pass the run id in place of the name and launch with `resumeFromRunId`.
 
 ## Round script lint
 

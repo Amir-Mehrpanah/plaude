@@ -1,15 +1,22 @@
 # Invoking a workflow
 
+A direct launch of these scripts is refused: each run needs a copy named after its thread and task. Run
+
 ```
-Workflow({ scriptPath: '/home/amir/.claude/skills/orchestrator/workflows/write-section.js',
-           args: { root: '/abs/project', plansDir: '/abs/plans', texRoot: '/abs/project/tex', parent: '<plan id>',
+plaude-thread workflow <N> /home/amir/.claude/skills/orchestrator/workflows/write-section.js <task-name>
+```
+
+and launch the `scriptPath` it prints, with your own args added to the `args` it prints:
+
+```
+Workflow({ scriptPath: '<printed scriptPath>',
+           args: { <printed args>,
+                   root: '/abs/project', plansDir: '/abs/plans', texRoot: '/abs/project/tex', parent: '<plan id>',
                    goal: '<the user\'s words>', file: 'sections/method.tex', heading: 'Method', genre: 'paper',
                    desk: { project: 'paper', config: '/abs/review-desk.json' }, nonce: '<anything new>' } })
 ```
 
-To show the run under its task's name, run `plaude-thread workflow <N> <this script's path> <task-name>` first
-and launch the `scriptPath` it prints, with the args above added to its `args`. To resume, pass the run id in
-place of the path.
+To resume, pass the run id in place of the path and launch with `resumeFromRunId`.
 
 Common args: `root` (absolute project root, git; snapshots go to `root/writing/wf-run`), `plansDir` (the plan
 tree, required), `texRoot` (the LaTeX root every `file` is relative to, as in the plan tree; default `root`),

@@ -14,6 +14,7 @@ import notifyguard  # noqa: F401  (stub notifier and sound player for every test
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.path.join(ROOT, "hooks")
 sys.path[:0] = [ROOT, HOOKS]
+import hooktable  # noqa: E402
 import plantree  # noqa: E402
 import plantui  # noqa: E402
 import rules  # noqa: E402
@@ -161,6 +162,18 @@ class Refusals(unittest.TestCase):
                 found = problems(dict(hook_sources(), **{"fixture.py": text}))
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(want, found[0])
+
+    def test_a_hook_command_that_blocks_says_the_tied_line(self):
+        self.assertEqual(hooktable.BROKEN.rules, "hook")
+        self.assertIn("broken hook", hooktable.BROKEN)
+        closed = []
+        for hook in hooktable.HOOKS:
+            command = hooktable.entry("/t", hook)["hooks"][0]["command"]
+            if "exit 2" in command or ">&2" in command:
+                closed.append((hook.event, hook.script, hook.args))
+                self.assertIn('echo "{}" >&2; exit 2'.format(hooktable.BROKEN), command)
+                self.assertEqual(command.count("echo"), 1)
+        self.assertEqual(closed, [("PreToolUse", "hooks/agent-named.py", "")])
 
     def test_an_unused_id_fails(self):
         sources = hook_sources()

@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
@@ -18,6 +19,12 @@ RULES = ["Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-loop)
          "Bash(plaude-thread:*)"]
 WRAPPER = "~/.local/bin/plaude-python"
 HOOKS = ["planner-owns-plans.py", "plans-fence.py", "orchestrator-no-edits.py", "memory-gate.py", "agent-named.py", "agent-time-limit.py", "strays.py"]
+
+
+sys.path.insert(0, os.path.join(TOOLS, "hooks"))
+import hooktable  # noqa: E402
+
+CLOSED = hooktable.command_for(TOOLS, "hooks/agent-named.py", closed=True)
 
 
 def guarded(script, args=""):
@@ -99,7 +106,8 @@ class InstallSettings(unittest.TestCase):
         # notify.py on SubagentStop: a background agent's end rings its thread at once
         self.assertIn("added          hook notify.py on SubagentStop", out)
         want_subagent = [guarded("hooks/strays.py"), guarded("hooks/notify.py")]
-        want = [guarded(os.path.join("hooks", s)) for s in HOOKS]
+        want = [CLOSED if s == "agent-named.py" else guarded(os.path.join("hooks", s))
+                for s in HOOKS]
         want_starts = [guarded("hooks/strays.py"), guarded("plantree.py", " brief --hook"), guarded("hooks/notify.py")]
         want_prompts = [guarded("hooks/strays.py"), guarded("hooks/kwmatch.py"),
                         guarded("hooks/notify.py")]
@@ -137,7 +145,7 @@ class InstallSettings(unittest.TestCase):
         self.assertEqual(self.commands(), [
             "mine.sh", "python3.11 /elsewhere/orchestrator-no-edits.py",
             guarded("hooks/planner-owns-plans.py"), guarded("hooks/plans-fence.py"),
-            guarded("hooks/memory-gate.py"), guarded("hooks/agent-named.py"),
+            guarded("hooks/memory-gate.py"), CLOSED,
             guarded("hooks/agent-time-limit.py"),
             guarded("hooks/strays.py")])
 
@@ -180,6 +188,9 @@ class InstallSettings(unittest.TestCase):
         for groups in old["hooks"].values():
             for group in groups:
                 for entry in group["hooks"]:
+                    if entry["command"] == CLOSED:
+                        entry["command"] = guarded("hooks/agent-named.py")
+                        continue
                     command = entry["command"].replace(prefix, "python3 ")
                     self.assertNotEqual(command, entry["command"])
                     number += 1
@@ -209,7 +220,7 @@ class InstallSettings(unittest.TestCase):
         self.install()
         groups = json.loads(self.read())["hooks"]["PreToolUse"]
         self.assertEqual(groups[:2], [
-            {"matcher": "Edit", "hooks": [entry(guarded(script))]},
+            {"matcher": hooktable.EDITS, "hooks": [entry(guarded(script))]},
             {"matcher": "Edit", "hooks": [entry("mine.sh")]}])
         self.assertEqual(self.commands().count(guarded(script)), 1)
 
@@ -225,9 +236,12 @@ class InstallSettings(unittest.TestCase):
             self.run_command(command, {})
         with open(ran, encoding="utf-8") as handle:
             self.assertEqual(handle.read().splitlines(),
-                             [command.split(WRAPPER + " ")[-1] for command in commands])
+                             [os.path.join(TOOLS, "hooks/agent-named.py") if command == CLOSED
+                              else command.split(WRAPPER + " ")[-1] for command in commands])
         os.remove(wrapper)
         for command in commands:
+            if command == CLOSED:
+                continue
             done = self.run_command(command, {})
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), command)
 
@@ -261,6 +275,8 @@ class InstallSettings(unittest.TestCase):
                 json.loads(present.stdout)  # the role, from the linked skills
             else:
                 self.assertEqual(present.stdout, "")
+            if command == CLOSED:
+                continue
             missing = self.run_command(command, main_write,
                                        tools=os.path.join(self.home, "gone"))
             self.assertEqual((missing.returncode, missing.stdout, missing.stderr),
@@ -271,6 +287,66 @@ class InstallSettings(unittest.TestCase):
             handle.seek(logged)
             self.assertEqual([c.split()[0] for c in handle.read().splitlines()],
                              ["notify-send", "notify-send"])
+
+    def refused(self, command, cause, tools=TOOLS):
+        for tool in ("Agent", "Workflow", "SendMessage"):
+            done = self.run_command(command, {"tool_name": tool, "tool_input": {},
+                                              "hook_event_name": "PreToolUse"}, tools=tools)
+            self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+            self.assertEqual(done.stderr.count("\n"), 1, done.stderr)
+            for part in (cause, "broken hook", "install.sh", "remove this row"):
+                self.assertIn(part, done.stderr)
+
+    def test_the_thread_check_blocks_when_it_cannot_run(self):
+        self.install()
+        command = [c for c in self.commands() if "agent-named" in c][0]
+        self.assertEqual(command, CLOSED)
+        # a working script answers for itself
+        done = self.run_command(command, {"tool_name": "Read", "hook_event_name": "PreToolUse"})
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        copy = os.path.join(self.home, "copy")
+        self.refused(command, "agent-named.py is missing", copy)
+        os.makedirs(os.path.join(copy, "hooks"))
+        script = os.path.join(copy, "hooks", "agent-named.py")
+        for text, code in (("def (:\n", 1), ("import sys\nsys.exit(3)\n", 3),
+                           ("import os\nos.kill(os.getpid(), 9)\n", 137)):
+            with open(script, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            self.refused(command, "agent-named.py failed (exit {})".format(code), copy)
+        wrapper = os.path.join(self.home, ".local", "bin", "plaude-python")
+        with open(wrapper, "w", encoding="utf-8") as handle:  # its Python was removed
+            handle.write('#!/bin/sh\nexec /gone/python3 "$@"\n')
+        self.refused(command, "agent-named.py failed (exit 127)")
+        os.remove(wrapper)
+        self.refused(command, "plaude-python is missing")
+
+    def test_own_matchers_follow_the_table_and_the_users_stay(self):
+        entry = lambda command: {"type": "command", "command": command, "timeout": 7}
+        mine = {"matcher": "Agent", "hooks": [entry("mine.sh")]}
+        edited = {"matcher": "Read", "hooks": [
+            entry("python3.11 " + os.path.join(TOOLS, "hooks/memory-gate.py"))]}
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump({"hooks": {"PreToolUse": [
+                mine, edited,
+                {"matcher": "Agent|Workflow", "hooks": [entry(guarded("hooks/agent-named.py"))]},
+                {"matcher": "Bash", "hooks": [entry("mine2.sh"),
+                                              entry(guarded("hooks/strays.py"))]}],
+                "PostToolUse": [{"matcher": "Agent|Workflow", "hooks": [
+                    entry("mine3.sh"), entry(guarded("hooks/agent-named.py"))]}]}}, handle)
+        out = self.install()
+        self.assertIn("updated        hook agent-named.py on PreToolUse (matcher)", out)
+        hooks = json.loads(self.read())["hooks"]
+        named = "Agent|Workflow|SendMessage"
+        self.assertEqual(hooks["PreToolUse"][:5], [
+            mine, edited, {"matcher": named, "hooks": [entry(CLOSED)]},
+            {"matcher": "Bash", "hooks": [entry("mine2.sh")]},
+            {"hooks": [entry(guarded("hooks/strays.py"))]}])
+        self.assertEqual(hooks["PostToolUse"][:2], [
+            {"matcher": "Agent|Workflow", "hooks": [entry("mine3.sh")]},
+            {"matcher": named, "hooks": [entry(guarded("hooks/agent-named.py"))]}])
+        before, mtime = self.read(), os.stat(self.path).st_mtime_ns
+        self.assertNotIn("updated ", self.install())
+        self.assertEqual((self.read(), os.stat(self.path).st_mtime_ns), (before, mtime))
 
     def test_existing_entries_and_non_ascii_are_preserved(self):
         original = ('{\n  "zeta": "a — b",\n  "permissions": {\n    "allow": [\n'
