@@ -102,25 +102,23 @@ def check_curses():
     try:
         import curses  # noqa: F401
     except Exception as exc:
-        return [(WARN, "curses", "not importable here ({}) -- `plans` is fine, and the "
-                                 "shim looks for another interpreter for `plaude`".format(exc))]
+        return [(WARN, "curses", "not importable here ({}) -- `plans` is fine, `plaude` "
+                                 "is not: run install.sh to choose another".format(exc))]
     return [(OK, "curses", "importable under this interpreter")]
 
 
 def check_binding_python(ui):
-    """Which interpreter the tmux bindings will name, which is *not* the one the
-    shim picked: `key_path_python` prefers a fast-starting system python because the
-    bindings fork this file once per keypress, where an Anaconda start costs a third
-    of a second. Both are printed because a doctor that prints one of them reads as
-    a contradiction of the other."""
+    """Which interpreter the tmux bindings name: the wrapper install.sh wrote, started once
+    per key press."""
     if ui is None:
         return [(WARN, "binding python", "unknown -- plantui would not import")]
-    try:
-        chosen = ui.key_path_python()
-    except Exception as exc:
-        return [(WARN, "binding python", "probe failed: {}".format(exc))]
-    same = " (the same one)" if chosen == sys.executable else " (not the one running this)"
-    return [(OK, "binding python", chosen + same)]
+    chosen = ui.key_path_python()
+    if chosen == sys.executable:
+        return [(WARN, "binding python", chosen + " -- no plaude-python: run install.sh")]
+    code, out, err = capture([chosen, "-c", "import sys; print(sys.executable)"])
+    if code != 0:
+        return [(FAIL, "binding python", (err.strip().splitlines() or [chosen + " fails"])[-1])]
+    return [(OK, "binding python", "{} -> {}".format(chosen, out.strip()))]
 
 
 def check_tmux():

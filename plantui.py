@@ -4117,27 +4117,11 @@ def dispatch_key(key, pane, client):
 
 @functools.lru_cache()
 def key_path_python():
-    """A working interpreter to fork this file under -- the bindings, per press, and
-    `hand_off_to_plaude_session`, once -- which is not necessarily the one plaude runs
-    under: an Anaconda python spends a third of a second starting before a line of
-    plantui runs, a system one a twentieth of that. Each candidate is tried rather
-    than assumed -- a binding naming an interpreter that cannot run this file is a key
-    that does nothing. Cached: `key_runner` asks it for `@plaude_run` and again for
-    every session-end hook, and would otherwise fork the same probe subprocesses for
-    the identical answer."""
-    here = os.path.abspath(__file__)
-    for candidate in ("/usr/bin/python3", "/bin/python3"):
-        if candidate == sys.executable:
-            return candidate
-        try:
-            done = subprocess.run((candidate, here, "--help"),
-                                  stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL)
-        except OSError:
-            continue
-        if done.returncode == 0:
-            return candidate
-    return sys.executable
+    """The interpreter the tmux bindings (every key press) and `hand_off_to_plaude_session`
+    start this file with: the wrapper install.sh wrote, so the Python chosen there is used
+    here too. Without a wrapper (a checkout never installed) it is the one running this."""
+    wrapper = os.path.expanduser("~/.local/bin/plaude-python")
+    return wrapper if os.path.exists(wrapper) else sys.executable
 
 
 def key_runner(plans_dir=None):

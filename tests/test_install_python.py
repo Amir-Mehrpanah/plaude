@@ -17,10 +17,11 @@ BIN = os.path.join(TOOLS, "bin")
 STUB = """#!/bin/sh
 echo "{path}" >> "{log}"
 if [ "$1" = -c ]; then
+    shift
     exec "{real}" -c 'import sys
 sys.version_info = {version}
 if not {curses}: sys.modules["curses"] = None
-exec(sys.argv[1])' "$2"
+exec(sys.argv.pop(1))' "$@"
 fi
 exec "{real}" "$@"
 """
@@ -81,14 +82,16 @@ class InstallPython(unittest.TestCase):
         with open(self.wrapper, encoding="utf-8") as handle:
             return handle.read().split("exec '")[1].split("'")[0]
 
-    def search(self, function, *args, **env):
-        """FP_PYTHON of one search in bin/plaude-findpython, with /usr/bin/python3 out."""
-        text = self.read(os.path.join(BIN, "plaude-findpython"))
-        lib = os.path.join(self.tmp, "find")
-        with open(lib, "w", encoding="utf-8") as handle:
-            handle.write(text.replace("/usr/bin/python3", self.tmp + "/none/python3"))
-        return self.run_("sh", "-c", '. "$1"; shift; "$@"; echo "$FP_PYTHON"; fp_report',
-                         "sh", lib, function, *args, **env).stdout.split("\n")
+    def pick(self, **env):
+        """The Python a fresh install without a terminal names, the machine's own unseen."""
+        if not os.path.isdir(os.path.join(self.tmp, "checkout")):
+            self.checkout()
+        copy = os.path.join(self.tmp, "checkout")
+        if os.path.exists(self.wrapper):
+            os.remove(self.wrapper)
+        done = self.run_("sh", os.path.join(copy, "install.sh"), PLAUDE_TOOLS=copy, **env)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        return self.chosen()
 
     def test_first_python3_too_old(self):
         self.stub("a/python3", (3, 6, 8))
@@ -104,20 +107,18 @@ class InstallPython(unittest.TestCase):
         """$PLAUDE_PYTHON, then python3, then python3.10 and later."""
         versioned = self.stub("a/python3.11", (3, 11, 0))
         self.stub("a/python3.9", (3, 11, 0))
-        self.assertEqual(self.search("fp_install")[0], versioned)
+        self.assertEqual(self.pick(), versioned)
         plain = self.stub("b/python3", (3, 12, 0))
-        self.assertEqual(self.search("fp_install")[0], plain)
+        self.assertEqual(self.pick(), plain)
         named = self.stub("c/mine", (3, 10, 0), on_path=False)
-        self.assertEqual(self.search("fp_install", PLAUDE_PYTHON=named)[0], named)
-        old = self.stub("c/old", (3, 6, 8), on_path=False)
-        self.assertEqual(self.search("fp_install", PLAUDE_PYTHON=old)[0], plain)
+        self.assertEqual(self.pick(PLAUDE_PYTHON=named), named)
 
     def test_prefers_curses(self):
         bare = self.stub("a/python3", (3, 12, 0), curses=False)
         full = self.stub("b/python3", (3, 10, 0))
-        self.assertEqual(self.search("fp_install")[0], full)
+        self.assertEqual(self.pick(), full)
         os.remove(full)
-        self.assertEqual(self.search("fp_install")[0], bare)
+        self.assertEqual(self.pick(), bare)
 
     def test_no_curses_is_a_warning(self):
         copy = self.checkout()
@@ -128,7 +129,8 @@ class InstallPython(unittest.TestCase):
         self.assertEqual(self.chosen(), bare)
 
     def checkout(self):
-        """A copy of this checkout that never looks at the machine's /usr/bin/python3."""
+        """A copy of this checkout that looks for Pythons on $PATH and in the throwaway HOME
+        only, not in the machine's own directories."""
         copy = os.path.join(self.tmp, "checkout")
         shutil.copytree(TOOLS, copy, ignore=shutil.ignore_patterns(".git", ".claude", "tests",
                                                                    "__pycache__"))
@@ -136,7 +138,8 @@ class InstallPython(unittest.TestCase):
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
         with open(path, "w", encoding="utf-8") as handle:
-            handle.write(text.replace("/usr/bin/python3", self.tmp + "/none/python3"))
+            handle.write(text.replace("FP_SYSTEM=/usr/bin:/usr/local/bin", "FP_SYSTEM=" + self.tmp + "/system")
+                         .replace("FP_OPT=/opt", "FP_OPT=" + self.tmp + "/opt"))
         return copy
 
     def test_none_writes_nothing(self):
@@ -146,7 +149,6 @@ class InstallPython(unittest.TestCase):
         self.assertEqual(done.returncode, 2, done.stdout)
         self.assertIn("3.10", done.stdout)
         self.assertRegex(done.stdout, old + r" +3\.6\.8, below the 3\.10 floor")
-        self.assertIn(self.tmp + "/none/python3", done.stdout)
         self.assertEqual(os.listdir(self.home), [])
 
     def test_venv_survives(self):
@@ -209,12 +211,20 @@ class InstallPython(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stdout)
             self.assertEqual(self.last(), good, argv)
 
-    def test_a_dead_wrapper_is_passed_over(self):
+    def test_a_gone_python_is_named_and_not_replaced(self):
         gone = self.stub("a/python3", (3, 12, 0))
         self.install()
         os.remove(gone)
-        good = self.stub("b/python3", (3, 12, 0))
-        self.assertEqual(self.search("fp_run")[0], good)
+        self.stub("b/python3", (3, 12, 0))
+        said = "plaude: its Python is gone: {}. Run plaude's install.sh again.\n".format(gone)
+        plans, plaude, thread, mute = self.commands()
+        for argv in ([self.wrapper, "-c", "pass"], plans, plaude, thread):
+            done = self.run_(*argv)
+            self.assertEqual((done.returncode, done.stdout), (127, said), argv)
+        done = self.run_(*mute)
+        self.assertEqual((done.returncode, done.stdout), (0, said + "[?]\n"))
+        done = self.run_(plans[0], "gate")
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
 
     def test_commands_refuse_below_the_floor(self):
         copy = self.checkout()

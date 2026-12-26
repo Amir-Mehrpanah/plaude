@@ -49,8 +49,8 @@ if [ ! -f "$TOOLS/$MODULE" ]; then
     exit 2
 fi
 
-# The interpreter: $PLAUDE_PYTHON, the wrapper install.sh wrote, or a search, each with
-# the 3.10 floor. The search is the checkout's own, beside this file.
+# The interpreter: $PLAUDE_PYTHON, the wrapper install.sh wrote or, with no wrapper, a
+# search, each with the 3.10 floor. The search is the checkout's own, beside this file.
 SELF="$(readlink -f "$0" 2>/dev/null)" || SELF="$0"
 FIND="${SELF%/*}/plaude-findpython"
 [ -f "$FIND" ] || FIND="$TOOLS/bin/plaude-findpython"
@@ -68,6 +68,10 @@ if fp_run "$CURSES"; then
 fi
 
 [ "$GATE" = 1 ] && exit 0
+if [ -n "$FP_GONE" ]; then
+    printf '%s\n' "$FP_GONE" >&2
+    exit 127
+fi
 
 # A bare "no python found" would send someone hunting for a missing interpreter when
 # what they have is a present one that is too old or built without curses.
@@ -80,6 +84,6 @@ fi
     fi
     printf 'Tried:\n'
     fp_report
-    printf 'Set $PLAUDE_PYTHON to name one explicitly.\n'
+    printf 'Run install.sh to choose one, or set $PLAUDE_PYTHON.\n'
 } >&2
 exit 2

@@ -1,0 +1,220 @@
+"""install.sh asks which Python runs plaude: the search, the menu on a pty, and the answer
+without a terminal. Stub interpreters in a throwaway HOME, installed from a copy of the
+checkout that never looks in this machine's own directories."""
+import os
+import pty
+import select
+import signal
+import subprocess
+import time
+import unittest
+
+import test_install_python as base
+
+ASK = "Number or path"
+
+
+class InstallChoice(base.InstallPython):
+    """The parent's stubs and helpers; its tests run in their own module."""
+
+    def setUp(self):
+        base.InstallPython.setUp(self)
+        self.copy = self.checkout()
+        self.env.update(PLAUDE_TOOLS=self.copy, PLAUDE_INSTALL_NO_DOCTOR="1")
+        for name in ("HOMEBREW_PREFIX", "CONDA_PREFIX", "PYENV_ROOT"):
+            self.env.pop(name, None)
+        self.argv = ["sh", os.path.join(self.copy, "install.sh")]
+
+    def shell_only(self, where):
+        """A Python that runs only with a variable of this shell, as a module's may."""
+        path = self.stub(where, (3, 13, 0))
+        text = self.read(path)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text.replace("#!/bin/sh\n", '#!/bin/sh\n[ -n "$MODULE" ] || exit 1\n'))
+        self.env["MODULE"] = "1"
+        return path
+
+    def quiet(self, code=0, **env):
+        done = self.run_(*self.argv, **env)
+        self.assertEqual(done.returncode, code, done.stdout)
+        return done.stdout
+
+    def ask(self, *replies, code=0, stop=None):
+        """The installer on a pty: each reply is typed at the next prompt; `stop` is a signal
+        sent at the prompt after them. What it printed."""
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(self.argv, env=self.env, cwd=self.tmp, stdin=slave,
+                                stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        self.addCleanup(os.close, master)
+        out, seen, replies = "", 0, list(replies)
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            if select.select([master], [], [], 0.5)[0]:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:
+                    break
+                if not data:
+                    break
+                out += data.decode("utf-8", "replace")
+            if out.count(ASK) > seen:
+                seen += 1
+                if replies:
+                    os.write(master, (replies.pop(0) + "\n").encode())
+                elif stop:
+                    os.killpg(proc.pid, stop)
+        else:
+            proc.kill()
+            self.fail("the installer hangs: " + out)
+        proc.wait()
+        if code is not None:
+            self.assertEqual(proc.returncode, code, out)
+        return out.replace("\r\n", "\n")
+
+    def test_enter_takes_the_first_good_one(self):
+        self.stub("old/python3", (3, 6, 8))
+        self.stub("a/python3", (3, 12, 0), curses=False)
+        full = self.stub("b/python3", (3, 11, 4))
+        out = self.ask("")
+        self.assertRegex(out, r"\n   1  \S+/a/python3  3\.12\.0, \d+ ms, no curses")
+        self.assertRegex(out, r"\n \* 2  \S+/b/python3  3\.11\.4, \d+ ms\n")
+        self.assertNotIn("old/python3", out.split(ASK)[0])
+        self.assertEqual(self.chosen(), full)
+
+    def test_one_candidate_is_shown_too(self):
+        only = self.stub("a/python3", (3, 12, 0))
+        self.assertIn(only, self.ask("").split(ASK)[0])
+        self.assertEqual(self.chosen(), only)
+
+    def test_a_number_and_then_enter_keeps_it(self):
+        self.stub("a/python3", (3, 12, 0))
+        second = self.stub("b/python3", (3, 11, 0))
+        self.ask("7", "2")
+        self.assertEqual(self.chosen(), second)
+        self.assertIn("already        " + self.wrapper, self.ask(""))
+        self.assertEqual(self.chosen(), second)
+        self.quiet()
+        self.assertEqual(self.chosen(), second)
+
+    def test_a_typed_path_is_checked(self):
+        self.stub("a/python3", (3, 12, 0))
+        old = self.stub("else/old", (3, 9, 1), on_path=False)
+        good = self.stub("else/it's mine", (3, 10, 0), on_path=False)
+        out = self.ask("/no/such", old, self.tmp, good)
+        self.assertIn("/no/such: not there", out)
+        self.assertIn(old + ": 3.9.1, below the 3.10 floor", out)
+        self.assertIn(self.tmp + ": not a program", out)
+        self.assertEqual(self.run_(self.wrapper, "-c", "print(1)").stdout, "1\n")
+        self.assertEqual(self.last(), good)
+        self.assertIn(good, self.ask("").split(ASK)[0])  # saved, so listed, and the default
+        self.assertEqual(self.run_(self.wrapper, "-c", "print(1)").stdout, "1\n")
+        self.assertEqual(self.last(), good)
+
+    def test_an_interrupted_menu_writes_nothing(self):
+        self.stub("a/python3", (3, 12, 0))
+        self.ask(stop=signal.SIGINT, code=None)
+        self.assertEqual(os.listdir(self.home), [])
+        self.ask("")
+        before = self.read(self.wrapper)
+        self.stub("b/python3", (3, 11, 0))
+        self.ask("\x04", code=1)
+        self.ask(stop=signal.SIGINT, code=None)
+        self.assertEqual(self.read(self.wrapper), before)
+        self.assertEqual(self.run_(self.wrapper, "-c", "print(1)").stdout, "1\n")
+
+    def test_no_terminal_keeps_the_saved_one(self):
+        saved = self.stub("z/python3", (3, 12, 0))
+        self.assertIn(self.wrapper + " -> " + saved, self.quiet())
+        self.env["PATH"] = self.tools
+        other = self.stub("a/python3", (3, 13, 0))
+        self.assertIn(self.wrapper + " -> " + saved, self.quiet())
+        os.remove(saved)
+        self.assertIn(self.wrapper + " -> " + other, self.quiet())
+
+    def test_a_gone_saved_one_is_named(self):
+        saved = self.stub("a/python3", (3, 12, 0))
+        self.quiet()
+        os.remove(saved)
+        other = self.stub("b/python3", (3, 12, 0))
+        self.assertIn("The saved one is gone: " + saved, self.ask(""))
+        self.assertEqual(self.chosen(), other)
+
+    def test_plaude_python_overrides(self):
+        self.stub("a/python3", (3, 12, 0))
+        named = self.stub("else/mine", (3, 10, 0), on_path=False)
+        old = self.stub("else/old", (3, 6, 8), on_path=False)
+        self.assertIn("below the 3.10 floor", self.quiet(2, PLAUDE_PYTHON=old))
+        self.assertEqual(os.listdir(self.home), [])
+        self.quiet(PLAUDE_PYTHON=named)
+        self.assertEqual(self.chosen(), named)
+        self.env["PLAUDE_PYTHON"] = named
+        self.assertNotIn(ASK, self.ask())
+        self.env["PLAUDE_PYTHON"] = old
+        self.assertNotIn(ASK, self.ask(code=2))
+        self.assertEqual(self.chosen(), named)
+
+    def test_one_that_needs_this_shell_is_never_the_default(self):
+        module = self.shell_only("a/python3")
+        self.assertIn("only with this shell's variables", self.quiet(2))
+        plain = self.stub("b/python3", (3, 11, 0))
+        self.assertRegex(self.ask(""), r"\n   1  \S+/a/python3 .*only with this shell's variables")
+        self.assertEqual(self.chosen(), plain)
+        self.ask("2")  # the saved one is first, the module's second
+        self.assertEqual(self.chosen(), module)
+        self.quiet()
+        self.assertEqual(self.chosen(), plain)
+
+    def test_the_usual_directories_are_searched(self):
+        self.env.update(HOMEBREW_PREFIX=self.tmp + "/brew", CONDA_PREFIX=self.tmp + "/conda",
+                        PYENV_ROOT=self.tmp + "/pyenv")
+        os.mkdir(os.path.join(self.home, ".conda"))
+        with open(os.path.join(self.home, ".conda", "environments.txt"), "w") as handle:
+            handle.write(self.tmp + "/my env\n" + self.tmp + "/removed\n")
+        places = ["system/python3", "system/python3.12", "home/.local/bin/python3.11",
+                  "opt/thing/bin/python3", "brew/bin/python3.13", "brew/opt/python@3.14/bin/python3.14",
+                  "conda/bin/python3", "my env/bin/python3", "pyenv/versions/3.12.1/bin/python3"]
+        for place in places:
+            self.stub(place, (3, 12, 0), on_path=False)
+        for place in ("system/python3-config", "system/python3.12-config", "system/python3.12m"):
+            self.stub(place, (3, 12, 0), on_path=False)
+        out = self.ask("").split(ASK)[0]
+        for place in places:
+            self.assertIn(" " + os.path.join(self.tmp, place) + "  ", out)
+        self.assertNotIn("config", out)
+        self.assertNotIn("3.12m", out)
+
+    def test_one_file_is_listed_once_as_found(self):
+        real = self.stub("cellar/python3.12", (3, 12, 0), on_path=False)
+        for name in ("a", "b"):
+            folder = os.path.join(self.tmp, name)
+            os.mkdir(folder)
+            os.symlink(real, os.path.join(folder, "python3"))
+            self.env["PATH"] += os.pathsep + folder
+        out = self.ask("").split(ASK)[0]
+        self.assertNotIn("/b/python3", out)
+        self.assertEqual(self.chosen(), os.path.join(self.tmp, "a", "python3"))
+
+    def test_key_presses_run_the_wrapper(self):
+        import sys
+        self.stub("a/python3", (3, 12, 0))
+        self.quiet()
+        done = subprocess.run([sys.executable, "-c",
+                               "import plantui; print(plantui.key_path_python())"],
+                              env=self.env, cwd=self.copy, stdout=subprocess.PIPE,
+                              universal_newlines=True)
+        self.assertEqual(done.stdout, self.wrapper + "\n")
+
+
+# only this module's tests: the inherited ones run in test_install_python
+for name in dir(base.InstallPython):
+    if name.startswith("test_"):
+        setattr(InstallChoice, name, None)
+
+
+def load_tests(loader, _tests, _pattern):
+    return loader.loadTestsFromTestCase(InstallChoice)
+
+
+if __name__ == "__main__":
+    unittest.main()

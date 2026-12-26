@@ -7,6 +7,7 @@ find="${self%/*}/plaude-findpython"
 if [ -f "$find" ]; then
     . "$find"
     fp_run && exec "$FP_PYTHON" "$self" "$@"
+    [ -n "$FP_GONE" ] && echo "$FP_GONE" >&2 && exit 127
 fi
 echo 'plaude-thread: no Python 3.10 or newer found; set $PLAUDE_PYTHON to one' >&2
 exit 2

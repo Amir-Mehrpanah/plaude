@@ -581,27 +581,31 @@ already an update.
 `plantree`, so the two `.py` files must stay co-located.
 
 plaude needs Python 3.10 or newer, and every command (`plaude`, `plans`,
-`plaude-thread`, `plaude-mute`) runs the same one. `install.sh` picks it and writes
-`~/.local/bin/plaude-python`, a small `sh` script that execs it by absolute path. It
-is not a symlink, which would lose a venv. The installer takes the first of these
-that is 3.10 or newer, preferring one that can `import curses` (`plaude` needs it,
-`plans` does not) and warning when none can:
+`plaude-thread`, `plaude-mute`, the hooks and the tmux keys) runs the same one.
+`install.sh` asks which and writes `~/.local/bin/plaude-python`, a small `sh` script
+that execs it by absolute path. It is not a symlink, which would lose a venv.
 
-1. `$PLAUDE_PYTHON`
-2. each `python3` on `$PATH`
-3. `python3.10` and later on `$PATH`
-4. `/usr/bin/python3`
+The menu lists every `python3` and `python3.<digits>` on `$PATH`, then in `/usr/bin`,
+`/usr/local/bin`, `~/.local/bin`, `/opt/*/bin`, `$HOMEBREW_PREFIX`, the conda
+environments and pyenv's versions, with its version, its start time (every key press
+starts it) and whether it lacks `curses` (`plaude` needs it, `plans` does not). Enter
+takes the default: the saved choice, else the first one with `curses`. A number or a
+typed path picks another. One that runs only with your shell's variables, as from an
+environment module, is marked and is never the default: hooks run without them. Nothing
+is written before you answer.
 
-When none qualifies it says what it tried and exits 2, having written nothing. To
-change the Python, rerun `install.sh`, with `PLAUDE_PYTHON` set to choose one.
+Without a terminal nothing is asked: the default is taken and printed.
+`PLAUDE_PYTHON=<path> install.sh` skips the question too; an unusable value exits 2. To
+change the Python, rerun `install.sh`.
 
 The hook commands in `settings.json` run the wrapper and nothing else, so changing the
 Python edits no settings. Rerunning `install.sh` rewrites the `python3` commands an
 earlier version wrote and leaves your own hooks, and any you edited, as they are.
 
-A command tries `$PLAUDE_PYTHON`, then the wrapper, then the same search, so it still
-starts when the installer was not rerun after an update or the wrapper's Python is
-gone. The search is in `bin/plaude-findpython`. `$PLAUDE_TOOLS` points at a checkout
+A command takes `$PLAUDE_PYTHON` when it works, else the wrapper. When the chosen Python
+is gone, it names it, says to run `install.sh` again and exits 127; it never picks
+another (`plans gate` still exits 0). It searches only when there is no wrapper.
+The search is in `bin/plaude-findpython`. `$PLAUDE_TOOLS` points at a checkout
 somewhere other than `~/.claude/tools`.
 
 ## Mods
@@ -634,8 +638,7 @@ load, along with a `.gitignore` that ignores it.
 ## Checking an install
 
 `plans doctor` names every external thing plaude needs with a verdict and what
-it found: the interpreter the shim picked and the separate one `key_path_python`
-hands the tmux bindings, `tmux` plus live probes of the four features an older
+it found: the interpreter the shim picked, the wrapper the tmux bindings run, `tmux` plus live probes of the four features an older
 one lacks (`-L`, `#{m:}`, `=` targets, `pane-died`), `claude`/`jq`/`git`,
 `$TERM`'s terminfo, the `statusLine` contract run on a synthetic payload and
 matched against the regexes that parse it, `agents/planner.md`, and the plans

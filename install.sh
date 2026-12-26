@@ -71,23 +71,215 @@ link() {
 
 # One Python for plaude, 3.10 or newer: chosen here, before anything is written, and
 # named in the plaude-python wrapper every command runs through. The search is
-# bin/plaude-findpython's, which the commands repeat when there is no wrapper.
+# bin/plaude-findpython's. On a terminal a menu asks, and Enter keeps the saved choice;
+# without one nothing is asked. $PLAUDE_PYTHON answers for both.
 . "$HERE/bin/plaude-findpython" || exit 2
-if ! fp_install; then
-    printf 'plaude needs Python 3.10 or newer, and none was found. Tried:\n' >&2
-    fp_report >&2
-    printf 'Install one, or set $PLAUDE_PYTHON to its path, and rerun. Nothing was written.\n' >&2
-    exit 2
+
+PROBE="import sys
+v = sys.version_info
+try:
+    import curses
+    c = 1
+except Exception:
+    c = 0
+print('%d.%d.%d %d %d' % (tuple(v[:3]) + (c, v[:2] >= $FP_FLOOR)))"
+
+# probe PATH: is it usable? Sets P_PATH (absolute, a version manager's shim resolved),
+# P_VERSION, P_CURSES and P_CLEAN (0: it runs only with this shell's variables, which
+# hooks do not have); P_WHY says why not.
+probe() {
+    P_PATH="$1" P_WHY="" P_VERSION="" P_CURSES=0 P_CLEAN=0
+    if [ ! -e "$1" ]; then P_WHY="not there"; return 1; fi
+    if [ ! -f "$1" ] || [ ! -x "$1" ]; then P_WHY="not a program"; return 1; fi
+    if [ "$1" -ef "$FP_WRAPPER" ]; then P_WHY="plaude's own wrapper"; return 1; fi
+    # pyenv and asdf shims pick their Python by the current directory
+    case "$1" in
+        */shims/*)
+            real="$("$1" -c 'import sys; print(sys.executable or "")' </dev/null 2>/dev/null)"
+            [ -x "$real" ] && P_PATH="$real"
+            ;;
+    esac
+    answer="$("$P_PATH" -c "$PROBE" </dev/null 2>/dev/null)" || answer=""
+    case "$answer" in
+        [0-9]*.*' '[01]' '[01]) ;;
+        *) P_WHY="will not run"; return 1 ;;
+    esac
+    P_VERSION="${answer%% *}"
+    if [ "${answer##* }" = 0 ]; then P_WHY="$P_VERSION, below the 3.10 floor"; return 1; fi
+    P_CURSES="${answer#* }" P_CURSES="${P_CURSES% *}"
+    clean="$(env -i HOME="$HOME" PATH=/usr/bin:/bin "$P_PATH" -c "$PROBE" </dev/null 2>/dev/null)" \
+        && [ "${clean##* }" = 1 ] && P_CLEAN=1
+    return 0
+}
+
+real_path() { readlink -f "$1" 2>/dev/null || printf '%s\n' "$1"; }
+
+# add PATH: a usable Python joins CHOICES ("version curses clean path" a line), a refused
+# one REFUSED, once per real file. The path stays as found: a venv is its path.
+add() {
+    [ -n "$1" ] || return 0
+    file="$(real_path "$1")"
+    case "$NL$SEEN" in *"$NL$file$NL"*) return 0 ;; esac
+    SEEN="$SEEN$file$NL"
+    if ! probe "$1"; then
+        [ "$P_WHY" = "plaude's own wrapper" ] || REFUSED="$REFUSED  $1  $P_WHY$NL"
+        return 0
+    fi
+    if [ "$P_PATH" != "$1" ]; then
+        file="$(real_path "$P_PATH")"
+        case "$NL$SEEN" in *"$NL$file$NL"*) return 0 ;; esac
+        SEEN="$SEEN$file$NL"
+    fi
+    COUNT=$((COUNT + 1))
+    CHOICES="$CHOICES$P_VERSION $P_CURSES $P_CLEAN $P_PATH$NL"
+    # The default: the saved choice, else the first with curses, else the first; never
+    # one that needs this shell's variables.
+    [ "$P_CLEAN" = 1 ] || return 0
+    if [ "$DEFAULT" = 0 ] || { [ "$DEFAULT_RANK" = 0 ] && [ "$P_CURSES" = 1 ]; }; then
+        DEFAULT="$COUNT" DEFAULT_RANK="$P_CURSES"
+        [ "$1" = "$SAVED" ] && DEFAULT_RANK=1
+    fi
+    return 0
+}
+
+# choice N: the Nth line of CHOICES, as probe leaves it.
+choice() {
+    P_VERSION="" n=0
+    while read -r version curses clean path; do
+        n=$((n + 1))
+        if [ "$n" = "$1" ]; then
+            P_VERSION="$version" P_CURSES="$curses" P_CLEAN="$clean" P_PATH="$path"
+        fi
+    done <<END
+$CHOICES
+END
+    [ -n "$P_VERSION" ]
+}
+
+# notes CURSES CLEAN: what is wrong with a usable one.
+notes() {
+    [ "$1" = 1 ] || printf ', no curses: plaude will not start'
+    [ "$2" = 1 ] || printf ', only with this shell'\''s variables: hooks will fail'
+}
+
+# start_times: the milliseconds each of CHOICES takes to start, one a line, timed by the
+# first of them (sh has no clock finer than a second).
+start_times() {
+    choice 1 || return 0
+    set --
+    while read -r version curses clean path; do
+        [ -n "$path" ] && set -- "$@" "$path"
+    done <<END
+$CHOICES
+END
+    "$P_PATH" -c 'import subprocess, sys, time
+for path in sys.argv[1:]:
+    best = None
+    for _ in range(2):
+        start = time.time()
+        try:
+            subprocess.call([path, "-c", "pass"], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        except Exception:
+            pass
+        took = time.time() - start
+        best = took if best is None else min(best, took)
+    print("%d ms" % (best * 1000))' "$@" </dev/null 2>/dev/null
+}
+
+menu() {
+    times="$(start_times)"
+    printf 'Which Python runs plaude? (every key press starts it)\n\n'
+    n=0
+    while read -r version curses clean path; do
+        [ -n "$path" ] || continue
+        n=$((n + 1))
+        IFS= read -r took <&3 || took="?"
+        mark=" "
+        [ "$n" = "$DEFAULT" ] && mark="*"
+        printf ' %s%2d  %s  %s, %s%s\n' "$mark" "$n" "$path" "$version" "$took" \
+            "$(notes "$curses" "$clean")"
+    done <<END 3<<TIMES
+$CHOICES
+END
+$times
+TIMES
+    [ "$COUNT" -gt 0 ] || printf '  none found\n'
+    [ -z "$SAVED" ] || [ -x "$SAVED" ] || printf '\nThe saved one is gone: %s\n' "$SAVED"
+    printf '\nNot listed? Load its module and run this again, or type its path.\n'
+    while :; do
+        if [ "$DEFAULT" = 0 ]; then
+            printf 'Number or path: '
+        else
+            printf 'Number or path [%s]: ' "$DEFAULT"
+        fi
+        if ! read -r reply; then
+            printf '\nNothing was written.\n' >&2
+            exit 1
+        fi
+        [ -n "$reply" ] || reply="$DEFAULT"
+        case "$reply" in
+            *[!0-9]*) ;;
+            *)
+                [ "$reply" != 0 ] && choice "$reply" && return 0
+                printf '  no such number\n'
+                continue
+                ;;
+        esac
+        case "$reply" in
+            "~/"*) reply="$HOME/${reply#"~/"}" ;;
+            /*) ;;
+            *) reply="$PWD/$reply" ;;
+        esac
+        probe "$reply" && return 0
+        printf '  %s: %s\n' "$reply" "$P_WHY"
+    done
+}
+
+NL='
+'
+SAVED="$(fp_saved)"
+SEEN="" CHOICES="" REFUSED="" COUNT=0 DEFAULT=0 DEFAULT_RANK=0
+NAMED="$(fp_named)"
+# The wrapper named as $PLAUDE_PYTHON is the saved choice.
+[ -n "$NAMED" ] && [ -n "$SAVED" ] && [ "$NAMED" -ef "$FP_WRAPPER" ] && NAMED="$SAVED"
+if [ -n "$NAMED" ]; then
+    if ! probe "$NAMED"; then
+        printf '$PLAUDE_PYTHON is %s: %s. plaude needs Python 3.10 or newer. Nothing was written.\n' \
+            "$NAMED" "$P_WHY" >&2
+        exit 2
+    fi
+else
+    add "$SAVED"
+    ASK=0
+    [ -t 0 ] && ASK=1
+    # Without a terminal the search can stop at the first full default.
+    if [ "$ASK" = 1 ] || [ "$DEFAULT_RANK" = 0 ]; then
+        set -f
+        set -- $FP_NAMES
+        set +f
+        found="$(fp_scan "$@")"
+        while IFS= read -r path; do
+            add "$path"
+            [ "$ASK" = 1 ] || [ "$DEFAULT_RANK" = 0 ] || break
+        done <<END
+$found
+END
+    fi
+    if [ "$ASK" = 1 ]; then
+        menu
+    elif ! choice "$DEFAULT"; then
+        printf 'plaude needs Python 3.10 or newer, and none was found. Tried:\n%s' "$REFUSED" >&2
+        while read -r version curses clean path; do
+            [ -n "$path" ] && printf '  %s  %s%s\n' "$path" "$version" "$(notes "$curses" "$clean")" >&2
+        done <<END
+$CHOICES
+END
+        printf 'Install one, or set $PLAUDE_PYTHON to its path, and rerun. Nothing was written.\n' >&2
+        exit 2
+    fi
 fi
-PY="$FP_PYTHON"
-# A version manager's shim (pyenv, asdf) picks its Python by the current directory, so
-# the wrapper names the interpreter behind it.
-case "$PY" in
-    */shims/*)
-        real="$("$PY" -c 'import sys; print(sys.executable or "")' </dev/null 2>/dev/null)"
-        fp_ok "$real" && PY="$real"
-        ;;
-esac
+PY="$P_PATH"
 
 write_wrapper() {
     # A script, not a symlink: Python finds a venv by the path it was started as, so a
@@ -96,6 +288,7 @@ write_wrapper() {
     quoted="$(printf '%s\n' "$PY" | sed "s/'/'\\\\''/g")"
     text="#!/bin/sh
 # Written by plaude's install.sh: the Python every plaude command runs. Rerun it to change.
+[ -x '$quoted' ] || { echo \"plaude: its Python is gone: \"'$quoted'\". Run plaude's install.sh again.\" >&2; exit 127; }
 exec '$quoted' \"\$@\""
     if [ ! -L "$FP_WRAPPER" ] && [ -x "$FP_WRAPPER" ] && [ "$(cat "$FP_WRAPPER")" = "$text" ]; then
         say "already" "$FP_WRAPPER -> $PY"
@@ -114,9 +307,8 @@ printf 'plaude -> %s\n\n' "$TOOLS"
 mkdir -p "$BIN" "$CONFIG/agents" "$CONFIG/plans" "$CONFIG/workflows" || exit 1
 
 write_wrapper || exit 1
-if [ "$FP_CURSES" = 0 ]; then
-    say "warning" "$PY has no curses, and no other Python >= 3.10 found has it: \`plaude\` will not start"
-fi
+[ "$P_CURSES" = 1 ] || say "warning" "$PY has no curses: \`plaude\` will not start"
+[ "$P_CLEAN" = 1 ] || say "warning" "$PY runs only with this shell's variables: hooks will fail"
 link "$TOOLS/bin/plaude-shim"      "$BIN/plaude"           || exit 1
 link "$TOOLS/bin/plaude-shim"      "$BIN/plans"            || exit 1
 # The landing scripts worktree agents use; plain sh, so linked directly.

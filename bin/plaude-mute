@@ -90,7 +90,7 @@ have_threads() {
     if [ -z "${FP_TRIED:-}" ]; then
         [ -f "$find_py" ] || return 1
         . "$find_py"
-        fp_run
+        fp_run || [ -z "$FP_GONE" ] || printf '%s\n' "$FP_GONE" >&2
     fi
     [ -n "$FP_PYTHON" ]
 }

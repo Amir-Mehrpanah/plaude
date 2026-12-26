@@ -3,7 +3,7 @@
 A direct launch of these scripts is refused: each run needs a copy named after its thread and task. Run
 
 ```
-plaude-thread workflow <N> /home/amir/.claude/skills/orchestrator/workflows/write-section.js <task-name>
+plaude-thread workflow <N> $HOME/.claude/skills/orchestrator/workflows/write-section.js <task-name>
 ```
 
 and launch the `scriptPath` it prints, with your own args added to the `args` it prints:

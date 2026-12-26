@@ -1,47 +1,96 @@
 # Which Python runs plaude: 3.10 or newer. Sourced (POSIX sh) by install.sh, plaude-shim,
 # plaude-thread and plaude-mute, so the floor and the search are written once.
 #
-# install.sh picks one (fp_install) and writes $FP_WRAPPER, an sh script that execs it by
-# absolute path. The commands (fp_run) try $PLAUDE_PYTHON, then that wrapper, then the
-# installer's own search: a checkout updated without rerunning the installer has no
-# wrapper, and a wrapper's interpreter may since have been removed.
+# install.sh asks which one (its menu) and writes $FP_WRAPPER, an sh script that execs it
+# by absolute path. The commands (fp_run) take $PLAUDE_PYTHON when it works, else that
+# wrapper. When the wrapper's Python is gone they say so and never pick another; they
+# search only when there is no wrapper (a checkout updated without rerunning install.sh).
 #
 # Only builtins are used, so it works with any $PATH.
 
 FP_WRAPPER="${HOME:-}/.local/bin/plaude-python"
-FP_NEEDS='import sys
-if sys.version_info[:2] < (3, 10):
-    raise SystemExit(1)'
+FP_FLOOR='(3, 10)'
+FP_NEEDS="import sys
+if sys.version_info[:2] < $FP_FLOOR:
+    raise SystemExit(1)"
+FP_NAMES='python3 python3.[0-9][0-9] python3.[0-9]'
+# Where programs are installed, besides $PATH.
+FP_SYSTEM=/usr/bin:/usr/local/bin
+FP_OPT=/opt
 
-# The search, one path a line: $PLAUDE_PYTHON, each python3 on $PATH, each python3.10 and
-# later on $PATH, /usr/bin/python3. Relative $PATH entries are skipped. With `wrapper` as
-# $1 the installed wrapper comes right after $PLAUDE_PYTHON.
-fp_candidates() (
-    if [ -n "${PLAUDE_PYTHON:-}" ]; then
-        case "$PLAUDE_PYTHON" in
-            /*) printf '%s\n' "$PLAUDE_PYTHON" ;;
-            */*) printf '%s\n' "$PWD/$PLAUDE_PYTHON" ;;
-            *) command -v "$PLAUDE_PYTHON" || printf '%s\n' "$PLAUDE_PYTHON" ;;
-        esac
-    fi
-    [ "${1:-}" = wrapper ] && [ -f "$FP_WRAPPER" ] && printf '%s\n' "$FP_WRAPPER"
+# The directories to search, one a line. fp_dirs_path: $PATH, relative entries skipped.
+fp_dirs_path() (
     IFS=:
     set -f
-    set -- $PATH
-    set +f
-    unset IFS
-    for dir in "$@"; do
-        case "$dir" in /*) ;; *) continue ;; esac
-        [ -f "$dir/python3" ] && printf '%s\n' "$dir/python3"
+    for dir in $PATH; do
+        case "$dir" in /*) printf '%s\n' "$dir" ;; esac
     done
-    for dir in "$@"; do
-        case "$dir" in /*) ;; *) continue ;; esac
-        for path in "$dir"/python3.[1-9][0-9]; do
-            [ -f "$path" ] && printf '%s\n' "$path"
+)
+
+# fp_dirs_common: the usual install directories; missing ones are skipped by fp_scan.
+fp_dirs_common() (
+    IFS=:
+    for dir in $FP_SYSTEM; do printf '%s\n' "$dir"; done
+    IFS=
+    printf '%s\n' "${HOME:-}/.local/bin"
+    for dir in "$FP_OPT"/*/bin; do printf '%s\n' "$dir"; done
+    if [ -n "${HOMEBREW_PREFIX:-}" ]; then
+        for dir in "$HOMEBREW_PREFIX/bin" "$HOMEBREW_PREFIX"/opt/*/bin; do printf '%s\n' "$dir"; done
+    fi
+    [ -n "${CONDA_PREFIX:-}" ] && printf '%s\n' "$CONDA_PREFIX/bin"
+    if [ -f "${HOME:-}/.conda/environments.txt" ]; then
+        while read -r dir || [ -n "$dir" ]; do
+            [ -n "$dir" ] && printf '%s\n' "$dir/bin"
+        done < "$HOME/.conda/environments.txt"
+    fi
+    for dir in "${PYENV_ROOT:-${HOME:-}/.pyenv}"/versions/*/bin; do printf '%s\n' "$dir"; done
+)
+
+# fp_scan PATTERN...: every file whose name matches one of the glob patterns, one path a
+# line: the first pattern through all of $PATH, then the next, then the same through the
+# usual directories. A path may come twice.
+fp_scan() (
+    for dirs in "$(fp_dirs_path)" "$(fp_dirs_common)"; do
+        for pattern in "$@"; do
+            while IFS= read -r dir; do
+                IFS=
+                for path in "$dir"/$pattern; do
+                    [ -f "$path" ] && printf '%s\n' "$path"
+                done
+            done <<FP_END
+$dirs
+FP_END
         done
     done
-    printf '%s\n' /usr/bin/python3
 )
+
+# $PLAUDE_PYTHON as an absolute path (a bare name is looked up on $PATH).
+fp_named() {
+    case "${PLAUDE_PYTHON:-}" in
+        ''|/*) printf '%s\n' "${PLAUDE_PYTHON:-}" ;;
+        */*) printf '%s\n' "$PWD/$PLAUDE_PYTHON" ;;
+        *) command -v "$PLAUDE_PYTHON" || printf '%s\n' "$PLAUDE_PYTHON" ;;
+    esac
+}
+
+# fp_saved: the Python the wrapper names, "" when there is no wrapper of plaude's.
+fp_saved() {
+    [ -f "$FP_WRAPPER" ] || return 0
+    while IFS= read -r fp_line; do
+        case "$fp_line" in "exec '"*"' \"\$@\"") ;; *) continue ;; esac
+        fp_line=${fp_line#"exec '"}
+        fp_line=${fp_line%"' \"\$@\""}
+        # '\'' is a quote inside the quotes
+        fp_out=""
+        while :; do
+            case "$fp_line" in *"'\\''"*) ;; *) break ;; esac
+            fp_out="$fp_out${fp_line%%"'\\''"*}'"
+            fp_line=${fp_line#*"'\\''"}
+        done
+        printf '%s\n' "$fp_out$fp_line"
+        return 0
+    done < "$FP_WRAPPER"
+}
 
 # fp_ok PYTHON [curses]: it runs, is 3.10 or newer and, when asked, imports curses.
 fp_ok() {
@@ -54,7 +103,6 @@ import $2}" </dev/null >/dev/null 2>&1
 # when none is); FP_TRIED is what was looked at, each once.
 fp_first() {
     FP_PYTHON=""
-    FP_TRIED=""
     while IFS= read -r fp_path; do
         [ -n "$fp_path" ] || continue
         case "
@@ -73,27 +121,26 @@ FP_END
     return 1
 }
 
-# fp_run [curses]: the interpreter for a command.
+# fp_run [curses]: the interpreter for a command, FP_PYTHON. FP_GONE is the message when
+# the chosen Python no longer exists: print it and exit 127.
 fp_run() {
-    fp_first "$(fp_candidates wrapper)" "${1:-}"
-}
-
-# fp_install: the interpreter the wrapper will name, one with curses if there is any.
-# FP_CURSES is 1 when it has it. The wrapper itself is never a candidate: it would exec
-# itself.
-fp_install() {
-    fp_list=""
-    while IFS= read -r fp_path; do
-        [ -e "$FP_WRAPPER" ] && [ "$fp_path" -ef "$FP_WRAPPER" ] && continue
-        fp_list="$fp_list$fp_path
-"
-    done <<FP_END
-$(fp_candidates)
-FP_END
-    FP_CURSES=1
-    fp_first "$fp_list" curses && return 0
-    FP_CURSES=0
-    fp_first "$fp_list"
+    FP_TRIED=""
+    FP_GONE=""
+    fp_first "$(fp_named)" "${1:-}" && return 0
+    if [ -e "$FP_WRAPPER" ] || [ -L "$FP_WRAPPER" ]; then
+        fp_first "$FP_WRAPPER" "${1:-}" && return 0
+        fp_path=$(fp_saved)
+        [ -n "$fp_path" ] || fp_path=$FP_WRAPPER
+        [ -f "$fp_path" ] && [ -x "$fp_path" ] \
+            || FP_GONE="plaude: its Python is gone: $fp_path. Run plaude's install.sh again."
+        return 1
+    fi
+    set -f
+    set -- "${1:-}" $FP_NAMES
+    set +f
+    fp_curses=$1
+    shift
+    fp_first "$(fp_scan "$@")" "$fp_curses"
 }
 
 # fp_report: each path in FP_TRIED and why it was refused.
