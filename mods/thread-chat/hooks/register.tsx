@@ -95,12 +95,14 @@ const run = ($: EngineInterface, argv: string[]) => $.process.run(argv, { timeou
 const python = ($: EngineInterface, argv: string[]) =>
   run($, ['sh', '-c', 'exec ~/.local/bin/plaude-python "$@"', 'sh', ...argv])
 const root = ($: EngineInterface): string => `${$.plugin.root}/../..`
+/** The tmux plaude runs. */
+const tmux = ($: EngineInterface): string[] => ['sh', `${root($)}/bin/plaude-mute`, 'tmux']
 const log = ($: EngineInterface, text: string) => $.ui.log(text, { to: 'debug' })
 
 /** Tells the band what is shown; the threads left and opened count as seen. */
 async function publish($: EngineInterface, seen: number[]): Promise<void> {
   await run($, [
-    'tmux', 'set-option', '-p', '-t', pane, '@plaude_sel', String(sel), ';',
+    ...tmux($), 'set-option', '-p', '-t', pane, '@plaude_sel', String(sel), ';',
     'set-option', '-p', '-t', pane, '@plaude_session', session, ';',
     'if-shell', '-F', `#{==:#{@plaude_band_pane},${pane}}`, `set-option -g @plaude_band_sel ${sel}`,
   ])
@@ -260,7 +262,7 @@ async function follow($: EngineInterface): Promise<void> {
 /** Takes the pane's request, if there is one. */
 async function answer($: EngineInterface): Promise<void> {
   const out = await run($, [
-    'tmux', 'display-message', '-p', '-t', pane, '#{@plaude_req}', ';',
+    ...tmux($), 'display-message', '-p', '-t', pane, '#{@plaude_req}', ';',
     'set-option', '-p', '-u', '-t', pane, '@plaude_req',
   ])
   const n = Number(out.stdout.trim())
@@ -307,7 +309,7 @@ export const register: Register = on => {
     if (pane === '') return started
     isStarted = true
     sel = await read($, selAtom) // a reload of the mod keeps the state
-    await run($, ['tmux', 'set-option', '-p', '-u', '-t', pane, '@plaude_req']) // a killed claude's
+    await run($, [...tmux($), 'set-option', '-p', '-u', '-t', pane, '@plaude_req']) // a killed claude's
     $.clock.after(0, () => follow($))
     loop($, WATCH_MS, async () => {
       if (await rang($)) await answer($)
@@ -325,7 +327,7 @@ export const register: Register = on => {
       const unset = ['@plaude_sel', '@plaude_session', '@plaude_req'].flatMap(name => [
         ';', 'set-option', '-p', '-u', '-t', pane, name,
       ])
-      await run($, ['tmux', 'if-shell', '-F', `#{==:#{@plaude_band_pane},${pane}}`,
+      await run($, [...tmux($), 'if-shell', '-F', `#{==:#{@plaude_band_pane},${pane}}`,
         'set-option -gu @plaude_band_sel', ...unset])
       if (ring !== '' && ring !== '-') await $.fs.remove(`${records()}/${session}.req`).catch(() => {})
     }

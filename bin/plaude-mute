@@ -124,12 +124,12 @@ label() {
 # expands their formats and measures them: #{w:...}), less one trailing cell so the
 # line never wraps. @plaude_band_width, a number, caps it lower still; empty when unknown.
 room() {
-    length=$($run tmux -S "$1" show-options -gv status-right-length 2>/dev/null </dev/null)
+    length=$($run "$FP_TMUX" -S "$1" show-options -gv status-right-length 2>/dev/null </dev/null)
     case "$length" in ''|*[!0-9]*) length="" ;; *) length=$((length - 1)) ;; esac
     client=""
     sock=$1
-    for name in $($run tmux -S "$sock" list-clients -F '#{client_name}' 2>/dev/null </dev/null); do
-        used=$($run tmux -S "$sock" display-message -p -c "$name" \
+    for name in $($run "$FP_TMUX" -S "$sock" list-clients -F '#{client_name}' 2>/dev/null </dev/null); do
+        used=$($run "$FP_TMUX" -S "$sock" display-message -p -c "$name" \
             '#{client_width} #{w:#{E:status-left}} #{w:#{W:#{E:window-status-format},#{E:window-status-current-format}}} #{session_windows} #{w:#{E:window-status-separator}}' \
             2>/dev/null </dev/null)
         set -- $used
@@ -154,7 +154,7 @@ room() {
 }
 
 option() {
-    $run tmux -S "$1" show-options -gqv "$2" 2>/dev/null </dev/null
+    $run "$FP_TMUX" -S "$1" show-options -gqv "$2" 2>/dev/null </dev/null
 }
 
 # What a claude with mods/thread-chat shows, "SEL|REQ" of its pane: the thread whose chat it is on
@@ -167,7 +167,7 @@ shows='#{?#{m/r:^[0-9]$,#{@plaude_sel}},#{@plaude_sel},-}|#{?#{m/r:^[1-9]$,#{@pl
 # SIGKILLed claude leaves its options on a surviving shell): prefer a live pane running no
 # shell, then the one whose window was active last -- all from the one tmux call.
 chat_panes() {
-    $run tmux -S "$1" list-panes -a \
+    $run "$FP_TMUX" -S "$1" list-panes -a \
         -F "#{pane_id}|#{@plaude_session}|$shows|#{pane_dead}|#{window_activity}|#{pane_current_command}" \
         2>/dev/null </dev/null \
         | awk -F'|' '$1 ~ /^%[0-9]+$/ && $2 ~ /^[0-9A-Za-z_-]+$/ {
@@ -220,7 +220,7 @@ push() {
         set -- $(printf '%s\n' "$panes" | awk -v s="$session" '$1 == s { print $2, $3 }')
         [ "$#" -eq 2 ] || break
         bpane=$1
-        now=$($run tmux -S "$sock" display-message -p -t "$bpane" "$shows" 2>/dev/null </dev/null)
+        now=$($run "$FP_TMUX" -S "$sock" display-message -p -t "$bpane" "$shows" 2>/dev/null </dev/null)
         bsel=${now%%|*}
         [ "$now" = "$2" ] && break
     done
@@ -244,11 +244,11 @@ push() {
     else
         set -- "$@" ';' set-option -gqu @plaude_tick
     fi
-    $run tmux -S "$sock" "$@" >/dev/null 2>&1 </dev/null
+    $run "$FP_TMUX" -S "$sock" "$@" >/dev/null 2>&1 </dev/null
 }
 
 tools() {
-    command -v tmux >/dev/null 2>&1 || return 1
+    [ -f "$find_py" ] && . "$find_py" && fp_tmux || return 1
     run=""
     command -v timeout >/dev/null 2>&1 && run="timeout 2"
     my_config=$(canon "$config")
@@ -267,7 +267,7 @@ canon() {
 owner_ask() {
     asked=$1
     shift
-    LC_ALL=C.UTF-8 $run tmux -S "$asked" "$@" </dev/null
+    LC_ALL=C.UTF-8 $run "$FP_TMUX" -S "$asked" "$@" </dev/null
 }
 
 # heard SOCKET: whether this tmux can read that server's text. A client that cannot read
@@ -367,7 +367,7 @@ tick() {
         # Not ours to draw, but the status bar of the server we run in keeps calling:
         # stop its ticks. Never a write to a server we are not in.
         1) [ "$1" = "${TMUX%%,*}" ] \
-            && $run tmux -S "$1" set-option -gqu @plaude_tick >/dev/null 2>&1 </dev/null ;;
+            && $run "$FP_TMUX" -S "$1" set-option -gqu @plaude_tick >/dev/null 2>&1 </dev/null ;;
     esac
     return 0
 }
@@ -393,8 +393,8 @@ toggle() {
 # request is the pane option @plaude_req; the session's .req file only tells the mod to
 # look. No key is ever sent to claude.
 ask() {
-    $run tmux -S "$1" set-option -p -t "$2" @plaude_req "$3" >/dev/null 2>&1 </dev/null
-    session=$($run tmux -S "$1" display-message -p -t "$2" '#{@plaude_session}' 2>/dev/null </dev/null)
+    $run "$FP_TMUX" -S "$1" set-option -p -t "$2" @plaude_req "$3" >/dev/null 2>&1 </dev/null
+    session=$($run "$FP_TMUX" -S "$1" display-message -p -t "$2" '#{@plaude_session}' 2>/dev/null </dev/null)
     case "$session" in ''|*[!0-9A-Za-z_-]*) return 0 ;; esac
     if [ -d "$config/plaude-threads" ]; then
         echo "$3 $$" > "$config/plaude-threads/$session.req"
@@ -416,19 +416,19 @@ click() {
                 # the band's own pane (push), while its claude still publishes
                 bpane=$(option "$2" @plaude_band_pane)
                 case "$bpane" in %[0-9]*)
-                    pane=$($run tmux -S "$2" display-message -p -t "$bpane" \
+                    pane=$($run "$FP_TMUX" -S "$2" display-message -p -t "$bpane" \
                         "$chat" 2>/dev/null </dev/null) ;;
                 esac
                 if [ -n "$pane" ]; then
                     # show it: its window, in its session, to the client that clicked
                     if [ -n "$4" ]; then
-                        $run tmux -S "$2" switch-client -c "$4" -t "${pane%% *}" \
+                        $run "$FP_TMUX" -S "$2" switch-client -c "$4" -t "${pane%% *}" \
                             >/dev/null 2>&1 </dev/null
                     else
-                        $run tmux -S "$2" select-window -t "${pane%% *}" >/dev/null 2>&1 </dev/null
+                        $run "$FP_TMUX" -S "$2" select-window -t "${pane%% *}" >/dev/null 2>&1 </dev/null
                     fi
                 elif [ -n "$3" ]; then  # none known: the viewed window's claude
-                    pane=$($run tmux -S "$2" list-panes -t "$3" -F "$chat" \
+                    pane=$($run "$FP_TMUX" -S "$2" list-panes -t "$3" -F "$chat" \
                         2>/dev/null </dev/null | sed -n '/./{p;q;}')
                 fi
                 if [ -n "$pane" ]; then
@@ -460,5 +460,7 @@ case "${1:-toggle}" in
     click) click "$2" "$3" "$4" "$5" ;;
     seen) shift; seen "$@" ;;
     toggle) toggle ;;
+    # plaude's tmux with these arguments (mods/thread-chat).
+    tmux) shift; tools || exit 127; exec "$FP_TMUX" "$@" ;;
     *) echo "usage: plaude-mute [status|--icon|sync|tick SOCKET|seen SESSION N...|click RANGE SOCKET WINDOW [CLIENT]]" >&2; exit 2 ;;
 esac

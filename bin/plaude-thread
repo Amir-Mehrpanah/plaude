@@ -389,10 +389,10 @@ def prune(directory):
 
 def sync():
     """Show the new map in the tmux status cue (`plaude-mute sync`, detached)."""
-    import shutil
     import subprocess
+    import tmuxpath
     script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "plaude-mute")
-    if shutil.which("tmux") and os.path.exists(script):
+    if tmuxpath.found() and os.path.exists(script):
         try:
             subprocess.Popen(["sh", script, "sync"], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

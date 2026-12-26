@@ -43,4 +43,7 @@ else:
     BIN = os.environ["PLAUDE_TEST_NOTIFY_GUARD"]
     LOG = os.environ["PLAUDE_TEST_NOTIFY_LOG"]
 os.environ["PLAUDE_NOTIFY_SOUND"] = "0"
+# The tmux on PATH, stubs included, whatever this machine's install.sh chose.
+if shutil.which("tmux"):
+    os.environ["PLAUDE_TMUX"] = "tmux"
 os.environ["PLAUDE_NOTIFY_SANDBOX_OK"] = "1"

@@ -6,9 +6,12 @@
 # wrapper. When the wrapper's Python is gone they say so and never pick another; they
 # search only when there is no wrapper (a checkout updated without rerunning install.sh).
 #
+# It also finds the tmux plaude runs (fp_tmux).
+#
 # Only builtins are used, so it works with any $PATH.
 
 FP_WRAPPER="${HOME:-}/.local/bin/plaude-python"
+FP_TMUX_WRAPPER="${HOME:-}/.local/bin/plaude-tmux"
 FP_FLOOR='(3, 10)'
 FP_NEEDS="import sys
 if sys.version_info[:2] < $FP_FLOOR:
@@ -64,18 +67,35 @@ FP_END
     done
 )
 
-# $PLAUDE_PYTHON as an absolute path (a bare name is looked up on $PATH).
-fp_named() {
-    case "${PLAUDE_PYTHON:-}" in
-        ''|/*) printf '%s\n' "${PLAUDE_PYTHON:-}" ;;
-        */*) printf '%s\n' "$PWD/$PLAUDE_PYTHON" ;;
-        *) command -v "$PLAUDE_PYTHON" || printf '%s\n' "$PLAUDE_PYTHON" ;;
+# fp_absolute NAME: as an absolute path (a bare name is looked up on $PATH).
+fp_absolute() {
+    case "$1" in
+        ''|/*) printf '%s\n' "$1" ;;
+        */*) printf '%s\n' "$PWD/$1" ;;
+        *) command -v "$1" || printf '%s\n' "$1" ;;
     esac
 }
 
-# fp_saved: the Python the wrapper names, "" when there is no wrapper of plaude's.
+fp_named() { fp_absolute "${PLAUDE_PYTHON:-}"; }
+
+# fp_tmux: the tmux to run, FP_TMUX: $PLAUDE_TMUX, else the one the plaude-tmux wrapper
+# names, else, with no wrapper, the one on $PATH (hooks/tmuxpath.py is the same rule).
+# Fails when it is not there; a chosen one is never replaced by another.
+fp_tmux() {
+    if [ -n "${PLAUDE_TMUX:-}" ]; then
+        FP_TMUX=$(fp_absolute "$PLAUDE_TMUX")
+    elif [ -e "$FP_TMUX_WRAPPER" ] || [ -L "$FP_TMUX_WRAPPER" ]; then
+        FP_TMUX=$(fp_saved "$FP_TMUX_WRAPPER")
+        [ -n "$FP_TMUX" ] || FP_TMUX=$FP_TMUX_WRAPPER
+    else
+        FP_TMUX=$(command -v tmux) || return 1
+    fi
+    [ -f "$FP_TMUX" ] && [ -x "$FP_TMUX" ]
+}
+
+# fp_saved [WRAPPER]: the program the wrapper (the Python one) names, "" when there is no wrapper of plaude's.
 fp_saved() {
-    [ -f "$FP_WRAPPER" ] || return 0
+    [ -f "${1:-$FP_WRAPPER}" ] || return 0
     while IFS= read -r fp_line; do
         case "$fp_line" in "exec '"*"' \"\$@\"") ;; *) continue ;; esac
         fp_line=${fp_line#"exec '"}
@@ -89,7 +109,7 @@ fp_saved() {
         done
         printf '%s\n' "$fp_out$fp_line"
         return 0
-    done < "$FP_WRAPPER"
+    done < "${1:-$FP_WRAPPER}"
 }
 
 # fp_ok PYTHON [curses]: it runs, is 3.10 or newer and, when asked, imports curses.

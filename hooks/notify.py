@@ -118,6 +118,7 @@ import autosync  # noqa: E402  (the planner records finished threads)
 import rules  # noqa: E402  (the briefing's rule behind the block)
 import threads  # noqa: E402  (thread state)
 import threadsound  # noqa: E402  (audio)
+import tmuxpath  # noqa: E402
 
 # The transcript readers live with the thread state; kept here under their old names.
 from threads import (HARNESS_PREFIXES, entry_text, epoch, is_prompt,  # noqa: E402,F401
@@ -302,7 +303,7 @@ def sync_plans(notices, data, event):
 
 def sync_cue():
     """Push the status cue to the plaude tmux servers (`plaude-mute sync`), detached."""
-    if not shutil.which("tmux") or not os.path.exists(MUTE_SCRIPT):
+    if not tmuxpath.found() or not os.path.exists(MUTE_SCRIPT):
         return
     try:
         subprocess.Popen(["sh", MUTE_SCRIPT, "sync"], stdin=subprocess.DEVNULL,

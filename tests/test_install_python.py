@@ -40,11 +40,11 @@ class InstallPython(unittest.TestCase):
         self.tools = os.path.join(self.tmp, "tools")
         os.mkdir(self.tools)
         for name in ("sh", "bash", "env", "readlink", "dirname", "basename", "cat", "grep", "sed",
-                     "mkdir", "mv", "rm", "rmdir", "ln", "cmp", "cp", "chmod", "diff", "git"):
+                     "mkdir", "mv", "rm", "rmdir", "ln", "cmp", "cp", "chmod", "diff", "git", "id", "sleep"):
             if shutil.which(name):
                 os.symlink(shutil.which(name), os.path.join(self.tools, name))
         self.env = {k: v for k, v in os.environ.items()
-                    if k not in ("CLAUDE_CONFIG_DIR", "PLAUDE_PYTHON", "CLAUDE_CODE_SESSION_ID")}
+                    if k not in ("CLAUDE_CONFIG_DIR", "PLAUDE_PYTHON", "PLAUDE_TMUX", "CLAUDE_CODE_SESSION_ID")}
         self.env.update(HOME=self.home, PLAUDE_TOOLS=TOOLS, PATH=self.tools)
 
     def stub(self, where, version, curses=True, on_path=True):

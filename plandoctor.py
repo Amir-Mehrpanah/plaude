@@ -30,6 +30,9 @@ import time
 
 import plantree
 
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks"))
+import tmuxpath
+
 OK, WARN, FAIL = "ok", "warn", "FAIL"
 STYLE = {OK: "32", WARN: "33", FAIL: "1;31"}
 FLOOR = (3, 10)
@@ -242,12 +245,14 @@ def check_tmux():
     version number says what was shipped, not what this build does, and every one
     of these four is load-bearing enough that guessing it is how `<Left>` silently
     stops coming back to the tree."""
-    path = shutil.which("tmux")
+    path = tmuxpath.found()
     if path is None:
-        return [(FAIL, "tmux", "not on $PATH -- plaude has no sessions without it")]
+        return [(FAIL, "tmux", "{} is missing -- {}".format(tmuxpath.binary(), RERUN)
+                 if tmuxpath.gone() else "not on $PATH -- plaude has no sessions without it")]
     code, out, _ = capture([path, "-V"])
     version = out.strip() or "unknown version"
     found = [(OK, "tmux", "{} at {}".format(version, path))]
+    found += check_servers(path, version.split(" ", 1)[-1])
 
     socket = "plans-doctor-{}".format(os.getpid())
     base = [path, "-L", socket]
@@ -301,6 +306,28 @@ def check_tmux():
                 os.remove(socket_path)
             except OSError:
                 pass
+    return found
+
+
+def check_servers(path, version):
+    """Each running plaude server whose tmux is not the chosen one's version."""
+    folder = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", "tmux-{}".format(os.getuid()))
+    try:
+        names = sorted(name for name in os.listdir(folder) if name.startswith("plaude"))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        code, out, err = capture([path, "-S", os.path.join(folder, name), "display-message", "-p",
+                                  "#{version}"], timeout=5)
+        out = out.strip()
+        if code != 0 and ("no server running" in err or "refused" in err or "No such file" in err):
+            continue
+        if not out:
+            out = "a version this tmux cannot talk to"
+        if out != version:
+            found.append((WARN, "tmux server", "{} runs {} until it exits; the chosen one is {}"
+                          .format(name, out, version)))
     return found
 
 
@@ -360,7 +387,7 @@ def check_screen():
     """Open plaude as a user does, in a terminal of its own: a tmux pane that attaches to
     the server plaude starts. Every server lives in a private $TMUX_TMPDIR and the tree is a
     temporary one, so what is ended here is only what was started here."""
-    tmux = shutil.which("tmux")
+    tmux = tmuxpath.found()
     if tmux is None:
         return [(WARN, "screen", "skipped -- no tmux")]
     plaude = shutil.which("plaude")

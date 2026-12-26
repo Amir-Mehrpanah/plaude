@@ -133,7 +133,8 @@ probe() {
     P_PATH="$1" P_WHY="" P_VERSION="" P_CURSES=0 P_CLEAN=0 P_LATE=0
     if [ ! -e "$1" ]; then P_WHY="not there"; return 1; fi
     if [ ! -f "$1" ] || [ ! -x "$1" ]; then P_WHY="not a program"; return 1; fi
-    if [ "$1" -ef "$FP_WRAPPER" ]; then P_WHY="plaude's own wrapper"; return 1; fi
+    if [ "$1" -ef "$WRAPPER" ]; then P_WHY="plaude's own wrapper"; return 1; fi
+    if [ "$KIND" = tmux ]; then probe_tmux; return; fi
     # pyenv and asdf shims pick their Python by the current directory
     case "$1" in
         */shims/*)
@@ -160,11 +161,26 @@ probe() {
     return 0
 }
 
+# probe_tmux: the same for a tmux, P_PATH; its features are asked by `plans doctor`.
+probe_tmux() {
+    answer="$(limited "$P_PATH" -V)"
+    case $? in
+        0) ;;
+        124) late; return 1 ;;
+        *) answer="" ;;
+    esac
+    case "$answer" in "tmux "?*) ;; *) P_WHY="will not run"; return 1 ;; esac
+    P_VERSION="$(printf '%s\n' "${answer#tmux }" | sed 's/ /-/g')" P_CURSES=1
+    clean="$(limited env -i HOME="$HOME" PATH=/usr/bin:/bin "$P_PATH" -V)" \
+        && [ "$clean" = "$answer" ] && P_CLEAN=1
+    return 0
+}
+
 late() { P_LATE=1 P_WHY="no answer in $LIMIT s"; }
 
 real_path() { readlink -f "$1" 2>/dev/null || printf '%s\n' "$1"; }
 
-# add PATH: a usable Python joins CHOICES ("version curses clean path" a line), a refused
+# add PATH: a usable program joins CHOICES ("version curses clean path" a line), a refused
 # one REFUSED, once per real file. The path stays as found: a venv is its path.
 add() {
     [ -n "$1" ] || return 0
@@ -217,6 +233,7 @@ notes() {
 # start_times: the milliseconds each of CHOICES takes to start, one a line, timed by the
 # first of them (sh has no clock finer than a second).
 start_times() {
+    [ "$KIND" = Python ] || return 0
     choice 1 || return 0
     set --
     while read -r version curses clean path; do
@@ -241,15 +258,17 @@ for path in sys.argv[1:]:
 
 menu() {
     times="$(start_times)"
-    printf 'Which Python runs plaude? (every key press starts it)\n\n'
+    if [ "$KIND" = tmux ]; then printf '\nWhich tmux runs plaude?\n\n'
+    else printf 'Which Python runs plaude? (every key press starts it)\n\n'; fi
     n=0
     while read -r version curses clean path; do
         [ -n "$path" ] || continue
         n=$((n + 1))
         IFS= read -r took <&3 || took="?"
+        [ "$KIND" = Python ] && took=", $took" || took=""
         mark=" "
         [ "$n" = "$DEFAULT" ] && mark="*"
-        printf ' %s%2d  %s  %s, %s%s\n' "$mark" "$n" "$path" "$version" "$took" \
+        printf ' %s%2d  %s  %s%s%s\n' "$mark" "$n" "$path" "$version" "$took" \
             "$(notes "$curses" "$clean")"
     done <<END 3<<TIMES
 $CHOICES
@@ -290,15 +309,22 @@ TIMES
 
 NL='
 '
-SAVED="$(fp_saved)"
+# pick KIND WRAPPER NAMED NAMES: the choice, as probe leaves it. NAMED is what the
+# environment says, NAMES the file names to search for.
+pick() {
+KIND="$1" WRAPPER="$2" NAMED="$3" NAMES="$4"
+SAVED="$(fp_saved "$WRAPPER")"
 SEEN="" CHOICES="" REFUSED="" COUNT=0 DEFAULT=0 DEFAULT_RANK=0
-NAMED="$(fp_named)"
-# The wrapper named as $PLAUDE_PYTHON is the saved choice.
-[ -n "$NAMED" ] && [ -n "$SAVED" ] && [ "$NAMED" -ef "$FP_WRAPPER" ] && NAMED="$SAVED"
+# The wrapper named in the environment is the saved choice.
+[ -n "$NAMED" ] && [ -n "$SAVED" ] && [ "$NAMED" -ef "$WRAPPER" ] && NAMED="$SAVED"
 if [ -n "$NAMED" ]; then
     if ! probe "$NAMED"; then
-        printf '$PLAUDE_PYTHON is %s: %s. plaude needs Python 3.10 or newer. Nothing was written.\n' \
-            "$NAMED" "$P_WHY" >&2
+        if [ "$KIND" = tmux ]; then
+            printf '$PLAUDE_TMUX is %s: %s. Nothing was written.\n' "$NAMED" "$P_WHY" >&2
+        else
+            printf '$PLAUDE_PYTHON is %s: %s. plaude needs Python 3.10 or newer. Nothing was written.\n' \
+                "$NAMED" "$P_WHY" >&2
+        fi
         exit 2
     fi
 else
@@ -308,7 +334,7 @@ else
     # Without a terminal the search can stop at the first full default.
     if [ "$ASK" = 1 ] || [ "$DEFAULT_RANK" = 0 ]; then
         set -f
-        set -- $FP_NAMES
+        set -- $NAMES
         set +f
         found="$(fp_scan "$@")"
         while IFS= read -r path; do
@@ -318,9 +344,16 @@ else
 $found
 END
     fi
-    if [ "$ASK" = 1 ]; then
+    if [ "$KIND" = tmux ] && [ "$COUNT" = 0 ]; then
+        # `plans` works without one: warned of below, never a reason to stop
+        P_PATH="" P_VERSION="" P_CLEAN=1
+    elif [ "$ASK" = 1 ]; then
         menu
-    elif ! choice "$DEFAULT"; then
+    elif choice "$DEFAULT"; then
+        :
+    elif [ "$KIND" = tmux ]; then
+        choice 1  # each needs this shell's variables, which is warned of
+    else
         printf 'plaude needs Python 3.10 or newer, and none was found. Tried:\n%s' "$REFUSED" >&2
         while read -r version curses clean path; do
             [ -n "$path" ] && printf '  %s  %s%s\n' "$path" "$version" "$(notes "$curses" "$clean")" >&2
@@ -331,36 +364,69 @@ END
         exit 2
     fi
 fi
-PY="$P_PATH"
+}
 
+pick Python "$FP_WRAPPER" "$(fp_named)" "$FP_NAMES"
+PY="$P_PATH" PY_CURSES="$P_CURSES" PY_CLEAN="$P_CLEAN"
+pick tmux "$FP_TMUX_WRAPPER" "$(fp_absolute "${PLAUDE_TMUX:-}")" tmux
+TMUX_BIN="$P_PATH" TMUX_VERSION="$P_VERSION" TMUX_CLEAN="$P_CLEAN"
+
+# The tmux used until now, when that changes: servers it started run on under it.
+PREVIOUS=""
+[ -f "$FP_TMUX_WRAPPER" ] && PREVIOUS="$(sed -n 's/^# previous: //p' "$FP_TMUX_WRAPPER")"
+OLD="$SAVED"
+[ -n "$OLD" ] || OLD="$(command -v tmux)"
+if [ -n "$TMUX_BIN" ] && [ -n "$OLD" ] && [ "$(real_path "$OLD")" != "$(real_path "$TMUX_BIN")" ]; then
+    PREVIOUS="$OLD"
+    RUNNING=""
+    for sock in "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/plaude*; do
+        [ -S "$sock" ] && [ -x "$OLD" ] || continue
+        now="$(limited "$OLD" -S "$sock" display-message -p '#{version}')" || continue
+        [ "$now" != "$TMUX_VERSION" ] || continue
+        name="$(limited "$OLD" -u -S "$sock" show-options -gqv @plaude_project)"
+        RUNNING="$RUNNING${RUNNING:+, }${name:-${sock##*/}}"
+    done
+    if [ -n "$RUNNING" ]; then
+        printf 'Still running under the old tmux: %s\n' "$RUNNING"
+        printf 'Their sessions go on. If plaude cannot open one: PLAUDE_TMUX=%s plaude\n\n' "$OLD"
+    fi
+fi
+
+# write_wrapper KIND WRAPPER PROGRAM [PREVIOUS]
 write_wrapper() {
     # A script, not a symlink: Python finds a venv by the path it was started as, so a
     # link to a venv's python would run without the venv. Replaced by a rename, never
     # written through: the path may be such a link.
-    quoted="$(printf '%s\n' "$PY" | sed "s/'/'\\\\''/g")"
+    quoted="$(printf '%s\n' "$3" | sed "s/'/'\\\\''/g")"
     text="#!/bin/sh
-# Written by plaude's install.sh: the Python every plaude command runs. Rerun it to change.
-[ -x '$quoted' ] || { echo \"plaude: its Python is gone: \"'$quoted'\". Run plaude's install.sh again.\" >&2; exit 127; }
+# Written by plaude's install.sh: the $1 every plaude command runs. Rerun it to change.${4:+$NL# previous: $4}
+[ -x '$quoted' ] || { echo \"plaude: its $1 is gone: \"'$quoted'\". Run plaude's install.sh again.\" >&2; exit 127; }
 exec '$quoted' \"\$@\""
-    if [ ! -L "$FP_WRAPPER" ] && [ -x "$FP_WRAPPER" ] && [ "$(cat "$FP_WRAPPER")" = "$text" ]; then
-        say "already" "$FP_WRAPPER -> $PY"
+    if [ ! -L "$2" ] && [ -x "$2" ] && [ "$(cat "$2")" = "$text" ]; then
+        say "already" "$2 -> $3"
         return
     fi
-    if [ -e "$FP_WRAPPER" ] && ! grep -q "^# Written by plaude's install.sh" "$FP_WRAPPER"; then
-        mv -f "$FP_WRAPPER" "$FP_WRAPPER$BACKUP_SUFFIX" || return 1
-        say "kept a copy" "$FP_WRAPPER$BACKUP_SUFFIX"
+    if [ -e "$2" ] && ! grep -q "^# Written by plaude's install.sh" "$2"; then
+        mv -f "$2" "$2$BACKUP_SUFFIX" || return 1
+        say "kept a copy" "$2$BACKUP_SUFFIX"
     fi
-    printf '%s\n' "$text" > "$FP_WRAPPER.tmp" && chmod 755 "$FP_WRAPPER.tmp" \
-        && mv -f "$FP_WRAPPER.tmp" "$FP_WRAPPER" && say "wrote" "$FP_WRAPPER -> $PY"
+    printf '%s\n' "$text" > "$2.tmp" && chmod 755 "$2.tmp" \
+        && mv -f "$2.tmp" "$2" && say "wrote" "$2 -> $3"
 }
 
 printf 'plaude -> %s\n\n' "$TOOLS"
 
 mkdir -p "$BIN" "$CONFIG/agents" "$CONFIG/plans" "$CONFIG/workflows" || exit 1
 
-write_wrapper || exit 1
-[ "$P_CURSES" = 1 ] || say "warning" "$PY has no curses: \`plaude\` will not start"
-[ "$P_CLEAN" = 1 ] || say "warning" "$PY runs only with this shell's variables: hooks will fail"
+write_wrapper Python "$FP_WRAPPER" "$PY" || exit 1
+[ "$PY_CURSES" = 1 ] || say "warning" "$PY has no curses: \`plaude\` will not start"
+[ "$PY_CLEAN" = 1 ] || say "warning" "$PY runs only with this shell's variables: hooks will fail"
+if [ -n "$TMUX_BIN" ]; then
+    write_wrapper tmux "$FP_TMUX_WRAPPER" "$TMUX_BIN" "$PREVIOUS" || exit 1
+    [ "$TMUX_CLEAN" = 1 ] || say "warning" "$TMUX_BIN runs only with this shell's variables"
+else
+    say "warning" "no tmux found: \`plans\` works, \`plaude\` will not start"
+fi
 link "$TOOLS/bin/plaude-shim"      "$BIN/plaude"           || exit 1
 link "$TOOLS/bin/plaude-shim"      "$BIN/plans"            || exit 1
 # The landing scripts worktree agents use; plain sh, so linked directly.

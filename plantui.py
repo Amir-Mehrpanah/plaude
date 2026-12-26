@@ -68,6 +68,9 @@ import plantree
 import planpane
 import planwatch
 
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks"))
+import tmuxpath
+
 SESSION_PREFIX = "plan-"
 # A plan-writing session is named for where the plan will go, not for a plan id.
 DRAFT_PREFIX = SESSION_PREFIX + "new-"
@@ -700,7 +703,7 @@ def tmux_argv(*args):
     """`tmux` plus this tree's socket, for the two callers that need the argv
     rather than the call -- both replace or detach this process, so neither can
     go through `tmux()`."""
-    return (["tmux"] + (["-L", _SOCKET] if _SOCKET else [])
+    return ([tmuxpath.binary()] + (["-L", _SOCKET] if _SOCKET else [])
             + ["-f", tmux_conf()] + list(args))
 
 
@@ -723,7 +726,7 @@ def tmux(*args, ambient=False, must=None):
         # Any call may be the one that starts the server, whose environment every
         # later session inherits: never a session-only variable (SESSION_ONLY_ENV).
         done = subprocess.run(
-            (["tmux"] + list(args)) if ambient else tmux_argv(*args),
+            ([tmuxpath.binary()] + list(args)) if ambient else tmux_argv(*args),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE if must else subprocess.DEVNULL,
             universal_newlines=True,
@@ -1420,14 +1423,16 @@ def _server_ask(*args):
     come back with text."""
     heard = True
     try:
-        done = _ask_tmux("tmux", *args)
+        done = _ask_tmux(tmuxpath.binary(), *args)
         if not done.stdout.strip() and (done.returncode == 0 or not done.stderr.strip()):
-            probe = _ask_tmux("tmux", *SERVER_PROBE)
+            probe = _ask_tmux(tmuxpath.binary(), *SERVER_PROBE)
             if not probe.stdout.strip():
                 done, heard = probe, False
     except subprocess.TimeoutExpired:
         no_answer_in_time()
     except OSError as problem:
+        if tmuxpath.gone():
+            sys.exit(tmuxpath.gone())
         no_answer("tmux cannot run ({})".format(problem.strerror or problem),
                   "next: check the tmux on your PATH: tmux -V")
     if done.returncode == 0 and heard:
@@ -1456,7 +1461,7 @@ def no_answer_in_time():
     """No reply in time. Some pairs of versions hang rather than lose the text, so the
     server is asked once more with its own binary, when that is not the one on PATH."""
     binary = server_binary(server_pid())
-    if binary and not same_file(binary, shutil.which("tmux")):
+    if binary and not same_file(binary, tmuxpath.found()):
         try:
             answered = _ask_tmux(binary, *SERVER_PROBE).stdout.strip()
         except (OSError, subprocess.SubprocessError):
@@ -1469,18 +1474,36 @@ def no_answer_in_time():
 
 
 def no_answer_other_tmux():
-    """The server runs under a tmux that the one on PATH cannot talk to. Only its own
+    """The server runs under a tmux that the chosen one cannot talk to. Only its own
     binary can still attach to it; ending it is the user's choice, never plaude's."""
     pid = server_pid()
-    binary = server_binary(pid)
+    binary = server_binary(pid) or previous_that_answers()
     if not binary:
         no_answer("it runs under another tmux version, whose binary could not be found",
                   "next: run plaude with the tmux that started it first on your PATH"
                   + (" (server process {})".format(pid) if pid else ""))
     call = "{} -L {} ".format(shlex.quote(binary), shlex.quote(_SOCKET))
-    no_answer("it runs under another tmux version, " + binary,
+    no_answer("it runs under another tmux version, {} -- to open it: PLAUDE_TMUX={} {}".format(
+        binary, shlex.quote(binary), plaude_command()),
               "next: finish its sessions: {}attach".format(call),
               "then end the server, which ends all its sessions: {}kill-server".format(call))
+
+
+def previous_that_answers():
+    """The tmux chosen before this one, when it can talk to this tree's server; or None."""
+    binary = tmuxpath.previous()
+    try:
+        return binary if binary and _ask_tmux(binary, *SERVER_PROBE).stdout.strip() else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def plaude_command():
+    """The command that opens this tree."""
+    here = os.path.abspath(_PLANS_DIR)
+    if here == os.path.abspath(plantree.PLANS_DIR):
+        return "plaude"
+    return "plaude --plans-dir " + shlex.quote(here)
 
 
 def server_socket_path():
@@ -1720,12 +1743,12 @@ def instance_sessions(path):
     "no sessions": see `_server_ask`."""
     server = instance_socket(path)
     try:
-        listed = _ask_tmux("tmux", "list-sessions", "-F", "#{session_name}", server=server)
+        listed = _ask_tmux(tmuxpath.binary(), "list-sessions", "-F", "#{session_name}", server=server)
         if listed.returncode == 0 and listed.stdout.strip():
             return listed.stdout.split()
         if no_server(listed.stderr):
             return []
-        probe = _ask_tmux("tmux", *SERVER_PROBE, server=server)
+        probe = _ask_tmux(tmuxpath.binary(), *SERVER_PROBE, server=server)
     except subprocess.TimeoutExpired:
         return None
     except OSError:
@@ -3402,7 +3425,8 @@ def show_log(trees):
     lines = ["plaude: " + (said_by(["git", "-C", tools, "rev-parse", "--short=12", "HEAD"])
                            or "commit unknown"),
              "python: {} {}".format(sys.executable, platform.python_version()),
-             "tmux: " + (said_by(["tmux", "-V"]) or "not found"),
+             "tmux: " + (" ".join((tmuxpath.found(), said_by([tmuxpath.found(), "-V"])))
+                        if tmuxpath.found() else "not found: " + tmuxpath.binary()),
              "os: " + platform.platform(),
              "TERM: " + os.environ.get("TERM", "not set"),
              "sockets: " + ", ".join(instance_socket(tree) for tree in trees)]
@@ -3941,7 +3965,7 @@ def hand_off_to_plaude_session(plans_dir, project):
         problem = terminal_problem()
         if problem:
             log_error("tmux attach-session will fail: " + problem)
-        os.execvpe("tmux",
+        os.execvpe(tmuxpath.binary(),
                    tmux_argv("attach-session", "-d", "-t", EXACT + PLAUDE_SESSION),
                    env)
 
@@ -4136,6 +4160,9 @@ def key_runner(plans_dir=None):
     runs under a session start, which carries a node and a cwd but no tree."""
     plans_dir = plans_dir or _PLANS_DIR
     runner = "{} {}".format(key_path_python(), os.path.abspath(__file__))
+    # The keys of a server run the tmux it was opened with, whatever is chosen later.
+    if tmuxpath.found():
+        runner = "env PLAUDE_TMUX={} {}".format(shlex.quote(tmuxpath.found()), runner)
     if os.path.abspath(plans_dir) != os.path.abspath(plantree.PLANS_DIR):
         runner += " --plans-dir " + plans_dir
     return runner
@@ -4153,6 +4180,9 @@ def install_tmux_conf(plans_dir):
     Claimed first: nothing is written to a server that is another install's."""
     claim_server()
     tmux("set-option", "-g", "@plaude_run", key_runner(plans_dir),
+         must="set-option")
+    # What the configuration's own nested call runs.
+    tmux("set-option", "-g", "@plaude_tmux", shlex.quote(tmuxpath.found() or "tmux"),
          must="set-option")
     # The status bar's label, led by the project; `plaude-mute` keeps it current.
     tmux("set-option", "-g", "@plaude_project", project_name(plans_dir),
