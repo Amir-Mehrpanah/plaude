@@ -9,8 +9,9 @@
 # copy (~/.local/bin/plaude-python and plaude-tmux, which name this machine's Python and tmux, are written). That is the whole of it, and it is why this is a shell script and not a
 # build system.
 #
-# It also merges templates/settings.json (portable preferences) into your
-# settings.json, adding only what is missing and never overwriting your values.
+# It also offers the denied tools and the preferences of templates/settings.json, one
+# question each: --with-denies and --with-preferences answer yes. Only what is missing is
+# added, your values are never overwritten, and the answers are kept in plaude-offered.json.
 #
 # What it deliberately does not do:
 #
@@ -24,6 +25,16 @@
 #     is per project, and lives in the project directory it fences.
 
 set -u
+
+for flag in "$@"; do
+    case "$flag" in
+        --with-denies|--with-preferences) ;;
+        *) printf 'usage: install.sh [--with-denies] [--with-preferences]\n' >&2; exit 2 ;;
+    esac
+done
+FLAGS="$*"
+# Every question is asked on a terminal only.
+if [ -t 0 ]; then ASK=1; else ASK=0; exec </dev/null; fi
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TOOLS="${PLAUDE_TOOLS:-$HOME/.claude/tools}"
@@ -329,8 +340,6 @@ if [ -n "$NAMED" ]; then
     fi
 else
     add "$SAVED"
-    ASK=0
-    [ -t 0 ] && ASK=1
     # Without a terminal the search can stop at the first full default.
     if [ "$ASK" = 1 ] || [ "$DEFAULT_RANK" = 0 ]; then
         set -f
@@ -679,14 +688,17 @@ TOOLS_SHOWN="$TOOLS"
 case "$TOOLS_SHOWN" in
     "$HOME"/*) TOOLS_SHOWN="~${TOOLS_SHOWN#$HOME}" ;;
 esac
-"$PY" - "$SETTINGS" "bash $STATUSLINE_PATH" "$BACKUP_SUFFIX" "$TOOLS_SHOWN" "$HERE/templates/settings.json" "$HERE" <<'PYEOF'
+"$PY" - "$SETTINGS" "bash $STATUSLINE_PATH" "$BACKUP_SUFFIX" "$TOOLS_SHOWN" "$HERE/templates/settings.json" "$HERE" \
+    "$CONFIG/plaude-offered.json" "$ASK" "$FLAGS" 3<&0 <<'PYEOF'
 import collections
 import json
 import os
 import shutil
+import signal
 import sys
 
-path, statusline, suffix, tools, template_path, here = sys.argv[1:7]
+path, statusline, suffix, tools, template_path, here, offered_path, ask, flags = sys.argv[1:]
+flags = flags.split()
 try:
     with open(path, encoding="utf-8") as handle:
         settings = json.load(handle, object_pairs_hook=collections.OrderedDict)
@@ -841,48 +853,104 @@ for rule in ("Bash(plaude-land:*)", "Bash(plaude-ff:*)", "Workflow(plaude-step-l
         say("added", "allow " + rule)
         changed = True
 
-# Portable preferences from templates/settings.json: add what is missing, keep the user's.
+# Denies and preferences from templates/settings.json, each group added only on a yes.
+# offered: the names already asked about or found present, so none is asked about twice.
+try:
+    with open(offered_path, encoding="utf-8") as handle:
+        offered = json.load(handle)
+except (OSError, ValueError):
+    offered = {}
+before = json.dumps(offered)
+tty = os.fdopen(3, errors="replace") if ask == "1" else None
+
+
+def short(names):
+    """The names on a line, those under one key as `key (count)`."""
+    count = collections.Counter(name.split(".")[0] for name in names)
+    return ", ".join(collections.OrderedDict.fromkeys(
+        name if count[name.split(".")[0]] == 1 else "{0} ({1})".format(
+            name.split(".")[0], count[name.split(".")[0]]) for name in names))
+
+
+def consent(kind, what, names, present):
+    """The names to add: with the flag every missing one, else the never offered ones when
+    the user says yes. Enter is a no; without an answer nothing is remembered."""
+    known = offered.setdefault(kind, [])
+    known += [name for name in present if name not in known]
+    flag = "--with-" + kind
+    missing = [name for name in names if name not in present]
+    new = [name for name in missing if name not in known]
+    if flag in flags:
+        known += new
+        return missing
+    if not new:
+        return []
+    reply = ""
+    if tty:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl-C ends install.sh too
+        print("\nplaude suggests these {} ({}): {}".format(what, len(new), short(new)))
+        print("Add them? [y/N] ", end="", flush=True)
+        reply = tty.readline()
+        if reply:
+            known += new
+        else:
+            print()
+        if reply.strip().lower() in ("y", "yes"):
+            return new
+    print("  {:<14} {} ({}); to add them: install.sh {}".format("not added", what, len(new), flag))
+    return []
+
+
 try:
     with open(template_path, encoding="utf-8") as handle:
         template = json.load(handle, object_pairs_hook=collections.OrderedDict)
 except (IOError, OSError, ValueError):
     template = collections.OrderedDict()
-for key, value in template.items():
-    if key == "permissions":
-        continue
-    if key not in settings:
-        settings[key] = value
-        say("added", key)
-        changed = True
-    elif isinstance(value, dict) and isinstance(settings[key], dict):
-        for name, item in value.items():
-            if name in settings[key]:
-                say("already", key + "." + name)
-            else:
-                settings[key][name] = item
-                say("added", key + "." + name)
-                changed = True
-    else:
-        say("already", key)
-deny = settings.setdefault("permissions", collections.OrderedDict()).setdefault("deny", [])
-for rule in template.get("permissions", {}).get("deny", []):
-    if rule in deny:
-        say("already", "deny " + rule)
-    else:
-        deny.append(rule)
-        say("added", "deny " + rule)
-        changed = True
 
-if not changed:
-    raise SystemExit(0)
-if os.path.exists(path) and not os.path.exists(path + suffix):
-    shutil.copy2(path, path + suffix)
-    print("  {:<14} {}".format("kept a copy", path + suffix))
-temp = path + ".plaude-install.tmp"
-with open(temp, "w", encoding="utf-8") as handle:
-    json.dump(settings, handle, indent=2, ensure_ascii=False)
-    handle.write("\n")
-os.replace(temp, path)
+want = template.pop("permissions", {}).get("deny", [])
+have = settings["permissions"].get("deny", [])
+present = [rule for rule in want if rule in have]
+for rule in present:
+    say("already", "deny " + rule)
+for rule in consent("denies", "denied tools", want, present):
+    settings["permissions"].setdefault("deny", []).append(rule)
+    say("added", "deny " + rule)
+    changed = True
+
+# A preference is a key, or one entry of a key that holds a table: name -> (key, entry).
+prefs = collections.OrderedDict()
+for key, value in template.items():
+    for item in value if isinstance(value, dict) else [None]:
+        prefs[key if item is None else key + "." + item] = (key, item)
+present = [name for name, (key, item) in prefs.items() if key in settings and (
+    item is None or not isinstance(settings[key], dict) or item in settings[key])]
+for name in present:
+    say("already", name)
+for name in consent("preferences", "preferences", list(prefs), present):
+    key, item = prefs[name]
+    if item is None:
+        settings[key] = template[key]
+    else:
+        settings.setdefault(key, collections.OrderedDict())[item] = template[key][item]
+    say("added", name)
+    changed = True
+
+
+def write(target, data):
+    temp = target + ".plaude-install.tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2, ensure_ascii=False)
+        handle.write("\n")
+    os.replace(temp, target)
+
+
+if changed:
+    if os.path.exists(path) and not os.path.exists(path + suffix):
+        shutil.copy2(path, path + suffix)
+        print("  {:<14} {}".format("kept a copy", path + suffix))
+    write(path, settings)
+if json.dumps(offered) != before:
+    write(offered_path, offered)
 PYEOF
 
 printf '\nNot touched, and never copied between machines -- each of these describes\n'

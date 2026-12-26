@@ -1,6 +1,7 @@
 """install.sh asks which Python runs plaude: the search, the menu on a pty, and the answer
 without a terminal. Stub interpreters in a throwaway HOME, installed from a copy of the
 checkout that never looks in this machine's own directories."""
+import json
 import os
 import pty
 import re
@@ -14,6 +15,7 @@ import notifyguard  # noqa: F401
 import test_install_python as base
 
 ASK = "Number or path"
+YES_NO = "[y/N]"  # a question on denies or preferences
 
 
 class InstallChoice(base.InstallPython):
@@ -41,15 +43,17 @@ class InstallChoice(base.InstallPython):
         self.assertEqual(done.returncode, code, done.stdout)
         return done.stdout
 
-    def ask(self, *replies, code=0, stop=None):
+    def ask(self, *replies, code=0, stop=None, consent=()):
         """The installer on a pty: each reply is typed at the next prompt; `stop` is a signal
-        sent at the prompt after them. What it printed."""
+        sent at the prompt after them. `consent` answers the yes/no questions, else Enter does; a signal is sent. What it
+        printed."""
         master, slave = pty.openpty()
         proc = subprocess.Popen(self.argv, env=self.env, cwd=self.tmp, stdin=slave,
                                 stdout=slave, stderr=slave, start_new_session=True)
         os.close(slave)
         self.addCleanup(os.close, master)
         out, seen, replies = "", 0, list(replies)
+        agreed, consent = 0, list(consent)
         deadline = time.time() + 60
         while time.time() < deadline:
             if select.select([master], [], [], 0.5)[0]:
@@ -66,6 +70,13 @@ class InstallChoice(base.InstallPython):
                     os.write(master, (replies.pop(0) + "\n").encode())
                 elif stop:
                     os.killpg(proc.pid, stop)
+            if out.count(YES_NO) > agreed:
+                agreed += 1
+                reply = consent.pop(0) if consent else ""
+                if isinstance(reply, signal.Signals):
+                    os.killpg(proc.pid, reply)
+                else:
+                    os.write(master, (reply if reply == "\x04" else reply + "\n").encode())
         else:
             proc.kill()
             self.fail("the installer hangs: " + out)
@@ -73,6 +84,57 @@ class InstallChoice(base.InstallPython):
         if code is not None:
             self.assertEqual(proc.returncode, code, out)
         return out.replace("\r\n", "\n")
+
+    def settings(self, name="settings.json"):
+        with open(os.path.join(self.home, ".claude", name), encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def test_denies_and_preferences_are_asked_once(self):
+        self.stub("a/python3", (3, 12, 0))
+        out = self.ask("")
+        self.assertEqual(out.count(YES_NO), 2)
+        self.assertIn("plaude suggests these denied tools (13): NotebookEdit, ", out)
+        self.assertRegex(out, r"plaude suggests these preferences \(\d+\): .*theme, .*skillOverrides \(\d+\)")
+        data = self.settings()
+        self.assertNotIn("deny", data["permissions"])
+        self.assertNotIn("theme", data)
+        self.assertIn("hooks", data)
+        # Enter was an answer: neither question comes again
+        self.assertNotIn(YES_NO, self.ask(""))
+        self.assertNotIn("not added", self.quiet())
+        self.assertEqual(self.settings(), data)
+
+    def test_yes_adds_and_only_a_new_entry_is_asked_about(self):
+        self.stub("a/python3", (3, 12, 0))
+        self.ask("", consent=["y"])
+        data = self.settings()
+        self.assertEqual(len(data["permissions"]["deny"]), 13)
+        self.assertNotIn("theme", data)
+        path = os.path.join(self.copy, "templates", "settings.json")
+        with open(path, encoding="utf-8") as handle:
+            template = json.load(handle)
+        template["permissions"]["deny"].append("NewTool")
+        template["skillOverrides"]["new"] = "off"
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(template, handle)
+        out = self.ask("", consent=["n", "yes"])
+        self.assertIn("plaude suggests these denied tools (1): NewTool\n", out)
+        self.assertIn("plaude suggests these preferences (1): skillOverrides.new\n", out)
+        data["skillOverrides"] = {"new": "off"}
+        self.assertEqual(self.settings(), data)
+
+    def test_an_end_of_input_is_no_answer(self):
+        self.stub("a/python3", (3, 12, 0))
+        out = self.ask("", consent=["\x04"])
+        self.assertIn("to add them: install.sh --with-denies", out)
+        self.assertEqual(self.ask("").count(YES_NO), 1)
+
+    def test_an_interrupted_question_leaves_the_settings(self):
+        self.stub("a/python3", (3, 12, 0))
+        out = self.ask("", consent=[signal.SIGINT], code=None)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("Not touched", out)
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".claude", "settings.json")))
 
     def test_enter_takes_the_first_good_one(self):
         self.stub("old/python3", (3, 6, 8))

@@ -58,6 +58,15 @@ or an inline copy running `relay.py resolve orchestrator`), `hooks/notify.py` on
 [Desktop notifications](#desktop-notifications)), and the `permissions.allow`
 rules `Bash(plaude-land:*)`, `Bash(plaude-ff:*)`, `Workflow(plaude-step-loop)` and
 `Bash(plaude-thread:*)` (the per-turn thread declaration; see [Desktop notifications](#desktop-notifications)).
+
+Two more groups, both in `templates/settings.json`, are added only on a yes: the tools
+plaude suggests to deny (`permissions.deny`), and its preferences (theme, notifications,
+skills and plugins turned off, and the like). plaude works without either. `install.sh`
+asks one question for each, and Enter means no. `--with-denies` and `--with-preferences`
+answer yes; without a terminal and without the flag nothing is added. Entries you already
+have stay. What was offered is remembered in `~/.claude/plaude-offered.json`, so an update
+asks only about new entries, and one you removed comes back only with the flag.
+
 A hook is recognised by its script name, so an entry pointing elsewhere is left
 as written. It keeps a `.before-plaude-install` copy
 of anything it changes or moves aside, and it does not write a project's

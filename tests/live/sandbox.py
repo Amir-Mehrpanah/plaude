@@ -64,7 +64,7 @@ class Sandbox:
             json.dump({"tui": "fullscreen", "hooks": hooks or {}, "permissions": {
                 "allow": ["Bash(echo:*)"], "ask": ["Bash(touch:*)"]}}, handle)
         out = subprocess.run(["bash", os.path.join(root, "install.sh")], env=self.env,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         self.installed = out.stdout
         if out.returncode:
             raise RuntimeError(out.stdout)

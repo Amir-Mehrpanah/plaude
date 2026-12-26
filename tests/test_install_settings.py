@@ -46,10 +46,10 @@ class InstallSettings(unittest.TestCase):
         os.makedirs(self.config)
         self.path = os.path.join(self.config, "settings.json")
 
-    def install(self):
+    def install(self, *flags):
         env = dict(os.environ, HOME=self.home, CLAUDE_CONFIG_DIR=self.config,
                    PLAUDE_TOOLS=TOOLS)
-        return subprocess.run(["sh", os.path.join(TOOLS, "install.sh")], env=env,
+        return subprocess.run(["sh", os.path.join(TOOLS, "install.sh")] + list(flags), env=env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, universal_newlines=True,
                               cwd=self.home).stdout
@@ -222,7 +222,7 @@ class InstallSettings(unittest.TestCase):
         with open(self.path, "w", encoding="utf-8") as handle:
             json.dump(old, handle)
         out = self.install()
-        self.assertNotIn("added  ", out)
+        self.assertNotIn("\n  added  ", out)
         self.assertEqual(json.loads(self.read()), fresh)
         before, mtime = self.read(), os.stat(self.path).st_mtime_ns
         self.install()
@@ -385,7 +385,7 @@ class InstallSettings(unittest.TestCase):
                          ["Bash(zz:*)", "Bash(aa:*)", "Bash(plaude-ff:*)", "Bash(plaude-land:*)",
                           "Workflow(plaude-step-loop)", "Bash(plaude-thread:*)"])
         self.assertEqual(data["permissions"]["deny"],
-                         ["Bash(rm:*)"] + self.template()["permissions"]["deny"])
+                         ["Bash(rm:*)"])
         with open(self.path + ".before-plaude-install", encoding="utf-8") as handle:
             self.assertEqual(handle.read(), original)
 
@@ -393,8 +393,46 @@ class InstallSettings(unittest.TestCase):
         with open(os.path.join(TOOLS, "templates", "settings.json"), encoding="utf-8") as handle:
             return json.load(handle)
 
-    def test_template_added_to_empty_settings(self):
+    def test_nothing_of_the_template_without_a_terminal_or_flag(self):
         out = self.install()
+        for flag in ("--with-denies", "--with-preferences"):
+            self.assertEqual(out.count("to add them: install.sh " + flag), 1)
+        data = json.loads(self.read())
+        self.assertEqual(sorted(data), ["hooks", "permissions", "statusLine"])
+        self.assertEqual(data["permissions"], {"allow": RULES})
+        # never asked, so it is said again, and a flag adds one group only
+        self.assertIn("install.sh --with-denies", self.install())
+        self.assertNotIn("--with-denies", self.install("--with-denies"))
+        data["permissions"]["deny"] = self.template()["permissions"]["deny"]
+        self.assertEqual(json.loads(self.read()), data)
+
+    def test_an_unknown_flag_writes_nothing(self):
+        self.assertIn("usage: install.sh", self.install("--with-everything"))
+        self.assertEqual(os.listdir(self.config), [])
+
+    def test_a_removed_entry_returns_only_with_the_flag(self):
+        # an earlier plaude added all of it and kept no record
+        original = self.template()
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump(original, handle)
+        self.assertNotIn("not added", self.install())
+        data = json.loads(self.read())
+        for key, value in original.items():
+            if key != "permissions":
+                self.assertEqual(data[key], value)
+        self.assertEqual(data["permissions"]["deny"], original["permissions"]["deny"])
+        gone = data["permissions"]["deny"].pop(0)
+        del data["theme"], data["skillOverrides"]["docs"]
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        self.assertNotIn("not added", self.install())
+        self.assertEqual(json.loads(self.read()), data)
+        out = self.install("--with-denies", "--with-preferences")
+        for name in ("deny " + gone, "theme", "skillOverrides.docs"):
+            self.assertIn("added          " + name + " in ", out)
+
+    def test_template_added_to_empty_settings(self):
+        out = self.install("--with-denies", "--with-preferences")
         template = self.template()
         data = json.loads(self.read())
         for key, value in template.items():
@@ -410,7 +448,7 @@ class InstallSettings(unittest.TestCase):
         original = {"theme": "light", "skillOverrides": {entry: "on", "mine": "off"}}
         with open(self.path, "w", encoding="utf-8") as handle:
             json.dump(original, handle)
-        out = self.install()
+        out = self.install("--with-preferences")
         data = json.loads(self.read())
         self.assertEqual(data["theme"], "light")
         self.assertEqual(data["skillOverrides"][entry], "on")
@@ -425,7 +463,7 @@ class InstallSettings(unittest.TestCase):
         want = self.template()["permissions"]["deny"]
         with open(self.path, "w", encoding="utf-8") as handle:
             json.dump({"permissions": {"deny": ["Bash(rm:*)", want[0]]}}, handle)
-        out = self.install()
+        out = self.install("--with-denies")
         deny = json.loads(self.read())["permissions"]["deny"]
         self.assertEqual(deny, ["Bash(rm:*)"] + want)
         self.assertIn("already        deny " + want[0], out)
