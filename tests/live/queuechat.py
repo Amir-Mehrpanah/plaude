@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A queued task becomes ready while the session is idle, in the installed `claude`:
-python3 tests/live/queue.py
+python3 tests/live/queuechat.py
 
 About a minute; needs tmux and claude, no credential and no network (sandbox.py, fake_api.py).
 A workflow on thread 5 ends with nobody typing; the request Claude Code then makes must name
