@@ -197,17 +197,20 @@ sys.addaudithook(audit)
         self.assertRegex(done.stdout, r"FAIL +plans dir .*gone does not exist")
 
     def test_plans_dir(self):
-        """Only the default folder may be absent."""
+        """Only the default folder may be absent; a loose file in it is no project."""
         plans = os.path.join(self.home, ".claude", "plans")
         shutil.rmtree(plans)
-        found = self.ask("check_dirs(plandoctor.plantree.PLANS_DIR)")
-        self.assertEqual(found, [["ok", "plans dir", plans + " -- no project yet, start one "
-                                                             "with: plaude -n NAME"]])
+        first = ["ok", "plans dir", plans + " -- no project yet, start one with: plaude -n NAME"]
+        self.assertEqual(self.ask("check_dirs(plandoctor.plantree.PLANS_DIR)"), [first])
         self.assertFalse(os.path.exists(plans))
         self.assertEqual(self.ask("check_dirs({!r})".format(plans + "/gone"))[0][0], "FAIL")
         os.symlink(os.path.join(self.tmp, "gone"), plans)
         self.assertEqual(self.ask("check_dirs(plandoctor.plantree.PLANS_DIR)")[0][0], "FAIL")
         os.remove(plans)
+        os.makedirs(plans)
+        with open(os.path.join(plans, "quiet-mapping-fox.md"), "w", encoding="utf-8") as handle:
+            handle.write("# A plan-mode file\n")
+        self.assertEqual(self.ask("check_dirs(plandoctor.plantree.PLANS_DIR)")[0], first)
         os.makedirs(os.path.join(plans, "one"))
         self.assertEqual(self.ask("check_dirs(plandoctor.plantree.PLANS_DIR)")[0],
                          ["ok", "plans dir", plans])

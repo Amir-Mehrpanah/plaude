@@ -616,7 +616,8 @@ def check_dirs(plans_dir):
     found, first = [], ""
     if os.path.abspath(plans_dir) == os.path.abspath(plantree.PLANS_DIR):
         there = os.path.lexists(plans_dir)
-        if not there or not glob.glob(os.path.join(glob.escape(plans_dir), "*")):
+        # A project is a folder: Claude Code's plan mode leaves loose .md files here.
+        if not there or not glob.glob(os.path.join(glob.escape(plans_dir), "*", "")):
             first = " -- no project yet, start one with: plaude -n NAME"
         if not there:
             return [(OK, "plans dir", plans_dir + first)]
