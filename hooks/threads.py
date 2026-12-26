@@ -1564,12 +1564,9 @@ def listing(data, queues=False, marks=False, is_muted=None):
     return out
 
 
-CLOSE_RULE = ("A turn that worked on a thread (declared it, or saw one of its tasks end) "
-              "ends it, when nothing of it runs and no own task of it is open, with "
-              "`plaude-thread <N> --done` (its work is complete: it rings at this turn's "
-              "end) or `plaude-thread <N> --wait \"<what you need>\"` (parked on the user), "
-              "or launches its next step. A turn that only replies or sends a message "
-              "needs no declaration.")
+BLOCK_MAX = 400      # a Stop block's text stays under this many characters
+RULE_POINTER = ('Rule: "Thread sounds (plaude)" in the session-start context; '
+                "live threads: `plaude-thread list`.")
 
 
 def idle_names(data, numbers):
@@ -1579,27 +1576,18 @@ def idle_names(data, numbers):
 
 
 def block_reason(data, stalled=()):
-    """The Stop hook's block reason: the idle threads this turn touched (`stalled`) by
-    name, the rule, so a session that never saw the SessionStart micro skill still learns
-    it, and the live numbering."""
-    lines = listing(data)
-    known = ("Live threads (`plaude-thread list`, most recent first):\n" + "\n".join(lines)
-             if lines else "No live threads in this session.")
-    idle_text = ""
-    if stalled:
-        one = len(stalled) == 1
-        idle_text = ("This turn worked on thread(s) {} and leaves {} empty: nothing runs "
-                     "for {}, no own task is open, and {} neither done nor waiting.\n"
-                     ).format(idle_names(data, stalled),
-                              "its queue" if one else "their queues",
-                              "it" if one else "them", "it is" if one else "they are")
-    return (MARKER + " " + idle_text + CLOSE_RULE + " Declare a thread with the Bash tool, "
-            "`plaude-thread <N> <short label>`, before launching its agents (a launch with "
-            "no declaration since the user's last message is refused). Each thread keeps a queue: its running "
-            "agents and shells, and your own open tasks (`plaude-thread <N> --task "
-            "\"<text>\"`, closed by `--close \"<text>\"`). The done sound (N times) plays "
-            "once, when the queue goes empty. Then end the turn with no further reply.\n"
-            + known)
+    """The Stop hook's block reason, under BLOCK_MAX characters: the idle threads this turn
+    touched (`stalled`; none: the turn declared no thread), the command that fixes it, and
+    one line pointing at the rule. Labels are dropped when they would not fit."""
+    if not stalled:
+        return ("{} This turn declared no thread. Run `plaude-thread <N> <short label>`.\n{}"
+                .format(MARKER, RULE_POINTER))
+    n = stalled[0] if len(stalled) == 1 else "<N>"
+    text = ("{} Not ended: thread(s) {{}}. Run `plaude-thread {} --done`, or "
+            "`plaude-thread {} --wait \"<what you need>\"` if it waits on the user, or launch "
+            "its next step.\n{}").format(MARKER, n, n, RULE_POINTER)
+    named = text.format(idle_names(data, stalled))
+    return named if len(named) < BLOCK_MAX else text.format(", ".join(map(str, stalled)))
 
 
 def nudge(data, stalled):

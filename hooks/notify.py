@@ -403,7 +403,7 @@ def stop_turn(data, project, session, record, start, launched, notices, turn=Non
     notices.idle = older
     if (threadsound.sound_on() and session and not reentered and not unattended()
             and stalled):  # muted or not: mute only silences
-        record["blocked"] = time.time()  # enforced, not asked: back once, with the rule
+        record["blocked"] = time.time()  # enforced, not asked: back once
         notices.reason = "blocked: thread {} idle".format(stalled)
         return threads.block_reason(record, stalled)
     closed = time.time()

@@ -269,21 +269,34 @@ class StopHook(Base):
         self.assertIsNone(self.prompt(env={"CLAUDE_CODE_ENTRYPOINT": "sdk-py"}))
         self.assertIn("red widgets", self.prompt())  # attended, sound on: said
 
-    def test_block_reason_carries_the_rule_and_list(self):
+    def test_block_reason_names_only_what_is_missing(self):
         threads.declare("sess-9", 2, "red widgets", now=time.time() - 3600)
         threads.declare("sess-9", 5, "blue gadgets", now=time.time() - 1800)
-        reason = threads.block_reason(threads.load("sess-9"), [2])
-        self.assertIn("plaude-thread <N> <short label>", reason)
-        self.assertIn("plaude-thread <N> --done", reason)
-        self.assertIn("plaude-thread <N> --wait", reason)
-        self.assertIn("before launching", reason)
-        self.assertIn("only replies or sends a message needs no declaration", reason)
-        self.assertIn("5  blue gadgets\n2  red widgets", reason)
-        self.assertIn("thread(s) 2 (red widgets) and leaves", reason)
-        self.assertIn("leaves its queue empty: nothing runs for it", reason)
-        both = threads.block_reason(threads.load("sess-9"), [2, 5])
-        self.assertIn("leaves their queues empty: nothing runs for them", both)
-        self.assertIn("they are neither done nor waiting", both)
+        record = threads.load("sess-9")
+        reason = threads.block_reason(record, [2])
+        self.assertIn("thread(s) 2 (red widgets).", reason)
+        self.assertIn("`plaude-thread 2 --done`", reason)
+        self.assertIn("`plaude-thread 2 --wait ", reason)
+        self.assertNotIn("blue gadgets", reason)
+        self.assertEqual(reason.split("\n")[1:], [threads.RULE_POINTER])
+        both = threads.block_reason(record, [2, 5])
+        self.assertIn("thread(s) 2 (red widgets), 5 (blue gadgets).", both)
+        self.assertIn("`plaude-thread <N> --done`", both)
+        undeclared = threads.block_reason(threads.sanitize({}))
+        self.assertIn("declared no thread", undeclared)
+        self.assertIn("`plaude-thread <N> <short label>`", undeclared)
+        self.assertEqual(undeclared.split("\n")[1:], [threads.RULE_POINTER])
+
+    def test_every_block_reason_is_under_400_characters(self):
+        for label in ("x", "{0} {braces}", "w" * threads.LABEL_MAX, "w" * 1000):
+            record = {"threads": {str(n): {"label": label} for n in range(1, 10)}}
+            for count in range(threads.MAX_THREADS + 1):
+                stalled = list(range(1, count + 1))
+                reason = threads.block_reason(record, stalled)
+                self.assertLess(len(reason), 400, (label, count))
+                self.assertTrue(reason.startswith(threads.MARKER))
+                for n in stalled:  # every one is named, with or without its label
+                    self.assertRegex(reason.split("\n")[0], r"[ ,]{}\b".format(n))
 
     def test_own_task_ended_this_turn_left_idle_blocks(self):
         # a thread opened in an earlier turn whose task ended during this turn and that
@@ -316,7 +329,6 @@ class StopHook(Base):
         played = self.stop()
         self.assertIsNone(self.out)
         self.assertEqual(played, ["canberra-gtk-play -f " + self.src])  # the plain notice
-        self.assertIn("No live threads", threads.block_reason(threads.sanitize({})))
 
     def test_done_this_turn_plays_n(self):
         transcript = self.transcript(time.time() - 60)

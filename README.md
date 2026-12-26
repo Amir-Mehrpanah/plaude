@@ -411,7 +411,8 @@ the end of a long turn, as before threads.
 The contract: a turn that worked on a thread ends it with `--done` or `--wait` when nothing
 of it runs; a turn that only replies or sends a message needs no declaration. It is enforced
 for the threads the turn worked on only: a main-session `Stop` answers
-`{"decision": "block"}` once, with the rule, those threads and the live list, when a thread
+`{"decision": "block"}` once, in under 400 characters (those threads, the commands that end
+them, a pointer to the rule), when a thread
 declared since the turn's last user prompt, or one whose task ended during the turn, is idle
 (its queue empty, neither `--done` nor `--wait`: it would stall silently). A blocked `Stop`
 rings nothing; the `Stop` that follows (`stop_hook_active`) never blocks and rings only
