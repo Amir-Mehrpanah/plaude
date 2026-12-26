@@ -10,6 +10,7 @@ the call (exit 2) with one line on stderr. Keep it closed whatever changes in th
 """
 import collections
 import os
+import re
 
 import rules
 
@@ -121,6 +122,13 @@ def old_commands(tools, script, args="", closed=False):
         if closed:
             out.append(command_for(base, script, args))
     return out
+
+
+def is_old(command, tools, script, args="", closed=False):
+    """Whether `command` is one of old_commands(), whichever Python it names: /usr/bin/python3
+    or python3.11 reads as python3."""
+    plain = re.sub(r"(^|; )(\S*/)?python(3(\.\d+)?)? ", r"\1python3 ", command or "", count=1)
+    return bool({command, plain} & set(old_commands(tools, script, args, closed)))
 
 
 # What a closed row's command says; the shell fills in $e, the cause.

@@ -66,6 +66,8 @@ let signature = ''
 let ring = ''
 let isStarted = false
 let refreshing: Promise<void> | null = null
+/** The failures of the model the user was told of. */
+const told = new Set<string>()
 /** The messages typed in this run: their row -> the chat they were sent in. */
 let typed: Record<string, number> = {}
 /** What was sent and has no row in the transcript yet, oldest first. prompt.submit runs at Enter
@@ -89,6 +91,9 @@ const streams: Record<string, string> = {}
 const waitLine = (question: string): string => `? Waiting for you${question === '' ? '' : `: ${question}`}`
 
 const run = ($: EngineInterface, argv: string[]) => $.process.run(argv, { timeoutMs: 20000 })
+/** plaude's scripts run on the Python install.sh chose: python3 may be too old for them. */
+const python = ($: EngineInterface, argv: string[]) =>
+  run($, ['sh', '-c', 'exec ~/.local/bin/plaude-python "$@"', 'sh', ...argv])
 const root = ($: EngineInterface): string => `${$.plugin.root}/../..`
 const log = ($: EngineInterface, text: string) => $.ui.log(text, { to: 'debug' })
 
@@ -196,11 +201,20 @@ const records = (): string => `${transcript.replace(/\/projects\/.*$/, '')}/plau
 /** Reads the model again if anything changed; one at a time, a caller meanwhile waits for it. */
 function refresh($: EngineInterface): Promise<void> {
   refreshing ??= readModel($)
-    .catch(error => void log($, `model: ${error}`))
+    .catch(error => failed($, String(error)))
     .finally(() => {
       refreshing = null
     })
   return refreshing
+}
+
+/** Tells the user, once per failure: the model is read again at every poll. */
+async function failed($: EngineInterface, detail: string): Promise<void> {
+  await log($, `model failed: ${detail}`)
+  const line = (detail.split('\n').pop() ?? '').slice(0, 120)
+  if (told.has(line)) return
+  told.add(line)
+  $.ui.toast(`Thread chat failed: ${line}`)
 }
 
 async function readModel($: EngineInterface): Promise<void> {
@@ -208,11 +222,8 @@ async function readModel($: EngineInterface): Promise<void> {
   const id = session
   const now = await stamp($)
   if (now === signature) return
-  const out = await run($, ['python3', `${root($)}/hooks/threadchat.py`, id, transcript, JSON.stringify(typed)])
-  if (out.exitCode !== 0) {
-    await log($, `model failed: ${out.stderr.slice(-300)}`)
-    return
-  }
+  const out = await python($, [`${root($)}/hooks/threadchat.py`, id, transcript, JSON.stringify(typed)])
+  if (out.exitCode !== 0) throw new Error(out.stderr.trim().slice(-300) || `exit ${out.exitCode}`)
   if (id !== session) return
   signature = now
   const model = JSON.parse(out.stdout) as ThreadChatModel

@@ -138,7 +138,8 @@ class InstallSettings(unittest.TestCase):
         with open(self.path, "w", encoding="utf-8") as handle:
             json.dump(original, handle)
         out = self.install()
-        self.assertIn("already        hook orchestrator-no-edits.py", out)
+        self.assertIn("kept           your edited hook python3.11 /elsewhere/orchestrator-no-edits.py", out)
+        self.assertNotIn("already        hook orchestrator-no-edits.py", out)
         self.assertIn("added          the planner hook on PreToolUse", out)
         data = json.loads(self.read())
         self.assertEqual(data["hooks"]["SessionStart"][:1], original["hooks"]["SessionStart"])
@@ -167,7 +168,7 @@ class InstallSettings(unittest.TestCase):
 
     def test_plain_entries_are_rewritten_fail_open(self):
         plain = "python3 " + os.path.join(TOOLS, "hooks", "orchestrator-no-edits.py")
-        edited = "python3.11 " + os.path.join(TOOLS, "hooks", "planner-owns-plans.py")
+        edited = "python3 -u " + os.path.join(TOOLS, "hooks", "planner-owns-plans.py")
         original = {"hooks": {"PreToolUse": [
             {"matcher": "Bash", "hooks": [{"type": "command", "command": plain}]},
             {"matcher": "Edit", "hooks": [{"type": "command", "command": edited}]}]}}
@@ -177,6 +178,24 @@ class InstallSettings(unittest.TestCase):
         self.assertIn("updated        hook orchestrator-no-edits.py on PreToolUse", out)
         self.assertEqual(self.commands()[:2],
                          [guarded("hooks/orchestrator-no-edits.py"), edited])
+
+    def test_an_entry_of_plaudes_on_another_python_is_rewritten(self):
+        script = os.path.join(TOOLS, "hooks", "planner-owns-plans.py")
+        theirs = "/usr/bin/python3 /srv/mine.py"
+        for python in ("/usr/bin/python3", "python3.6", "/opt/bin/python3.11", "python"):
+            with self.subTest(python):
+                with open(self.path, "w", encoding="utf-8") as handle:
+                    json.dump({"hooks": {"PreToolUse": [{"hooks": [
+                        {"type": "command", "command": command}]}
+                        for command in (theirs, python + " " + script)]}}, handle)
+                self.assertIn("updated        hook planner-owns-plans.py on PreToolUse (command)",
+                              self.install())
+                self.assertEqual(self.commands()[:2],
+                                 [theirs, guarded("hooks/planner-owns-plans.py")])
+                self.assertEqual(sum("planner-owns" in c for c in self.commands()), 1)
+                before = self.read()
+                self.install()
+                self.assertEqual(self.read(), before)
 
     def test_an_earlier_install_is_migrated_in_place(self):
         # a fresh install, its commands turned back into the old ones, alternately plain
@@ -324,7 +343,7 @@ class InstallSettings(unittest.TestCase):
         entry = lambda command: {"type": "command", "command": command, "timeout": 7}
         mine = {"matcher": "Agent", "hooks": [entry("mine.sh")]}
         edited = {"matcher": "Read", "hooks": [
-            entry("python3.11 " + os.path.join(TOOLS, "hooks/memory-gate.py"))]}
+            entry("python3 -u " + os.path.join(TOOLS, "hooks/memory-gate.py"))]}
         with open(self.path, "w", encoding="utf-8") as handle:
             json.dump({"hooks": {"PreToolUse": [
                 mine, edited,
@@ -461,7 +480,7 @@ class RemovedInterface(unittest.TestCase):
         absolute = os.path.join(self.tools, "hooks", "notify.py")
         run = lambda command: {"type": "command", "command": command, "timeout": 10}
         mine = run("echo tabhint.py")
-        edited = run("python3.11 " + script)
+        edited = run("python3 -u " + script)
         self.settings([{"hooks": [run("[ -f {0} ] || exit 0; python3 {0}".format(script))]},
                        {"hooks": [mine, run("python3 " + script)]},
                        {"hooks": [edited]},
@@ -473,7 +492,7 @@ class RemovedInterface(unittest.TestCase):
             "skills/kw/node_modules/a.js")]
         out = self.install()
         self.assertEqual(out.count("removed        hook tabhint.py on UserPromptSubmit"), 2)
-        self.assertIn("kept           your edited hook python3.11 " + script, out)
+        self.assertIn("kept           your edited hook python3 -u " + script, out)
         self.assertIn("removed        {}/node_modules".format(self.tui), out)
         prompts = self.settings()
         self.assertEqual(prompts[:2], [{"hooks": [mine]}, {"hooks": [edited]}])

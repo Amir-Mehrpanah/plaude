@@ -655,18 +655,18 @@ import hooktable  # noqa: E402
 
 def migrate(hook):
     """Bring plaude's own entry of one row to the table's command and matcher, in place.
-    Own is an entry whose command plaude wrote, now or earlier (hooktable.old_commands);
+    Own is an entry whose command plaude wrote, now or earlier (hooktable.is_old);
     an entry the user edited (any other command) is left as written. A repeat is dropped,
     and an entry in a group with the user's hooks moves out before its matcher changes."""
     global changed
     new = hooktable.command_for(tools, hook.script, hook.args, hook.closed)
-    own = [new] + hooktable.old_commands(tools, hook.script, hook.args, hook.closed)
     name = "hook " + os.path.basename(hook.script) + hook.args + " on " + hook.event
     groups = hooks.get(hook.event, [])
     seen = False
     for group in list(groups):
         for entry in list(group.get("hooks", [])):
-            if entry.get("command") not in own:
+            if entry.get("command") != new and not hooktable.is_old(
+                    entry.get("command"), tools, hook.script, hook.args, hook.closed):
                 continue
             if seen:
                 group["hooks"].remove(entry)
@@ -728,7 +728,7 @@ def drop_tabhint():
     for group in list(prompts):
         found = group.get("hooks", [])
         kept = [entry for entry in found
-                if entry.get("command") not in hooktable.old_commands(tools, script)]
+                if not hooktable.is_old(entry.get("command"), tools, script)]
         if len(kept) != len(found):
             say("removed", "hook tabhint.py on UserPromptSubmit (no longer shipped)")
             changed = True
@@ -755,8 +755,11 @@ for hook in hooktable.HOOKS:
                 entry["timeout"] = 30
         say("raised", "the planner hook's timeout to 30s on " + hook.event)
         changed = True
-    elif ours:
+    elif hooktable.entry(tools, hook)["hooks"][0]["command"] in [e["command"] for e in ours]:
         say("already", hook.label)
+    elif ours:
+        for entry in ours:
+            say("kept", "your edited hook " + entry["command"])
     else:
         hooks.setdefault(hook.event, []).append(hooktable.entry(tools, hook))
         say("added", hook.label)

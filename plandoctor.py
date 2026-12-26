@@ -170,8 +170,9 @@ def installed_hooks():
     return found
 
 
-def probe_python(name, python):
-    """One finding: the interpreter behind `python` and its version, or what to do."""
+def probe_python(name, python, scripts=()):
+    """One finding: the interpreter behind `python` and its version, or what to do. `scripts`
+    are the hooks whose settings.json entries name it, unless it is the wrapper."""
     if shutil.which(python) is None:
         return (FAIL, name, "{} is missing -- {}".format(python, RERUN))
     code, out, err = capture([python, "-c", "import sys; print(sys.executable); "
@@ -183,7 +184,12 @@ def probe_python(name, python):
     where, version = said[-2:]
     detail = "{} -> {}, {}".format(python, where, version)
     if tuple(int(part) for part in version.split(".")[:2]) < FLOOR:
-        return (FAIL, name, "{} -- below the {}.{} floor: {}".format(detail, *FLOOR, RERUN))
+        todo = RERUN
+        if scripts:
+            detail = "{}{}: {}".format(os.path.basename(scripts[0]), " (and {} more)".format(
+                len(scripts) - 1) if len(scripts) > 1 else "", detail)
+            todo = "run install.sh, or remove that entry from settings.json if it stays"
+        return (FAIL, name, "{} -- below the {}.{} floor: {}".format(detail, *FLOOR, todo))
     return (OK, name, detail)
 
 
@@ -219,7 +225,8 @@ def check_binding_python(ui):
     elif wrapper not in hooks:
         found.append((WARN, "binding python", chosen + " -- no plaude-python: run install.sh"))
     for python in pythons:
-        finding = probe_python("binding python" if python == wrapper else "hook python", python)
+        finding = (probe_python("binding python", python) if python == wrapper
+                   else probe_python("hook python", python, hooks.get(python, ())))
         found.append(finding)
         if finding[0] == OK and python in hooks:
             found.append(probe_hooks(python, hooks[python]))

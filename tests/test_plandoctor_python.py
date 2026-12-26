@@ -94,7 +94,7 @@ class Doctor(base.InstallPython):
         """The interpreter is read from the commands, not assumed to be the wrapper."""
         old = self.stub("old/python3", (3, 6, 8), on_path=False)
         self.settings(lambda text: text.replace("~/.local/bin/plaude-python", old))
-        self.one_failure(old, "3.6.8")
+        self.one_failure(old, "3.6.8", ".py (and ", "remove that entry from settings.json")
 
     def test_hook_of_another_tool(self):
         """Not plaude's, whether its folder is there or gone."""

@@ -1,6 +1,7 @@
 """The Claude Code mods plaude ships (`mods/`) reach every session it starts, via `--plugin-dir`."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,29 @@ class ShippedMods(unittest.TestCase):
     def test_mods_dir_is_beside_plantui(self):
         self.assertEqual(os.path.realpath(plantui.MODS_DIR), os.path.realpath(os.path.join(ROOT, "mods")))
         self.assertEqual(plantui.MODS, ("footer-gap", "thread-chat"))
+
+
+class ModPython(unittest.TestCase):
+    def test_the_script_runs_on_the_wrapper_not_on_python3(self):
+        with open(os.path.join(ROOT, "mods", "thread-chat", "hooks", "register.tsx"),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertNotIn("'python3'", text)
+        self.assertIn("await python($, [`${root($)}/hooks/threadchat.py`", text)
+        shell = re.search(r"\['sh', '-c', '([^']*)', 'sh', \.\.\.argv\]", text).group(1)
+        with tempfile.TemporaryDirectory() as home:
+            for name, body in ((".local/bin/plaude-python", 'printf "%s\\n" "$@"'),
+                               ("old/python3", "exit 1")):
+                path = os.path.join(home, name)
+                os.makedirs(os.path.dirname(path))
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write("#!/bin/sh\n" + body + "\n")
+                os.chmod(path, 0o755)
+            done = subprocess.run(
+                ["sh", "-c", shell, "sh", "/a b/threadchat.py", '{"x": 1}'],
+                env=dict(os.environ, HOME=home, PATH=home + "/old:" + os.environ["PATH"]),
+                stdout=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual((done.returncode, done.stdout), (0, '/a b/threadchat.py\n{"x": 1}\n'))
 
 
 class LaunchCarriesMods(unittest.TestCase):
