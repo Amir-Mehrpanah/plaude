@@ -187,6 +187,48 @@ class Module(Base):
         plantui.open_log()
         plantui.log_error("x")
 
+    def shares_only_errors(self):
+        """A debug line now goes nowhere near the shared log; an error still gets there."""
+        plantui.log("copied text")
+        self.assertEqual(read(self.fallback), "")
+        plantui.log_error("the failure")
+        plantui.log("copied text")
+        self.assertRegex(read(self.fallback), "^" + RECORD + "the failure\n$")
+
+    def test_no_debug_line_is_shared_before_the_tree_is_known(self):
+        plantui.open_log()
+        self.shares_only_errors()
+
+    def test_no_debug_line_is_shared_from_a_read_only_tree(self):
+        self.read_only(self.tree)
+        plantui.use_plans_dir(self.tree)
+        plantui.open_log()
+        self.shares_only_errors()
+
+    def test_no_debug_line_is_shared_from_an_unwritable_state_directory(self):
+        plantui.use_plans_dir(self.tree)
+        self.read_only(os.path.dirname(self.log))
+        plantui.open_log()
+        self.shares_only_errors()
+
+    def test_no_debug_line_is_shared_when_the_log_cannot_be_reopened_to_rotate(self):
+        plantui.use_plans_dir(self.tree)
+        plantui.open_log()
+        plantui.log("z" * 400)
+        self.read_only(self.log)
+        self.read_only(os.path.dirname(self.log))
+        with mock.patch.object(plantui, "LOG_MAX_BYTES", 300):
+            self.shares_only_errors()
+        self.assertNotIn("copied text", read(self.log))
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "no /dev/full")
+    def test_no_debug_line_is_shared_when_the_disk_fills_during_a_run(self):
+        plantui.use_plans_dir(self.tree)
+        os.symlink("/dev/full", self.log)
+        plantui.open_log()
+        self.assertIsNotNone(plantui._LOG)
+        self.shares_only_errors()
+
     @unittest.skipUnless(os.path.exists("/dev/full"), "no /dev/full")
     def test_a_full_disk_stops_nothing(self):
         def full(path):
@@ -382,6 +424,13 @@ class Start(Base):
         self.assertIn("plaude -d: the tree has live sessions", shown)
         for hidden in ("plan-private", self.socket, "demo"):
             self.assertNotIn(hidden, shown)
+
+    def test_a_session_on_a_read_only_tree_shares_no_debug_line(self):
+        self.read_only(self.tree)
+        status, said = self.start(until=self.attached)
+        self.assertIsNone(status, said)
+        # It attached because the tree was drawn, which is after the first debug line.
+        self.assertNotIn(" debug ", read(self.fallback))
 
     def test_read_only_tree_and_config_dir_still_start(self):
         for path in (self.tree, self.plans, self.config):

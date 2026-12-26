@@ -3233,11 +3233,12 @@ class Refused(SystemExit):
 
 
 def fallback_log():
-    """The log of a run whose tree is not known or not writable."""
+    """Where an ERROR record goes when the tree is not known or not writable. Every
+    project's fenced session may read it, so only `log_error` writes to it."""
     return os.path.join(plantree.claude_dir(), "plaude-logs", LOG_NAME)
 
 
-def log_paths():
+def error_paths():
     return ([state_path(LOG_NAME)] if _TREE_KNOWN else []) + [fallback_log()]
 
 
@@ -3261,17 +3262,18 @@ def log_line(kind, text):
 
 
 def open_log():
-    """One handle for the run -- opening the file per keystroke is felt as lag."""
+    """One handle for the run -- opening the file per keystroke is felt as lag. Debug
+    lines hold keys and copied text: they go to the tree's own log or nowhere."""
     global _LOG
     if _LOG is not None:
         _LOG.close()
     _LOG = None
-    for path in log_paths():
-        try:
-            _LOG = open_append(path)
-            return
-        except OSError:
-            pass
+    if not _TREE_KNOWN:
+        return
+    try:
+        _LOG = open_append(state_path(LOG_NAME))
+    except OSError:
+        pass
 
 
 def log(text):
@@ -3291,7 +3293,7 @@ def log_error(text):
     line = log_line("ERROR", "pid={}{} {}".format(
         os.getpid(), " start=" + _START_ID if _START_ID else "",
         tilde(text.strip())[:ERROR_CHARS]))
-    for path in log_paths():
+    for path in error_paths():
         try:
             with open_append(path) as handle:
                 handle.write(line)
@@ -3974,7 +3976,7 @@ def wait_for_start(start_id):
     else:
         return
     mark = " start={} ".format(start_id)
-    reasons = [line.split(mark, 1)[1] for line in error_records(log_paths()) if mark in line]
+    reasons = [line.split(mark, 1)[1] for line in error_records(error_paths()) if mark in line]
     if reasons:
         said = "plaude stopped at start: " + reasons[-1].replace(" | ", "\n")
     else:
