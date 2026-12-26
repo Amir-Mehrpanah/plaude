@@ -59,6 +59,17 @@ fi
 
 say() { printf '  %-14s %s\n' "$1" "$2"; }
 
+# Move a file out of the way; an earlier copy is never overwritten.
+aside() {
+    copy="$1$BACKUP_SUFFIX"
+    number=1
+    while [ -e "$copy" ] || [ -L "$copy" ]; do
+        number=$((number + 1))
+        copy="$1$BACKUP_SUFFIX-$number"
+    done
+    mv "$1" "$copy" && say "kept a copy" "$copy"
+}
+
 link() {
     # `$2` becomes a symlink to `$1`. An existing symlink already pointing there is
     # left alone; an existing *file* is compared before anything happens to it --
@@ -74,8 +85,7 @@ link() {
         if cmp -s "$path" "$target"; then
             rm -f "$path"
         else
-            mv -f "$path" "$path$BACKUP_SUFFIX" || return 1
-            say "kept a copy" "$path$BACKUP_SUFFIX"
+            aside "$path" || return 1
         fi
     fi
     ln -sfn "$target" "$path" && say "linked" "$path"
@@ -417,8 +427,7 @@ exec '$quoted' \"\$@\""
         return
     fi
     if [ -e "$2" ] && ! grep -q "^# Written by plaude's install.sh" "$2"; then
-        mv -f "$2" "$2$BACKUP_SUFFIX" || return 1
-        say "kept a copy" "$2$BACKUP_SUFFIX"
+        aside "$2" || return 1
     fi
     printf '%s\n' "$text" > "$2.tmp" && chmod 755 "$2.tmp" \
         && mv -f "$2.tmp" "$2" && say "wrote" "$2 -> $3"
@@ -458,10 +467,15 @@ done
 "$PY" "$TOOLS/hooks/threadagents.py" "$CONFIG/agents" || exit 1
 # The contract `STATUS_LINE_RE` and friends parse, and the writer of the
 # per-session JSON that plaude prefers over scraping a pane. The name is a common one: a
-# script there that is not plaude's (every copy of plaude's names it) stays, and plaude's
-# is then run from the checkout.
+# script there that is not plaude's, or is an edited copy of it, stays, and plaude's is
+# then run from the checkout.
+shipped_statusline() {  # is $1 the checkout's script, or any version its git history holds?
+    cmp -s "$1" "$TOOLS/statusline-command.sh" && return
+    blob="$(git hash-object --no-filters "$1" 2>/dev/null)" && [ -n "$blob" ] || return 1
+    [ -n "$(git -C "$TOOLS" log -1 --format=%h --find-object="$blob" -- statusline-command.sh 2>/dev/null)" ]
+}
 STATUSLINE_PATH="$CONFIG/statusline-command.sh"
-if [ -e "$STATUSLINE_PATH" ] && ! grep -q plaude "$STATUSLINE_PATH"; then
+if [ -e "$STATUSLINE_PATH" ] && ! shipped_statusline "$STATUSLINE_PATH"; then
     say "kept" "your $STATUSLINE_PATH"
     STATUSLINE_PATH="$TOOLS/statusline-command.sh"
 else

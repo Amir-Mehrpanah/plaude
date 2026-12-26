@@ -465,17 +465,50 @@ class InstallSettings(unittest.TestCase):
 
     def test_a_script_of_the_users_under_plaudes_name_stays(self):
         path = os.path.join(self.config, "statusline-command.sh")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write("echo mine\n")
-        other = self.status({"type": "command", "command": "bash " + path})
-        self.assertIn("kept           your statusLine", self.install())
-        self.assertEqual(self.status(), other)
+        with open(os.path.join(TOOLS, "statusline-command.sh"), encoding="utf-8") as handle:
+            edited = handle.read() + "echo mine\n"
+        mine = "# my line, shows plaude tree too\necho mine\n"
+        for text in (edited, mine):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            other = self.status({"type": "command", "command": "bash " + path})
+            self.assertIn("kept           your statusLine", self.install())
+            self.assertEqual(self.status(), other)
+            with open(path, encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), text)
         self.install("--with-statusline")
         self.assertEqual(self.status()["command"],
                          "bash " + os.path.join(TOOLS, "statusline-command.sh"))
         with open(path, encoding="utf-8") as handle:
-            self.assertEqual(handle.read(), "echo mine\n")
+            self.assertEqual(handle.read(), mine)
         self.assertIn("already        statusLine", self.install())
+
+    def test_an_earlier_shipped_script_is_updated(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", TOOLS] + list(args), stdout=subprocess.PIPE,
+                                  check=True).stdout
+        name = "statusline-command.sh"
+        old = git("show", git("log", "--format=%h", "--", name).decode().split()[-1] + ":" + name)
+        path = os.path.join(self.config, name)
+        with open(os.path.join(TOOLS, name), "rb") as handle:
+            self.assertNotEqual(handle.read(), old)
+        with open(path, "wb") as handle:
+            handle.write(old)
+        self.install()
+        self.assertEqual(os.readlink(path), os.path.join(TOOLS, name))
+
+    def test_a_file_moved_aside_never_overwrites_an_earlier_copy(self):
+        path = os.path.join(self.config, "agents", "planner.md")
+        os.makedirs(os.path.dirname(path))
+        for text in ("first", "second", "third"):
+            if os.path.lexists(path):
+                os.remove(path)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            self.install()
+        for end, text in (("", "first"), ("-2", "second"), ("-3", "third")):
+            with open(path + ".before-plaude-install" + end, encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), text)
 
     def test_each_changing_install_keeps_its_own_copy(self):
         self.status({"type": "command", "command": "npx other"})

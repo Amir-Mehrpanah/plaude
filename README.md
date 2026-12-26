@@ -69,13 +69,13 @@ asks only about new entries, and one you removed comes back only with the flag.
 
 A `statusLine` that is not plaude's is replaced only on a yes at the same kind of question,
 or with `--with-statusline`. If you keep yours, plaude cannot show a session's model, context
-left and usage limits. A `~/.claude/statusline-command.sh` of your own is never replaced:
-plaude's is then run from the checkout.
+left and usage limits. A `~/.claude/statusline-command.sh` you wrote or edited is
+never replaced: plaude's is then run from the checkout.
 
 A hook is recognised by its script name, so an entry pointing elsewhere is left
 as written. It keeps a `.before-plaude-install` copy
-of anything it changes or moves aside (each install that changes `settings.json` keeps
-its own: `-2`, `-3` and so on follow, and none is overwritten), and it does not write a project's
+of anything it changes or moves aside (later copies end in `-2`, `-3` and so on, and
+none is overwritten), and it does not write a project's
 `.claude/settings.json`, because the plan-tree SessionStart hook is per project
 and lives in the project it fences. It ends by running `plans doctor`, and exits
 with its status.
