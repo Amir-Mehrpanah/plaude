@@ -30,11 +30,13 @@ import argparse
 import atexit
 import base64
 import curses
+import datetime
 import functools
 import hashlib
 import json
 import math
 import os
+import platform
 import pwd
 import re
 import shlex
@@ -45,7 +47,9 @@ import struct
 import subprocess
 import sys
 import time
+import traceback
 import unicodedata
+import uuid
 
 # ncurses otherwise waits a full second on a bare Escape before reporting it.
 os.environ.setdefault("ESCDELAY", "25")
@@ -708,23 +712,32 @@ def tmux_conf():
     return TMUX_CONF if os.path.exists(TMUX_CONF) else TMUX_CONF_TEMPLATE
 
 
-def tmux(*args, ambient=False):
+def tmux(*args, ambient=False, must=None):
     """`ambient` asks the server this terminal is *on* rather than the one this
     tree's sessions live on -- the two differ whenever a `plaude` pointed at one
     tree is run from inside another's session, and only questions about the
-    terminal itself want the ambient one."""
+    terminal itself want the ambient one. `must` names the subcommand of a call whose
+    failure is worth an ERROR record: many others fail as an answer."""
+    global _TMUX_SAID
     try:
         # Any call may be the one that starts the server, whose environment every
         # later session inherits: never a session-only variable (SESSION_ONLY_ENV).
         done = subprocess.run(
             (["tmux"] + list(args)) if ambient else tmux_argv(*args),
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE if must else subprocess.DEVNULL,
             universal_newlines=True,
+            errors="replace" if must else None,
             env=plantree.detached_env(),
         )
-    except OSError:
+    except OSError as problem:
+        if must:
+            _TMUX_SAID = "tmux cannot run ({})".format(problem.strerror)
+            log_error("tmux {} failed: {}".format(must, _TMUX_SAID))
         return 1, ""
+    if must and done.returncode != 0:
+        _TMUX_SAID = (done.stderr or "").strip() or "status {}".format(done.returncode)
+        log_error("tmux {} failed: {}".format(must, _TMUX_SAID))
     return done.returncode, done.stdout or ""
 
 
@@ -1899,7 +1912,8 @@ def use_plans_dir(plans_dir):
     three separate process entry points -- the TUI itself, a `--key` press, and
     `--kill-plaude-queue-check` -- and none of the latter two is on a path that
     carries the tree with it. Every entry point calls this instead."""
-    global _SOCKET, _STATE_DIR, _PLANS_DIR
+    global _SOCKET, _STATE_DIR, _PLANS_DIR, _TREE_KNOWN
+    _TREE_KNOWN = True
     _PLANS_DIR = plans_dir
     _STATE_DIR = os.path.join(plans_dir, STATE_DIR)
     _SOCKET = instance_socket(plans_dir)
@@ -3177,32 +3191,204 @@ def show_queue_list(stdscr, host, queue, now, redraw=None):
         # without the tree behind it vanishing mid-visit too.
 
 
+LOG_NAME = "plaude.log"
+LOG_MAX_BYTES = 1 << 20
+LOG_STAMP = "%Y-%m-%d %H:%M:%S %z"
+# Only `log_error` writes ERROR in this place; every other line has `debug` there.
+ERROR_RE = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}) ERROR ")
+ERROR_CHARS = 300
+ERRORS_SHOWN = 5
 _LOG = None
+# Whether `use_plans_dir` has run: before it the tree's own log is not known.
+_TREE_KNOWN = False
+# The id the outer process gave the session it started (`--start-id`), on its records.
+_START_ID = None
+# The session option that holds that id once the tree has been drawn.
+READY_OPTION = "@plaude-ready"
+START_SECONDS = 5.0
+# What tmux said of the last failed `tmux(must=...)`.
+_TMUX_SAID = ""
+
+
+class Reported(SystemExit):
+    """An exit whose cause already has its ERROR record."""
+
+
+def fallback_log():
+    """The log of a run whose tree is not known or not writable."""
+    return os.path.join(plantree.claude_dir(), "plaude-logs", LOG_NAME)
+
+
+def log_paths():
+    return ([state_path(LOG_NAME)] if _TREE_KNOWN else []) + [fallback_log()]
+
+
+def open_append(path):
+    """PATH open for appending, rotated first when it is full. Unbuffered, so that a
+    full disk fails the write at hand and nothing later."""
+    try:
+        if os.path.getsize(path) > LOG_MAX_BYTES:
+            os.replace(path, path + ".1")
+    except OSError:
+        pass
+    if path == fallback_log():
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    return open(path, "ab", buffering=0)
+
+
+def log_line(kind, text):
+    text = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", text.replace("\n", " | "))
+    return "{} {} {}\n".format(time.strftime(LOG_STAMP), kind, text).encode(
+        "utf-8", "backslashreplace")
 
 
 def open_log():
     """One handle for the run -- opening the file per keystroke is felt as lag."""
     global _LOG
-    log = state_path("plaude.log")
-    try:
-        if os.path.getsize(log) > 1 << 20:
-            os.remove(log)
-    except OSError:
-        pass
-    try:
-        _LOG = open(log, "a", encoding="utf-8")
-    except OSError:
-        _LOG = None
+    if _LOG is not None:
+        _LOG.close()
+    _LOG = None
+    for path in log_paths():
+        try:
+            _LOG = open_append(path)
+            return
+        except OSError:
+            pass
 
 
 def log(text):
     if _LOG is None:
         return
     try:
-        _LOG.write("{} {}\n".format(time.strftime("%H:%M:%S"), text))
-        _LOG.flush()
+        if os.fstat(_LOG.fileno()).st_size > LOG_MAX_BYTES:
+            open_log()
+        if _LOG is not None:
+            _LOG.write(log_line("debug", text))
     except (OSError, ValueError):
         pass
+
+
+def log_error(text):
+    """One ERROR record, in the first log that takes it. Never raises."""
+    line = log_line("ERROR", "pid={}{} {}".format(
+        os.getpid(), " start=" + _START_ID if _START_ID else "",
+        tilde(text.strip())[:ERROR_CHARS]))
+    for path in log_paths():
+        try:
+            with open_append(path) as handle:
+                handle.write(line)
+            return
+        except OSError:
+            pass
+
+
+def tilde(text):
+    """TEXT with the home directory as `~`."""
+    home = os.path.expanduser("~")
+    for path in {home, os.path.realpath(home)}:
+        if path.startswith("/") and path != "/":
+            text = re.sub(re.escape(path) + r"(?![\w.-])", "~", text)
+    return text
+
+
+def exit_text(message):
+    """A `sys.exit` message without its lists of the other trees: a fenced session
+    reads the fallback log too."""
+    return "\n".join(line for line in message.splitlines()
+                     if not line.startswith(("instances:", "projects:")))
+
+
+def exception_text(problem):
+    """The type and where it was raised. The message only of kinds that cannot quote a
+    plan, a prompt or a command line."""
+    what = type(problem).__name__
+    if isinstance(problem, OSError):
+        what += ": " + ": ".join(str(part) for part in (problem.strerror, problem.filename)
+                                 if part)
+    elif isinstance(problem, (curses.error, ImportError)):
+        what += ": " + str(problem)
+    frames = traceback.extract_tb(problem.__traceback__)[-4:]
+    return what + " at " + " < ".join("{}:{} {}".format(
+        os.path.basename(at.filename), at.lineno, at.name) for at in reversed(frames))
+
+
+def logged(call, *args):
+    """CALL(*ARGS), with an ERROR record when it fails; the failure goes on unchanged.
+    A numeric exit is an answer or a usage error, not a failure."""
+    try:
+        return call(*args)
+    except Reported:
+        raise
+    except SystemExit as leaving:
+        if isinstance(leaving.code, str):
+            log_error(exit_text(leaving.code))
+        raise
+    except Exception as problem:
+        log_error(exception_text(problem))
+        raise
+
+
+def error_records(paths):
+    """The ERROR records of the logs at PATHS and of their rotated halves, oldest first."""
+    found = []
+    for path in paths:
+        for name in (path + ".1", path):
+            try:
+                with open(name, encoding="utf-8", errors="replace") as handle:
+                    for line in handle:
+                        at = ERROR_RE.match(line)
+                        if at:
+                            found.append((time_of(at.group(1)), line.rstrip("\n")))
+            except OSError:
+                pass
+    return [line for _, line in sorted(found, key=lambda record: record[0])]
+
+
+def time_of(stamp):
+    try:
+        return datetime.datetime.strptime(stamp, LOG_STAMP).timestamp()
+    except (ValueError, OverflowError):
+        return 0.0
+
+
+def log_command():
+    """The command that shows this tree's errors; `--log` finds only the usual trees
+    by itself."""
+    usual = os.path.abspath(plantree.PLANS_DIR)
+    here = os.path.abspath(_PLANS_DIR)
+    if usual in (here, os.path.dirname(here)):
+        return "plaude --log"
+    return "plaude --log --plans-dir " + shlex.quote(here)
+
+
+def said_by(argv):
+    """The first line ARGV prints, or "" when it cannot run or fails."""
+    try:
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, encoding="utf-8",
+                              errors="replace", timeout=SERVER_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (done.stdout.strip().splitlines() or [""])[0] if done.returncode == 0 else ""
+
+
+def show_log(trees):
+    """`plaude --log`: what to paste when plaude fails."""
+    tools = os.path.dirname(os.path.realpath(os.path.abspath(__file__)))
+    lines = ["plaude: " + (said_by(["git", "-C", tools, "rev-parse", "--short=12", "HEAD"])
+                           or "commit unknown"),
+             "python: {} {}".format(sys.executable, platform.python_version()),
+             "tmux: " + (said_by(["tmux", "-V"]) or "not found"),
+             "os: " + platform.platform(),
+             "TERM: " + os.environ.get("TERM", "not set"),
+             "sockets: " + ", ".join(instance_socket(tree) for tree in trees)]
+    errors = error_records([os.path.join(tree, STATE_DIR, LOG_NAME) for tree in trees]
+                           + [fallback_log()])[-ERRORS_SHOWN:]
+    lines += ["last errors:"] + errors if errors else ["no errors logged"]
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
+    for line in lines:
+        print(tilde(line))
 
 
 def key_name(key):
@@ -3589,7 +3775,7 @@ def new_session(name, cwd, argv, writing=False, fence=None):
     code, _ = tmux(*(["start-server", ";"] + mark_commands()
                      + ["new-session", "-d", "-s", name, "-c", os.path.abspath(cwd),
                         "-x", DETACHED_SIZE[0], "-y", DETACHED_SIZE[1]]
-                     + fenced(argv, fence)))
+                     + fenced(argv, fence)), must="new-session")
     if code == 0 and writing:
         # A second call because the option is a session's and the session has to
         # exist to carry it; `new-session` has no flag that would set one.
@@ -3700,13 +3886,17 @@ def hand_off_to_plaude_session(plans_dir, project):
     The server is claimed before the terminal goes onto it, whoever made the session,
     so a refusal shows here and not in a pane that closes with it."""
     if not session_exists(PLAUDE_SESSION):
-        argv = [key_path_python(), os.path.abspath(__file__), "--plans-dir", plans_dir]
+        start_id = uuid.uuid4().hex[:12]
+        argv = [key_path_python(), os.path.abspath(__file__), "--plans-dir", plans_dir,
+                "--start-id", start_id]
         if project:
             argv += ["--project", project]
         started, problem = new_session(PLAUDE_SESSION, os.getcwd(), argv)
         # Another start may have made it since: then that one is used.
-        if not started and not session_exists(PLAUDE_SESSION):
-            sys.exit(problem)
+        if started:
+            wait_for_start(start_id)
+        elif not session_exists(PLAUDE_SESSION):
+            raise Reported("{}: {}\nerror log: {}".format(problem, _TMUX_SAID, log_command()))
     claim_server()
     if os.environ.get("TMUX") and on_instance_server():
         # Inside tmux already: tmux refuses to nest, so move this client instead.
@@ -3725,6 +3915,30 @@ def hand_off_to_plaude_session(plans_dir, project):
         os.execvpe("tmux",
                    tmux_argv("attach-session", "-d", "-t", EXACT + PLAUDE_SESSION),
                    env)
+
+
+def wait_for_start(start_id):
+    """Until the session just made has drawn its tree, or START_SECONDS are over. One
+    that is gone before that ends this start too, with the reason it logged."""
+    deadline = time.monotonic() + START_SECONDS
+    while time.monotonic() < deadline:
+        code, ready = tmux("show-options", "-qv", "-t", window_target(PLAUDE_SESSION),
+                           READY_OPTION)
+        if code == 0 and ready.strip() == start_id:
+            return
+        if not session_exists(PLAUDE_SESSION):
+            break
+        time.sleep(0.05)
+    else:
+        return
+    mark = " start={} ".format(start_id)
+    reasons = [line.split(mark, 1)[1] for line in error_records(log_paths()) if mark in line]
+    if reasons:
+        said = "plaude stopped at start: " + reasons[-1].replace(" | ", "\n")
+    else:
+        said = "plaude stopped at start and logged no reason"
+        log_error(said)
+    raise Reported("{}\nerror log: {}".format(said, log_command()))
 
 
 def start_session(under, seed, model, default_cwd, plans, flags=(), **fields):
@@ -3910,13 +4124,16 @@ def install_tmux_conf(plans_dir):
 
     Claimed first: nothing is written to a server that is another install's."""
     claim_server()
-    tmux("set-option", "-g", "@plaude_run", key_runner(plans_dir))
+    tmux("set-option", "-g", "@plaude_run", key_runner(plans_dir),
+         must="set-option")
     # The status bar's label, led by the project; `plaude-mute` keeps it current.
-    tmux("set-option", "-g", "@plaude_project", project_name(plans_dir))
-    tmux("source-file", tmux_conf())
+    tmux("set-option", "-g", "@plaude_project", project_name(plans_dir),
+         must="set-option")
+    tmux("source-file", tmux_conf(), must="source-file")
     # The plaude-mute the status bar calls back: this checkout's, not one on PATH. After
     # the source: the user's conf may source an older checkout's, which sets it too.
-    tmux("set-option", "-g", "@plaude_mute_bin", MUTE_SCRIPT)
+    tmux("set-option", "-g", "@plaude_mute_bin", MUTE_SCRIPT,
+         must="set-option")
     # After the source, whose options it reads: the band, its threads clickable.
     subprocess.run(["sh", MUTE_SCRIPT, "sync"], stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -5676,7 +5893,7 @@ def loop(stdscr, args):
     plans, progress, states, quota, polled = {}, {}, {}, {}, 0.0
     drafting = {}
     rows = []
-    reload_now = True
+    reload_now, told = True, False
     # The other projects a band default has to steer clear of, from the plans
     # directory an instance sits in -- read once, since loading every tree is
     # most of a poll's cost; the base tree's own names come with each poll.
@@ -5783,6 +6000,9 @@ def loop(stdscr, args):
         draw(stdscr, rows, selected, states, quota, top, message, args.plans_dir,
              scroll, drafting, plans, progress, queue, marked, pane_args,
              default_cwd)
+        if not told and _START_ID:
+            tmux("set-option", "-t", window_target(PLAUDE_SESSION), READY_OPTION, _START_ID)
+        told = True
 
         key = stdscr.getch()
         if key == -1:
@@ -6345,6 +6565,11 @@ def run(plans_dir, project=None):
 
 
 def main():
+    return logged(start)
+
+
+def start():
+    global _START_ID
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("-n", "--new", metavar="NAME",
                         help="start a new project: make its tree and open it")
@@ -6360,6 +6585,10 @@ def main():
                              "allowed")
     parser.add_argument("--disallow", nargs=2, metavar=("PATH", "PROJECT"),
                         help="take back what --allow gave")
+    parser.add_argument("--log", action="store_true",
+                        help="show the last errors and the versions in use, to paste "
+                             "in a report")
+    parser.add_argument("--start-id", help=argparse.SUPPRESS)
     parser.add_argument("instance", nargs="?",
                         help="the tree to open, a directory under the plans "
                              "directory; omit for every project at once")
@@ -6378,7 +6607,21 @@ def main():
                                           "is about to kill, or the one "
                                           "--session-ended has lost its claude")
     args = parser.parse_args()
+    if args.start_id and re.fullmatch(r"[0-9a-f]{1,32}", args.start_id):
+        _START_ID = args.start_id
     explicit = args.plans_dir
+    if args.log:
+        if args.list or args.new or args.delete or args.allow or args.disallow \
+                or args.instance or args.project:
+            parser.error("--log takes only --plans-dir")
+        if plantree.fence() is not None:
+            trees = [plantree.fenced_or_exit(explicit, None)]
+        elif explicit:
+            trees = [explicit]
+        else:
+            trees = [plantree.PLANS_DIR] + list(instance_dirs().values())
+        show_log(trees)
+        return
     args.plans_dir = explicit or plantree.PLANS_DIR
     if plantree.fence() is not None:
         # A fenced session (PLANS_DIR set) sees its own project only: no listing,

@@ -1294,7 +1294,7 @@ def main():
 
     if args.command == "tui":
         import plantui
-        return plantui.run(args.plans_dir, args.project)
+        return plantui.logged(plantui.run, args.plans_dir, args.project)
 
     # `--project` narrows what is *read*, not only what is drawn: the project's own
     # directory when the tree has one, and only that project's nodes either way, so

@@ -1,0 +1,324 @@
+"""Every failure leaves an ERROR record, a session that dies at start says why on the
+terminal, and `plaude --log` prints a block to paste. Real tmux on a scratch
+TMUX_TMPDIR and config dir; the user's servers are never seen."""
+
+import os
+import pty
+import re
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
+from unittest import mock
+
+TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, TOOLS)
+
+import plantui  # noqa: E402
+
+RECORD = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4} ERROR pid=\d+ "
+MAIN = 'if __name__ == "__main__":'
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+class Base(unittest.TestCase):
+
+    def setUp(self):
+        self.base = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.config = os.path.join(self.base, "config")
+        self.plans = os.path.join(self.config, "plans")
+        self.tree = os.path.join(self.plans, "demo")
+        self.sockets = os.path.join(self.base, "s")
+        os.makedirs(self.tree)
+        os.mkdir(self.sockets)
+        env = mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=self.config,
+                              TMUX_TMPDIR=self.sockets, TERM="screen")
+        env.start()
+        self.addCleanup(env.stop)
+        # As a process under this config dir computes it: socket names depend on it.
+        root = mock.patch.object(plantui.plantree, "PLANS_DIR", self.plans)
+        root.start()
+        self.addCleanup(root.stop)
+        self.log = os.path.join(self.tree, ".plaude", "plaude.log")
+        self.fallback = os.path.join(self.config, "plaude-logs", "plaude.log")
+
+    def plaude(self, *args, tools=TOOLS, **env):
+        return subprocess.run([sys.executable, os.path.join(tools, "plantui.py")] + list(args),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, encoding="utf-8",
+                              env=dict(os.environ, **env), timeout=60)
+
+    def read_only(self, path):
+        if os.getuid() == 0:
+            self.skipTest("root writes anywhere")
+        os.chmod(path, 0o555)
+        self.addCleanup(os.chmod, path, 0o755)
+
+
+class Module(Base):
+    """In this process, with the module's own state put back after."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("_SOCKET", "_STATE_DIR", "_PLANS_DIR", "_TREE_KNOWN", "_START_ID"):
+            self.addCleanup(setattr, plantui, name, getattr(plantui, name))
+        self.addCleanup(self.close)
+        plantui._TREE_KNOWN = False
+
+    def close(self):
+        if plantui._LOG is not None:
+            plantui._LOG.close()
+        plantui._LOG = None
+
+    def fails(self, problem):
+        with self.assertRaises(type(problem)) as caught:
+            plantui.logged(mock.Mock(side_effect=problem))
+        self.assertIs(caught.exception, problem)
+
+    def test_an_exit_with_a_message_and_an_exception_are_logged(self):
+        self.fails(SystemExit("before the tree"))
+        self.assertRegex(read(self.fallback), RECORD + "before the tree\n")
+        plantui.use_plans_dir(self.tree)
+        self.fails(SystemExit("one\ntwo\ninstances: secret"))
+        self.fails(ValueError("text of a plan"))
+        self.fails(PermissionError(13, "Permission denied", "/x"))
+        said = read(self.log)
+        self.assertRegex(said, RECORD + r"one \| two\n")
+        self.assertRegex(said, RECORD + r"ValueError at \S+:\d+ ")
+        self.assertIn("PermissionError: Permission denied: /x at ", said)
+        for hidden in ("secret", "text of a plan"):
+            self.assertNotIn(hidden, said)
+
+    def test_numeric_exits_are_not_failures(self):
+        self.fails(SystemExit(1))
+        self.fails(SystemExit(None))
+        self.assertEqual(read(self.fallback), "")
+
+    def test_records_are_cut_and_home_is_a_tilde(self):
+        home = os.path.expanduser("~")
+        plantui.log_error("{0}/a {0}x \x1b[1m".format(home) + "y" * 900)
+        text = re.sub("^" + RECORD, "", read(self.fallback)).rstrip("\n")
+        self.assertTrue(text.startswith("~/a {}x  [1my".format(home)), text)
+        self.assertEqual(len(text), 300)
+
+    def test_other_lines_cannot_pass_for_errors(self):
+        plantui.use_plans_dir(self.tree)
+        plantui.open_log()
+        plantui.log("a\n2026-01-01 00:00:00 +0000 ERROR forged")
+        self.assertEqual(plantui.error_records([self.log]), [])
+
+    def test_rotation_at_open_and_during_a_run(self):
+        plantui.use_plans_dir(self.tree)
+        with mock.patch.object(plantui, "LOG_MAX_BYTES", 400):
+            plantui.log_error("the early one")
+            plantui.open_log()
+            for _ in range(8):
+                plantui.log("z" * 40)
+            self.assertIn("the early one", read(self.log + ".1"))
+            self.assertLess(os.path.getsize(self.log), 400)
+            plantui.log_error("late")
+        self.assertEqual(len(plantui.error_records([self.log])), 2)
+
+    def test_an_unwritable_tree_falls_back_and_nothing_raises(self):
+        self.read_only(self.tree)
+        plantui.use_plans_dir(self.tree)
+        plantui.log_error("lost tree")
+        self.assertIn("lost tree", read(self.fallback))
+        os.remove(self.fallback)
+        self.read_only(os.path.dirname(self.fallback))
+        plantui.open_log()
+        plantui.log_error("x")
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "no /dev/full")
+    def test_a_full_disk_stops_nothing(self):
+        def full(path):
+            return open("/dev/full", "ab", buffering=0)
+        with mock.patch.object(plantui, "open_append", full):
+            plantui.log_error("x")
+            plantui.open_log()
+            plantui.log("x")
+
+    def test_tmux_failure_gives_the_subcommand_and_never_the_argv(self):
+        plantui.use_plans_dir(self.tree)
+        done = subprocess.CompletedProcess([], 1, "", "no space for it\n")
+        with mock.patch.object(plantui.subprocess, "run", return_value=done):
+            started, problem = plantui.new_session("plan-x", self.base, ["claude", "the prompt"])
+        self.assertFalse(started)
+        said = read(self.log)
+        self.assertRegex(said, RECORD + "tmux new-session failed: no space for it\n")
+        self.assertNotIn("the prompt", said)
+
+
+class LogCommand(Base):
+
+    def write(self, path, *texts):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as handle:
+            for text in texts:
+                handle.write(text + "\n")
+
+    def test_the_block(self):
+        self.write(self.log, *("2026-01-0{} 10:00:00 +0100 ERROR pid=1 e{}".format(n, n)
+                               for n in range(1, 8)), "2026-01-09 10:00:00 +0100 debug typed")
+        self.write(self.log + ".1", "2026-01-08 10:00:00 +0100 ERROR pid=1 rotated")
+        self.write(self.fallback, "2026-01-08 08:30:00 -0100 ERROR pid=1 newest")
+        done = self.plaude("--log")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        lines = done.stdout.splitlines()
+        self.assertLessEqual(len(lines), 60)
+        for name in ("plaude: ", "python: ", "tmux: ", "os: ", "TERM: screen", "sockets: "):
+            self.assertTrue(any(line.startswith(name) for line in lines), name)
+        self.assertEqual([line.split()[-1] for line in lines[-5:]],
+                         ["e5", "e6", "e7", "rotated", "newest"])
+        self.assertNotIn("typed", done.stdout)
+
+    def test_a_fenced_session_reads_its_own_tree_and_the_fallback(self):
+        other = os.path.join(self.plans, "other", ".plaude", "plaude.log")
+        self.write(other, "2026-01-01 10:00:00 +0100 ERROR pid=1 theirs")
+        self.write(self.log, "2026-01-01 10:00:00 +0100 ERROR pid=1 ours")
+        self.write(self.fallback, "2026-01-01 10:00:00 +0100 ERROR pid=1 shared")
+        said = self.plaude("--log", PLANS_DIR=self.tree).stdout
+        self.assertIn("ours", said)
+        self.assertIn("shared", said)
+        self.assertNotIn("theirs", said)
+        self.assertNotIn("plaude-other", said)
+
+    def test_no_tree_no_tmux_no_git(self):
+        shutil.rmtree(self.config)
+        done = self.plaude("--log", PATH=self.sockets)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertIn("plaude: commit unknown", done.stdout)
+        self.assertIn("tmux: not found", done.stdout)
+        self.assertIn("no errors logged", done.stdout)
+
+
+@unittest.skipUnless(shutil.which("tmux"), "no tmux")
+class Start(Base):
+    """`plaude demo` on a pty, from a copy of the checkout with a fault put into the
+    process that runs inside the session."""
+
+    def setUp(self):
+        super().setUp()
+        self.socket = plantui.instance_socket(self.tree)
+        if self.socket == "plaude-demo":
+            self.skipTest("not a private socket")
+        self.addCleanup(self.tmux, "kill-server")
+
+    def tmux(self, *args):
+        return subprocess.run(["tmux", "-L", self.socket] + list(args),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, universal_newlines=True)
+
+    def broken(self, fault):
+        tools = os.path.join(self.base, "tools")
+        shutil.copytree(TOOLS, tools, symlinks=True, ignore=shutil.ignore_patterns(
+            ".git", ".claude", "__pycache__", "tests", "skills"))
+        path = os.path.join(tools, "plantui.py")
+        source = read(path)
+        self.assertEqual(source.count(MAIN), 1)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(source.replace(MAIN, "def fault(*args, **kwargs):\n    {}\n\n"
+                                        'if "--start-id" in sys.argv:\n    {}\n\n{}'.format(
+                                            fault[1], fault[0], MAIN)))
+        return tools
+
+    def start(self, tools=TOOLS, until=None, module="plantui.py", args=("demo",)):
+        """(exit status or None when it attached, what the terminal showed)"""
+        master, slave = pty.openpty()
+        process = subprocess.Popen(
+            [sys.executable, os.path.join(tools, module)] + list(args),
+            stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        said, end = b"", time.time() + 30
+        try:
+            while time.time() < end:
+                if select.select([master], [], [], 0.05)[0]:
+                    try:
+                        said += os.read(master, 65536)
+                    except OSError:
+                        break
+                if until and until():
+                    return None, said.decode("utf-8", "replace")
+            return process.wait(5), said.decode("utf-8", "replace").replace("\r\n", "\n")
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            os.close(master)
+
+    def dies(self, fault, reason, **kwargs):
+        status, said = self.start(self.broken(fault), **kwargs)
+        self.assertNotIn(status, (0, None), said)
+        self.assertIn(reason, said)
+        self.assertIn("plaude --log", said)
+        return said
+
+    def record(self, text):
+        self.assertRegex(read(self.log), RECORD.rstrip() + " start=[0-9a-f]+ " + text)
+
+    def test_an_exit_inside(self):
+        self.dies(("install_tmux_conf = fault", 'sys.exit("this is why\\nnext: do it")'),
+                  "this is why\nnext: do it")
+        self.record("this is why")
+
+    def test_an_exception_before_curses(self):
+        self.dies(("install_tmux_conf = fault", 'raise KeyError("plan text")'), "KeyError at ")
+        self.record("KeyError at ")
+        self.assertNotIn("plan text", read(self.log))
+
+    def test_an_exception_in_the_first_draw_from_plans_tui(self):
+        self.dies(("draw = fault", "return 1 / 0"), "ZeroDivisionError at ",
+                  module="plantree.py", args=("tui", "--plans-dir", self.tree))
+        self.record("ZeroDivisionError at ")
+
+    def test_a_death_without_a_record(self):
+        self.dies(("install_tmux_conf = fault", "os._exit(3)"), "logged no reason")
+        self.assertIn("logged no reason", read(self.log))
+
+    def test_a_failed_new_session(self):
+        folder = os.path.join(self.base, "bin")
+        os.mkdir(folder)
+        with open(os.path.join(folder, "tmux"), "w", encoding="utf-8") as handle:
+            handle.write('#!/bin/sh\ncase " $* " in *" new-session "*) '
+                         'echo "no room" >&2; exit 1;; esac\nexec {} "$@"\n'
+                         .format(shutil.which("tmux")))
+        os.chmod(os.path.join(folder, "tmux"), 0o755)
+        with mock.patch.dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"]):
+            status, said = self.start()
+        self.assertEqual(status, 1, said)
+        self.assertIn("could not start plaude: no room\n", said)
+        self.assertIn("plaude --log", said)
+        self.assertEqual(read(self.log).count(" ERROR "), 1)
+        self.assertRegex(read(self.log), RECORD + "tmux new-session failed: no room")
+
+    def attached(self):
+        return self.tmux("list-clients", "-F", "#{session_name}").stdout.strip() == "plaude"
+
+    def test_a_good_start_attaches_once_drawn(self):
+        status, said = self.start(until=self.attached)
+        self.assertIsNone(status, said)
+        self.assertRegex(self.tmux("show-options", "-qv", "-t", "=plaude:",
+                                   plantui.READY_OPTION).stdout, "^[0-9a-f]+$")
+        self.assertEqual(plantui.error_records([self.log, self.fallback]), [])
+
+    def test_read_only_tree_and_config_dir_still_start(self):
+        for path in (self.tree, self.plans, self.config):
+            self.read_only(path)
+        status, said = self.start(until=self.attached)
+        self.assertIsNone(status, said)
+
+
+if __name__ == "__main__":
+    unittest.main()
