@@ -118,6 +118,9 @@ def parse_scope(scope, latex_root):
     path, lo, hi = (m.group(1), int(m.group(2)), int(m.group(3))) if m else (scope, 1, 10 ** 9)
     full = path if os.path.isabs(path) else os.path.join(latex_root, path)
     rel = os.path.relpath(full, latex_root)
+    if rel.startswith(".."):  # an absolute path through a symlink
+        real = os.path.relpath(os.path.realpath(full), os.path.realpath(latex_root))
+        rel = rel if real.startswith("..") else real
     return full, rel, lo, hi
 
 
@@ -150,14 +153,14 @@ def main(argv=None):
     p.add_argument("--out", help="write the JSON here instead of stdout")
     common.add_path_args(p)
     args = p.parse_args(argv)
-    paths = common.Paths(args)
+    paths = common.Paths(args, "latex", "bib")
     cites, placeholders = [], []
     for scope in args.scope:
         full, rel, lo, hi = parse_scope(scope, paths.latex)
         c, ph = collect_file(full, rel, lo, hi)
         cites += c
         placeholders += ph
-    known = common.parse_bib(paths.bib) if os.path.exists(paths.bib) else {}
+    known = common.parse_bib(paths.bib)
     unknown = sorted({c["key"] for c in cites if known and c["key"] not in known})
     out = {"citations": cites, "placeholders": placeholders, "unknown_keys": unknown}
     text = json.dumps(out, indent=2, ensure_ascii=False)

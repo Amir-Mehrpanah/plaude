@@ -10,7 +10,7 @@ that changed and was grounded again under a new id). Afterwards every stored rec
 gone is dropped: its file is missing, or its anchor no longer occurs in the file, or no \\cite
 of its key is left in the file. An anchor occurs where it matches with each \\cite's key list
 ignored (common.anchor_spans), so removing another key from a \\cite keeps this key's record.
-A record whose claim changed but whose cite remains is kept; the review desk shows it as stale. A stored record the user accepted (accept.py) keeps its
+A record whose claim changed but whose cite remains is kept; it is stale. A stored record the user accepted (accept.py) keeps its
 acceptance when a new record of the same id and claim arrives with a quote. Finally `papers` entries that are neither in the bib nor
 candidates (fetch.py --candidate-bib) and that no record cites are pruned, and a candidate whose
 key is now in the bib loses its candidate fields.
@@ -63,7 +63,7 @@ def main(argv=None):
     p.add_argument("verified")
     common.add_path_args(p)
     args = p.parse_args(argv)
-    paths = common.Paths(args)
+    paths = common.Paths(args, "latex", "bib")
     with open(args.verified, encoding="utf-8") as f:
         new = json.load(f).get("records", [])
     ctx, bad = checks.Context(paths), []

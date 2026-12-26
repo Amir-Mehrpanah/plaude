@@ -22,4 +22,4 @@ paper is known for.
 - A citation used as a pointer ("following \cite{x}, we call this ...") is grounded by a
   passage where the paper itself introduces or uses that term or idea.
 - Explanation: one to three sentences, at most 600 characters, plain words: why this verdict,
-  and for `partial` what is missing. Never suggest rewording the thesis sentence here.
+  and for `partial` what is missing. Never suggest rewording the sentence here.

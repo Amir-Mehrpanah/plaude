@@ -26,4 +26,4 @@ the sources tried and their outcomes (shortened to fit 600 characters), and how 
 
 For a single quote: `verify.py --quote <key> "<quote>"` runs checks 2 to 4.
 `check.py` runs all of them again over the whole `grounding.json` (plus each stored page) and
-exits 1 on any failure: run it before a commit that touches the thesis citations.
+exits 1 on any failure: run it before a commit that touches the project's citations.

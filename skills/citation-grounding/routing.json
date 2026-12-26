@@ -1,7 +1,7 @@
 {
   "skill": "citation-grounding",
   "contract": 1,
-  "description": "Ground each citation in the cited paper: collect cites, fetch papers, one agent per citation quotes and judges, scripts check every quote and record, the review desk draws the icons.",
+  "description": "Ground each citation in the cited paper: collect cites, fetch papers, one agent per citation quotes and judges, scripts check every quote and record.",
   "dimensions": {
     "actor": {
       "orchestrator": "Runs the scripts, launches one grounding agent per citation, re-asks failures once, records and reports to the user.",

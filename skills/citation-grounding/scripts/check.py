@@ -62,7 +62,7 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     common.add_path_args(p)
     args = p.parse_args(argv)
-    n, failures = run(common.Paths(args))
+    n, failures = run(common.Paths(args, "latex", "bib"))
     if args.json:
         print(json.dumps({"records": n, "failures": failures}, indent=2, ensure_ascii=False))
     else:

@@ -368,7 +368,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     if not shutil.which("pdftotext"):
         sys.exit("pdftotext is needed (Debian/Ubuntu: apt install poppler-utils)")
-    paths = common.Paths(args)
+    paths = common.Paths(args, "bib")
     keys = list(args.keys)
     if args.collected:
         with open(args.collected, encoding="utf-8") as f:

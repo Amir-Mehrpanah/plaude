@@ -8,8 +8,8 @@ anchor, claim and every other field stay as written. Reports each id change, ids
 collide (two records of one file, key and sentence differing only in a key list), and anchors
 that are no longer unique once key lists do not count: such an anchor (often a bare \\cite{..})
 is replaced by the anchor collect.py now gives the citation of the same id, when there is one;
-otherwise check.py fails it and grounding is re-run on it. load_store already upgrades in memory, so the scripts work before this is run; the
-review desk reads the file and needs it run once.
+otherwise check.py fails it and grounding is re-run on it. load_store already upgrades in memory, so the scripts work before this is run; a
+reader of the file itself (the review desk) needs it run once.
 """
 import argparse
 import collections
@@ -59,7 +59,7 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="report only, write nothing")
     common.add_path_args(p)
     args = p.parse_args(argv)
-    paths = common.Paths(args)
+    paths = common.Paths(args, "store", "latex")
     n, changed, collide, ambiguous = plan(paths)
     print(json.dumps({"records": n, "changed": len(changed), "unchanged": n - len(changed),
                       "colliding_ids": collide, "anchors_no_longer_unique": ambiguous,

@@ -27,7 +27,7 @@ def main(argv=None):
     p.add_argument("--undo", action="store_true", help="drop the acceptance: back to the checked verdict")
     common.add_path_args(p)
     args = p.parse_args(argv)
-    paths = common.Paths(args)
+    paths = common.Paths(args, "store")
     with common.locked_store(paths.store) as store:
         rec = next((r for r in store["citations"] if r["id"] == args.id), None)
         if rec is None:

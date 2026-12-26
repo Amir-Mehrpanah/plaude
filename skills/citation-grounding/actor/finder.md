@@ -2,9 +2,8 @@
 
 You propose papers that may support one claim the user pointed at. You do not insert anything.
 
-- First the bib: search titles, abstracts and keywords of
-  `KTH_Doctoral_Thesis_Template/references/references.bib` for the claim's terms and synonyms.
-  A paper already cited in the thesis is preferred over a new one.
+- First the bib the brief names: search its titles, abstracts and keywords for the claim's
+  terms and synonyms. A paper already cited in the project is preferred over a new one.
 - Then search: Semantic Scholar, arXiv, OpenAlex, Google Scholar by the claim's terms. Prefer
   the original source of a finding over a survey that repeats it, and peer-reviewed versions
   over preprints when both exist.

@@ -98,7 +98,7 @@ def main(argv=None):
     p.add_argument("--candidate-bib", help="with --quote: bib holding a key not in the project bib")
     common.add_path_args(p)
     args = p.parse_args(argv)
-    paths = common.Paths(args)
+    paths = common.Paths(args, *(("bib",) if args.quote or args.show else ("latex", "bib")))
     ctx = checks.Context(paths)
 
     if args.quote:

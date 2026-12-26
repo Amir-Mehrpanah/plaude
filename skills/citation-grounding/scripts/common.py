@@ -1,23 +1,22 @@
 """Shared helpers for the citation-grounding scripts (Python 3.10, standard library only).
 
-Layout (record format: ~/review-desk/docs/grounding-format.md):
-  <root>/cited_papers/grounding.json      records read by the review desk
+Layout (record format: step/record.md):
+  <root>/cited_papers/grounding.json      one record per (cite, key)
   <root>/cited_papers/<key>.pdf           papers
   <root>/cited_papers/text/<key>.txt      pdftotext output, one form feed per page
-Citation `file` paths are relative to the LaTeX root (<root>/<latex>).
+Citation `file` paths are relative to the LaTeX root.
 """
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 import unicodedata
 
-DEFAULT_ROOT = os.path.expanduser("~/kth/thesis")
-DEFAULT_LATEX = "KTH_Doctoral_Thesis_Template"
-DEFAULT_BIB = "references/references.bib"
 VERDICTS = ("grounded", "partial", "ungrounded", "unavailable")
 # why a paper is `missing` or `mismatch` (papers[key].reason, set by fetch.py)
 REASONS = ("paywalled", "no-open-copy-found", "download-blocked", "not-a-pdf",
@@ -25,19 +24,55 @@ REASONS = ("paywalled", "no-open-copy-found", "download-blocked", "not-a-pdf",
 
 
 def add_path_args(parser):
-    parser.add_argument("--root", default=DEFAULT_ROOT, help="project root holding cited_papers/")
-    parser.add_argument("--latex", default=DEFAULT_LATEX, help="LaTeX root, relative to --root")
-    parser.add_argument("--bib", default=DEFAULT_BIB, help="bib file, relative to the LaTeX root")
+    parser.add_argument("--root", help="project root holding cited_papers/ (default: discover.py)")
+    parser.add_argument("--latex", help="LaTeX root, relative to --root (default: discover.py)")
+    parser.add_argument("--bib", help="bib file, relative to the LaTeX root (default: discover.py)")
+
+
+def discover():
+    import discover as module  # it imports this module
+    return module
 
 
 class Paths:
-    def __init__(self, args):
-        self.root = os.path.abspath(os.path.expanduser(args.root))
-        self.latex = os.path.join(self.root, args.latex)
-        self.bib = os.path.join(self.latex, args.bib)
+    """The project's paths: from the flags, else found from the current directory (discover.py).
+    `need` names what the script uses beyond the root ("latex", "bib", "store"): found, or the
+    script stops, here, before it writes anything."""
+
+    def __init__(self, args, *need):
+        self.args = args
+        if args.root:
+            self.root = self._given("--root", os.path.abspath(os.path.expanduser(args.root)), os.path.isdir)
+        else:
+            self.root = discover().find_root(os.getcwd())
         self.papers = os.path.join(self.root, "cited_papers")
         self.text_dir = os.path.join(self.papers, "text")
         self.store = os.path.join(self.papers, "grounding.json")
+        if "store" in need and not os.path.exists(self.store):
+            sys.exit("no cited_papers/grounding.json in {}; pass --root DIR".format(self.root))
+        for name in need:
+            getattr(self, name)
+
+    @staticmethod
+    def _given(flag, path, exists):
+        if not exists(path):
+            sys.exit("{}: {} not found".format(flag, path))
+        return path
+
+    @functools.cached_property
+    def latex(self):
+        if self.args.latex:
+            return self._given("--latex", os.path.normpath(os.path.join(
+                self.root, os.path.expanduser(self.args.latex))), os.path.isdir)
+        return discover().find_latex(self.root, load_store(self.store))
+
+    @functools.cached_property
+    def bib(self):
+        given = os.path.expanduser(self.args.bib or "")
+        if given:
+            path = given if os.path.isabs(given) else os.path.join(self.latex, given)
+            return self._given("--bib", os.path.normpath(path), os.path.isfile)
+        return discover().find_bib(self.latex, self.root, load_store(self.store))
 
     def pdf(self, key):
         return os.path.join(self.papers, key + ".pdf")

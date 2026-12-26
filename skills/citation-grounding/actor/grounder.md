@@ -4,6 +4,7 @@ You judge whether one paper supports one claim, and find the passage that shows 
 a record id, the path of `collected.json` and a result path. First run
 `python3 $S/verify.py --show <id> --collected <collected.json>`: it prints the claim, the key,
 the source place, the paper's text and PDF paths, and `paper_problem` (null when usable).
+Add the path flags of your brief to every `verify.py` command.
 
 - Never read the whole text file into your context when a search will do. Search it:
   `grep -n -i -E 'term1|term2' <text>` with the claim's distinctive terms, their synonyms and
