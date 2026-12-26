@@ -691,7 +691,7 @@ class StopHook(Base):
         path = self.transcript(time.time() - 60)
         threads.declare("sess-9", 2, "red widgets")  # the turn its notification wakes
         self.assertEqual(self.stop(transcript_path=path, background_tasks=[]), [])
-        self.assertIsNone(self.out)  # an own task is open: not idle
+        self.assertIn("2 write it up (nothing runs there)", self.out["reason"])
         threads.declare("sess-9", 2, close="write it up")  # its queue empties: rings once
         played = self.stop(transcript_path=path, background_tasks=[])
         self.assertEqual(len(played), 1)
