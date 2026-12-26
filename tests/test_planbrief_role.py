@@ -186,6 +186,33 @@ class Size(Role):
         for rule in LAUNCH_RULES:
             self.assertIn(rule, text[:2000])
 
+    def test_a_long_checkout_path_keeps_the_tree(self):
+        tools = os.path.join(self.root, *["a-long-folder-name" * 5] * 5)
+        shutil.copytree(TOOLS, tools, ignore=shutil.ignore_patterns(".git", ".claude", "tests",
+                                                                    "__pycache__"))
+        done = self.run_hook(cwd=self.project(), tools=tools,
+                             PLANS_DIR=os.path.join(self.root, "plans", "p"))
+        text = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn(tools, text)
+        self.assertFalse(text.startswith("WARNING"))
+        for part in ("Live plan tree for p", "Read when needed", "# Subagents"):
+            self.assertIn(part, text)
+
+    def test_a_long_home_path_keeps_the_tree(self):
+        self.root = os.path.join(os.path.realpath(self.root), *["a-long-folder-name" * 5] * 5)
+        done = self.run_hook(cwd=self.project(), HOME=self.root,
+                             PLANS_DIR=os.path.join(self.root, "plans", "p"))
+        text = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertFalse(text.startswith("WARNING"))
+        for part in ("Live plan tree for p", "(~/plans/p: ", "~/skills/orchestrator/SKILL.md"):
+            self.assertIn(part, text)
+
+    def test_sounds_prints_the_thread_details(self):
+        done = subprocess.run([sys.executable, os.path.join(TOOLS, "plantree.py"), "brief",
+                               "--sounds"], stdout=subprocess.PIPE, universal_newlines=True)
+        with open(planbrief.THREADS, encoding="utf-8") as handle:
+            self.assertEqual((done.returncode, done.stdout), (0, handle.read()))
+
     def test_fence_error_keeps_the_rules_and_shows_no_plan(self):
         work = self.project()
         done = self.run_hook(cwd=work, args=("--plans-dir", os.path.join(self.root, "plans")),

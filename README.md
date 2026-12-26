@@ -302,8 +302,8 @@ gets a `start` and an `end` line per run (tree, threads with labels and sessions
 
 Thread sounds: one chat often runs several threads (topics). Muted or not, the
 SessionStart hook (`plans brief --hook`) loads the launch rules
-(`templates/launch-rules.md`) and names `templates/thread-sounds.md` for the rest of the
-contract:
+(`templates/launch-rules.md`) and names `plans brief --sounds`, which prints
+`templates/thread-sounds.md`, for the rest of the contract:
 
 - `plaude-thread <N> <label>` declares (opens) thread N; run it before launching N's
   background work, which then belongs to N (`plaude-thread <label>` alone picks the label's
@@ -677,7 +677,8 @@ one lacks (`-L`, `#{m:}`, `=` targets, `pane-died`), `claude`/`jq`/`git`,
 `$TERM`'s terminfo, the `statusLine` contract run on a synthetic payload and
 matched against the regexes that parse it, `agents/planner.md`, and the plans
 and state directories (no project yet is fine: the line says how to start one).
-Only a `FAIL` sets the exit status, so `plans doctor` is also the yes/no a script can ask.
+Only a `FAIL` sets the exit status, so `plans doctor` is also the yes/no a script
+can ask.
 
 It lives in `plandoctor.py`, imported only when `doctor` is the command: `plans
 tree` runs on every session start through the SessionStart hook and has no
@@ -1146,9 +1147,10 @@ reference files -- the `orchestrator` and `relay` skills, the `step=fix` rules, 
 thread-sound details, the workflow scripts -- each with when to read it. Claude Code
 inlines hook context only up to 10,000 characters (past it the model sees a 2 KB preview
 and a file path), so the briefing is held to 9,000 (`planbrief.BUDGET`): the live tree
-takes only the room left, and an assembly still over budget starts with a warning line
-naming the saved full text (`<config dir>/plaude-briefing/last-briefing.md`). A session that starts in a plaude project's directory -- the one its `PLANS_DIR` fence
-names, or the one a root's `cwd:` contains -- is told it is that project's
+takes only the room left (so the text never names plaude's own checkout path), and an
+assembly still over budget starts with a warning line naming the saved full text
+(`<config dir>/plaude-briefing/last-briefing.md`). A session that starts in a plaude
+project's directory -- the one its `PLANS_DIR` fence names, or the one a root's `cwd:` contains -- is told it is that project's
 orchestrator and how plaude works there: the planner owns the tree, code changes
 happen in a worktree per agent in the node's repo and land through `plaude-land`,
 batches run as `plaude-step-loop` / `plaude-round`, waits and records are shell, and

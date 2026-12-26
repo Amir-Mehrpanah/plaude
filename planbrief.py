@@ -13,7 +13,7 @@ Every session, in a project or not, also gets the orchestrator role: the relay's
 (`~/.claude/skills`, or `$CLAUDE_CONFIG_DIR/skills`; a user's own copy there wins over
 this checkout's). The orchestrator and relay skill bodies, the `step=fix` rules,
 templates/thread-sounds.md and the workflow scripts are not inlined: references()
-names each by path with when to read it. This is the one SessionStart mechanism: it
+names each with when to read it. This is the one SessionStart mechanism: it
 pairs with hooks/orchestrator-no-edits.py, which keeps file edits out of the main
 session everywhere, so the role is loaded everywhere. Missing skills print nothing for
 that part.
@@ -38,10 +38,11 @@ opens the file. So the briefing is built to BUDGET, in priority order: the launc
 project's rules, its live tree (cut to TREE_MAX), the standing orchestrator rules (relay
 `orchestrator agents=subagents`) and a list of reference files with when to read each.
 Long reference material (the orchestrator and relay skills, the fix step, the thread-sound
-details, workflow code) is named by path there, not inlined. Should the assembly still
-exceed BUDGET (fit()), the full text is saved to a file and the injected text starts with a
-warning line naming it, then keeps the parts that fit; tests/test_planbrief_role.py holds a
-typical project under BUDGET.
+details, workflow code) is named there, not inlined, and never by this checkout's path: a
+long one would take the live tree's room. Should the assembly still exceed BUDGET (fit()),
+the full text is saved to a file and the injected text starts with a warning line naming
+it, then keeps the parts that fit; tests/test_planbrief_role.py holds a typical project
+under BUDGET.
 
 Which project: the session's `PLANS_DIR` (a project fence) when set; else the
 project whose root's `cwd:` contains the session's directory (the deepest such
@@ -85,6 +86,12 @@ TIME_RULE = ("- **10 minutes.** Every agent and every workflow step must finish 
 
 def real(path):
     return os.path.realpath(os.path.expanduser(os.path.expandvars(path)))
+
+
+def short(path):
+    """`path` with the home directory as `~`: a long home must not cost the live tree its room."""
+    home = os.path.expanduser("~")
+    return os.path.join("~", os.path.relpath(path, home)) if under(path, home) else path
 
 
 def under(path, directory):
@@ -238,7 +245,7 @@ def brief(cwd, fence=None, tree_room=None):
     tree, project, root = found
     with open(TEMPLATE, encoding="utf-8") as handle:
         text = handle.read()
-    values = {"project": project, "tree": tree, "roles": roles_text(root),
+    values = {"project": project, "tree": short(tree), "roles": roles_text(root),
               "land": land_text(root, tree), "lock": lock_text(tree),
               "shared": shared_text(tree), "tree_listing": ""}
     for key, value in values.items():
@@ -280,10 +287,9 @@ def role():
 
 def references():
     """Where the long reference material lives, one line each saying when to read it."""
-    here = os.path.dirname(os.path.abspath(__file__))
     lines = ["## Read when needed (not inlined: open the file at that point)"]
     if has_role():
-        skills = skills_dir()
+        skills = short(skills_dir())
         relay = os.path.join(skills, "relay", "scripts", "relay.py")
         lines += [
             "- Before briefing a fix for an error an agent, workflow or tool made: "
@@ -293,10 +299,10 @@ def references():
             "{}/orchestrator/SKILL.md; before changing a routed skill or choosing a relay "
             "descriptor, relay/SKILL.md there.".format(skills)]
     lines += [
-        "- In {}: templates/thread-sounds.md, for how the band, done rings and the Stop "
-        "send-back treat threads.".format(here),
-        "- Before starting or writing a Workflow, there: the header comments of "
-        "workflows/plaude-step-loop.js and plaude-round.js. A script that picks roles at run "
+        "- `plans brief --sounds`: how the band, done rings and the Stop send-back treat "
+        "threads.",
+        "- Before starting or writing a Workflow: the header comments of plaude-step-loop.js "
+        "and plaude-round.js (`workflows/` beside `skills/`). A script that picks roles at run "
         "time copies the `const plaudeType = ` line of plaude-step-loop.js. A custom Workflow's "
         "briefs say that a relayed user message is not addressed to the agent."]
     return "\n".join(lines) + "\n"
@@ -368,10 +374,16 @@ def main(argv):
     parser.add_argument("--hook", action="store_true",
                         help="read the SessionStart hook's JSON on stdin, print the hook's "
                              "JSON answer")
+    parser.add_argument("--sounds", action="store_true",
+                        help="print how the band and the sounds treat threads")
     parser.add_argument("--cwd", default=None)
     parser.add_argument("--plans-dir", default=None)
     parser.add_argument("--project", default=None)
     args = parser.parse_args(argv)
+    if args.sounds:
+        with open(THREADS, encoding="utf-8") as handle:
+            sys.stdout.write(handle.read())
+        return 0
     cwd = args.cwd
     if args.hook and in_autosync_run():
         # the plan autosync's headless planner (hooks/autosync.py) is the planner, not an
