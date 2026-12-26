@@ -22,6 +22,14 @@ launched is for, the orchestrator's own pending tasks on it, or that it waits on
                                 while its agents end). Without a label it (like
                                 --close) is not a declaration: the next launch
                                 still counts for the turn's latest declaration
+    plaude-thread <N> [label] --task "<text>" --after <M | plan-id>
+                                that task waits for thread M (a single digit) or for a
+                                plan node of $PLANS_DIR; a launch on N after that
+                                starts it, taking it off the queue
+    plaude-thread <N> [label] --task "<text>" --hold "<why>"
+                                that task is not to be started now, and why. The same
+                                text again replaces its wait or hold (--task alone
+                                clears it)
     plaude-thread <N> [label] --close "<text>"
                                 that own task leaves N's queue
     plaude-thread <N> [label] --done
@@ -36,7 +44,8 @@ launched is for, the orchestrator's own pending tasks on it, or that it waits on
                                 (past 9 live threads: the least recently active one)
     plaude-thread list          the live numbering, most recently active first, each
                                 number with its band glyph (notes; braille dots while
-                                muted), then its live agents and own open tasks
+                                muted), then its live agents and own open tasks, each
+                                with what it waits for, `ready` once that is over
                                 (--list is the same)
     plaude-thread cue           the status cue, e.g. [♪docs, ♫cleaning-tests]
     --session ID                the session (default: $CLAUDE_CODE_SESSION_ID)
@@ -45,7 +54,7 @@ A declaration prints N, then what the next launch on it needs, a line each: N's 
 agent types as {"plaudeTypes": {<role>: <type>}}, the args of an inline Workflow (an Agent
 call uses the printed type too); its `plaude-thread workflow` command. A last line says to run
 install.sh when a type is not installed. With --done, --wait, --task or --close it prints
-only N.
+only N, then a line `ready: thread 2 "<text>"` for each queued task whose wait it ended.
 
 N's queue holds its running agents (named <glyph>-<role> by hooks/agent-named.py),
 workflows and shells, and your own open tasks. When it goes from non-empty to empty, N's
@@ -73,7 +82,8 @@ Inside a plan autosync run (PLAUDE_AUTOSYNC_CHILD=1 in an unattended session): a
 no-op (`cue` still prints).
 Exits 1, saying why, with no session id (`cue` and `list` need none) or when the record or
 the copy cannot be written; 2 on a usage error, such as an unknown argument with a leading
-dash (it is never taken as a label), or a workflow that cannot be launched.
+dash (it is never taken as a label), a workflow that cannot be launched, or an --after that
+is over, unknown or would never end (nothing is written).
 """
 import fnmatch
 import glob
@@ -90,9 +100,12 @@ import threads  # noqa: E402
 
 USAGE = ("usage: plaude-thread [--session ID] (<N> [label] | <label>) "
          "[--done | --wait [reason] | --task TEXT | --close TEXT]\n"
+         "       plaude-thread [--session ID] (<N> [label] | <label>) "
+         "--task TEXT (--after <M | plan-id> | --hold WHY)\n"
          "       plaude-thread [--session ID] (list | cue)\n"
          "       plaude-thread workflow <N> <saved name | path | run id> <task-name>\n")
 FLAGS = ("--done", "--wait", "--task", "--close")
+WHEN = ("--after", "--hold")  # with --task: why the task is not started now
 
 
 def main(argv):
@@ -137,6 +150,22 @@ def main(argv):
             sys.stderr.write("plaude-thread: {} needs the task text\n".format(flag))
             return 2
     argv = [a for a in argv if a not in FLAGS]
+    when = [a for a in argv if a in WHEN]
+    why = None
+    if when or value in WHEN:
+        if flag != "--task" or value in WHEN or not value.strip():
+            sys.stderr.write("plaude-thread: --after and --hold need --task \"<text>\"\n")
+            return 2
+        if len(when) > 1:
+            sys.stderr.write("plaude-thread: use one of --after, --hold\n")
+            return 2
+        at = argv.index(when[0])
+        why = " ".join(argv[at + 1].split()) if at + 1 < len(argv) else ""
+        if not why:
+            sys.stderr.write("plaude-thread: {} needs {}\n".format(
+                when[0], "a thread or a plan id" if when[0] == "--after" else "the reason"))
+            return 2
+        del argv[at:at + 2]
     unknown = [a for a in argv if a.startswith("-")]
     if unknown:
         sys.stderr.write("plaude-thread: unknown argument {}\n{}".format(unknown[0], USAGE))
@@ -158,11 +187,16 @@ def main(argv):
     mark = {"--done": threads.DONE, "--wait": threads.WAIT}.get(flag)
     reason = value if flag == "--wait" else ""
     try:
-        changed, missing = [], []
+        changed, missing, ready = [], [], []
         n = threads.declare(session, n, label, since=threads.prompt_start(session), mark=mark,
                             reason=reason, changed=changed,
                             task=value if flag == "--task" else None,
-                            close=value if flag == "--close" else None, missing=missing)
+                            close=value if flag == "--close" else None, missing=missing,
+                            after=why if when == ["--after"] else None,
+                            hold=why if when == ["--hold"] else None, ready=ready)
+    except threads.Refused as error:
+        sys.stderr.write("plaude-thread: {}\n".format(error))
+        return 2
     except OSError as error:
         sys.stderr.write("plaude-thread: cannot write the thread record: {}\n".format(error))
         return 1
@@ -172,6 +206,8 @@ def main(argv):
             print("\n".join(launch_lines(n)))
         except Exception as error:  # the declaration stands
             sys.stderr.write("plaude-thread: cannot show thread {}'s launch: {}\n".format(n, error))
+    for k, text in ready:
+        print('ready: thread {} "{}"'.format(k, text))
     if missing:
         sys.stderr.write("plaude-thread: no open task {!r} on thread {}\n".format(missing[0], n))
     if changed:

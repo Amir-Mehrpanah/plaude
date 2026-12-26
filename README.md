@@ -300,7 +300,9 @@ contract:
   something during the turn, or when that thread is done or waiting.
 - Each thread keeps a queue: its running agents, workflows and shells, and the
   orchestrator's own open tasks (`plaude-thread <N> --task "<text>"`, closed by `--close
-  "<text>"`; `--done` closes them all, the declaration counting as one). When the queue goes
+  "<text>"`; `--done` closes them all, the declaration counting as one). `--task "<text>"
+  --after <M | plan-id>` queues a task that waits for thread M or a plan node, `--hold
+  "<why>"` one not to be started now; `list` shows both. When the queue goes
   from non-empty to empty, N's done sound plays once, N times in the order of its glyph,
   pairs first and the single copy last (3 = 2+1 ♫♪, 5 = 2+2+1 ♫♫♪, 7 = 2+2+2+1 ♫♫♫♪, an
   even N all pairs): at the `SubagentStop` of the agent whose end emptied it, or at the

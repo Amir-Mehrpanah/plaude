@@ -128,6 +128,7 @@ is just [project].
 """
 import contextlib
 import datetime
+import glob
 import json
 import os
 import re
@@ -151,6 +152,7 @@ MAX_DONE = 200
 MAX_WORK = 50        # task ids a thread's `work` keeps
 MAX_QUEUE = 20       # own tasks, and pending launches, a thread keeps
 TASK_MAX = 80        # a stored own task text
+HOLD_MAX = 200       # a stored --hold reason
 LABEL_MAX = 40       # a stored label
 CUE_WIDTH = 60       # the cue's width (cells) when the caller gives none
 CUE_FRESH_SECONDS = 12 * 3600  # the tmux cue ignores records older than this
@@ -1033,6 +1035,102 @@ def start_task(data, n):
             return
 
 
+class Refused(ValueError):
+    """A wait that cannot be queued; the message says why and what to do instead."""
+
+
+def node_file(plan):
+    """The file of plan node `plan` in the session's PLANS_DIR (one project's tree, or
+    the folder of all of them), or None. Refused without a PLANS_DIR."""
+    named = os.environ.get("PLANS_DIR")
+    if not named:
+        raise Refused("no PLANS_DIR, so no plan node to wait for. Name a thread, or use "
+                      "--hold")
+    if not re.fullmatch(r"\w[\w.-]*", plan):
+        return None
+    root = os.path.abspath(os.path.expanduser(os.path.expandvars(named)))
+    path = os.path.join(root, plan + ".md")
+    found = [path] if os.path.isfile(path) else sorted(
+        glob.glob(os.path.join(glob.escape(root), "*", plan + ".md")))
+    return found[0] if found else None
+
+
+def waits_on(data, m, n):
+    """True when following the open thread waits of the tasks queued on m leads to n."""
+    seen, todo = set(), [m]
+    while todo:
+        k = todo.pop()
+        if k == n:
+            return True
+        if k in seen:
+            continue
+        seen.add(k)
+        info = data["threads"].get(str(k)) or {}
+        todo.extend(w["after"]["thread"] for w in (info.get("waits") or {}).values()
+                    if "thread" in (w.get("after") or {})
+                    and wait_state(data, w) in (WAITING, PARKED))
+    return False
+
+
+def build_after(data, n, target):
+    """The `after` of a task on thread n that waits for `target`: a single digit is a
+    thread, anything else a plan id. Refused when that wait could never end or is over."""
+    if not re.fullmatch("[0-9]", target):
+        path = node_file(target)
+        status = node_status(path) if path else None
+        if status is None:
+            raise Refused("no plan node {}. Check the id, or use --hold".format(target))
+        if status == "stale":
+            raise Refused("{} is stale. Wait for another node, or use --hold".format(target))
+        if status == "done":
+            raise Refused("{} is done. Start the task now".format(target))
+        return {"plan": target, "path": path}
+    m = int(target)
+    if m == n:
+        raise Refused("thread {0} cannot wait for itself. Drop --after: the task comes up "
+                      "when thread {0}'s work ends".format(n))
+    info = data["threads"].get(target) or {}
+    if info.get("state") == DONE or (info.get("free") and info.get("rang") is not None):
+        raise Refused("thread {} has finished. Start the task now".format(m))
+    if not info or info.get("free"):
+        raise Refused("thread {} is not live. Pick one from `plaude-thread list`".format(m))
+    if waits_on(data, m, n):
+        raise Refused("thread {} already waits for thread {}. Drop --after, or --close "
+                      "that task".format(m, n))
+    if not info.get("piece"):  # a record from before the field
+        new_piece(info)
+    return {"thread": m, "piece": info["piece"], "label": info.get("label") or ""}
+
+
+def open_waits(data):
+    """(thread, task) of every queued task whose recorded wait is not over."""
+    return {(k, text) for k, info in data["threads"].items()
+            for text, wait in (info.get("waits") or {}).items()
+            if wait.get("state") in (WAITING, PARKED)}
+
+
+def wait_note(data, wait):
+    """What `plaude-thread list` shows after a task: ` (waiting for thread 5, docs)`;
+    empty for a plain task."""
+    if wait.get("hold"):
+        return " (held: {})".format(wait["hold"])
+    after = wait.get("after")
+    if not after:
+        return ""
+    if "path" in after:
+        who, over = after["plan"], "is done"
+    else:
+        who, over = "thread {}".format(after["thread"]), "finished"
+    state = wait_state(data, wait)
+    if state == FINISHED:
+        return " (ready: {} {})".format(who, over)
+    if state in (PARKED, GONE):
+        return " ({} is {})".format(who, state)
+    label = "" if "path" in after else (
+        data["threads"][str(after["thread"])].get("label") or after.get("label"))
+    return " (waiting for {}{})".format(who, ", " + label if label else "")
+
+
 # --- numbering -------------------------------------------------------------------------
 
 def live(data):
@@ -1527,7 +1625,8 @@ def is_report(data, n, label="", since=None, by_label=False):
 
 
 def declare(session_id, n=None, label="", now=None, since=None, mark=None, reason="",
-            changed=None, task=None, close=None, missing=None):
+            changed=None, task=None, close=None, missing=None, after=None, hold=None,
+            ready=None):
     """Declare thread n (or the label's thread) for the current turn; returns n.
     `since` is the turn's last user prompt (epoch), when known. `mark`: None (the
     thread is open: work for it is about to start or goes on), DONE (the orchestrator's
@@ -1537,7 +1636,11 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
     the own task with that text leaves it (`missing`, a list, gets the text when no open
     task matches); the queue left empty finishes the thread (drain()). `changed`, a list,
     gets True appended when this WAIT is new (the thread was not already waiting for the
-    same reason): the caller then plays needs-you.
+    same reason): the caller then plays needs-you. `after` (a thread digit or a plan id)
+    or `hold` (a reason) says why `task` is not started now; the same text again replaces
+    it, or clears it with neither. Raises Refused, nothing written, when `after` cannot be
+    waited for (build_after()). `ready`, a list, gets (thread, task text) of each queued
+    task whose wait finished with this declaration.
 
     A new topic on n (n live, or free and not a report): n is live, a label replaces
     the old one, and a free n forgets its last ring, so its own done sound plays. A freed
@@ -1555,6 +1658,7 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
     label = " ".join(label.split())[:LABEL_MAX]
     with locked(session_id):
         data = load(session_id)
+        waiting = open_waits(data)
         by_label = n is None
         if by_label:
             n = assign(data, label, now)
@@ -1589,8 +1693,15 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             if task and task.strip():
                 text = " ".join(task.split())[:TASK_MAX]
                 queue = info.setdefault("queue", [])
-                if text.lower() not in (t.lower() for t in queue):
+                same = [t for t in queue if t.lower() == text.lower()]
+                if not same:
                     queue.append(text)
+                wait = {}
+                if after is not None:
+                    wait["after"] = build_after(data, n, after)
+                elif hold is not None:
+                    wait["hold"] = " ".join(hold.split())[:HOLD_MAX]
+                info.setdefault("waits", {})[same[0] if same else text] = wait
                 del queue[:-MAX_QUEUE]
             closing = mark == DONE
             if close is not None and close.strip():
@@ -1628,6 +1739,10 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
         decls.append([n, at])
         del decls[:-MAX_DECLS]
         save(session_id, data)
+        if ready is not None:
+            ready.extend((int(k), text) for k, info in sorted(data["threads"].items())
+                         for text in info.get("queue") or () if (k, text) in waiting
+                         and (info.get("waits") or {}).get(text, {}).get("state") == FINISHED)
     return n
 
 
@@ -1721,7 +1836,8 @@ def thread_at(data, when, since=None, final=None):
 
 def listing(data, queues=False, marks=False, is_muted=None):
     """`plaude-thread list` lines: live numbers and labels, most recently active first;
-    with `queues`, each thread's live agents and own open tasks after it. With `marks`
+    with `queues`, each thread's live agents and own open tasks after it, a task with what
+    it waits for or why it is held (wait_note()). With `marks`
     each number is followed by its glyph as the band draws it (glyph(): notes, braille
     while muted), `3  ♫♪ docs`; agent names as given at launch (braille if muted then)."""
     threads = data.get("threads") or {}
@@ -1732,7 +1848,9 @@ def listing(data, queues=False, marks=False, is_muted=None):
         out.append("{}  {}{}".format(k, mark, threads[k].get("label", "")))
         if queues:
             out.extend("     agent " + name for name in sorted(live_names(data, int(k))))
-            out.extend("     task  " + text for text in threads[k].get("queue") or ())
+            waits = threads[k].get("waits") or {}
+            out.extend("     task  " + text + wait_note(data, waits.get(text) or {})
+                       for text in threads[k].get("queue") or ())
     return out
 
 

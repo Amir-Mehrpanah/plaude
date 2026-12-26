@@ -2139,3 +2139,152 @@ class Waits(Base):
             threads.declare(S, n, "t%d" % n, now=time.time() - 100 + n,
                             task="keep" if n < 4 else None)
         self.assertEqual(threads.assign(threads.load(S), "new"), 4)
+
+
+class WaitCommand(Base):
+    """`plaude-thread N --task T --after | --hold`: its forms, refusals and list texts."""
+
+    def setUp(self):
+        super().setUp()
+        self.plans = os.path.join(self.config, "tree")
+        os.makedirs(self.plans)
+        self.env.update(CLAUDE_CODE_SESSION_ID=S, PLANS_DIR=self.plans)
+        threads.declare(S, 2, "docs")
+        threads.declare(S, 5, "parser")
+
+    def cmd(self, *args, code=0):
+        p = subprocess.run([sys.executable, THREAD] + list(args), env=self.env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True)
+        self.assertEqual(p.returncode, code, p.stderr)
+        return p.stderr if code else p.stdout
+
+    def node(self, plan, status, folder=""):
+        os.makedirs(os.path.join(self.plans, folder), exist_ok=True)
+        path = os.path.join(self.plans, folder, plan + ".md")
+        with open(path, "w") as handle:
+            handle.write("---\nplan: %s\nstatus: %s\n---\n" % (plan, status))
+        return path
+
+    def refused(self, says, *args):
+        with open(threads.state_path(S)) as handle:
+            before = handle.read()
+        error = self.cmd(*args, code=2)
+        self.assertIn(says, error)
+        self.assertEqual(error.count("\n"), 1, error)
+        with open(threads.state_path(S)) as handle:
+            self.assertEqual(handle.read(), before)
+
+    def note(self, text="t"):
+        """What the list shows after task `text`."""
+        lines = [l for l in self.cmd("list").splitlines() if l.startswith("     task  " + text)]
+        self.assertEqual(len(lines), 1, lines)
+        return lines[0][len("     task  " + text):]
+
+    def test_after_a_thread(self):
+        self.assertEqual(self.cmd("2", "--task", "t", "--after", "5"), "2\n")
+        data = threads.load(S)
+        self.assertEqual(data["threads"]["2"]["waits"], {"t": {"state": "waiting", "after": {
+            "thread": 5, "piece": data["threads"]["5"]["piece"], "label": "parser"}}})
+        self.assertEqual(self.note(), " (waiting for thread 5, parser)")
+        self.cmd("5", "--wait", "a key")
+        self.assertEqual(self.note(), " (thread 5 is parked)")
+        self.cmd("5")
+        self.assertEqual(self.cmd("5", "--done"), '5\nready: thread 2 "t"\n')
+        self.assertEqual(self.note(), " (ready: thread 5 finished)")
+        self.assertEqual(self.cmd("5", "--done"), "5\n")  # said once
+
+    def test_a_closed_last_task_makes_ready_too(self):
+        self.cmd("5", "--task", "own")
+        self.cmd("--session", S, "docs", "--after", "5", "--task", "t")  # any order, by label
+        self.assertEqual(self.cmd("5", "--close", "own"), '5\nready: thread 2 "t"\n')
+
+    def test_gone(self):
+        self.cmd("2", "--task", "t", "--after", "5")
+        self.assertEqual(self.cmd("5", "release").count("ready:"), 0)
+        self.assertEqual(self.note(), " (thread 5 is gone)")
+
+    def test_no_ready_line_while_its_agent_runs(self):
+        self.cmd("2", "--task", "t", "--after", "5")
+        with threads.locked(S):
+            data = threads.load(S)
+            threads.attribute(data, ["a5"], 5)
+            threads.save(S, data)
+        self.assertEqual(self.cmd("5", "--done"), "5\n")
+        self.assertEqual(self.note(), " (waiting for thread 5, parser)")
+
+    def test_after_a_node(self):
+        for folder in ("", "project"):  # one project's tree, and the folder of them all
+            plan = "00-x" + folder
+            path = self.node(plan, "live", folder)
+            self.cmd("2", "--task", "t", "--after", plan)
+            self.assertEqual(threads.load(S)["threads"]["2"]["waits"]["t"]["after"],
+                             {"plan": plan, "path": path})
+            self.assertEqual(self.note(), " (waiting for %s)" % plan)
+            self.node(plan, "done", folder)
+            self.assertEqual(self.note(), " (ready: %s is done)" % plan)
+            self.node(plan, "stale", folder)
+            self.assertEqual(self.note(), " (%s is gone)" % plan)
+
+    def test_hold_and_replacement(self):
+        self.assertEqual(self.cmd("2", "--task", "t", "--hold", "needs  the key"), "2\n")
+        self.assertEqual(self.note(), " (held: needs the key)")
+        self.cmd("2", "--task", "T", "--after", "5")
+        self.assertEqual(self.note(), " (waiting for thread 5, parser)")
+        self.cmd("2", "--task", "t", "--hold", "later")
+        self.assertEqual(self.note(), " (held: later)")
+        self.cmd("2", "--task", "t")
+        self.assertEqual(self.note(), "")
+        info = threads.load(S)["threads"]["2"]
+        self.assertEqual((info["queue"], info.get("waits")), (["t"], None))
+
+    def test_usage(self):
+        for says, args in (
+                ("need --task", ("2", "--after", "5")),
+                ("need --task", ("2", "--hold", "x")),
+                ("need --task", ("2", "--done", "--after", "5")),
+                ("need --task", ("2", "--task", "--after", "5")),
+                ("need --task", ("2", "--task", " ", "--after", "5")),
+                ("use one of", ("2", "--task", "t", "--after", "5", "--hold", "x")),
+                ("use one of", ("2", "--task", "t", "--after", "5", "--after", "6")),
+                ("needs a thread", ("2", "--task", "t", "--after")),
+                ("needs the reason", ("2", "--task", "t", "--hold", ""))):
+            with self.subTest(args=args):
+                self.refused(says, *args)
+        self.assertIn("--after <M | plan-id> | --hold WHY", self.cmd("--help", code=2))
+
+    def test_refused_threads(self):
+        after = lambda m: ("2", "--task", "t", "--after", m)
+        self.refused("cannot wait for itself", *after("2"))
+        for m in ("7", "0"):
+            self.refused("not live", *after(m))
+        threads.declare(S, 5, mark=threads.DONE)
+        self.refused("Start the task now", *after("5"))
+        with threads.locked(S):
+            data = threads.load(S)
+            threads.played(data, 5)
+            threads.save(S, data)
+        self.refused("Start the task now", *after("5"))
+
+    def test_refused_cycles(self):
+        threads.declare(S, 6, "tests")
+        self.cmd("5", "--task", "a", "--after", "2")
+        self.refused("already waits", "2", "--task", "t", "--after", "5")
+        self.cmd("6", "--task", "b", "--after", "5")
+        self.refused("already waits", "2", "--task", "t", "--after", "6")
+        self.cmd("6", "--task", "c", "--after", "2")  # no cycle
+        self.cmd("5", "--task", "a")  # the wait is dropped, and so is the cycle
+        self.cmd("5", "--close", "a")
+        threads.declare(S, 5, "parser")
+        self.cmd("2", "--task", "t", "--after", "5")
+
+    def test_refused_nodes(self):
+        after = lambda plan: ("2", "--task", "t", "--after", plan)
+        self.node("old", "stale")
+        self.node("over", "done")
+        self.refused("is stale", *after("old"))
+        self.refused("Start the task now", *after("over"))
+        for plan in ("nope", "12", "../tree/old", "-x"):
+            self.refused("no plan node", *after(plan))
+        self.env.pop("PLANS_DIR")
+        self.refused("no PLANS_DIR", *after("old"))
