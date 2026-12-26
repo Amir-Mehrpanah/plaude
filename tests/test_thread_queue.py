@@ -1896,3 +1896,244 @@ class VerifierGaps(Base):
             self.posted("s%d" % n, {"success": True, "resumedAgentId": agent}, name="SendMessage")
             self.assertEqual(threads.load(S)["names"][agent], name)
             self.subagent_stop(agent)
+
+
+class Waits(Base):
+    """What a queued task waits for (`waits`), and the launch that starts it. Thread 2
+    holds the task `T`; thread 5 or a plan file is what it waits for."""
+    T = "write the docs"
+
+    def wait_on(self, after, text=T, n=2):
+        threads.declare(S, n, task=text)
+        data = threads.load(S)
+        data["threads"][str(n)].setdefault("waits", {})[text] = {"after": after}
+        threads.save(S, data)
+
+    def on_thread(self, text=T, m=5):
+        info = threads.load(S)["threads"][str(m)]
+        self.wait_on({"thread": m, "piece": info["piece"], "label": info["label"]}, text)
+
+    def node(self, status):
+        path = os.path.join(self.config, "node.md")
+        with open(path, "w") as handle:
+            handle.write("---\nplan: x\nstatus: %s\n---\nstatus: other\n" % status)
+        return path
+
+    def state(self, text=T):
+        """The state as the next save records it."""
+        self.change(lambda data: None)
+        return threads.load(S)["threads"]["2"]["waits"][text]["state"]
+
+    def change(self, do):
+        data = threads.load(S)
+        do(data)
+        threads.save(S, data)
+
+    def queue(self):
+        return threads.load(S)["threads"]["2"].get("queue", [])
+
+    def two(self):
+        threads.declare(S, 2, "docs")
+        threads.declare(S, 5, "parser")
+        self.on_thread()
+        self.assertEqual(self.state(), "waiting")
+
+    # --- the state table
+
+    def test_finished_when_the_thread_is_done_or_rang_and_it_lasts(self):
+        self.two()
+        self.change(lambda d: threads.played(d, 5))
+        self.assertEqual(self.state(), "finished")
+        threads.declare(S, 5, "something else")  # the number is reused after its ring
+        self.assertEqual(self.state(), "finished")
+        threads.declare(S, 5, "parser")
+        self.wait_on({"thread": 5, "piece": threads.load(S)["threads"]["5"]["piece"]}, "b")
+        self.assertEqual(self.state("b"), "waiting")
+        threads.declare(S, 5, mark=threads.DONE)
+        self.assertEqual(self.state("b"), "finished")
+
+    def test_not_finished_while_its_agent_runs(self):
+        self.two()
+        self.change(lambda d: threads.attribute(d, ["a5"], 5))
+        threads.declare(S, 5, mark=threads.DONE)
+        self.assertEqual(self.state(), "waiting")
+        self.change(lambda d: threads.finish(d, ended=["a5"]))
+        self.assertEqual(self.state(), "finished")
+
+    def test_parked_then_resumed(self):
+        self.two()
+        threads.declare(S, 5, mark=threads.WAIT, reason="a key")
+        self.assertEqual(self.state(), "parked")
+        threads.declare(S, 5)
+        self.assertEqual(self.state(), "waiting")
+
+    def test_gone_when_a_live_number_is_relabelled(self):
+        self.two()
+        threads.declare(S, 5, "parser")  # the same work, declared again
+        self.assertEqual(self.state(), "waiting")
+        threads.declare(S, 5, "release")
+        self.assertEqual(self.state(), "gone")
+        threads.declare(S, 5, "parser")
+        self.assertEqual(self.state(), "gone")
+
+    def test_gone_when_a_stale_slot_is_reused(self):
+        self.two()
+        self.change(lambda d: d["threads"]["5"].update(last=1.0))
+        for n in (1, 3, 4):
+            threads.declare(S, n, "t%d" % n)
+        self.assertEqual(self.state(), "waiting")
+        self.assertEqual(threads.declare(S, label="release"), 5)
+        self.assertEqual(self.state(), "gone")
+
+    def test_gone_when_the_number_holds_nothing(self):
+        self.two()
+        self.change(lambda d: d["threads"].pop("5"))
+        self.assertEqual(self.state(), "gone")
+
+    def test_node_states(self):
+        for first, state in (("live", "waiting"), ("backlog", "waiting"), ("done", "finished"),
+                             ("stale", "gone")):
+            self.wait_on({"plan": "x", "path": self.node("live")}, first)
+            self.node(first)
+            self.assertEqual(self.state(first), state)
+            self.node("live")
+            self.assertEqual(self.state(first), state)  # finished and gone last
+            threads.declare(S, 2, close=first, task="keep")
+
+    def test_node_file_deleted_or_unreadable(self):
+        path = self.node("live")
+        self.wait_on({"plan": "x", "path": path})
+        self.assertEqual(self.state(), "waiting")
+        os.unlink(path)
+        self.assertEqual(self.state(), "gone")
+        for i, bad in enumerate((self.config, "/no/such\0file")):
+            self.wait_on({"plan": "x", "path": bad}, "bad %d" % i)
+            self.assertEqual(self.state("bad %d" % i), "gone")
+
+    def test_one_read_per_node_wait(self):
+        from unittest import mock
+        self.wait_on({"plan": "x", "path": self.node("live")}, "a")
+        self.wait_on({"plan": "x", "path": self.node("live")}, "b")
+        data = threads.load(S)
+        with mock.patch("builtins.open", side_effect=open) as opened:
+            threads.update_waits(data)
+        self.assertEqual(opened.call_count, 2)
+
+    # --- the piece
+
+    def test_a_report_keeps_the_piece_and_a_revival_changes_it(self):
+        threads.declare(S, 5, "parser")
+        self.change(lambda d: threads.played(d, 5))
+        piece = threads.load(S)["threads"]["5"]["piece"]
+        threads.declare(S, 5, "parser")
+        self.assertEqual(threads.load(S)["threads"]["5"]["piece"], piece)
+        for start in (lambda d: threads.attribute(d, ["b1"], 5),
+                      lambda d: threads.ran_foreground(d, 5, "x-verifier", "b2")):
+            self.change(lambda d: (d["tasks"].clear(), threads.played(d, 5)))
+            before = threads.load(S)["threads"]["5"]["piece"]
+            self.change(start)
+            self.assertNotEqual(threads.load(S)["threads"]["5"]["piece"], before)
+
+    # --- the record
+
+    def test_an_older_record_loads_and_gets_pieces(self):
+        threads.declare(S, 2, "docs", task="plain")
+        self.change(lambda d: None)
+        with open(threads.state_path(S)) as handle:
+            raw = json.load(handle)
+        del raw["threads"]["2"]["piece"]
+        for waits in (None, 7, ["x"], {"plain": 3}, {"plain": {"after": 5, "state": []}},
+                      {"plain": {"after": {"thread": 5}}}, {"other": {"hold": "why"}}):
+            raw["threads"]["2"]["waits"] = waits
+            with open(threads.state_path(S), "w") as handle:
+                json.dump(raw, handle)
+            info = threads.load(S)["threads"]["2"]
+            self.assertEqual(info["queue"], ["plain"])
+            self.assertNotIn("waits", info)
+            self.assertNotIn("piece", info)
+        self.change(lambda d: None)
+        self.assertTrue(threads.load(S)["threads"]["2"]["piece"])
+        self.assertEqual(self.queue(), ["plain"])
+
+    def test_ring_and_close_leave_no_waits(self):
+        self.two()
+        self.on_thread("b")
+        data = threads.load(S)
+        threads.close_tasks(data["threads"]["2"], ["B"])
+        self.assertEqual(list(data["threads"]["2"]["waits"]), [self.T])
+        threads.close_tasks(data["threads"]["2"])
+        self.assertNotIn("waits", data["threads"]["2"])
+        data = threads.load(S)
+        threads.played(data, 2)
+        self.assertNotIn("waits", data["threads"]["2"])
+
+    # --- the start
+
+    def ready(self):
+        """T and `second` are ready, `plain` waits for nothing; thread 2 is current."""
+        threads.declare(S, 2, "docs", task="plain")
+        threads.declare(S, 5, "parser")
+        self.on_thread()
+        self.on_thread("second")
+        threads.declare(S, 5, mark=threads.DONE)
+        threads.declare(S, 2, "docs")
+
+    def test_each_kind_of_launch_takes_the_oldest_ready_task(self):
+        for name, reply in (
+                ("Agent", {"isAsync": True, "status": "async_launched", "agentId": "a1"}),
+                ("Workflow", {"status": "async_launched", "taskId": "w1", "runId": "wf_1"}),
+                ("Agent", {"status": "completed", "agentId": "a2"})):
+            with self.subTest(name=name, reply=reply):
+                shutil.rmtree(os.path.dirname(threads.state_path(S)), True)
+                self.ready()
+                self.assertNotIn("permissionDecision", self.launch(name=name) or {})
+                self.assertEqual(self.queue(), ["plain", self.T, "second"])  # not started yet
+                self.posted("t1", reply, name=name)
+                self.assertEqual(self.queue(), ["plain", "second"])
+                info = threads.load(S)["threads"]["2"]
+                self.assertEqual(list(info["waits"]), ["second"])
+                self.assertEqual(info["state"], threads.OPEN)  # no --done
+                self.assertNotIn("settled", info)
+
+    def test_a_resume_takes_the_task(self):
+        threads.declare(S, 2, "docs")
+        self.launch()
+        self.posted("t1", {"isAsync": True, "status": "async_launched", "agentId": "a1"})
+        self.subagent_stop("a1")
+        self.ready()
+        self.posted("s1", {"success": True, "resumedAgentId": "a1"}, name="SendMessage")
+        self.assertEqual(self.queue(), ["plain", "second"])
+
+    def test_a_parked_or_gone_wait_is_taken_too(self):
+        for end in (lambda: threads.declare(S, 5, mark=threads.WAIT, reason="x"),
+                    lambda: threads.declare(S, 5, "release")):
+            shutil.rmtree(os.path.dirname(threads.state_path(S)), True)
+            self.two()
+            end()
+            self.change(lambda d: threads.ran(d, 2, "a1", "x"))
+            self.assertEqual(self.queue(), [])
+
+    def test_shell_refusal_and_failure_take_none(self):
+        self.ready()
+        full = ["plain", self.T, "second"]
+        self.change(lambda d: threads.attribute(d, ["shell1"], 2))
+        self.assertEqual(self.queue(), full)
+        self.launch()
+        self.posted("t1", None, event="PostToolUseFailure")
+        self.assertEqual(self.queue(), full)
+        self.launch(tool="t2")
+        self.assertEqual(self.launch(tool="t3")["permissionDecision"], "deny")
+        self.assertEqual(self.queue(), full)
+
+    def test_a_launch_before_the_wait_is_over_takes_none(self):
+        self.two()
+        threads.declare(S, 2, "docs")
+        self.launch()
+        self.posted("t1", {"isAsync": True, "status": "async_launched", "agentId": "a1"})
+        self.assertEqual(self.queue(), [self.T])
+
+    def test_the_tenth_topic_spares_a_thread_with_own_tasks(self):
+        for n in range(1, 10):
+            threads.declare(S, n, "t%d" % n, now=time.time() - 100 + n,
+                            task="keep" if n < 4 else None)
+        self.assertEqual(threads.assign(threads.load(S), "new"), 4)

@@ -30,7 +30,14 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             opened, kept after they end (its plan autosync report, history()). `closed`
             (done only): when the Stop of the turn that marked it done ran (close()); that
             turn's last message is the thread's closing message. `queue`: the
-            orchestrator's own open task texts (`--task`). `pending`: agent launches
+            orchestrator's own open task texts (`--task`). `waits`: {task text: {"after",
+            "state", "hold", "told"}} for the queued tasks that wait: `after` is what for,
+            {"thread": N, "piece", "label"} or {"plan": id, "path": its file}; `state` as
+            update_waits() last worked it out; `hold` why the task is not started now;
+            `told` when it was last named (epoch). A launch on the thread takes the oldest
+            task whose wait is over (start_task()). `piece`: the id of the thread's piece
+            of work, new whenever the number goes to another one (new_piece(), save()).
+            `pending`: agent launches
             reserved by the PreToolUse naming hook and not yet confirmed by their
             PostToolUse ([{"name", "tool": tool_use_id, "at"}]); they hold a name but are
             not tasks (a refused or failed launch never ran). One marked `kept` (keep():
@@ -87,7 +94,7 @@ through declare()) leaves nothing of it, and it is not waiting (drain() marks it
 completed() lists it; hooks/notify.py rings it once). The orchestrator holds the thread
 open between agents with an own task. Ids: free ones
 are reused lowest first (assign()); past 9 live threads the least recently active
-live one is reused.
+one is reused, those without own tasks first.
 
 Report or new topic (is_report()): the turn that reports a finished thread declares it
 again. When n has rung since the declaring turn's last user prompt and nothing runs for
@@ -151,6 +158,9 @@ NOTE1, NOTE2 = threadsound.NOTE1, threadsound.NOTE2  # the cue's ids: one, two
 MARKER = "[plaude thread sound]"
 OPEN, WAIT, DONE = "open", "wait", "done"  # a live thread's state (see the module doc)
 STATES = (OPEN, WAIT, DONE)
+# The state of a queued task's wait (update_waits()).
+WAITING, FINISHED, PARKED, GONE = "waiting", "finished", "parked", "gone"
+WAIT_STATES = (WAITING, FINISHED, PARKED, GONE)
 WAIT_MARK = " ? "  # the cue's marker after a waiting thread's id: [\u266b ? docs]
 # The band draws its "?" in WAIT_FG, or in WAIT_FG_LIGHT on a background (band or
 # selected thread) too light for yellow (render_cells()).
@@ -763,6 +773,41 @@ def trail(items):
     return out[-MAX_TRAIL:]
 
 
+def clean_wait(wait):
+    """The well-typed fields of one `waits` entry; {} (a plain task) when none is."""
+    wait = wait if isinstance(wait, dict) else {}
+    out = {}
+    after = wait.get("after") if isinstance(wait.get("after"), dict) else {}
+
+    def text(key):
+        return isinstance(after.get(key), str) and bool(after[key])
+
+    if _thread_no(after.get("thread")) and text("piece"):
+        out["after"] = {"thread": _thread_no(after["thread"]), "piece": after["piece"],
+                        "label": after["label"] if text("label") else ""}
+    elif text("plan") and text("path"):
+        out["after"] = {"plan": after["plan"], "path": after["path"]}
+    if "after" in out:
+        state = wait.get("state")
+        out["state"] = state if isinstance(state, str) and state in WAIT_STATES else WAITING
+    if isinstance(wait.get("hold"), str) and wait["hold"].strip():
+        out["hold"] = wait["hold"]
+    if _number(wait.get("told")) is not None:
+        out["told"] = _number(wait["told"])
+    return out
+
+
+def prune_waits(info):
+    """Drop the `waits` entries of thread entry `info` that say nothing or whose task is
+    not in its queue."""
+    waits = {t: w for t, w in (info.get("waits") or {}).items()
+             if w and t in (info.get("queue") or ())}
+    if waits:
+        info["waits"] = waits
+    else:
+        info.pop("waits", None)
+
+
 def sanitize(data):
     """A record with every field well typed: a wrongly typed field degrades to absent
     (no declaration, no thread), never to an exception that would silence the Stop."""
@@ -801,6 +846,11 @@ def sanitize(data):
                 queue = [t for t in info["queue"] if isinstance(t, str) and t.strip()]
                 if queue:
                     entry["queue"] = queue[-MAX_QUEUE:]
+            if isinstance(info.get("piece"), str) and info["piece"]:
+                entry["piece"] = info["piece"]
+            if isinstance(info.get("waits"), dict):
+                entry["waits"] = {t: clean_wait(w) for t, w in info["waits"].items()}
+                prune_waits(entry)
             if isinstance(info.get("pending"), list):
                 pending = [p for p in info["pending"] if isinstance(p, dict)
                            and isinstance(p.get("name"), str) and isinstance(p.get("tool"), str)
@@ -900,12 +950,87 @@ def save(session_id, data):
     proc = session_process()
     if proc:  # the process saving runs the session: the band's liveness test
         data["proc"] = proc
+    for info in data["threads"].values():
+        if not info.get("piece"):  # a new entry, or a record from before the field
+            new_piece(info)
+    update_waits(data)
     path = state_path(session_id)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp{}".format(os.getpid())
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(data, handle)
     os.replace(tmp, path)
+
+
+# --- what a queued task waits for ------------------------------------------------------
+
+def new_piece(info):
+    """Thread entry `info` starts another piece of work: a wait on the old one ends."""
+    info["piece"] = os.urandom(6).hex()
+
+
+def node_status(path):
+    """The `status` in the front matter of plan file `path` ("" when it has none), or None
+    when the file is missing or unreadable."""
+    status = ""
+    try:
+        if not os.path.isfile(path):  # nor a pipe, which would block
+            return None
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            if handle.readline().strip() != "---":
+                return None
+            for line in handle:
+                if line.strip() == "---":
+                    return status
+                key, _, value = line.partition(":")
+                if key.strip() == "status":
+                    status = value.strip()
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def wait_state(data, wait):
+    """The state of one `waits` entry that has an `after`. Finished and gone last; parked
+    is over when its thread goes on."""
+    if wait.get("state") in (FINISHED, GONE):
+        return wait["state"]
+    after = wait["after"]
+    if "path" in after:
+        status = node_status(after["path"])
+        return {"done": FINISHED, "stale": GONE, None: GONE}.get(status, WAITING)
+    info = data["threads"].get(str(after["thread"])) or {}
+    if info.get("piece") != after["piece"]:
+        return GONE
+    if info.get("free") or info.get("state") == DONE:
+        return FINISHED
+    return PARKED if info.get("state") == WAIT else WAITING
+
+
+def update_waits(data):
+    """Work out the state of every queued task's wait, in place. Reads one file per wait
+    on a plan node that is still open."""
+    for info in data["threads"].values():
+        prune_waits(info)
+        for wait in (info.get("waits") or {}).values():
+            if wait.get("after"):
+                wait["state"] = wait_state(data, wait)
+
+
+def start_task(data, n):
+    """An agent or workflow started on thread n: the oldest task there whose wait is over
+    leaves the queue, as that launch is its start. This is no `--done`: the thread stays
+    open. A task that waits for nothing may be the orchestrator's own work and stays."""
+    update_waits(data)
+    info = data["threads"].get(str(n)) or {}
+    waits = info.get("waits") or {}
+    for text in info.get("queue") or ():
+        if (waits.get(text) or {}).get("state") in (FINISHED, PARKED, GONE):
+            info["queue"].remove(text)
+            if not info["queue"]:
+                info.pop("queue")
+            prune_waits(info)
+            return
 
 
 # --- numbering -------------------------------------------------------------------------
@@ -1073,8 +1198,9 @@ def worker(data, n):
 
 def ran(data, n, task_id, name):
     """Agent or workflow `task_id` ("" when its call named none) ran on thread n as
-    `name`: the thread is its (worker())."""
+    `name`: the thread is its (worker()), and a task that was ready there has started."""
     data.setdefault("workers", {})[str(n)] = {"id": task_id or "", "name": name}
+    start_task(data, n)
 
 
 def ran_foreground(data, n, name, agent):
@@ -1083,6 +1209,7 @@ def ran_foreground(data, n, name, agent):
     info = data["threads"].setdefault(str(n), {"last": time.time()})
     if info.pop("free", None):
         info["opened"] = time.time()
+        new_piece(info)
         info.pop("work", None)
     ran(data, n, agent, name)
     if agent:
@@ -1332,6 +1459,7 @@ def close_tasks(info, texts=None):
         info["queue"] = rest
     else:
         info.pop("queue", None)
+    prune_waits(info)
     return closed
 
 
@@ -1362,7 +1490,7 @@ def assign(data, label, now=None):
     """The number (slot) for `label`: the live thread with that label; else the slot it
     rang on less than SLOT_HOLD_SECONDS ago; else the lowest slot neither live nor held
     (a stale live thread's slot counts as free); else (9 live threads) the least recently
-    active live one."""
+    active one, those without own tasks first."""
     threads = data["threads"]
     now = time.time() if now is None else now
     wanted = label.strip().lower()
@@ -1375,7 +1503,8 @@ def assign(data, label, now=None):
     for n in range(1, MAX_THREADS + 1):
         if n not in taken:
             return n
-    return int(min(threads, key=lambda k: (threads[k].get("last", 0), int(k))))
+    return int(min(threads, key=lambda k: (
+        bool(threads[k].get("queue")), threads[k].get("last", 0), int(k))))
 
 
 def is_report(data, n, label="", since=None, by_label=False):
@@ -1442,10 +1571,12 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
                 info.pop("blink", None)
                 info.pop("work", None)
                 info["opened"] = at
+                new_piece(info)
                 data["workers"].pop(str(n), None)
             old = (info.get("label") or "").strip().lower()
             if label and old and label.lower() != old and (by_label or not live_names(data, n)):
                 data["workers"].pop(str(n), None)  # the slot goes to another piece of work
+                new_piece(info)
             info.pop("closed", None)  # declared again: the turn closing it is a later one
             if label:
                 info["label"] = label
@@ -1685,6 +1816,7 @@ def attribute(data, launches, n, since=None):
             info = data["threads"].setdefault(str(k), {"last": time.time()})
             if info.pop("free", None):
                 info["opened"] = time.time()  # a new topic on a freed number
+                new_piece(info)
                 info.pop("work", None)
                 data.setdefault("workers", {}).pop(str(k), None)
             if resume:
@@ -1773,7 +1905,8 @@ def played(data, n, now=None, blink=True):
         info["blink"] = True
     else:
         info.pop("blink", None)
-    for key in ("state", "reason", "work", "closed", "queue", "pending", "settled", "ended"):
+    for key in ("state", "reason", "work", "closed", "queue", "waits", "pending", "settled",
+                "ended"):
         info.pop(key, None)
     data.setdefault("workers", {}).pop(str(n), None)  # the next work here starts clean
     data["sounded"][str(n)] = now
