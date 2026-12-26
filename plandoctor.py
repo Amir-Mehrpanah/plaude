@@ -20,6 +20,8 @@ hot path weighs what it always did.
 
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -39,13 +41,13 @@ FLOOR = (3, 10)
 PROBE_SESSION = "plans-doctor-probe"
 
 
-def capture(argv, stdin=None, timeout=15):
+def capture(argv, stdin=None, timeout=15, env=None):
     """`(exit code, stdout, stderr)`, or `(None, "", reason)` when the command could
     not be run at all -- which is a different finding from a command that ran and
     said no, and the checks below tell them apart."""
     try:
         done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              universal_newlines=True, input=stdin, timeout=timeout)
+                              universal_newlines=True, input=stdin, timeout=timeout, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, "", str(exc)
     return done.returncode, done.stdout or "", done.stderr or ""
@@ -107,18 +109,115 @@ def check_curses():
     return [(OK, "curses", "importable under this interpreter")]
 
 
+RERUN = "run install.sh again"
+# The interpreter and the script in a hook command install.sh wrote (hooks/hooktable.py).
+HOOK_RE = re.compile(r"(?<!\S)([^\s\-]\S*) ([~/$]\S*/(?:hooks/[\w-]+|plantree)\.py)(?=[\s;]|$)")
+
+# Run by the hooks' interpreter: imports each script given, and every module beside the
+# hooks, under a name that is not __main__, so none does its work. Prints "file: error" for
+# each that fails, then parses timestamps as transcripts write them (3.10 refuses a raw Z).
+IMPORT_HOOKS = """
+import glob, importlib.util, os, sys
+sys.dont_write_bytecode = True
+sys.path[:] = [p for p in sys.path if p]
+out, sys.stdout = sys.stdout, sys.stderr
+scripts = set(sys.argv[1:])
+for folder in {os.path.dirname(s) for s in scripts if os.path.basename(os.path.dirname(s)) == "hooks"}:
+    sys.path.insert(0, folder)
+    scripts.update(glob.glob(os.path.join(folder, "*.py")))
+for n, path in enumerate(sorted(scripts)):
+    try:
+        spec = importlib.util.spec_from_file_location("plaude_doctor_%d" % n, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if os.path.basename(path) == "threads.py":
+            for stamp in ("2026-01-02T03:04:05Z", "2026-01-02T03:04:05.5Z",
+                          "2026-01-02T03:04:05.123456789Z", "2026-01-02T04:04:05+01:00"):
+                if int(module.epoch(stamp) or 0) != 1767323045:
+                    raise ValueError("cannot parse the timestamp " + stamp)
+    except BaseException as exc:
+        said = (str(exc).splitlines() or [""])[0]
+        out.write("%s: %s: %s\\n" % (os.path.basename(path), type(exc).__name__, said))
+out.write("done %d\\n" % len(scripts))
+"""
+
+
+def installed_hooks():
+    """{interpreter: [script, ...]} as settings.json's hook commands name them."""
+    found = {}
+    try:
+        with open(os.path.join(plantree.claude_dir(), "settings.json"),
+                  encoding="utf-8") as handle:
+            events = json.load(handle).get("hooks") or {}
+        commands = [item.get("command") or "" for groups in events.values()
+                    for group in groups for item in group.get("hooks") or ()]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return found
+    for command in commands:
+        for names in HOOK_RE.findall(command):
+            python, script = (os.path.expanduser(os.path.expandvars(name)) for name in names)
+            base = os.path.dirname(script)
+            if os.path.basename(base) == "hooks":
+                base = os.path.dirname(base)
+            if os.path.isdir(base) and not os.path.isfile(os.path.join(base, "plantree.py")):
+                continue  # someone else's hook
+            scripts = found.setdefault(python, [])
+            if script not in scripts:
+                scripts.append(script)
+    return found
+
+
+def probe_python(name, python):
+    """One finding: the interpreter behind `python` and its version, or what to do."""
+    if shutil.which(python) is None:
+        return (FAIL, name, "{} is missing -- {}".format(python, RERUN))
+    code, out, err = capture([python, "-c", "import sys; print(sys.executable); "
+                                            "print('%d.%d.%d' % sys.version_info[:3])"], stdin="")
+    said = out.splitlines()
+    if code != 0 or len(said) < 2:
+        why = (err.strip().splitlines() or [python + " fails"])[-1]
+        return (FAIL, name, why if "install.sh" in why else "{} -- {}".format(why, RERUN))
+    where, version = said[-2:]
+    detail = "{} -> {}, {}".format(python, where, version)
+    if tuple(int(part) for part in version.split(".")[:2]) < FLOOR:
+        return (FAIL, name, "{} -- below the {}.{} floor: {}".format(detail, *FLOOR, RERUN))
+    return (OK, name, detail)
+
+
+def probe_hooks(python, scripts):
+    code, out, err = capture([python, "-c", IMPORT_HOOKS] + scripts, stdin="", timeout=60)
+    said = out.splitlines()
+    if code != 0 or not said or not said[-1].startswith("done "):
+        said = [(err.strip().splitlines() or ["no output"])[-1], ""]
+    if len(said) > 1:
+        more = len(said) - 2
+        return (FAIL, "hooks", "{}{} -- update plaude (git pull), then {}".format(
+            said[0], " (and {} more)".format(more) if more else "", RERUN))
+    return (OK, "hooks", "all {} modules import, timestamps parse".format(said[-1].split()[1]))
+
+
 def check_binding_python(ui):
-    """Which interpreter the tmux bindings name: the wrapper install.sh wrote, started once
-    per key press."""
+    """The interpreter the tmux bindings and the installed hooks name, normally one: the
+    wrapper install.sh wrote. A hook whose Python is gone or too old says nothing, so its
+    modules are imported here with it."""
+    hooks = installed_hooks()
+    chosen = ui.key_path_python() if ui else None
+    wrapper = os.path.expanduser("~/.local/bin/plaude-python")
+    found, pythons = [], list(hooks)
     if ui is None:
-        return [(WARN, "binding python", "unknown -- plantui would not import")]
-    chosen = ui.key_path_python()
-    if chosen == sys.executable:
-        return [(WARN, "binding python", chosen + " -- no plaude-python: run install.sh")]
-    code, out, err = capture([chosen, "-c", "import sys; print(sys.executable)"])
-    if code != 0:
-        return [(FAIL, "binding python", (err.strip().splitlines() or [chosen + " fails"])[-1])]
-    return [(OK, "binding python", "{} -> {}".format(chosen, out.strip()))]
+        found.append((WARN, "binding python", "unknown -- plantui would not import"))
+    elif chosen != sys.executable:
+        pythons = [chosen] + [python for python in pythons if python != chosen]
+    elif wrapper not in hooks:
+        found.append((WARN, "binding python", chosen + " -- no plaude-python: run install.sh"))
+    for python in pythons:
+        finding = probe_python("binding python" if python == wrapper else "hook python", python)
+        found.append(finding)
+        if finding[0] == OK and python in hooks:
+            found.append(probe_hooks(python, hooks[python]))
+    if not hooks:
+        found.append((WARN, "hooks", "none of plaude's in settings.json -- run install.sh"))
+    return found
 
 
 def check_tmux():
@@ -236,6 +335,67 @@ def probe_pane_died(base):
     finally:
         capture(base + ["kill-session", "-t", "=" + name])
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+SCREEN_SECONDS = 20
+SCREEN_TITLE = "plans doctor screen probe"
+
+
+def check_screen():
+    """Open plaude as a user does, in a terminal of its own: a tmux pane that attaches to
+    the server plaude starts. Every server lives in a private $TMUX_TMPDIR and the tree is a
+    temporary one, so what is ended here is only what was started here."""
+    tmux = shutil.which("tmux")
+    if tmux is None:
+        return [(WARN, "screen", "skipped -- no tmux")]
+    plaude = shutil.which("plaude")
+    if plaude is None:
+        return [(WARN, "screen", "skipped -- no plaude on $PATH")]
+    # /tmp: a socket path has room for about 100 characters
+    tmp = tempfile.mkdtemp(prefix="plans-doctor-", dir="/tmp")
+    sockets = os.path.join(tmp, "tmux-{}".format(os.getuid()))
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("TMUX", "TMUX_PANE", "PLANS_DIR")}
+    env["TMUX_TMPDIR"] = tmp
+    terminal = [tmux, "-S", os.path.join(tmp, "terminal"), "-f", "/dev/null"]
+    try:
+        tree = os.path.join(tmp, "tree")
+        os.mkdir(tree)
+        with open(os.path.join(tree, "00-probe.md"), "w", encoding="utf-8") as handle:
+            handle.write("---\nplan: 00-probe\nproject: probe\nstatus: live\ntitle: {}\n---\n"
+                         .format(SCREEN_TITLE))
+        # `read` keeps the pane, and so the last words, after plaude ends
+        line = "{} --plans-dir {}; echo plaude ended; read x".format(
+            shlex.quote(plaude), shlex.quote(tree))
+        code, _, err = capture(terminal + ["new-session", "-d", "-x", "120", "-y", "40", line],
+                               env=env)
+        if code != 0:
+            return [(FAIL, "screen", "tmux: " + (err.strip().splitlines() or ["no output"])[0])]
+        deadline, seen = time.time() + SCREEN_SECONDS, []
+        while time.time() < deadline:
+            _, out, _ = capture(terminal + ["capture-pane", "-p"], env=env)
+            seen = [text.strip() for text in out.splitlines() if text.strip()]
+            if any(SCREEN_TITLE in text for text in seen):
+                return [(OK, "screen", "plaude opens")]
+            if "plaude ended" in seen:
+                # the probe's own log is removed with its tree
+                said = [text for text in seen[:seen.index("plaude ended")]
+                        if not text.startswith("error log:")] or ["no output"]
+                return [(FAIL, "screen", "plaude does not open: {} -- run plaude, then plaude --log".format(
+                    " / ".join(said)[:200]))]
+            time.sleep(0.2)
+        return [(FAIL, "screen", "no plaude screen in {} s: {} -- run plaude, then plaude --log".format(
+            SCREEN_SECONDS, " / ".join(seen)[:200] or "blank"))]
+    finally:
+        capture(terminal + ["kill-server"], env=env)
+        for name in os.listdir(sockets) if os.path.isdir(sockets) else ():
+            capture([tmux, "-S", os.path.join(sockets, name), "kill-server"], env=env)
+        # a plaude still ending may write its log into the tree
+        for _ in range(20):
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not os.path.exists(tmp):
+                break
+            time.sleep(0.1)
 
 
 def check_commands():
@@ -440,6 +600,7 @@ def report(plans_dir, color):
     findings += check_entry_points()
     findings += check_binding_python(ui)
     findings += check_tmux()
+    findings += check_screen()
     findings += check_commands()
     findings += check_term()
     findings += check_statusline(ui)

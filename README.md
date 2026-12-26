@@ -638,7 +638,9 @@ load, along with a `.gitignore` that ignores it.
 ## Checking an install
 
 `plans doctor` names every external thing plaude needs with a verdict and what
-it found: the interpreter the shim picked, the wrapper the tmux bindings run, `tmux` plus live probes of the four features an older
+it found: the interpreter the shim picked, the Python behind the wrapper the tmux
+bindings and hooks run (each hook module is imported with it), plaude's screen opened on a
+private tmux server, `tmux` plus live probes of the four features an older
 one lacks (`-L`, `#{m:}`, `=` targets, `pane-died`), `claude`/`jq`/`git`,
 `$TERM`'s terminfo, the `statusLine` contract run on a synthetic payload and
 matched against the regexes that parse it, `agents/planner.md`, and the plans

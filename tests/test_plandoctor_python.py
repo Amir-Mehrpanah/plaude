@@ -1,0 +1,133 @@
+"""plans doctor: the Python the installed hooks run, their imports, and plaude's real screen.
+An install into a throwaway HOME, with stub interpreters (test_install_python)."""
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
+
+import test_install_python as base
+
+
+class Doctor(base.InstallPython):
+
+    def setUp(self):
+        super().setUp()
+        self.copy = self.checkout()
+        self.env["PLAUDE_TOOLS"] = self.copy
+        self.python = self.stub("a/python3", (3, 12, 0))
+        done = self.run_("sh", os.path.join(self.copy, "install.sh"))
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def ask(self, call):
+        code = "import json, plandoctor, plantui; print(json.dumps(plandoctor.{}))".format(call)
+        done = subprocess.run([sys.executable, "-c", code], env=self.env, cwd=self.copy,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              universal_newlines=True, check=True)
+        return json.loads(done.stdout)
+
+    def one_failure(self, *words):
+        found = self.ask("check_binding_python(plantui)")
+        bad = [line for line in found if line[0] != "ok"]
+        self.assertEqual([line[0] for line in bad], ["FAIL"], found)
+        for word in words + ("install.sh",):
+            self.assertIn(word, bad[0][2])
+        self.assertNotIn("\n", bad[0][2])
+
+    def hook(self, name, text, mode="a"):
+        with open(os.path.join(self.copy, "hooks", name), mode, encoding="utf-8") as handle:
+            handle.write(text)
+
+    def files(self):
+        return sorted(os.path.join(folder, name) for folder, _, names in os.walk(self.home)
+                      for name in names if "__pycache__" not in folder)
+
+    def test_good_install(self):
+        before = self.files()
+        found = self.ask("check_binding_python(plantui)")
+        self.assertEqual([line[:2] for line in found], [["ok", "binding python"], ["ok", "hooks"]])
+        self.assertTrue(found[0][2].startswith(self.wrapper + " -> /"), found)
+        self.assertTrue(found[0][2].endswith(", 3.12.0"), found)
+        self.assertEqual(self.files(), before)  # importing did none of the hooks' work
+
+    def test_old_python(self):
+        self.stub("a/python3", (3, 6, 8))
+        self.one_failure("3.6.8", "3.10")
+
+    def test_missing_wrapper(self):
+        os.remove(self.wrapper)
+        self.one_failure(self.wrapper, "missing")
+
+    def test_gone_python(self):
+        os.remove(self.python)
+        self.one_failure(self.python, "gone")
+
+    def test_hook_that_fails_to_import(self):
+        self.hook("kwmatch.py", "import no_such_module\n", "w")
+        self.one_failure("kwmatch.py", "no_such_module")
+
+    def test_timestamps_that_do_not_parse(self):
+        self.hook("threads.py", "\ndef epoch(stamp):\n    return None\n")
+        self.one_failure("threads.py", "timestamp")
+
+    def test_main_is_not_run(self):
+        mark = os.path.join(self.tmp, "ran")
+        self.hook("kwmatch.py", "if __name__ == '__main__':\n    open({!r}, 'w')\n".format(mark), "w")
+        self.assertEqual(self.ask("check_binding_python(plantui)")[1][0], "ok")
+        self.assertFalse(os.path.exists(mark))
+
+    def test_hooks_on_another_python(self):
+        """The interpreter is read from the commands, not assumed to be the wrapper."""
+        path = os.path.join(self.home, ".claude", "settings.json")
+        old = self.stub("old/python3", (3, 6, 8), on_path=False)
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text.replace("~/.local/bin/plaude-python", old))
+        self.one_failure(old, "3.6.8")
+
+    def test_screen_without_tmux(self):
+        self.assertEqual(self.ask("check_screen()"), [["warn", "screen", "skipped -- no tmux"]])
+
+    def screen(self):
+        self.env["PATH"] = os.pathsep.join((os.path.dirname(self.wrapper), self.env["PATH"],
+                                            os.environ["PATH"]))
+        before = set(glob.glob("/tmp/plans-doctor-*"))
+        found = self.ask("check_screen()")
+        self.assertEqual(set(glob.glob("/tmp/plans-doctor-*")) - before, set())
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
+    def test_screen_opens(self):
+        self.assertEqual(self.screen(), ["ok", "screen", "plaude opens"])
+
+    @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
+    def test_screen_that_closes(self):
+        """What the old-tmux bug did: --help works, but plaude ends inside its new server."""
+        path = os.path.join(self.copy, "plantui.py")
+        text = self.read(path)
+        call = "    curses.wrapper(loop, "
+        self.assertIn(call, text)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text.replace(call, "    sys.exit('no screen')\n" + call))
+        verdict, _, detail = self.screen()
+        self.assertEqual(verdict, "FAIL", detail)
+        self.assertIn("no screen -- run plaude", detail)
+
+
+# only this module's tests: the inherited ones run in test_install_python
+for name in dir(base.InstallPython):
+    if name.startswith("test_"):
+        setattr(Doctor, name, None)
+
+
+def load_tests(loader, _tests, _pattern):
+    return loader.loadTestsFromTestCase(Doctor)
+
+
+if __name__ == "__main__":
+    unittest.main()
