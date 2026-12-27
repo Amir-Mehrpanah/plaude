@@ -114,7 +114,7 @@ class QueueEndToEnd(turns.Session):
         self.assertNotIn("ready:", self.thread("5", "--done"))  # w5 still runs
         self.assertEqual(self.stop("w5"), {})
         self.assertEqual(self.rung(), [])
-        self.starts("ready: thread 5 finished", self.ended(), [5])
+        self.starts("ready: thread 5, parser, finished", self.ended(), [5])
 
     def test_blocked_once_only(self):
         self.waiting()
@@ -143,7 +143,7 @@ class QueueEndToEnd(turns.Session):
         self.thread("5", "--wait", "a key")
         said = self.prompted("next")
         self.user("next")
-        self.starts("thread 5 is parked", said, [])
+        self.starts("thread 5, parser, is parked", said, [])
 
     def test_the_number_is_reused(self):
         self.waiting()
@@ -152,7 +152,7 @@ class QueueEndToEnd(turns.Session):
         self.assertEqual(self.launch("w6"), 5)
         said = self.prompted("next")
         self.user("next")
-        self.starts("thread 5 is gone", said, [], "w6")
+        self.starts("thread 5, parser, is gone", said, [], "w6")
 
     def test_the_number_is_reused_after_its_ring(self):
         self.waiting()
@@ -164,7 +164,7 @@ class QueueEndToEnd(turns.Session):
         self.user("next")
         self.thread("5", "lexer")
         self.assertEqual(self.launch("w6"), 5)
-        self.assertIn("(ready: thread 5 finished)", self.thread("list"))
+        self.assertIn("(ready: thread 5, parser, finished)", self.thread("list"))
         self.assertIn(TASK, said)
         self.thread("2", "docs")
         self.assertEqual(self.launch("w2"), 2)

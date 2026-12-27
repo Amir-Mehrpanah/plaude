@@ -317,10 +317,12 @@ SessionStart hook (`plans brief --hook`) loads the launch rules
   refused when neither is known, when notices of several threads came in, when you typed
   something during the turn, or when that thread is done or waiting.
 - Each thread keeps a queue: its running agents, workflows and shells, and the
-  orchestrator's own open tasks (`plaude-thread <N> --task "<text>"`, closed by `--close
-  "<text>"`; `--done` closes them all, the declaration counting as one). `--task "<text>"
-  --after <M | plan-id>` queues a task that waits for thread M or a plan node, `--hold
-  "<why>"` one not to be started now; `list` shows both, and a prompt
+  orchestrator's own open tasks (closed by `--close "<text>"`; `--done` closes them all, the
+  declaration counting as one). A task is queued only when it waits for something:
+  `plaude-thread <N> --task "<text>" --after <M | plan-id>` for the output of thread M (N
+  itself: of what runs there now) or of a plan node, `--hold "<why>"` for anything else, such
+  as you. `--task` with neither is refused: that task starts now, on its own thread if it is
+  independent. `list` shows what each task waits for, and a prompt
   or session start names each task that is ready or held (again after 30 minutes); the
   `Stop` sends a turn that leaves one ready back, once per task. When the queue goes
   from non-empty to empty, N's done sound plays once, N times in the order of its glyph,

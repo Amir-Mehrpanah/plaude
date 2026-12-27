@@ -410,6 +410,10 @@ class QueueNotice(Session):
                 wait["told"] -= seconds
         self.record(change)
 
+    def stored(self, n, task):
+        """A task stored without a reason, as records from before that rule have them."""
+        threads.declare(S, int(n), task=task)
+
     def waiting(self):
         """Thread 1 runs workflow w1; thread 2's task waits for it."""
         self.user("do it")
@@ -428,7 +432,7 @@ class QueueNotice(Session):
         self.assertEqual(self.prompted(), "")
         self.user(self.notice("w1"))
         text = self.prompted(self.notice("w1"))
-        self.assertIn("2 write docs (ready: thread 1 finished)", text)
+        self.assertIn("2 write docs (ready: thread 1, alpha, finished)", text)
         for way in ("Launch it", "--close", "--hold", "--wait"):
             self.assertIn(way, text)
         self.assertLess(len(text), 400)
@@ -451,7 +455,7 @@ class QueueNotice(Session):
 
     def test_named_once_then_after_thirty_minutes(self):
         self.user("do it")
-        self.declare("2", "--task", "write docs")
+        self.stored("2", "write docs")
         self.assertIn("2 write docs (nothing runs there)", self.prompted())  # in hand too
         self.assertEqual(self.prompted(), "")
         self.age(1700)
@@ -467,7 +471,7 @@ class QueueNotice(Session):
 
     def test_due_again_between_two_prompts_is_named_at_once(self):
         self.user("do it")
-        self.declare("2", "--task", "write docs")
+        self.stored("2", "write docs")
         self.assertIn("write docs", self.prompted())
         self.declare("2", "beta")
         self.launch("w2")  # by the turn that was told; the next prompt is its end notice
@@ -477,14 +481,14 @@ class QueueNotice(Session):
     def test_parked_again_between_two_prompts_is_named_at_once(self):
         self.waiting()
         self.declare("1", "--wait", "a key")
-        self.assertIn("(thread 1 is parked)", self.prompted())
+        self.assertIn("(thread 1, alpha, is parked)", self.prompted())
         self.declare("1", "alpha")
         self.declare("1", "--wait", "a key")
-        self.assertIn("(thread 1 is parked)", self.prompted())
+        self.assertIn("(thread 1, alpha, is parked)", self.prompted())
         self.assertEqual(self.prompted(), "")
 
     def test_a_hold_starts_its_own_thirty_minutes(self):
-        self.declare("2", "--task", "write docs")
+        self.stored("2", "write docs")
         self.assertIn("write docs", self.prompted())
         self.age()
         self.declare("2", "--task", "write docs", "--hold", "after lunch")
@@ -493,7 +497,7 @@ class QueueNotice(Session):
         self.assertEqual(self.prompted(), "")
         self.age(101)
         self.assertIn("(held: after lunch)", self.prompted())
-        self.declare("2", "--task", "write docs")  # no longer held: due
+        self.stored("2", "write docs")  # no longer held: due
         self.assertIn("(nothing runs there)", self.prompted())
 
     def test_a_node_done_on_disk_is_named_at_the_next_prompt(self):
@@ -519,11 +523,11 @@ class QueueNotice(Session):
     def test_parked_and_gone_say_so(self):
         self.waiting()
         self.declare("1", "--wait", "a key")
-        self.assertIn("write docs (thread 1 is parked)", self.prompted())
+        self.assertIn("write docs (thread 1, alpha, is parked)", self.prompted())
         self.declare("1", "alpha")  # it goes on: `told` is dropped
         self.assertEqual(self.prompted(), "")
         self.record(lambda entries: entries["1"].update(piece="other"))
-        self.assertIn("write docs (thread 1 is gone)", self.prompted())
+        self.assertIn("write docs (thread 1, alpha, is gone)", self.prompted())
         self.declare("2", "--wait", "a key")
         self.assertEqual(self.prompted(), "")  # parked on the user
 
@@ -539,7 +543,7 @@ class QueueNotice(Session):
 
     def test_the_text_stays_short(self):
         for n in "234":
-            self.declare(n, "--task", n * 80)
+            self.stored(n, n * 80)
         text = self.prompted()
         self.assertLess(len(text), 400)
         for n in "234":
@@ -549,7 +553,7 @@ class QueueNotice(Session):
         self.assertLess(len(text), 400)
         self.assertIn("(held: yyy", text)
         for n in "2345":
-            self.declare(n, "--task", "more")
+            self.stored(n, "more")
         text = self.prompted()
         self.assertIn("4 ready. See `plaude-thread list`", text)
         self.assertLess(len(text), 400)
@@ -589,7 +593,7 @@ class QueueStop(QueueNotice):
     def test_blocked_for_a_finished_thread(self):
         self.ready()
         self.user("next")  # whichever thread the turn worked on
-        self.blocked("2 write docs (ready: thread 1 finished)", "`plaude-thread 2`", "--close",
+        self.blocked("2 write docs (ready: thread 1, alpha, finished)", "`plaude-thread 2`", "--close",
                      "--hold", "--wait")
         self.assertTrue(threads.load(S)["threads"]["1"]["free"])  # rung by the next Stop
 
@@ -598,12 +602,12 @@ class QueueStop(QueueNotice):
         self.declare("1", "alpha")
         self.declare("2", "--task", "write docs", "--after", "1")
         self.declare("1", "--wait", "a key")
-        self.blocked("2 write docs (thread 1 is parked)")
+        self.blocked("2 write docs (thread 1, alpha, is parked)")
 
     def test_blocked_for_a_thread_that_is_gone(self):
         self.waiting()
         self.record(lambda entries: entries["1"].update(piece="other"))
-        self.blocked("2 write docs (thread 1 is gone)", running=("w1",))
+        self.blocked("2 write docs (thread 1, alpha, is gone)", running=("w1",))
 
     def test_blocked_for_a_node_that_is_done(self):
         self.env["PLANS_DIR"] = self.config
@@ -616,7 +620,7 @@ class QueueStop(QueueNotice):
 
     def test_blocked_for_a_plain_task_on_a_touched_thread_only(self):
         self.user("do it")
-        self.declare("2", "--task", "write docs")
+        self.stored("2", "write docs")
         self.user("something else")
         self.passes()
         self.declare("2", "beta")
@@ -691,7 +695,7 @@ class QueueStop(QueueNotice):
     def test_a_shell_of_the_running_turn_runs_on_its_thread(self):
         self.user("do it")
         self.declare("2", "beta")
-        self.declare("2", "--task", "write docs")
+        self.stored("2", "write docs")
         self.shell("b1")
         self.assertEqual(self.prompted(), "")
         self.assertEqual(threads.load(S)["tasks"], {"b1": 2})
@@ -701,7 +705,7 @@ class QueueStop(QueueNotice):
     def test_a_shell_that_was_stopped_does_not(self):
         self.user("do it")
         self.declare("2", "beta")
-        self.declare("2", "--task", "write docs")
+        self.stored("2", "write docs")
         self.shell("b1")
         self.stop_task("b1")
         self.assertIn("write docs (nothing runs there)", self.prompted())

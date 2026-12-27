@@ -280,8 +280,8 @@ class LaunchRules(Base):
             (self.assertIn if part in missing else self.assertNotIn)(text, reason)
 
     def test_task_on_another_thread_keeps_the_declared_thread(self):
-        for argv in (["3", "fix parser"], ["4", "--task", "later x"],
-                     ["1", "--task", "later y"], ["1", "--close", "later y"]):
+        for argv in (["3", "fix parser"], ["4", "--task", "later x", "--hold", "h"],
+                     ["1", "--task", "later y", "--hold", "h"], ["1", "--close", "later y"]):
             p = subprocess.run([sys.executable, THREAD, "--session", S] + argv,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, env=self.env)
@@ -1598,7 +1598,7 @@ class Queue(Base):
         run = lambda *a: subprocess.run([sys.executable, THREAD] + list(a), env=env,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         universal_newlines=True)
-        self.assertEqual(run("5", "alpha", "--task", "write post").stdout, "5\n")
+        self.assertEqual(run("5", "alpha", "--task", "write post", "--hold", "x").stdout, "5\n")
         self.assertIn("     task  write post", run("list").stdout)
         self.assertEqual(run("5", "--close").returncode, 2)
         self.assertEqual(run("5", "--task", "x", "--done").returncode, 2)
@@ -2227,21 +2227,21 @@ class WaitCommand(Base):
             "thread": 5, "piece": data["threads"]["5"]["piece"], "label": "parser"}}})
         self.assertEqual(self.note(), " (waiting for thread 5, parser)")
         self.cmd("5", "--wait", "a key")
-        self.assertEqual(self.note(), " (thread 5 is parked)")
+        self.assertEqual(self.note(), " (thread 5, parser, is parked)")
         self.cmd("5")
         self.assertEqual(self.cmd("5", "--done"), '5\nready: thread 2 "t"\n')
-        self.assertEqual(self.note(), " (ready: thread 5 finished)")
+        self.assertEqual(self.note(), " (ready: thread 5, parser, finished)")
         self.assertEqual(self.cmd("5", "--done"), "5\n")  # said once
 
     def test_a_closed_last_task_makes_ready_too(self):
-        self.cmd("5", "--task", "own")
+        self.cmd("5", "--task", "own", "--hold", "x")
         self.cmd("--session", S, "docs", "--after", "5", "--task", "t")  # any order, by label
         self.assertEqual(self.cmd("5", "--close", "own"), '5\nready: thread 2 "t"\n')
 
     def test_gone(self):
         self.cmd("2", "--task", "t", "--after", "5")
         self.assertEqual(self.cmd("5", "release").count("ready:"), 0)
-        self.assertEqual(self.note(), " (thread 5 is gone)")
+        self.assertEqual(self.note(), " (thread 5, parser, is gone)")
 
     def test_no_ready_line_while_its_agent_runs(self):
         self.cmd("2", "--task", "t", "--after", "5")
@@ -2272,10 +2272,54 @@ class WaitCommand(Base):
         self.assertEqual(self.note(), " (waiting for thread 5, parser)")
         self.cmd("2", "--task", "t", "--hold", "later")
         self.assertEqual(self.note(), " (held: later)")
-        self.cmd("2", "--task", "t")
-        self.assertEqual(self.note(), "")
+        self.refused_plain("2", "--task", "t")  # nor does it clear the hold
+        self.assertEqual(self.note(), " (held: later)")
+        threads.declare(S, 2, task="t")  # stored without a reason: an older record
+        self.assertEqual(self.note(), " (waits for nothing: start it)")
         info = threads.load(S)["threads"]["2"]
         self.assertEqual((info["queue"], info.get("waits")), (["t"], None))
+
+    def refused_plain(self, *args):
+        with open(threads.state_path(S)) as handle:
+            before = handle.read()
+        error = self.cmd(*args, code=2)
+        self.assertEqual(error.count("\n"), 2, error)
+        for says in ("start it now", "its own thread", "--after <thread | plan-id>", "--hold"):
+            self.assertIn(says, error)
+        with open(threads.state_path(S)) as handle:
+            self.assertEqual(handle.read(), before)
+
+    def test_a_task_that_waits_for_nothing_is_refused(self):
+        self.refused_plain("2", "--task", "t")
+        self.refused_plain("3", "new topic", "--task", "t")
+
+    def test_after_what_runs_on_its_own_thread(self):
+        self.refused("nothing runs on thread 2. Start the task now",
+                     "2", "--task", "t", "--after", "2")
+        with threads.locked(S):
+            data = threads.load(S)
+            threads.attribute(data, ["a2"], 2)
+            threads.save(S, data)
+        self.cmd("2", "--task", "t", "--after", "2")
+        self.assertEqual(self.note(), " (waiting for thread 2, docs)")
+        with threads.locked(S):
+            data = threads.load(S)
+            self.assertEqual(threads.due(data), [])
+            data["tasks"].pop("a2")
+            threads.update_waits(data)
+            self.assertEqual(threads.due(data), [(2, "t")])
+            threads.save(S, data)
+        self.assertEqual(self.note(), " (ready: thread 2, docs, has nothing running)")
+        with threads.locked(S):
+            data = threads.load(S)
+            threads.start_task(data, 2)  # the next launch there is its start
+            self.assertNotIn("queue", data["threads"]["2"])
+
+    def test_a_finished_threads_label_outlives_its_number(self):
+        self.cmd("2", "--task", "t", "--after", "5")
+        self.cmd("5", "--done")
+        self.cmd("5", "release")
+        self.assertIn("thread 5, parser,", self.note())
 
     def test_usage(self):
         for says, args in (
@@ -2294,7 +2338,6 @@ class WaitCommand(Base):
 
     def test_refused_threads(self):
         after = lambda m: ("2", "--task", "t", "--after", m)
-        self.refused("cannot wait for itself", *after("2"))
         for m in ("7", "0"):
             self.refused("not live", *after(m))
         threads.declare(S, 5, mark=threads.DONE)
@@ -2312,7 +2355,7 @@ class WaitCommand(Base):
         self.cmd("6", "--task", "b", "--after", "5")
         self.refused("already waits", "2", "--task", "t", "--after", "6")
         self.cmd("6", "--task", "c", "--after", "2")  # no cycle
-        self.cmd("5", "--task", "a")  # the wait is dropped, and so is the cycle
+        self.cmd("5", "--task", "a", "--hold", "x")  # the wait is dropped, and so is the cycle
         self.cmd("5", "--close", "a")
         threads.declare(S, 5, "parser")
         self.cmd("2", "--task", "t", "--after", "5")

@@ -18,19 +18,20 @@ launched is for, the orchestrator's own pending tasks on it, or that it waits on
     plaude-thread <N> [label]   thread N (1..9) is open (work for it starts or goes on);
                                 a label (re)names it: N gets the topic. Agent launches
                                 need it: the turn's latest declaration owns them
-    plaude-thread <N> [label] --task "<text>"
-                                your own pending task joins N's queue (holds N open
-                                while its agents end). Without a label it (like
-                                --close) is not a declaration: the next launch
-                                still counts for the turn's latest declaration
     plaude-thread <N> [label] --task "<text>" --after <M | plan-id>
-                                that task waits for thread M (a single digit) or for a
-                                plan node of $PLANS_DIR; a launch on N after that
+                                your own task joins N's queue (holds N open while its
+                                agents end) because it needs the output of thread M (a
+                                single digit; N itself: of what runs there now) or of
+                                a plan node of $PLANS_DIR; a launch on N after that
                                 starts it, taking it off the queue
     plaude-thread <N> [label] --task "<text>" --hold "<why>"
-                                that task is not to be started now, and why. The same
-                                text again replaces its wait or hold (--task alone
-                                clears it)
+                                the same for a task that waits for something else, such
+                                as the user. It stays queued until --close. The same
+                                text again replaces its wait or hold
+                                --task with neither is refused: start that task now,
+                                on its own thread if it is independent. Without a label
+                                --task (like --close) is not a declaration: the next
+                                launch still counts for the turn's latest declaration
     plaude-thread <N> [label] --close "<text>"
                                 that own task leaves N's queue
     plaude-thread <N> [label] --done
@@ -83,8 +84,9 @@ Inside a plan autosync run (PLAUDE_AUTOSYNC_CHILD=1 in an unattended session): a
 no-op (`cue` still prints).
 Exits 1, saying why, with no session id (`cue` and `list` need none) or when the record or
 the copy cannot be written; 2 on a usage error, such as an unknown argument with a leading
-dash (it is never taken as a label), a workflow that cannot be launched, or an --after that
-is over, unknown or would never end (nothing is written).
+dash (it is never taken as a label), a workflow that cannot be launched, a --task that
+waits for nothing, or an --after that is over, unknown or would never end (nothing is
+written).
 """
 import fnmatch
 import glob
@@ -100,13 +102,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import threads  # noqa: E402
 
 USAGE = ("usage: plaude-thread [--session ID] (<N> [label] | <label>) "
-         "[--done | --wait [reason] | --task TEXT | --close TEXT]\n"
+         "[--done | --wait [reason] | --close TEXT]\n"
          "       plaude-thread [--session ID] (<N> [label] | <label>) "
          "--task TEXT (--after <M | plan-id> | --hold WHY)\n"
          "       plaude-thread [--session ID] (list | cue)\n"
          "       plaude-thread workflow <N> <saved name | path | run id> <task-name>\n")
 FLAGS = ("--done", "--wait", "--task", "--close")
-WHEN = ("--after", "--hold")  # with --task: why the task is not started now
+WHEN = ("--after", "--hold")  # --task needs one: why the task is not started now
+NO_WAIT = ("plaude-thread: not queued: start it now, on its own thread if it is independent.\n"
+           "Or say what it waits for: --after <thread | plan-id> (whose output it needs) or "
+           "--hold \"<why>\" (such as the user)\n")
 
 
 def main(argv):
@@ -170,6 +175,9 @@ def main(argv):
     unknown = [a for a in argv if a.startswith("-")]
     if unknown:
         sys.stderr.write("plaude-thread: unknown argument {}\n{}".format(unknown[0], USAGE))
+        return 2
+    if flag == "--task" and not when:
+        sys.stderr.write(NO_WAIT)
         return 2
     if not argv:
         sys.stderr.write(USAGE)

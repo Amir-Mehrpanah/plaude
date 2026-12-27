@@ -40,7 +40,7 @@ Only the user's main session notifies. A payload with `agent_id` comes from a su
 
 A thread rings once, when its queue goes from non-empty to empty: its tasks are its
 running background agents, workflows and shells, and the orchestrator's own open tasks
-(`plaude-thread N --task`, closed by `--close`, all of them by `--done`). The
+(`plaude-thread N --task` with `--after` or `--hold`, closed by `--close`, all of them by `--done`). The
 orchestrator's own task keeps a thread from ringing between its agents:
   * An agent or workflow launch joins its thread's queue at its PostToolUse
     (hooks/agent-named.py, which also names it). Other launches are attributed at the

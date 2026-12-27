@@ -157,7 +157,7 @@ class Command(Base):
                     self.assertEqual((lines[0], lines[2:]), (glyph, [command]))
                     self.assertEqual(json.loads(lines[1]), {"plaudeTypes": {
                         r: "\u266b\u266b-" + r for r in threadagents.ROLES}})
-        for flags in (("--task", "x"), ("--close", "x"), ("--wait", "x"), ("--done",)):
+        for flags in (("--task", "x", "--hold", "y"), ("--close", "x"), ("--wait", "x"), ("--done",)):
             self.assertEqual(self.launch("4", "docs", *flags), [], flags)
 
     def test_a_missing_type_says_run_install(self):
@@ -208,7 +208,8 @@ class Command(Base):
                 self.assertIn("usage: plaude-thread", done.stderr)
                 self.assertEqual(threads.load("sess-1")["threads"], {})
         # a flag's own text may start with a dash
-        self.assertEqual(self.run_cmd("3", "docs", "--task", "--list is broken").returncode, 0)
+        self.assertEqual(self.run_cmd("3", "docs", "--task", "--list is broken",
+                                      "--hold", "x").returncode, 0)
         self.assertEqual(self.run_cmd("3", "--wait", "--force: approve it?").returncode, 0)
         self.assertEqual(threads.load("sess-1")["threads"]["3"]["reason"],
                          "--force: approve it?")

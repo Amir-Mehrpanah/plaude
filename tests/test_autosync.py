@@ -1013,7 +1013,7 @@ class DoneSync(Base):
                                                     for i in running]))
 
     def test_close_after_the_agents_ended_earlier_still_syncs_their_report(self):
-        self.thread("2", "docs", "--task", "publish")
+        self.thread("2", "docs", "--task", "publish", "--hold", "the page")
         self.turn(self.launched("a1"), said("Launched the docs agent."))
         self.stop(running=["a1"])
         self.agent_ends("a1", "Agent one: docs page written.")  # an own task open: silent
@@ -1065,7 +1065,7 @@ class DoneSync(Base):
         self.assertFalse(any("autosync" in e for e in self.notify_log()))
 
     def test_an_unrelated_agent_end_does_not_sync_a_done_inline_thread(self):
-        self.thread("6", "tests", "--task", "review the tests")
+        self.thread("6", "tests", "--task", "review the tests", "--hold", "its agent")
         self.turn(self.launched("a6"), said("Tests agent launched."))
         self.stop(running=["a6"])
         self.record_done_inline()

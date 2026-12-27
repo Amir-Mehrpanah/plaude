@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import threadchat  # noqa: E402
 
 SECONDS = 12  # the workflow's agent writes this long
-READY = "2 write the docs (ready: thread 5 finished)"
+READY = "2 write the docs (ready: thread 5, parser, finished)"
 
 
 def main(argv):

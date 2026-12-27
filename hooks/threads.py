@@ -4,8 +4,8 @@ of a thread is hooks/threadsound.py's job; hooks/notify.py joins the two.
 One chat can run several threads (topics), numbered 1..9. The main session declares a
 thread (`plaude-thread <N> [label]`) before launching background work for it. Each thread
 keeps a queue of pending tasks: its running background tasks (agents, workflows, shells)
-and the orchestrator's own open tasks (`plaude-thread <N> --task "<text>"`, closed by
-`--close "<text>"`; `--done` closes them all). The thread is finished exactly when its
+and the orchestrator's own open tasks (`plaude-thread <N> --task "<text>"` with `--after`
+or `--hold`, what it waits for; closed by `--close "<text>"`; `--done` closes them all). The thread is finished exactly when its
 queue goes from non-empty to empty (drain()); `--wait` parks it on the user. This module
 keeps that record and answers, from hook payloads, which threads are complete
 (completed()) and which have stalled (idle()). It also names agents: `<glyph>-<role>`,
@@ -32,7 +32,8 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             turn's last message is the thread's closing message. `queue`: the
             orchestrator's own open task texts (`--task`). `waits`: {task text: {"after",
             "state", "hold", "told"}} for the queued tasks that wait: `after` is what for,
-            {"thread": N, "piece", "label"} or {"plan": id, "path": its file}; `state` as
+            {"thread": N, "piece", "label"} (and "own": the task's own thread, waited for until
+            nothing runs there) or {"plan": id, "path": its file}; `state` as
             update_waits() last worked it out; `hold` why the task is not started now;
             `told` when it was last named (epoch, tell()). A launch on the thread takes the oldest
             task whose wait is over (start_task()). `piece`: the id of the thread's piece
@@ -800,6 +801,8 @@ def clean_wait(wait):
     if _thread_no(after.get("thread")) and text("piece"):
         out["after"] = {"thread": _thread_no(after["thread"]), "piece": after["piece"],
                         "label": after["label"] if text("label") else ""}
+        if after.get("own") is True:
+            out["after"]["own"] = True
     elif text("plan") and text("path"):
         out["after"] = {"plan": after["plan"], "path": after["path"]}
     if "after" in out:
@@ -1020,6 +1023,10 @@ def wait_state(data, wait):
     info = data["threads"].get(str(after["thread"])) or {}
     if info.get("piece") != after["piece"]:
         return GONE
+    if after.get("own"):
+        n = after["thread"]
+        busy = n in (data.get("tasks") or {}).values() or kept(data, n)
+        return WAITING if busy else FINISHED
     if info.get("free") or info.get("state") == DONE:
         return FINISHED
     return PARKED if info.get("state") == WAIT else WAITING
@@ -1038,7 +1045,7 @@ def update_waits(data):
 def start_task(data, n):
     """An agent or workflow started on thread n: the oldest task there whose wait is over
     leaves the queue, as that launch is its start. This is no `--done`: the thread stays
-    open. A task that waits for nothing may be the orchestrator's own work and stays."""
+    open. A held task stays, and so does one stored without a reason (older records)."""
     update_waits(data)
     info = data["threads"].get(str(n)) or {}
     waits = info.get("waits") or {}
@@ -1090,7 +1097,8 @@ def waits_on(data, m, n):
 
 def build_after(data, n, target):
     """The `after` of a task on thread n that waits for `target`: a single digit is a
-    thread, anything else a plan id. Refused when that wait could never end or is over."""
+    thread (n itself: what runs there now), anything else a plan id. Refused when that wait
+    could never end or is over."""
     if not re.fullmatch("[0-9]", target):
         path = node_file(target)
         status = node_status(path) if path else None
@@ -1102,17 +1110,21 @@ def build_after(data, n, target):
             raise Refused("{} is done. Start the task now".format(target))
         return {"plan": target, "path": path}
     m = int(target)
-    if m == n:
-        raise Refused("thread {0} cannot wait for itself. Drop --after: the task comes up "
-                      "when thread {0}'s work ends".format(n))
     info = data["threads"].get(target) or {}
+    if m == n:
+        if n not in data["tasks"].values() and not kept(data, n):
+            raise Refused("nothing runs on thread {}. Start the task now".format(n))
+        if not info.get("piece"):
+            new_piece(info)
+        return {"thread": n, "piece": info["piece"], "label": info.get("label") or "",
+                "own": True}
     if info.get("state") == DONE or (info.get("free") and info.get("rang") is not None):
         raise Refused("thread {} has finished. Start the task now".format(m))
     if not info or info.get("free"):
         raise Refused("thread {} is not live. Pick one from `plaude-thread list`".format(m))
     if waits_on(data, m, n):
-        raise Refused("thread {} already waits for thread {}. Drop --after, or --close "
-                      "that task".format(m, n))
+        raise Refused("thread {} already waits for thread {}. --close that task "
+                      "first".format(m, n))
     if not info.get("piece"):  # a record from before the field
         new_piece(info)
     return {"thread": m, "piece": info["piece"], "label": info.get("label") or ""}
@@ -1126,8 +1138,8 @@ def open_waits(data):
 
 
 def wait_note(data, wait):
-    """What `plaude-thread list` shows after a task: ` (waiting for thread 5, docs)`;
-    empty for a plain task."""
+    """What every list of queued tasks shows after one: ` (waiting for thread 5, docs)`;
+    empty for a task stored without a reason."""
     if wait.get("hold"):
         return " (held: {})".format(wait["hold"])
     after = wait.get("after")
@@ -1136,15 +1148,17 @@ def wait_note(data, wait):
     if "path" in after:
         who, over = after["plan"], "is done"
     else:
-        who, over = "thread {}".format(after["thread"]), "finished"
+        info = data["threads"].get(str(after["thread"])) or {}
+        same = info.get("piece") == after["piece"]  # else the number has another topic now
+        label = (info.get("label") if same else "") or after.get("label")
+        who = "thread {}{}".format(after["thread"], ", {},".format(label) if label else "")
+        over = "has nothing running" if after.get("own") else "finished"
     state = wait_state(data, wait)
     if state == FINISHED:
         return " (ready: {} {})".format(who, over)
     if state in (PARKED, GONE):
         return " ({} is {})".format(who, state)
-    label = "" if "path" in after else (
-        data["threads"][str(after["thread"])].get("label") or after.get("label"))
-    return " (waiting for {}{})".format(who, ", " + label if label else "")
+    return " (waiting for {})".format(who.rstrip(","))
 
 
 def due(data):
@@ -1802,7 +1816,7 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
     gets True appended when this WAIT is new (the thread was not already waiting for the
     same reason): the caller then plays needs-you. `after` (a thread digit or a plan id)
     or `hold` (a reason) says why `task` is not started now; the same text again replaces
-    it, or clears it with neither. Raises Refused, nothing written, when `after` cannot be
+    it, or clears it with neither (bin/plaude-thread refuses that). Raises Refused, nothing written, when `after` cannot be
     waited for (build_after()). `ready`, a list, gets (thread, task text) of each queued
     task whose wait finished with this declaration.
 
@@ -2013,7 +2027,8 @@ def listing(data, queues=False, marks=False, is_muted=None):
         if queues:
             out.extend("     agent " + name for name in sorted(live_names(data, int(k))))
             waits = threads[k].get("waits") or {}
-            out.extend("     task  " + text + wait_note(data, waits.get(text) or {})
+            out.extend("     task  " + text + (wait_note(data, waits.get(text) or {})
+                                             or " (waits for nothing: start it)")
                        for text in threads[k].get("queue") or ())
     return out
 

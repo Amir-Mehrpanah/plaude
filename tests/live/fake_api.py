@@ -27,7 +27,7 @@ def tool(name, **inputs):
 def thread(args):
     """`N label`: declares thread N, held open by a task, and answers."""
     n, _, label = args.partition(" ")
-    return [[tool("Bash", command='plaude-thread {} "{}" --task "open"'.format(n, label),
+    return [[tool("Bash", command='plaude-thread {} "{}" --task "open" --hold "a test"'.format(n, label),
                   description="Declare the thread")],
             [text("Main reply for **{}**.".format(label))]]
 
