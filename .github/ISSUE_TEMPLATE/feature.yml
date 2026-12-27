@@ -1,10 +1,10 @@
 name: Feature
-description: Something plaude should do
+description: "Something plaude should do"
 labels: [enhancement]
 body:
   - type: markdown
     attributes:
-      value: Issues are public. Leave out private names, paths and plan text.
+      value: "Issues are public. Leave out private names, paths and plan text."
   - type: textarea
     id: want
     attributes:
