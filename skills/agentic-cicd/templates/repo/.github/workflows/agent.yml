@@ -11,8 +11,8 @@ on:
 permissions: {}
 
 env:
-  BETA: [[BETA]] # the one branch the agent works from and merges into
-  OWNER: [[OWNER]] # the one person the agent obeys; the condition below names them too
+  BETA: "[[BETA]]" # the one branch the agent works from and merges into
+  OWNER: "[[OWNER]]" # the one person the agent obeys; the condition below names them too
 
 jobs:
   agent:

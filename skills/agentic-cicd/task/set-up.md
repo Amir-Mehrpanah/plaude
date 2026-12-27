@@ -1,7 +1,10 @@
 # Set up the issue agent of a repository
 
 `R` is the repository's `owner/name`; `gh` must be signed in as an admin of it. A git rule of the project wins.
-A setup in place (`.github/agentic-cicd.json`) is changed the same way: new values, then steps 2 to 4 for what differs.
+A setup in place is changed the same way: new values, then steps 2 to 4 for what differs. Its values, `.github/agentic-cicd.json`,
+are on its beta branch, seldom in the checkout. After `git fetch origin`, look on every branch:
+`git for-each-ref --format='%(refname)' refs/remotes/origin | while read -r b; do git cat-file -e "$b:.github/agentic-cicd.json" 2>/dev/null && echo "$b"; done`.
+Of several, the one that the `BETA` in its own file names counts; read it with `git show '<ref>:.github/agentic-cicd.json'`.
 
 1. **Values.** Read how the project is tested (its CI, scripts, docs) and propose the values, as JSON. Ask only what you cannot find.
    - `PROJECT`, `MAIN` (main branch), `BETA` (a branch only this setup uses), `OWNER`: the exact login of the one

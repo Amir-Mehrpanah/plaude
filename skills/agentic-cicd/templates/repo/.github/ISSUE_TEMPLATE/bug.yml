@@ -1,10 +1,10 @@
 name: Bug
-description: Something in [[PROJECT]] does not work
+description: "Something in [[PROJECT]] does not work"
 labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: [[FORM_NOTE]]
+      value: "[[FORM_NOTE]]"
   - type: textarea
     id: happened
     attributes:

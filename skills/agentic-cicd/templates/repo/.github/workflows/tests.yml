@@ -16,4 +16,4 @@ jobs:
           fetch-depth: 0 # the whole history, for tests that read it
           persist-credentials: false
       [[TEST_SETUP]]
-      - run: [[TEST]]
+      - run: "[[TEST]]"

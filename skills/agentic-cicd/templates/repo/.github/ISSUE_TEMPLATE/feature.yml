@@ -1,10 +1,10 @@
 name: Feature
-description: Something [[PROJECT]] should do
+description: "Something [[PROJECT]] should do"
 labels: [enhancement]
 body:
   - type: markdown
     attributes:
-      value: [[FORM_NOTE]]
+      value: "[[FORM_NOTE]]"
   - type: textarea
     id: want
     attributes:

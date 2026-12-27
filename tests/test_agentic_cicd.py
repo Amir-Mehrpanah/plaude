@@ -2,6 +2,7 @@
 nothing in the templates is about plaude."""
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,9 @@ import notifyguard  # noqa: F401  (stub notifier and sound player for every test
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills" / "agentic-cicd"
 VALUES = ROOT / ".github" / "agentic-cicd.json"
+SHOP = {"PROJECT": "shop", "OWNER": "ann", "BETA": "next", "MAIN": "trunk", "TEST": "npm test",
+        "CHECKS": ["tests", "lint"], "AGENT_SETUP": [], "TEST_MATRIX": [], "TEST_SETUP": [],
+        "PROTECTED": ["/package.json @ann"], "FORM_NOTE": "Be brief.", "BUG_FIELDS": []}
 
 
 class AgenticCicd(unittest.TestCase):
@@ -35,9 +39,7 @@ class AgenticCicd(unittest.TestCase):
                                  (repo / name).read_text(encoding="utf-8"))
 
     def test_another_project_gets_only_its_own_values(self):
-        out = self.fill({"PROJECT": "shop", "OWNER": "ann", "BETA": "next", "MAIN": "trunk", "TEST": "npm test",
-                         "CHECKS": ["tests", "lint"], "AGENT_SETUP": [], "TEST_MATRIX": [], "TEST_SETUP": [],
-                         "PROTECTED": ["/package.json @ann"], "FORM_NOTE": "Be brief.", "BUG_FIELDS": []})
+        out = self.fill(SHOP)
         text = "".join(p.read_text(encoding="utf-8") for part in ("repo", "rulesets")
                        for p in (out / part).rglob("*") if p.is_file())
         for word in ("plaude", "Mehrpanah", "tests/run.sh", "[["):
@@ -48,6 +50,35 @@ class AgenticCicd(unittest.TestCase):
         self.assertEqual(main["conditions"]["ref_name"]["include"], ["refs/heads/trunk"])
         self.assertEqual([c["context"] for r in beta["rules"] if r["type"] == "required_status_checks"
                           for c in r["parameters"]["required_status_checks"]], ["tests", "lint"])
+
+    def test_a_text_stays_one_yaml_string(self):
+        values = dict(SHOP, PROJECT="shop: #1", BETA="1.10", TEST="make test: all",
+                      FORM_NOTE='Note: say "please" \\ # é')
+        repo = self.fill(values) / "repo" / ".github"
+        for name, key, text in (
+                ("ISSUE_TEMPLATE/bug.yml", "value", values["FORM_NOTE"]),
+                ("ISSUE_TEMPLATE/feature.yml", "value", values["FORM_NOTE"]),
+                ("ISSUE_TEMPLATE/bug.yml", "description", "Something in shop: #1 does not work"),
+                ("ISSUE_TEMPLATE/feature.yml", "description", "Something shop: #1 should do"),
+                ("workflows/tests.yml", "- run", values["TEST"]),
+                ("workflows/agent.yml", "BETA", values["BETA"]),
+                ("workflows/agent.yml", "OWNER", values["OWNER"])):
+            with self.subTest(name + " " + key):
+                # A JSON string is a YAML string too, and the standard library can read it.
+                line = re.search(r"(?m)^ *%s: (.*)$" % key, (repo / name).read_text(encoding="utf-8"))
+                self.assertEqual(json.JSONDecoder().raw_decode(line[1])[0], text)
+
+    def test_a_value_of_the_wrong_kind_stops_with_its_name(self):
+        for name, value in (("PROTECTED", "/package.json @ann"), ("CHECKS", "tests"), ("BUG_FIELDS", None),
+                            ("PROJECT", ["shop"]), ("TEST", 'npm test "a"'), ("OWNER", "@ann")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as out:
+                given = pathlib.Path(out) / "values.json"
+                given.write_text(json.dumps(dict(SHOP, **{name: value})), encoding="utf-8")
+                run = subprocess.run([sys.executable, str(SKILL / "scripts" / "fill.py"), str(given), out],
+                                     capture_output=True, text=True)
+                self.assertEqual(run.returncode, 1)
+                self.assertIn("fill.py: %s must be" % name, run.stderr)
+                self.assertEqual([p.name for p in pathlib.Path(out).iterdir()], ["values.json"])
 
 
 if __name__ == "__main__":

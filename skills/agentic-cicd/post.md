@@ -16,7 +16,7 @@
       <text>
       MARKER
 
-- To `create` add `--label` with the form's label, else `bug` or `enhancement`, only if `gh label list -R R` has it and
+- To `create` add `--label='<label>'` with the form's label (none that has a `'` itself), else `bug` or `enhancement`, only if `gh label list -R R` has it and
   `gh api repos/R --jq .permissions.push` prints `true`.
 - If it fails, look whether it was posted before you try again.
 - If `gh` is missing or signed out, say once: install it from https://cli.github.com, then run `gh auth login`.
