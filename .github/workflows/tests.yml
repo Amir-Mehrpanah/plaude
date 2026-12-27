@@ -24,8 +24,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install tmux and jq
         run: sudo apt-get update && sudo apt-get install -y tmux jq
-      - name: Check the tools # a missing one would only skip its tests
+      - name: Check node and Python # without node its tests would be skipped
         run: |
-          tmux -V && jq --version && node --version
+          node --version
           python3 -c 'import sys, curses; print(sys.version); assert "%d.%d" % sys.version_info[:2] == "${{ matrix.python }}"'
       - run: sh tests/run.sh
