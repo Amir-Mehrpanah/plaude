@@ -34,7 +34,7 @@ a subsection into paragraphs; `sectionLevels` sets the depth (default 2; 1 decom
 paragraphs), and the planner's brief says which of the two each call returns. A node that already has children is
 never decomposed again. A paragraph's children are its sentence plan. The writer writes the whole paragraph in one call from that plan; then the
 mechanical checks (diff scope, cite keys, new comments, words, and the voice norms measured by `unit_check.py`,
-with `--genre kappa` or `--genre thesis` for those genres and no genre for a paper, unless `voice` is false; a kappa
+with `--genre kappa` or `--genre thesis` for those genres and no genre for a paper, unless `voice` is false; they include its flag on a display that holds more than one chain of equations; a kappa
 or thesis paragraph is checked for an included paper as the subject of a verb even with `voice` false), the critic steps in parallel (rules, claims,
 voice, math when the unit has math), a code filter (an item that repeats one of this run's ledger entries, or names
 the ledger entry it repeats, goes no further), a filter agent against the whole ledger, and the next round,

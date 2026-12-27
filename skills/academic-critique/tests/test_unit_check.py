@@ -1,4 +1,4 @@
-"""Tests of unit_check.py's "paper as subject" check. Run from the skill directory:
+"""Tests of unit_check.py's "paper as subject" and "equations in one display" checks. Run from the skill directory:
 python3 -m unittest discover -s tests"""
 
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 
 DATA = Path(__file__).resolve().parent.parent / "critic" / "voice" / "data"
 sys.path.insert(0, str(DATA))
-from unit_check import paper_subjects  # noqa: E402
+from unit_check import crowded_displays, paper_subjects  # noqa: E402
 
 
 def verbs(tex):
@@ -68,6 +68,51 @@ class PaperSubject(unittest.TestCase):
             self.assertEqual(len(got), 1)
             self.assertTrue(got[0]["flag"].startswith("FLAG"))
         self.assertEqual(items(), [])
+
+
+class OneChainPerDisplay(unittest.TestCase):
+    def test_hits(self):
+        for tex in [
+            r"\[ a = b, \quad c = d \]",
+            r"$$ f(x) = g(x) \quad \text{and} \quad h(x) = k(x) $$",
+            r"\begin{align} u &= v + w \\ r &= s(t) \end{align}",
+            r"\begin{align*} u &= v & r &= s \end{align*}",
+            r"\begin{align} u(x) \\ &= v \\ r &= s \end{align}",
+            r"\begin{gather} u = v \\[2pt] \mu_{i=1} + r \le \frac{a}{b} \end{gather}",
+            r"\begin{equation}\begin{aligned} u &= v \\ &= w \\ r &= s \end{aligned}\end{equation}",
+        ]:
+            with self.subTest(tex=tex):
+                self.assertEqual(len(crowded_displays(tex)), 1)
+
+    def test_non_hits(self):
+        for tex in [
+            r"\begin{align} u &= v, \\ &\overset{(\ast)}{=} w(a, b) \\ &\le \sum_{i=1}^n z_i . \end{align}",
+            r"\[ f(x) = g(x), \quad x > 0 \]",
+            r"\[ y = f(x), \quad (x, y) \in A \times B \]",
+            r"\[ f_i = g_i, \quad i = 1, \dots, n \]",
+            r"\[ f_t = g_t, \quad t = T, T-1, \dots, 1 \]",
+            r"\begin{align} f(x) &= g(x) && \forall x \in X, \\ &= h(x) && \text{for } h = k \end{align}",
+            r"\[ f(x) = \begin{cases} 1, & x = 0 \\ 0, & y = 1 \end{cases} \]",
+            r"\[ A = \begin{pmatrix} a = b & c = d \\ e = f & g = h \end{pmatrix} \]",
+            r"\begin{align} \min_x\; & f(x) \\ \text{s.t. } & g(x) = 0, \\ & h(x) = 1 \end{align}",
+            r"\begin{multline} a + b \\ + c = d + e \\ + f(a, b) = g \end{multline}",
+            r"\begin{align} u &= \left( v + w \right. \\ &\quad \left. + z, k = 2 \right) \\ &\quad - y \le r \end{align}",
+            r"\begin{eqnarray} u & = & v \\ & = & w = z \end{eqnarray}",
+            r"\[ u = v \quad \iff \quad r = s \]",
+            r"\[ c = \langle a, b \rangle = d \]",
+            "\\[ a = b \\]\nHence we get\n\\[ c = d % e, f = g\n \\]",
+        ]:
+            with self.subTest(tex=tex):
+                self.assertEqual(crowded_displays(tex), [])
+
+    def test_the_flag_reaches_the_report(self):
+        display = r"\[ a = b, \quad c = d \]"
+        for tex in (display, "We now state both of the bounds that we need:\n" + display):
+            r = subprocess.run([sys.executable, "-I", str(DATA / "unit_check.py"), "-", "--json", "--unit", "paragraph"],
+                               input=tex, capture_output=True, text=True, check=True)
+            got = [i for i in json.loads(r.stdout)["items"] if i["metric"] == "equations in one display"]
+            self.assertEqual([i["value"] for i in got], [2])
+            self.assertTrue(got[0]["flag"].startswith("FLAG"))
 
 
 if __name__ == "__main__":
