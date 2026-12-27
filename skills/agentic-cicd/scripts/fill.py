@@ -10,7 +10,8 @@ import sys
 TEMPLATES = pathlib.Path(__file__).resolve().parent.parent / "templates"
 # What agent.md needs in every project. After TEST and AGENT_COMMANDS, it is the list in both agent.md and agent.yml.
 COMMANDS = ["git *", "date *", "sleep *", "gh pr create *", "gh pr edit *", "gh pr list *", "gh pr view *",
-            "gh pr checks *", "gh run list *", "gh run view *", "gh issue comment *"]
+            "gh pr checks *", "gh pr merge --squash --match-head-commit *",
+            "gh pr merge --merge --match-head-commit *", "gh run list *", "gh run view *", "gh issue comment *"]
 COMMAND = r"""[\w./][^'"`,;&|<>()$\\\n]*"""  # stands in the agent's --allowedTools
 BRANCH = r"[\w./@+-]+"  # stands in shell commands
 LISTS = {"AGENT_COMMANDS", "AGENT_SETUP", "BUG_FIELDS", "CHECKS", "PROTECTED", "TEST_MATRIX", "TEST_SETUP"}

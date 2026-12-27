@@ -1,6 +1,7 @@
 """The skill agentic-cicd: plaude's own files are its templates filled with plaude's values, and
 nothing in the templates is about plaude."""
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -58,13 +59,49 @@ class AgenticCicd(unittest.TestCase):
         base = self.ruleset(self.fill(dict(SHOP, BASE="trunk")))
         self.assertEqual(base["conditions"]["ref_name"]["include"], ["refs/heads/trunk"])
 
-    def test_only_the_owner_merges(self):
+    def test_the_agent_merges_only_by_a_checked_pull_request(self):
         out = self.fill(SHOP)
         base = self.ruleset(out)
-        self.assertIn({"type": "update"}, base["rules"])  # only who may bypass it can merge
+        rules = {r["type"]: r.get("parameters") for r in base["rules"]}
+        self.assertEqual(set(rules), {"deletion", "non_fast_forward", "pull_request", "required_status_checks"})
+        self.assertEqual(rules["pull_request"]["allowed_merge_methods"], ["squash", "merge"])
+        self.assertTrue(rules["pull_request"]["require_code_owner_review"])
         self.assertEqual([a["actor_type"] for a in base["bypass_actors"]], ["RepositoryRole"])
-        for name in ("agent.md", "workflows/agent.yml"):
-            self.assertNotIn("gh pr merge", (out / "repo" / ".github" / name).read_text(encoding="utf-8"))
+        flow = (out / "repo" / ".github" / "workflows" / "agent.yml").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"gh pr merge [^)]*", flow), ["gh pr merge --squash --match-head-commit *",
+                                                                  "gh pr merge --merge --match-head-commit *"])
+        self.assertIn('MAIN: "trunk"', flow)
+
+    def test_a_run_belongs_to_the_owners_issue_or_its_own_pull_request(self):
+        flow = (self.fill(SHOP) / "repo" / ".github" / "workflows" / "agent.yml").read_text(encoding="utf-8")
+        script = re.search(r"(?s)        run: \|\n(          if \[ -n .*?GITHUB_OUTPUT\"\n)", flow)[1]
+        pull = {"state": "open", "head": {"ref": "beta-12", "repo": {"full_name": "ann/shop"}}}
+        issue = {"number": 12, "user": {"login": "ann"}, "labels": []}
+        fork = {"ref": "beta-12", "repo": {"full_name": "bob/shop"}}
+        found = "issue=12\nby=ann\n"
+        for name, is_pull, pull, issue, wanted in (
+                ("issue", "", {}, issue, found),
+                ("pull request", "yes", pull, issue, found),
+                ("fork", "yes", dict(pull, head=fork), issue, ""),
+                ("deleted fork", "yes", dict(pull, head=dict(fork, repo=None)), issue, ""),
+                ("closed", "yes", dict(pull, state="closed"), issue, ""),
+                ("other branch", "yes", dict(pull, head=dict(pull["head"], ref="beta-12-x")), issue, ""),
+                ("not labelled", "yes", pull, dict(issue, user={"login": "bob"}), ""),
+                ("labelled", "yes", pull, dict(issue, user={"login": "bob"}, labels=[{"name": "agent"}]),
+                 "issue=12\nby=bob\n")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                folder = pathlib.Path(folder)
+                (folder / "pulls").write_text(json.dumps(pull), encoding="utf-8")
+                (folder / "issues").write_text(json.dumps(issue), encoding="utf-8")
+                gh = folder / "gh"  # gh api repos/ann/shop/<kind>/<n> --jq <filter>
+                gh.write_text('#!/bin/sh\nkind=${2#repos/ann/shop/}\nexec jq -r "$4" "%s/${kind%%%%/*}"\n' % folder,
+                              encoding="utf-8")
+                gh.chmod(0o755)
+                env = dict(os.environ, PATH="%s:%s" % (folder, os.environ["PATH"]), REPO="ann/shop", OWNER="ann",
+                           ISSUE="40" if is_pull else "12", IS_PULL=is_pull, GITHUB_OUTPUT=str(folder / "out"))
+                subprocess.run(["bash", "-e", "-c", script], env=env, check=True)
+                out = folder / "out"
+                self.assertEqual(out.read_text(encoding="utf-8") if out.exists() else "", wanted)
 
     def test_a_revert_keeps_its_title_and_dropped_work_stays_dropped(self):
         brief = (self.fill(SHOP) / "repo" / ".github" / "agent.md").read_text(encoding="utf-8")

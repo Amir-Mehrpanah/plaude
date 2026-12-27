@@ -7,14 +7,16 @@ agent, and posts it after your yes.
 ## How it works
 
 - The owner's issues start the agent at once. Anyone else's start it when the owner adds the label `agent`.
-  After that only the owner's comments on the issue start it again.
+  After that only the owner's comments on the issue or on its pull request start it again, also as replies to GitHub's emails.
 - **Bug:** it writes a failing test, then the fix.
 - **Feature:** it comments what it would build and waits for the owner's OK in a comment.
 - Each issue has its own branch, `beta-<issue number>`: `[[BASE]]` plus this one change, with a pull request to
   `[[BASE]]`. When the tests pass, the agent comments how to try it.
-- The owner tries it, then asks for a change on the issue, merges the pull request (squash, with the button or by
-  asking Claude in a chat), or closes it to drop the change. The agent never merges.
-  Only admins can merge, and GitHub calls it a bypass of the rules: look that the checks are green first.
+- The owner tries it, then replies with a change, or with "ok": the agent merges it into `[[BASE]]` (squash) once every
+  check passed. "merge with [[MAIN]]" makes sure that all of `[[BASE]]` is on `[[MAIN]]` too. Any plain wording does.
+  Closing the pull request drops the change. The owner can also merge with the button or by asking Claude in a chat.
+- The agent merges only on such a reply, and only what was there when it was written. If GitHub refuses, because of a
+  workflow file or a file in `.github/CODEOWNERS`, it says what the owner must do.
 - On the issue the owner can also ask to bring the beta up to date with `[[BASE]]`, or to undo a change that is
   merged: the agent opens a pull request for that.
 - After a pull request is closed without merging, the next change starts anew from the base, unless the owner asks for

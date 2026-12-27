@@ -8,7 +8,7 @@ Of several, the one that the `BASE` (once `BETA`) in its own file names counts. 
 **From one shared beta (`BETA`) to a beta per issue:** first the owner merges or closes the agent's open pull requests. Rename `BETA` to `BASE`: the old branch while it holds work `MAIN` lacks, else `MAIN`. After step 4 delete this setup's old rulesets `beta` and `main`, and `gh api -X PATCH repos/R -F allow_auto_merge=false`.
 
 1. **Values.** Read how the project is tested (its CI, scripts, docs) and propose the values, as JSON. Ask only what you cannot find.
-   - `PROJECT`, `MAIN` (main branch), `BASE` (where betas start and are merged, normally `MAIN`), `OWNER`: the exact login of the one
+   - `PROJECT`, `MAIN` (the stable, default branch), `BASE` (where betas start and are merged, normally `MAIN`), `OWNER`: the exact login of the one
      person the agent obeys (`gh api user --jq .login` if it is the user), who needs write access.
    - `TEST`: one plain command without quotes, commas or `&&`; if the project needs more, a script of its own.
    - `AGENT_COMMANDS`: a list of what else the agent must run to build and test, like `go build *`, `go test *` (`*`: any
@@ -21,14 +21,14 @@ Of several, the one that the `BASE` (once `BETA`) in its own file names counts. 
    - `FORM_NOTE`, one line on what to leave out of an issue; `BUG_FIELDS`, more fields of the bug form, or `[]`.
 2. **Show.** Run `python3 ~/.claude/skills/agentic-cicd/scripts/fill.py <values.json> <new temporary folder>`. Compare its `repo/`
    with `BASE`. Merge into files the project has, never replace them: add to CONTRIBUTING, and keep existing CODEOWNERS lines above ours, since the last match wins. If its own CI runs the tests, leave out `tests.yml`.
-   Show the user the values, the files, and what step 4 changes on GitHub. Say that the ruleset lets only admins
-   update `BASE` and `MAIN`, each time as a bypass. Wait for their yes.
+   Show the user the values, the files, and what step 4 changes on GitHub. Say that the ruleset lets
+   whoever can write, the agent too, merge into `BASE` and `MAIN` by a pull request with passed checks, and only admins past it; the agent does so only when `OWNER` replies "ok" or "merge with `MAIN`". Wait for their yes.
 3. **Base branch.** In a worktree on `BASE`, commit the files and the values as `.github/agentic-cicd.json`; push. If `BASE` is `MAIN`, a new `agent.yml` waits for step 6.
    On a refused workflow file, the user runs `gh auth refresh -s workflow`. When the tests have run, `CHECKS` must be among
    `gh api repos/R/commits/BASE/check-runs --jq '.check_runs[].name'`, and they must pass.
 4. **GitHub.** List what is there first (`gh api repos/R/rulesets`): change one of the same name with `-X PUT .../rulesets/<id>`.
    - `gh label create agent -R R`; also `bug` and `enhancement` if missing.
-   - `gh api -X PATCH repos/R -F allow_squash_merge=true -f squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=PR_BODY`
+   - `gh api -X PATCH repos/R -F allow_squash_merge=true -F allow_merge_commit=true -f squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=PR_BODY`
    - `gh api repos/R/rulesets --input <folder>/rulesets/base.json`. If GitHub refuses it (some plans lack
      rulesets for private repositories), stop: without it nothing holds the agent back.
 5. **By the user.** Install https://github.com/apps/claude on this repository only. In their own terminal, never in the chat:
