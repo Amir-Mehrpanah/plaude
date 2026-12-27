@@ -1,7 +1,6 @@
 # Pull requests that change these wait for the owner's review.
-/.github/              @Amir-Mehrpanah
-/.claude/              @Amir-Mehrpanah
-/tests/run.sh          @Amir-Mehrpanah
-/tests/parallel.py     @Amir-Mehrpanah
-/tests/hermetic.py     @Amir-Mehrpanah
-/tests/notifyguard.py  @Amir-Mehrpanah
+/.github/   @Amir-Mehrpanah
+/.claude/   @Amir-Mehrpanah
+/tests/     @Amir-Mehrpanah
+# No owner: the tests themselves wait for nobody. Any other file in tests/ could replace a module of the runner.
+/tests/test*.py
