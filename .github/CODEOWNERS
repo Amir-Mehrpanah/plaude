@@ -1,0 +1,7 @@
+# Pull requests that change these wait for the owner's review.
+/.github/              @Amir-Mehrpanah
+/.claude/              @Amir-Mehrpanah
+/tests/run.sh          @Amir-Mehrpanah
+/tests/parallel.py     @Amir-Mehrpanah
+/tests/hermetic.py     @Amir-Mehrpanah
+/tests/notifyguard.py  @Amir-Mehrpanah

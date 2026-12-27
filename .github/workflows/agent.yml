@@ -1,0 +1,74 @@
+# An issue starts an agent; CONTRIBUTING.md says how it works.
+# GitHub runs this file only as it stands on main: a change here works once it is copied there.
+name: agent
+
+on:
+  issues:
+    types: [opened, labeled]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+env:
+  BETA: agentic-cicd # the one branch the agent works from and merges into
+
+jobs:
+  agent:
+    # Only what the owner does starts a run. Someone else's issue also needs the label `agent`.
+    if: >-
+      github.event.sender.login == github.repository_owner && !github.event.issue.pull_request && (
+        github.event.action == 'labeled'
+        && github.event.label.name == 'agent'
+        && github.event.issue.user.login != github.repository_owner
+        || github.event.action != 'labeled'
+        && (github.event.issue.user.login == github.repository_owner
+            || contains(github.event.issue.labels.*.name, 'agent'))
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency: # one run per issue at a time; different issues run side by side
+      group: agent-${{ github.event.issue.number }}
+      queue: max
+    permissions: # of the workflow's own token; the agent writes with the Claude app's
+      contents: read
+      issues: read
+      id-token: write # the action trades it for the Claude app's token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BETA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install tmux and jq
+        run: sudo apt-get update && sudo apt-get install -y tmux jq
+      - name: Save the issue, with the comments of the owner and the agent only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          COMMENTS: repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments
+        run: |
+          mkdir "$RUNNER_TEMP/issue"
+          {
+            jq -r '.issue | "# \(.title)\nby \(.user.login), labels: \([.labels[].name] | join(", "))\n\n\(.body)"' "$GITHUB_EVENT_PATH"
+            gh api --paginate "$COMMENTS" --jq '.[]
+              | select(.user.login == env.OWNER or .user.login == "claude[bot]")
+              | "\n---\ncomment by \(.user.login), \(.created_at)\n\n\(.body)"'
+          } > "$RUNNER_TEMP/issue/issue.md"
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        env:
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: 1 # commands do not see the subscription token
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          base_branch: ${{ env.BETA }}
+          additional_permissions: "actions: read"
+          prompt: |
+            Follow .github/agent.md.
+            Issue number: ${{ github.event.issue.number }}
+            Owner: ${{ github.repository_owner }}
+            Beta branch: ${{ env.BETA }}
+            The issue and its comments: ${{ runner.temp }}/issue/issue.md
+          claude_args: |
+            --setting-sources user
+            --add-dir ${{ runner.temp }}/issue
+            --allowedTools "Bash(sh tests/run.sh),Bash(gh pr create *),Bash(gh pr merge * --auto --squash),Bash(gh issue comment *)"
