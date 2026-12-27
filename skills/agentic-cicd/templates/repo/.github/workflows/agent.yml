@@ -16,7 +16,7 @@ env:
   OWNER: "[[OWNER]]" # the one person the agent obeys; the first condition below names them too
 
 jobs:
-  find: # the issue: the event's own, or that of the open pull request the owner commented on
+  find: # the issue: the event's own, or that of the open or merged pull request the owner commented on
     # Only what the owner does starts a run. Someone else's issue also needs the label `agent`.
     if: >-
       github.event.sender.login == '[[OWNER]]' && (
@@ -40,7 +40,7 @@ jobs:
           IS_PULL: ${{ github.event.issue.pull_request && 'yes' }}
         run: |
           if [ -n "$IS_PULL" ]; then # only one of a beta-<issue> branch of this repository, never of a fork
-            ISSUE=$(gh api "repos/$REPO/pulls/$ISSUE" --jq 'select(.state == "open" and .head.repo.full_name == env.REPO)
+            ISSUE=$(gh api "repos/$REPO/pulls/$ISSUE" --jq 'select((.state == "open" or .merged) and .head.repo.full_name == env.REPO)
               | .head.ref | select(test("^beta-[1-9][0-9]*$")) | ltrimstr("beta-")')
             [ -n "$ISSUE" ] || exit 0
           fi

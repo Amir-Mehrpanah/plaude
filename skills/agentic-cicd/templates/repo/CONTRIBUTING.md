@@ -13,7 +13,7 @@ agent, and posts it after your yes.
 - Each issue has its own branch, `beta-<issue number>`: `[[BASE]]` plus this one change, with a pull request to
   `[[BASE]]`. When the tests pass, the agent comments how to try it.
 - The owner tries it, then replies with a change, or with "ok": the agent merges it into `[[BASE]]` (squash) once every
-  check passed. "merge with [[MAIN]]" makes sure that all of `[[BASE]]` is on `[[MAIN]]` too. Any plain wording does.
+  check passed. "merge with [[MAIN]]" also brings everything merged so far to `[[MAIN]]`. Any plain wording does.
   Closing the pull request drops the change. The owner can also merge with the button or by asking Claude in a chat.
 - The agent merges only on such a reply, and only what was there when it was written. If GitHub refuses, because of a
   workflow file or a file in `.github/CODEOWNERS`, it says what the owner must do.
