@@ -35,6 +35,31 @@ case "${0##*/}" in
         ;;
 esac
 
+# `--version` / `-V`: the short commit and date of the tools checkout, since that
+# checkout is what an update pulls. Answered before any Python is looked for, so it
+# works on a machine whose Python is gone, and it never fails: anything it cannot
+# read is `unknown`. Only the checkout's own repository counts -- a tools folder
+# inside some other repository would otherwise report that repository's commit.
+if [ "${1:-}" = --version ] || [ "${1:-}" = -V ]; then
+    VERSION=unknown
+    if command -v git >/dev/null 2>&1 && [ -d "$TOOLS" ]; then
+        TOP="$(git -C "$TOOLS" rev-parse --show-toplevel 2>/dev/null)" || TOP=""
+        HERE="$(cd "$TOOLS" 2>/dev/null && pwd -P)" || HERE=""
+        [ -n "$TOP" ] && TOP="$(cd "$TOP" 2>/dev/null && pwd -P)"
+        if [ -n "$TOP" ] && [ "$TOP" = "$HERE" ]; then
+            LINE="$(git -C "$TOOLS" log -1 --format='%h %cs' 2>/dev/null)" || LINE=""
+            if [ -n "$LINE" ]; then
+                VERSION="$LINE"
+                # Tracked files only: a stray untracked file is not a changed install.
+                [ -n "$(git -C "$TOOLS" status --porcelain --untracked-files=no 2>/dev/null)" ] \
+                    && VERSION="$VERSION +dirty"
+            fi
+        fi
+    fi
+    printf 'plaude %s\n' "$VERSION"
+    exit 0
+fi
+
 # `plans gate` is what project hooks run (PreToolUse, Stop). Exit 2 is the gate's
 # "block", so a shim that cannot run the gate at all -- module missing mid-rebase, no
 # usable python -- must not answer with it: it fails open, exit 0, silently.
