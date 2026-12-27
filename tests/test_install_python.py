@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import hermetic
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -132,8 +133,7 @@ class InstallPython(unittest.TestCase):
         """A copy of this checkout that looks for Pythons on $PATH and in the throwaway HOME
         only, not in the machine's own directories."""
         copy = os.path.join(self.tmp, "checkout")
-        shutil.copytree(TOOLS, copy, ignore=shutil.ignore_patterns(".git", ".claude", "tests",
-                                                                   "__pycache__"))
+        hermetic.copy_checkout(copy)
         path = os.path.join(copy, "bin", "plaude-findpython")
         with open(path, encoding="utf-8") as handle:
             text = handle.read()

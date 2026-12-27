@@ -9,6 +9,8 @@ On first import it puts into os.environ, which every subprocess inherits or copi
   ~/.claude, and the test trees sit outside the real plans root, which is all an
   ancestor session's PLANS_DIR fence binds (plantree.ancestor_walls);
 - no PLANS_DIR: a fenced session's own fence is not handed to the code under test;
+- no mark of an unattended session or an autosync child, whatever session runs the suite: the
+  hooks let much more pass in those;
 - PLAUDE_TOOLS: this checkout, so the CLIs and shims resolve to the code under test;
 - a git identity in $HOME/.gitconfig (not GIT_CONFIG_GLOBAL: many tests strip GIT_*
   from the environment they hand to git), so commits work on a machine without one;
@@ -30,6 +32,7 @@ On first import it puts into os.environ, which every subprocess inherits or copi
 import atexit
 import os
 import shutil
+import subprocess
 import tempfile
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -76,9 +79,38 @@ if "PLAUDE_TEST_HERMETIC" not in os.environ:
     os.environ["HOME"] = _HOME
     os.environ["CLAUDE_CONFIG_DIR"] = _CONFIG
     os.environ["PATH"] = _BIN + os.pathsep + os.environ.get("PATH", os.defpath)
-os.environ.pop("PLANS_DIR", None)
+for _name in ("PLANS_DIR", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_ENTRYPOINT",
+              "PLAUDE_AUTOSYNC_CHILD"):
+    os.environ.pop(_name, None)
 os.environ.pop("XDG_CONFIG_HOME", None)
 os.environ["PLAUDE_TOOLS"] = TOOLS
 os.environ["PLAUDE_INSTALL_NO_DOCTOR"] = "1"
 os.environ["TMUX_TMPDIR"] = os.environ["PLAUDE_TEST_TMUX_TMPDIR"]
 os.environ.pop("TMUX", None)
+
+
+def copy_checkout(to, checkout=TOOLS):
+    """Copy the checkout to the new folder `to`: the files git tracks and new ones it does not
+    ignore, as they are in the working tree. The sandbox of Claude Code masks paths in the
+    checkout with files nobody can read and with devices: a new file like that is left out."""
+    if os.path.exists(os.path.join(checkout, ".git")):
+        def listed(*which):
+            return set(os.fsdecode(subprocess.run(
+                ["git", "-C", checkout, "ls-files", "-z", *which], stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, check=True).stdout).split("\0")) - {""}
+        tracked, names = listed(), listed("--cached", "--others", "--exclude-standard")
+    else:  # a copy without .git
+        tracked, names = set(), set()
+        for folder, folders, files in os.walk(checkout):
+            folders[:] = [name for name in folders if name not in ("__pycache__", "node_modules")]
+            names.update(os.path.relpath(os.path.join(folder, name), checkout) for name in files)
+    os.makedirs(to)
+    for name in sorted(names):
+        source, target = os.path.join(checkout, name), os.path.join(to, name)
+        link = os.path.islink(source)
+        if not link and not os.path.isfile(source):
+            continue  # masked, deleted, or a repository of its own
+        if not link and name not in tracked and not os.access(source, os.R_OK):
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy2(source, target, follow_symlinks=False)

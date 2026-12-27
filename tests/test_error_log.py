@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+import hermetic
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 from unittest import mock
 
@@ -379,8 +380,7 @@ class Start(Base):
 
     def broken(self, fault):
         tools = os.path.join(self.base, "tools")
-        shutil.copytree(TOOLS, tools, symlinks=True, ignore=shutil.ignore_patterns(
-            ".git", ".claude", "__pycache__", "tests", "skills"))
+        hermetic.copy_checkout(tools)
         path = os.path.join(tools, "plantui.py")
         source = read(path)
         self.assertEqual(source.count(MAIN), 1)

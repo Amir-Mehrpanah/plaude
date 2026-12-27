@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import hermetic
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -90,8 +91,7 @@ class Role(unittest.TestCase):
 
     def test_a_broken_threads_module_keeps_the_briefing(self):
         tools = os.path.join(self.root, "tools")
-        shutil.copytree(TOOLS, tools, ignore=shutil.ignore_patterns(".git", ".claude", "tests",
-                                                                    "__pycache__"))
+        hermetic.copy_checkout(tools)
         with open(os.path.join(tools, "hooks", "threads.py"), "w") as handle:
             handle.write("def broken(:\n")
         done = self.run_hook(skills=False, tools=tools)
@@ -188,8 +188,7 @@ class Size(Role):
 
     def test_a_long_checkout_path_keeps_the_tree(self):
         tools = os.path.join(self.root, *["a-long-folder-name" * 5] * 5)
-        shutil.copytree(TOOLS, tools, ignore=shutil.ignore_patterns(".git", ".claude", "tests",
-                                                                    "__pycache__"))
+        hermetic.copy_checkout(tools)
         done = self.run_hook(cwd=self.project(), tools=tools,
                              PLANS_DIR=os.path.join(self.root, "plans", "p"))
         text = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]

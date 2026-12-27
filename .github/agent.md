@@ -63,6 +63,8 @@ the issue and stop.
 
 1. Branch `issue-<number>` from the beta branch; for a later round, add what `date +%Y%m%d-%H%M` prints to the name.
    If the issue has an open pull request, work on that one. Keep one pull request per issue and round.
+   Before any other work, push the branch: `git push -u origin <branch>`. If GitHub refuses the push, comment on
+   the issue what it said and stop: the work would be lost with this run.
 2. Change only what the issue needs. Update the README part that describes it.
 3. Run `sh tests/run.sh` until it passes. Never weaken or skip a test to get there.
 4. Push the branch and open a pull request to the beta branch, titled `Issue #<issue>: <what>`, with `Refs #<issue>`

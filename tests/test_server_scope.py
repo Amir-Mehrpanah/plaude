@@ -19,6 +19,7 @@ import termios
 import time
 import unittest
 import uuid
+import hermetic
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 from unittest import mock
 
@@ -466,8 +467,7 @@ plantui.run(sys.argv[2])
         os.environ.update(CLAUDE_CONFIG_DIR=self.config, TMUX_TMPDIR=sockets)
         os.environ.pop("TMUX", None)
         self.first = os.path.realpath(TOOLS)
-        shutil.copytree(self.first, self.second, symlinks=True, ignore=shutil.ignore_patterns(
-            ".git", ".claude", "__pycache__", "tests"))
+        hermetic.copy_checkout(self.second)
         self.terminals = []
 
     def tmux(self, *args):

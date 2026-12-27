@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import hermetic
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,8 +30,7 @@ class LiveGuard(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.home)
         self.config = os.path.join(self.home, "cfg")
         self.live = os.path.join(self.config, "tools")
-        shutil.copytree(TOOLS, self.live, symlinks=True, ignore=shutil.ignore_patterns(
-            ".git", "__pycache__", "node_modules", ".claude"))
+        hermetic.copy_checkout(self.live)
         git(self.live, "init", "-q", "-b", "main")
         git(self.live, "add", "-A")
         git(self.live, "commit", "-qm", "base")

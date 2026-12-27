@@ -34,7 +34,7 @@ Of several, the one that the `BETA` in its own file names counts. Never put a br
 5. **By the user.** Install https://github.com/apps/claude on this repository only. In their own terminal, never in the chat:
    `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN -R R`. It lasts a year. `gh secret list -R R` shows it is there.
 6. **Switch on, with a yes of its own.** Say that from now on each issue of `OWNER` starts a run on their Claude subscription.
-   Then put `.github/workflows/agent.yml` and `.github/ISSUE_TEMPLATE/`, as on `BETA`, on `MAIN`, the way the project does. GitHub
-   reads both only there: copy them again after a change. Suggest a small bug first, then a change to a protected file: it must wait for `OWNER`.
+   Then put `.github/workflows/agent.yml` and `.github/ISSUE_TEMPLATE/`, as on `BETA`, on `MAIN`, the way the project does: GitHub reads both only there. A workflow file
+   on both must be the same on both, or GitHub refuses the agent's pushes: change both together, while no run is going (`gh run list -R R -w agent`). Suggest a small bug first, then a change to a protected file: it must wait for `OWNER`.
 
 **Switch off:** `gh workflow disable agent -R R`; `enable` switches it on again. To remove it, after a yes to the list: delete the two from `MAIN`, both rulesets, the secret, and `BETA` once nothing on it is still wanted.

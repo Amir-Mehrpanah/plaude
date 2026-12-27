@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import hermetic
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -587,8 +588,7 @@ class RemovedInterface(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.home)
         self.config = os.path.join(self.home, ".claude")
         self.tools = os.path.join(self.config, "tools")
-        shutil.copytree(TOOLS, self.tools, symlinks=True, ignore=shutil.ignore_patterns(
-            ".git", ".claude", "__pycache__", "node_modules"))
+        hermetic.copy_checkout(self.tools)
         self.outside = os.path.join(self.home, "elsewhere")
         self.put(self.outside, "sdk.js")
         self.tui = os.path.join(self.tools, "tui")

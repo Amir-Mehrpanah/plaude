@@ -3,10 +3,10 @@ install tests (test_step_loop, test_round) stay; this one fails when a script is
 install.sh line. The second test shows that on a scratch copy of the repo."""
 import glob
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
+import hermetic
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -42,7 +42,7 @@ class WorkflowsInstall(unittest.TestCase):
     def test_an_unlisted_script_is_caught(self):
         with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryDirectory() as home:
             tools = os.path.join(scratch, "tools")
-            shutil.copytree(ROOT, tools, ignore=shutil.ignore_patterns(".git", ".claude"))
+            hermetic.copy_checkout(tools)
             with open(os.path.join(tools, "workflows", "x.js"), "w") as handle:
                 handle.write("// scratch\n")
             install(tools, home)
