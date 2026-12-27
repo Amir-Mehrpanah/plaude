@@ -7,7 +7,8 @@ Conventions match the norms: inline math and a display equation are one word eac
 floats, captions, footnotes and comments are dropped. Python 3.10 standard library only.
 Output: one line per measured value with the norm (pooled, and the range over papers A, C, D, E) and FLAG where
 the unit crosses a threshold. Flags are norms for the critic to weigh, not verdicts, except "paper as subject"
-(--genre kappa|thesis): an included paper as the grammatical subject of a verb, a BLOCKING item (W:N-B8).
+(--genre kappa|thesis): an included paper as the grammatical subject of a verb, a BLOCKING item (W:N-B8), and
+"equations in one display": a display with more than one chain, a BLOCKING item in every genre (W:M-17).
 """
 import json, re, sys, statistics as st
 from pathlib import Path
@@ -185,6 +186,78 @@ def paper_subjects(raw):
     return out
 
 
+# A display holds one chain (W:M-17). Each line of a display is cut at commas, wide spaces and column marks; a piece with
+# its own left side before a relation starts a chain. Pieces that read as a side condition are not counted, and a doubtful
+# case is left to the critic.
+DISPLAY_BODY = re.compile(r"\\begin\{((?:equation|align|alignat|flalign|gather|multline|eqnarray|displaymath)\*?)\}(.*?)\\end\{\1\}"
+                          r"|(?<!\\)\\\[(.*?)\\\]|\$\$(.*?)\$\$", re.S)
+REL = (r"(?:\\not\s*)?(?::?=|[<>]|\\(?:leq?|geq?|leqslant|geqslant|neq?|ll|gg|lt|gt|equiv|approx|simeq|sim|cong|propto|asymp|doteq|"
+       r"triangleq|coloneqq|lesssim|gtrsim|preceq|succeq|prec|succ|subseteq|supseteq|subset|supset|in|notin|implies|impliedby|iff|"
+       r"(?:Long(?:left|right|leftright)|Left|Right|Leftright)arrow)(?![A-Za-z]))")
+COND = re.compile(r"\b(?:for|if|when|where|whenever|with|as|on|under|unless|otherwise|given|almost|because|since|by)\b", re.I)
+ATOM = re.compile(r"[-+]?(?:\d[\d.]*|(?:\\?[A-Za-z]+@?)(?:[_^](?:@|\w|\*|\\[A-Za-z]+)|')*)")
+OPERATOR = re.compile(r"[-+*/|]|\\(?:cdot|times|pm|mp|cup|cap|circ|otimes|oplus|wedge|vee|land|lor)(?![A-Za-z])")
+
+
+def chain_starts(body):
+    """The number of chains in the LaTeX body of one display."""
+    def text(m):
+        w = m.group(1)
+        if COND.search(w):
+            return " COND "
+        return {"and": " , AND ", "or": " , ", "": " , "}.get(w.strip(" \t\n~,;"), " @ ")
+    t = re.sub(r"\\(?:label|tag\*?|intertext|shortintertext)\{(?:[^{}]|\{[^{}]*\})*\}|\\(?:nonumber|notag|displaystyle)(?![A-Za-z])", " ", body)
+    t = re.sub(r"\\begin\{(\w*(?:cases|matrix)|array)(\*?)\}.*?\\end\{\1\2\}", "@", t, flags=re.S)
+    if re.search(r"s\.\s*(?:\\[, ])?\s*t\.|\bsubject\b|such that", t):
+        return 1   # an optimisation problem and its constraints
+    t = re.sub(r"\\(?:begin|end)\{\w+\*?\}(?:\[\w\]|\{\d+\})?", " ", t)
+    t = re.sub(r"\\(?:text(?:rm|it|bf|normal)?|mbox)\{((?:[^{}]|\{[^{}]*\})*)\}", text, t)
+    t = re.sub(r"\\(?:left|right|middle|[bB]igg?[lrm]?)(?![A-Za-z])|(?<!\\)\\[,;:! ]", " ", t)
+    t = re.sub(r"\\\{|\\lbrace\b|\\langle\b", "(", re.sub(r"\\\}|\\rbrace\b|\\rangle\b", ")", t))
+    t = re.sub(r"\\\\\*?(?:\s*\[[^\]]*\])?", "\x00", re.sub(r"\s+", " ", t))
+    t = re.sub(r"\{\s*(" + REL + r"|)\s*\}", r" \1 ", t)
+    for pat, mark in ((r"\{[^{}]*\}", "@"), (r"\([^()]*\)|\[[^\[\]]*\]", "#")):
+        while re.search(pat, t):
+            t = re.sub(pat, mark, t)
+    t = re.sub(r"\\(?:overset|underset|stackrel|[hv]?phantom|hspace\*?)\s*@", " ", t)
+    t = re.sub(r"\\x\w*arrow\s*@", "=", re.sub(r"&\s*(" + REL + r")\s*&", r"\1", t))
+    starts, open_end = 0, False
+    for row in t.split("\x00"):
+        row = re.split(r"COND|\\forall|\\exists", row)[0]
+        cells = row.split("&")
+        row = "".join(c + ("," if i % 2 else " ") for i, c in enumerate(cells))   # every second & parts two columns
+        row = re.sub(r"AND(?:[\s,;]|\\q?quad(?![A-Za-z]))*", "AND ", row)
+        pieces = [p.strip(" .") for p in re.split(r"[,;]|\\q?quad(?![A-Za-z])", row)]
+        pieces = [p for p in pieces if p]
+        after = condition = False   # a formula stands before this piece on the row; the piece before was a condition
+        for i, p in enumerate(pieces):
+            joined, p = p.startswith("AND ") and not condition, p.removeprefix("AND ")
+            sides = re.split(REL, p)
+            left, right = sides[0].strip(), (sides[1].strip() if len(sides) > 1 else "")
+            goes_on = open_end or OPERATOR.match(left)
+            open_end = bool(re.search("(?:" + REL + "|" + OPERATOR.pattern + r")\s*$", p))
+            if len(sides) == 1 or not left or goes_on:
+                starts = starts or int(len(sides) > 1)   # the left side stands on the line above
+                after = after or len(sides) > 1
+                continue
+            rel = re.search(REL, p).group()
+            if rel.lstrip(":") != "=":   # after a formula on its row it is a condition, unless "and" joins the two
+                condition = starts and (after and not joined or rel.endswith("in") or ATOM.fullmatch(left.replace(" ", ""))
+                                        or ATOM.fullmatch(right.replace(" ", "")))
+            else:   # an index range, or a variable set to a number; any other equality is an equation of its own
+                ranged = any(re.match(r"\\[lc]?dots", q) for q in pieces[i + 1:i + 3])
+                condition = i and ATOM.fullmatch(left.replace(" ", "")) and (ranged or re.fullmatch(r"-?\d[\d.]*", right))
+            starts, after = starts + (not condition), True
+    return starts
+
+
+def crowded_displays(raw):
+    """The displays of raw LaTeX that hold more than one chain, as (chains, body) pairs; comments are ignored."""
+    t = re.sub(r"(?<!\\)%.*", "", raw)
+    bodies = [" ".join((m.group(2) or m.group(3) or m.group(4) or "").split()) for m in DISPLAY_BODY.finditer(t)]
+    return [(n, b) for b in bodies for n in [chain_starts(b)] if n > 1]
+
+
 def rng(d):
     vals = [d[p] for p in P]
     f = lambda v: round(v, 3) if isinstance(v, float) else v
@@ -211,11 +284,14 @@ def main():
     raw = sys.stdin.read() if not args or args[0] == "-" else open(args[0], encoding="utf-8").read()
     text = clean(raw) if "\\" in raw or "$" in raw else raw
     pars, S = measure(text)
-    if not S:
+    crowded = [{"metric": "equations in one display", "value": k, "norm": "one chain a display (W:M-17)",
+                "flag": "FLAG: give each equation its own display with words between, or put it in the text: " + b[:70]}
+               for k, b in crowded_displays(raw)]
+    if not S and not crowded:
         print("no sentences found"); return
-    L = [len(words(s)) for s in S]; nw = sum(L); n = len(S)
+    L = [len(words(s)) for s in S]; nw = sum(L) or 1; n = len(S) or 1   # a unit that is only a display has no sentence
     unit = unit or ("sentence" if n == 1 else "paragraph" if len(pars) == 1 else "section" if nw < 2000 else "document")
-    rep = []
+    rep = crowded
     add = lambda name, val, norm, flag: rep.append({"metric": name, "value": val, "norm": norm, "flag": flag})
     sn = NORMS["sentence"]; pn = NORMS["punctuation"]; gn = dict(NORMS["paragraph"]["flags"])
     over_words = sn["length"]["flag"]["over_words"]

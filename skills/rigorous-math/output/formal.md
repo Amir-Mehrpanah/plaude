@@ -2,7 +2,7 @@
 
 Emit formal text as LaTeX - `amsthm` environments (`theorem`, `lemma`, `assumption`, `proof`) for statements, display math for anything that would be unreadable inline, so it can be pasted into a paper without retyping. Prose commentary, route surveys, and verification reports may be plain text; the mathematical content itself should not be. State quantifiers explicitly. Give constants names rather than leaving them implicit.
 
-**Keep a derivation in one `align`.** A chain of manipulations is a single object and belongs in a single `align` environment with the relation symbols vertically aligned. Splitting it into three separate display equations joined by prose destroys the alignment, hides which quantity is being transformed, and makes the chain harder to check step by step.
+**Keep a derivation in one `align`, and nothing else in it.** A chain of manipulations is a single object and belongs in a single `align` environment with the relation symbols vertically aligned; an equation that does not continue the chain gets its own display, with words between. Splitting it into three separate display equations joined by prose destroys the alignment, hides which quantity is being transformed, and makes the chain harder to check step by step.
 
 **Justify each relation on the symbol itself.** When a step depends on an assumption, an earlier equation, or a named property, annotate the relation rather than explaining it in a following paragraph:
 

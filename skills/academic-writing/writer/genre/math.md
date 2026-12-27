@@ -12,4 +12,5 @@ The unit contains formulas, theorems or proofs.
 - `W:M-11` Use as little notation as the content needs: no subscripted subscripts, no name for an element never referred to.
 - `W:M-12` Display important formulas, number those referred to from a distance, and display long inline formulas.
 - `W:M-16` Spell out small numbers used as adjectives; capitalise named references (Theorem 1).
+- `W:M-17` Give each display one chain: a single starting expression carried on by relations, one step a line, each line continuing the one before. Never put two separate equations in one display, on one line or on several; give each its own display with words between, or put it in the text.
 - `W:N-O6` Do not start a sentence with a symbol.
