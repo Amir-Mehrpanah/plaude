@@ -600,6 +600,14 @@ step. It is not a package in any sense: those two names on `$PATH` are the whole
 install, and they exec the `.py` files where they sit, so a `git pull` here is
 already an update.
 
+`plaude --version` (or `-V`, or `plans --version`) prints one line,
+`plaude <short commit> <commit date>`, such as `plaude 3badced 2026-12-27`, from the tools
+checkout, since that is what a `git pull` updates. ` +dirty` follows when a tracked file has
+uncommitted changes; untracked files do not count. The shim answers it before it looks for a
+Python, so it never starts the TUI and needs neither Python nor curses. When the tools directory
+is not its own git checkout (a folder inside another repository counts as not one) or there is
+no `git`, it prints `plaude unknown`. It always exits 0.
+
 `plantui.py` inserts its own directory onto `sys.path` before importing
 `plantree`, so the two `.py` files must stay co-located.
 
