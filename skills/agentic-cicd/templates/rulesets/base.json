@@ -1,11 +1,11 @@
 {
-  "name": "beta",
+  "name": "base",
   "target": "branch",
   "enforcement": "active",
   "conditions": {
     "ref_name": {
       "include": [
-        "refs/heads/[[BETA]]"
+        [[BRANCHES]]
       ],
       "exclude": []
     }
@@ -18,6 +18,9 @@
     }
   ],
   "rules": [
+    {
+      "type": "update"
+    },
     {
       "type": "deletion"
     },

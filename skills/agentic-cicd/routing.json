@@ -5,7 +5,7 @@
   "dimensions": {
     "task": {
       "request": "The user reports a bug or wants a feature, in the project they work on or in a tool they use, and it should become a GitHub issue.",
-      "answer": "The user asks what the agent said on an issue, or replies to it: an OK, a change, a rollback, take it to the main branch.",
+      "answer": "The user asks what the agent said on an issue, or replies to it: an OK, a change, an undo, or merge or drop its beta.",
       "set-up": "Setting up, changing, switching on or switching off the issue agent of the repository the user is in."
     }
   },

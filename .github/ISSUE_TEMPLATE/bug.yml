@@ -5,6 +5,13 @@ body:
   - type: markdown
     attributes:
       value: "Issues are public. Leave out private names, paths and plan text."
+  - type: input
+    id: version
+    attributes:
+      label: Version or beta
+      description: "A version, a commit, or a beta's name. A bug in beta-12 goes in a comment on issue 12, not here."
+    validations:
+      required: true
   - type: textarea
     id: happened
     attributes:

@@ -1,5 +1,6 @@
 """fill.py <values.json> <out dir>: the templates with [[NAME]] replaced by the project's values.
 <out>/repo mirrors the repository, <out>/rulesets is for gh api. A list fills a line of its own, one line an item.
+BASE is the branch each beta-<issue> starts from and is merged into, normally MAIN: to move it, change that value.
 In YAML and JSON a text is escaped for the double quotes its template puts around it."""
 import json
 import pathlib
@@ -9,11 +10,11 @@ import sys
 TEMPLATES = pathlib.Path(__file__).resolve().parent.parent / "templates"
 # What agent.md needs in every project. After TEST and AGENT_COMMANDS, it is the list in both agent.md and agent.yml.
 COMMANDS = ["git *", "date *", "sleep *", "gh pr create *", "gh pr edit *", "gh pr list *", "gh pr view *",
-            "gh pr checks *", "gh pr merge * --auto --squash", "gh run list *", "gh run view *", "gh issue comment *"]
+            "gh pr checks *", "gh run list *", "gh run view *", "gh issue comment *"]
 COMMAND = r"""[\w./][^'"`,;&|<>()$\\\n]*"""  # stands in the agent's --allowedTools
 BRANCH = r"[\w./@+-]+"  # stands in shell commands
 LISTS = {"AGENT_COMMANDS", "AGENT_SETUP", "BUG_FIELDS", "CHECKS", "PROTECTED", "TEST_MATRIX", "TEST_SETUP"}
-TEXTS = {"BETA": BRANCH, "FORM_NOTE": ".+", "MAIN": BRANCH, "PROJECT": ".+", "MODEL": r"[\w.-]+",
+TEXTS = {"BASE": BRANCH, "FORM_NOTE": ".+", "MAIN": BRANCH, "PROJECT": ".+", "MODEL": r"[\w.-]+",
          "OWNER": r"[\w-]+",  # stands in a workflow expression
          "TEST": COMMAND}
 
@@ -34,8 +35,10 @@ def check(values):
 
 def fill(text, values, quoted):
     checks = [json.dumps({"context": name, "integration_id": 15368}) for name in values["CHECKS"]]  # 15368: GitHub Actions
+    branches = [json.dumps("refs/heads/" + name) for name in dict.fromkeys([values["BASE"], values["MAIN"]])]
     commands = [values["TEST"]] + values["AGENT_COMMANDS"] + COMMANDS
-    values = dict(values, CHECKS=[check + "," for check in checks[:-1]] + checks[-1:], COMMANDS=commands,
+    values = dict(values, CHECKS=[check + "," for check in checks[:-1]] + checks[-1:],
+                  BRANCHES=[name + "," for name in branches[:-1]] + branches[-1:], COMMANDS=commands,
                   ALLOWED=[f'--allowedTools "Bash({command})"' for command in commands])
     text = re.sub(r"(?m)^( *)\[\[([A-Z_]+)\]\]\n",
                   lambda m: "".join((m[1] + line).rstrip() + "\n" for line in values[m[2]]), text)

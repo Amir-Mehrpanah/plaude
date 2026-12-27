@@ -117,7 +117,7 @@ to date; a hook you wrote or whose command you edited stays as it is.
 use: academic-critique, academic-presentation, academic-writing,
 agentic-cicd (files a bug or feature request on GitHub from any chat, for your project or
 a tool you use, plaude included; also sets up any repository so that an issue starts an agent
-that changes the project on a beta branch, see `CONTRIBUTING.md`), citation-grounding, orchestrator, pedagogical-explanation, relay and
+that makes the change on a beta branch of its own, see `CONTRIBUTING.md`), citation-grounding, orchestrator, pedagogical-explanation, relay and
 rigorous-math, each with its
 micro-skill files, `routing.json`, scripts and tests, plus the small `kw`
 skill below. `install.sh` links each one

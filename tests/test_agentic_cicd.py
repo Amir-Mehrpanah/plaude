@@ -12,7 +12,7 @@ import notifyguard  # noqa: F401  (stub notifier and sound player for every test
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills" / "agentic-cicd"
 VALUES = ROOT / ".github" / "agentic-cicd.json"
-SHOP = {"PROJECT": "shop", "OWNER": "ann", "BETA": "next", "MAIN": "trunk", "TEST": "npm test",
+SHOP = {"PROJECT": "shop", "OWNER": "ann", "BASE": "next", "MAIN": "trunk", "TEST": "npm test",
         "AGENT_COMMANDS": ["npm run *", "node --test *"], "MODEL": "sonnet",
         "CHECKS": ["tests", "lint"], "AGENT_SETUP": [], "TEST_MATRIX": [], "TEST_SETUP": [],
         "PROTECTED": ["/package.json @ann"], "FORM_NOTE": "Be brief.", "BUG_FIELDS": []}
@@ -45,12 +45,26 @@ class AgenticCicd(unittest.TestCase):
                        for p in (out / part).rglob("*") if p.is_file())
         for word in ("plaude", "Mehrpanah", "tests/run.sh", "[[", "python", "Python", "opus"):
             self.assertNotIn(word, text)
-        beta, main = (json.loads((out / "rulesets" / name).read_text(encoding="utf-8"))
-                      for name in ("beta.json", "main.json"))
-        self.assertEqual(beta["conditions"]["ref_name"]["include"], ["refs/heads/next"])
-        self.assertEqual(main["conditions"]["ref_name"]["include"], ["refs/heads/trunk"])
-        self.assertEqual([c["context"] for r in beta["rules"] if r["type"] == "required_status_checks"
+        base = self.ruleset(out)
+        self.assertEqual(base["conditions"]["ref_name"]["include"], ["refs/heads/next", "refs/heads/trunk"])
+        self.assertEqual([c["context"] for r in base["rules"] if r["type"] == "required_status_checks"
                           for c in r["parameters"]["required_status_checks"]], ["tests", "lint"])
+
+    def ruleset(self, out):
+        self.assertEqual([p.name for p in (out / "rulesets").iterdir()], ["base.json"])
+        return json.loads((out / "rulesets" / "base.json").read_text(encoding="utf-8"))
+
+    def test_the_main_branch_can_be_the_base(self):
+        base = self.ruleset(self.fill(dict(SHOP, BASE="trunk")))
+        self.assertEqual(base["conditions"]["ref_name"]["include"], ["refs/heads/trunk"])
+
+    def test_only_the_owner_merges(self):
+        out = self.fill(SHOP)
+        base = self.ruleset(out)
+        self.assertIn({"type": "update"}, base["rules"])  # only who may bypass it can merge
+        self.assertEqual([a["actor_type"] for a in base["bypass_actors"]], ["RepositoryRole"])
+        for name in ("agent.md", "workflows/agent.yml"):
+            self.assertNotIn("gh pr merge", (out / "repo" / ".github" / name).read_text(encoding="utf-8"))
 
     def test_the_brief_and_the_workflow_list_the_same_commands(self):
         repo = self.fill(SHOP) / "repo" / ".github"
@@ -62,7 +76,7 @@ class AgenticCicd(unittest.TestCase):
             self.assertIn(command, allowed)
 
     def test_a_text_stays_one_yaml_string(self):
-        values = dict(SHOP, PROJECT="shop: #1", BETA="1.10", TEST="make test: all",
+        values = dict(SHOP, PROJECT="shop: #1", BASE="1.10", TEST="make test: all",
                       FORM_NOTE='Note: say "please" \\ # é')
         repo = self.fill(values) / "repo" / ".github"
         for name, key, text in (
@@ -71,7 +85,7 @@ class AgenticCicd(unittest.TestCase):
                 ("ISSUE_TEMPLATE/bug.yml", "description", "Something in shop: #1 does not work"),
                 ("ISSUE_TEMPLATE/feature.yml", "description", "Something shop: #1 should do"),
                 ("workflows/tests.yml", "- run", values["TEST"]),
-                ("workflows/agent.yml", "BETA", values["BETA"]),
+                ("workflows/agent.yml", "BASE", values["BASE"]),
                 ("workflows/agent.yml", "OWNER", values["OWNER"])):
             with self.subTest(name + " " + key):
                 # A JSON string is a YAML string too, and the standard library can read it.
@@ -81,7 +95,7 @@ class AgenticCicd(unittest.TestCase):
     def test_a_value_of_the_wrong_kind_stops_with_its_name(self):
         for name, value in (("PROTECTED", "/package.json @ann"), ("CHECKS", "tests"), ("BUG_FIELDS", None),
                             ("AGENT_COMMANDS", ["*"]), ("AGENT_COMMANDS", ["make a, b"]), ("MODEL", "opus --x"),
-                            ("BETA", "it's"), ("MAIN", "a$(id)"),
+                            ("BASE", "it's"), ("MAIN", "a$(id)"),
                             ("PROJECT", ["shop"]),("TEST", 'npm test "a"'), ("OWNER", "@ann")):
             with self.subTest(name), tempfile.TemporaryDirectory() as out:
                 given = pathlib.Path(out) / "values.json"

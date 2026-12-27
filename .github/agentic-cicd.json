@@ -1,7 +1,7 @@
 {
   "PROJECT": "plaude",
   "OWNER": "Amir-Mehrpanah",
-  "BETA": "agentic-cicd",
+  "BASE": "agentic-cicd",
   "MAIN": "main",
   "TEST": "sh tests/run.sh",
   "AGENT_COMMANDS": [

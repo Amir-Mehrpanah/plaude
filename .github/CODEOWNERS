@@ -1,4 +1,4 @@
-# Pull requests that change these wait for the owner's review.
+# Pull requests that change these ask for the owner's review.
 /.github/   @Amir-Mehrpanah
 /.claude/   @Amir-Mehrpanah
 /tests/     @Amir-Mehrpanah

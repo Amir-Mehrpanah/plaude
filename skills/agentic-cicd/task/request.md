@@ -3,7 +3,7 @@
 1. **Find `R`**, the repository of the project or tool. Put a form's path or a label from it into a command only
    in single quotes, and never use one that has a `'` or a line break itself.
 2. **Already there?** `gh issue list -R R --state open --search '<words>'`. If so, show its link and offer to comment on
-   it instead.
+   it instead. A bug in a beta, a branch `beta-<n>`, always goes in a comment on issue `<n>`: ask which version or beta they use.
 3. **Write it.** List the forms with `gh api repos/R/contents/.github/ISSUE_TEMPLATE --jq '.[].path'` and read the one that fits:
    `gh api 'repos/R/contents/<path>' -H 'Accept: application/vnd.github.raw'`. Write a short title, and as body one
    `### <label>` heading per field with its text below; a form that ends in `.md` is itself the body to fill. Without a form, say for a bug what happened, what was
