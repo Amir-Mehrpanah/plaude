@@ -1674,7 +1674,7 @@ def instance_dirs():
 
 
 def resolve_instance(name):
-    """`plaude <name>` -> the tree it names, or a refusal that says what exists.
+    """`plaude <name>` -> the tree it names, or a refusal.
 
     Resolves an *instance*, never a project. The two ways of getting it wrong end
     the same way on purpose: a name that groups roots *inside* a tree is not a
@@ -1683,7 +1683,7 @@ def resolve_instance(name):
     project`, `foo`, `plaude foo` quietly becomes a directory nobody meant to
     make, which then starts collecting files.
 
-    So this says what the name is not and lists the trees that do exist -- and,
+    So this says what the name is not, how to list the trees that do exist -- and,
     because refusing to open a name is otherwise indistinguishable from refusing
     to *start* one, where starting one lives. A project's name gets a different
     extra line, because wanting one project's roots is a reasonable thing to have
@@ -1691,16 +1691,15 @@ def resolve_instance(name):
     dirs = instance_dirs()
     if name in dirs:
         return dirs[name]
-    known = ", ".join(sorted(dirs)) if dirs else "none yet"
     if name in tree_projects(plantree.PLANS_DIR):
         raise Refused("{0} is a project, not an instance -- it groups roots inside a "
-                      "tree rather than being one.\ninstances: {1}\n"
+                      "tree rather than being one.\n"
                       "for just that project's roots: plaude --project {0}"
-                      .format(name, known),
+                      .format(name),
                       "the name to open is a project, not an instance")
-    sys.exit("no such instance: {0}\ninstances: {1}\n"
+    sys.exit("no such instance: {0} (plaude --list shows them)\n"
              "to start one: plaude -n {0} -- plaude opens trees, it does not "
-             "create them".format(name, known))
+             "create them".format(name))
 
 
 def create_instance(name):
@@ -1802,8 +1801,7 @@ def editable_allowed():
 def known_project(name, also=()):
     dirs = instance_dirs()
     if name not in dirs and name not in also:
-        sys.exit("no such project: {}\nprojects: {}".format(
-            name, ", ".join(dirs) if dirs else "none"))
+        sys.exit("no such project: {} (plaude --list shows them)".format(name))
 
 
 def show_allowed(project):
@@ -1867,8 +1865,7 @@ def delete_instance(name):
     that is no longer there, and the `plaude` session itself would redraw one."""
     dirs = instance_dirs()
     if name not in dirs:
-        known = ", ".join(sorted(dirs)) if dirs else "none"
-        sys.exit("no such instance: {}\ninstances: {}".format(name, known))
+        sys.exit("no such instance: {} (plaude --list shows them)".format(name))
     path = dirs[name]
     socket = instance_socket(path)
     sessions = instance_sessions(path)

@@ -357,7 +357,7 @@ class LaunchRules(Base):
                                 "tool_name": "Agent", "tool_use_id": "t1", "tool_input": {
                                     "subagent_type": "implementer", "prompt": "x"}})
         reason = out["permissionDecisionReason"]
-        self.assertIn("fable for writing", reason)  # the missing model ...
+        self.assertIn("Pass `model`", reason)  # the missing model ...
         self.assertIn("none is declared in this turn", reason)  # ... and thread, at once
         self.assert_names_only(reason, "model", "thread")
 
@@ -403,7 +403,7 @@ class ThreadTypes(Base):
                                 "tool_name": "Agent", "tool_use_id": "t1", "tool_input": {
                                     "subagent_type": "implementer", "prompt": "x"}})
         self.assertEqual(out["permissionDecision"], "deny")
-        self.assertIn("fable for writing", out["permissionDecisionReason"])
+        self.assertIn("Pass `model`", out["permissionDecisionReason"])
         self.assertIn("updatedInput", self.launch())  # with a model: named, no reservation lost
 
     def test_a_name_from_the_task_is_the_agents_name(self):
@@ -688,6 +688,28 @@ class WorkflowAgentTypes(Base):
         with open(path, "w") as h:
             h.write(meta + HELPER_USE)
         self.denied(self.run_wf({"scriptPath": path}), "workflows/plaude-step-loop.js")
+
+    def test_a_script_with_the_earlier_helper_line_still_runs(self):
+        old = ("const plaudeType = (type) => { const own = args && typeof args === 'object' && "
+               "args.plaudeTypes; if (!own) return type; const role = String(type || '')"
+               ".replace(/^[\\u266a\\u266b\\u2801-\\u28ff]+-/, ''); "
+               "if (!Object.prototype.hasOwnProperty.call(own, role)) "
+               "throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: "
+               "${Object.keys(own).join(', ')}`); return own[role] }")
+        path = os.path.join(self.config, "old.js")
+        for line, ok in ((old, True), (old.replace("a plaude role", "a role"), False)):
+            script = META + line + "\n" + HELPER_USE
+            with open(path, "w") as h:
+                h.write(script)
+            for tool_input in ({"script": script}, {"scriptPath": path}):
+                out = self.run_wf(tool_input)
+                if ok:
+                    self.assertEqual(out["updatedInput"]["args"]["plaudeTypes"], self.own)
+                    record = threads.load(S)
+                    threads.unreserve(record, "w1")
+                    threads.save(S, record)
+                else:
+                    self.denied(out, "workflows/plaude-step-loop.js", "right after")
 
     def test_exempt_sessions_are_untouched(self):
         script = "await agent('x', { label: 'no type' })"

@@ -743,21 +743,18 @@ def choose_root(plans, project, cwd, roots, named, interactive):
         for root in roots:
             if root["plan"] == named:
                 return root
-        raise Refused("--root {}: not a root of {} whose cwd: is {} ({})".format(
-            named, project, cwd, ", ".join(r["plan"] for r in roots) or "none"))
+        raise Refused("--root {}: not a root of {} whose cwd: is {}".format(
+            named, project, cwd))
     if not roots:
-        mine = ["{} (cwd: {})".format(r["plan"], r.get("cwd") or "none")
-                for r in plantree.roots_of(plans) if r.get("project") == project]
         raise Refused(
-            "no root of project {} has cwd: {}. Its roots: {}. A root needs a `cwd:` "
+            "no root of project {} has cwd: {}. A root needs a `cwd:` "
             "naming the project's directory; init does not add one.".format(
-                project, cwd, "; ".join(mine) or "none"))
+                project, cwd))
     if len(roots) == 1:
         return roots[0]
-    names = [r["plan"] for r in roots]
     if not interactive:
-        raise Refused("{} roots of {} have cwd: {} ({}); pass --root ID".format(
-            len(roots), project, cwd, ", ".join(names)))
+        raise Refused("{} roots of {} have cwd: {}; pass --root ID (`plans tree --project {}` "
+                      "shows them)".format(len(roots), project, cwd, project))
     say("Several roots have cwd: {}.".format(cwd))
     for index, root in enumerate(roots, 1):
         say("  {}. {} ({})".format(index, root["plan"], root.get("status")))
@@ -766,7 +763,7 @@ def choose_root(plans, project, cwd, roots, named, interactive):
         for index, root in enumerate(roots, 1):
             if line in (str(index), root["plan"]):
                 return root
-        say("  not one of: " + ", ".join(names))
+        say("  not one of the roots above")
 
 
 def settings_allow(*paths):

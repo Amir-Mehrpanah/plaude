@@ -1088,6 +1088,10 @@ def refuse(message):
     sys.exit(2)
 
 
+COMMANDS = ("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch",
+            "roles", "record", "status", "rollup", "lock", "sync")
+
+
 def main():
     # Before argparse: probe wrappers take a trailing `-- <command>` that
     # `parse_known_args` would mangle.
@@ -1133,8 +1137,7 @@ def main():
         return planinit.main(rest + opts)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="tree",
-                        choices=("tree", "path", "check", "tui", "doctor", "gate", "route", "event", "wait", "watch", "roles",
-                                 "record", "status", "rollup", "lock", "sync"))
+                        help=", ".join(COMMANDS))
     parser.add_argument("target", nargs="?", help="plan id, for `path`; event, for `gate`; KIND, for `event`")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--live", action="store_true",
@@ -1174,6 +1177,8 @@ def main():
     # `pre-push` hook the remote's name and URL, and the hook passes them on as
     # git hooks do. Anything else is refused exactly as `parse_args` would.
     args, extra = parser.parse_known_args()
+    if args.command not in COMMANDS:
+        refuse("no such command: plans {} (plans --help shows them)".format(args.command))
     if extra and args.command not in ("gate", "event", "status"):
         parser.error("unrecognized arguments: " + " ".join(extra))
     if args.command == "gate":

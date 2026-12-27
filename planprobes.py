@@ -617,6 +617,7 @@ PROBES = {"quota": quota, "hold": hold, "exempt": exempt, "scope": scope,
 
 def main(argv):
     if not argv or argv[0] not in PROBES:
-        sys.stderr.write("usage: plans probe {%s} [args]\n" % ",".join(sorted(PROBES)))
+        sys.stderr.write(("no such probe: %s\n" % argv[0] if argv else "")
+                         + "usage: plans probe <name> [args]\n")
         return 2
     return PROBES[argv[0]](argv[1:])

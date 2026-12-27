@@ -79,7 +79,7 @@ launching) is refused, and so is one without a session_id or a readable tool_inp
         a named or scriptPath script with literal types is refused: it must use
         plaudeType;
       - or `plaudeType(<a string literal or a name such as st.agentType>)`, with the
-        script carrying PLAUDE_TYPE_HELPER byte for byte, once, at the top level, in code
+        script carrying PLAUDE_TYPE_HELPER (or OLD_TYPE_HELPER) byte for byte, once, at the top level, in code
         (workflows/plaude-step-loop.js and plaude-round.js do). It maps a role, or another
         thread's type, through args.plaudeTypes and throws on any other type; without
         args.plaudeTypes (an exempt session) it returns the type unchanged. plaudeType may
@@ -362,6 +362,10 @@ PLAUDE_TYPE_HELPER = (
     "throw new Error(`agentType ${JSON.stringify(type)} is not a plaude type. Use one that "
     "plaude-thread printed; a name from the task, <thread>-<name>, goes in meta.name`); "
     "return own[role] }")
+# The line as plaude shipped it before: the same mapping, another error text. Scripts written
+# with it (saved workflows, copies, resumed runs) stay valid.
+OLD_TYPE_HELPER = PLAUDE_TYPE_HELPER[:PLAUDE_TYPE_HELPER.index("is not a plaude type")] + (
+    "is not a plaude role: ${Object.keys(own).join(', ')}`); return own[role] }")
 TYPES_ARG = "plaudeTypes"
 WORKFLOW_HOW = ("An inline script may use a literal role, agentType: 'implementer' (the plaudeType "
                 "helper is added); a scriptPath script must carry the helper line of "
@@ -513,23 +517,28 @@ def agent_types_in(src, types, n=None):
 
     # The helper, byte for byte, once at the top level, in code (not a comment or a string).
     helpers = []
-    pos = nc.find(PLAUDE_TYPE_HELPER)
-    while pos >= 0:
-        if not any(lit[0] <= pos < lit[1] for lit in literals):  # not text in a string
-            helpers.append(pos)
-        pos = nc.find(PLAUDE_TYPE_HELPER, pos + 1)
+    for text in (PLAUDE_TYPE_HELPER, OLD_TYPE_HELPER):
+        pos = nc.find(text)
+        while pos >= 0:
+            if not any(lit[0] <= pos < lit[1] for lit in literals):  # not text in a string
+                helpers.append((pos, pos + len(text)))
+            pos = nc.find(text, pos + 1)
     if len(helpers) > 1:
         return ("the workflow defines plaude's plaudeType helper more than once; keep one "
                 "definition at the top level."), src
-    if helpers and not _depth0(code, helpers[0]):
+    if helpers and not _depth0(code, helpers[0][0]):
         return ("the workflow's plaudeType helper on line {} is inside a block or a function; "
-                "define it once at the top level.".format(planround.line_of(src, helpers[0]))), src
-    outside = code
+                "define it once at the top level.".format(planround.line_of(src, helpers[0][0]))), src
+    outside, nc_outside = code, nc
     if helpers:  # the helper's own words do not count
-        h = helpers[0]
-        outside = code[:h] + " " * len(PLAUDE_TYPE_HELPER) + code[h + len(PLAUDE_TYPE_HELPER):]
-    nc_outside = nc if not helpers else (nc[:helpers[0]] + " " * len(PLAUDE_TYPE_HELPER)
-                                         + nc[helpers[0] + len(PLAUDE_TYPE_HELPER):])
+        a, b = helpers[0]
+        outside = code[:a] + " " * (b - a) + code[b:]
+        nc_outside = nc[:a] + " " * (b - a) + nc[b:]
+    elif _words(code, "plaudeType"):  # before the words check: a changed helper holds some
+        return ("the workflow uses plaudeType but does not define it byte for byte as "
+                "plaude does. Copy the `const plaudeType = ...` line of "
+                "workflows/plaude-step-loop.js to the top level, right after the "
+                "`export const meta = {...}` block."), src
 
     for word in FORBIDDEN_WORDS:
         found = _words(outside, word)
@@ -628,11 +637,6 @@ def agent_types_in(src, types, n=None):
                     "resolve. {}".format(line, how)), src
         uses += 1
     named = len(_words(outside, "plaudeType"))
-    if named and not helpers:
-        return ("the workflow uses plaudeType but does not define it byte for byte as "
-                "plaude does. Copy the `const plaudeType = ...` line of "
-                "workflows/plaude-step-loop.js to the top level, right after the "
-                "`export const meta = {...}` block."), src
     if named != uses:
         return ("the workflow names plaudeType other than in an agent() call's agentType. Remove "
                 "the redefinition, shadowing name or alias; only the helper line defines "
@@ -789,8 +793,7 @@ def busy(record, n, taken):
             "Workflow.".format(taken, n))
 
 
-MODEL_REASON = ("Pass `model`: fable for writing, haiku or sonnet for simple tasks, opus for "
-                "complex work.")
+MODEL_REASON = "Pass `model`, chosen for the task (launch rule 4)."
 NO_THREAD = ("A launch needs a thread and none is declared in this turn: run "
              "`plaude-thread N \"<label>\"` first.")
 

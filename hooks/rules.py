@@ -14,7 +14,7 @@ RULES = {
     "nested": "launch no agents and no workflows",
     "role": "Launch a type the declaration printed, never general-purpose",
     "model": "Set `model`: haiku or sonnet for simple tasks",
-    "workflow": "a direct `agent()` call with a literal `agentType` from the declaration",
+    "workflow": "a direct `agent()` call with a literal `agentType`",
     "name": "Run `plaude-thread workflow N <saved name | path | run id> <task-name>`",
     "ending": "A turn that worked on a thread ends it with `plaude-thread N --done`",
     "queue": "It leaves no ready task, nor one on such a thread",

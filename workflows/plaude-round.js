@@ -213,7 +213,7 @@ const badAnswer = (a, i) => {
     const r = a.records[plan]
     if (!r || typeof r !== 'object' || typeof r.recorded !== 'boolean') return `args.answers[${i}].records.${plan}.recorded is not a boolean`
     if (r.onFail !== null && r.onFail !== undefined) {
-      if (typeof r.onFail !== 'object' || ACTIONS.indexOf(r.onFail.action) < 0) return `args.answers[${i}].records.${plan}.onFail.action is not one of ${ACTIONS.join(', ')}`
+      if (typeof r.onFail !== 'object' || ACTIONS.indexOf(r.onFail.action) < 0) return `args.answers[${i}].records.${plan}.onFail.action ${JSON.stringify(r.onFail.action)} is not an action`
     }
   }
   return null
