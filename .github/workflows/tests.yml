@@ -1,0 +1,31 @@
+name: tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Python plaude supports and the newest its tests are known to pass on.
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # test_install_tmux_conf reads the first plaude.tmux.conf from history
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install tmux and jq
+        run: sudo apt-get update && sudo apt-get install -y tmux jq
+      - name: Check the tools # a missing one would only skip its tests
+        run: |
+          tmux -V && jq --version && node --version
+          python3 -c 'import sys, curses; print(sys.version); assert "%d.%d" % sys.version_info[:2] == "${{ matrix.python }}"'
+      - run: sh tests/run.sh

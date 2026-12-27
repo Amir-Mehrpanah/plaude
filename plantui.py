@@ -1698,9 +1698,9 @@ def resolve_instance(name):
                       "for just that project's roots: plaude --project {0}"
                       .format(name, known),
                       "the name to open is a project, not an instance")
-    sys.exit("no such instance: {0}\ninstances: {1}\n"
-             "to start one: plaude -n {0} -- plaude opens trees, it does not "
-             "create them".format(name, known))
+    raise Refused("no such instance: {0}\ninstances: {1}\n"
+                  "to start one: plaude -n {0} -- plaude opens trees, it does not "
+                  "create them".format(name, known), "no such instance")
 
 
 def create_instance(name):
@@ -1719,7 +1719,8 @@ def create_instance(name):
     not already name a tree: quietly turning `-n` into an open is how you end up
     with two projects sharing one directory."""
     if not name or name != os.path.basename(name) or name.startswith("."):
-        sys.exit("not a usable project name: {!r}".format(name))
+        raise Refused("not a usable project name: {!r}".format(name),
+                      "plaude -n: not a usable project name")
     if name in instance_dirs():
         raise Refused("{0} already exists -- open it with: plaude {0}".format(name),
                       "plaude -n: the tree already exists")
@@ -1802,8 +1803,8 @@ def editable_allowed():
 def known_project(name, also=()):
     dirs = instance_dirs()
     if name not in dirs and name not in also:
-        sys.exit("no such project: {}\nprojects: {}".format(
-            name, ", ".join(dirs) if dirs else "none"))
+        raise Refused("no such project: {}\nprojects: {}".format(
+            name, ", ".join(dirs) if dirs else "none"), "no such project")
 
 
 def show_allowed(project):
@@ -1868,7 +1869,8 @@ def delete_instance(name):
     dirs = instance_dirs()
     if name not in dirs:
         known = ", ".join(sorted(dirs)) if dirs else "none"
-        sys.exit("no such instance: {}\ninstances: {}".format(name, known))
+        raise Refused("no such instance: {}\ninstances: {}".format(name, known),
+                      "plaude -d: no such instance")
     path = dirs[name]
     socket = instance_socket(path)
     sessions = instance_sessions(path)
@@ -3420,24 +3422,60 @@ def said_by(argv):
     return (done.stdout.strip().splitlines() or [""])[0] if done.returncode == 0 else ""
 
 
+# A path in a record, up to where the record goes on; it may hold spaces. What the
+# system installs says nothing of the user.
+PATH_RE = re.compile(r"(?<![\w<>.~/])(?!/(?:usr|bin|dev|opt/homebrew)/)~?/"
+                     r".*?(?= at \S+:\d+ | \| | \(|: |['\")]|$)")
+
+
+def private_names(trees):
+    """What a report must not show: the user, the projects and the plans of TREES."""
+    names = {os.path.basename(os.path.expanduser("~"))}
+    for tree in trees:
+        names.add(os.path.basename(os.path.abspath(tree)))
+        try:
+            plans = plantree.load(tree)[0]
+        except (OSError, ValueError):
+            continue
+        for plan in plans.values():
+            names.update((plan["plan"], plan.get("project") or ""))
+    # As sockets and sessions spell them too.
+    names |= {re.sub(r"[^A-Za-z0-9_-]", "-", name) for name in names}
+    return names - {"", PLAUDE_SESSION, "plans"}
+
+
+def neutral(text, names):
+    """TEXT for a public report: each path as `<path>`, each of NAMES as `<name>`."""
+    text = PATH_RE.sub("<path>", text)
+    if names:
+        text = re.sub(r"(?<![A-Za-z0-9<])(?:{})(?![A-Za-z0-9>])".format("|".join(
+            re.escape(name) for name in sorted(names, key=len, reverse=True))), "<name>", text)
+    return text
+
+
 def show_log(trees):
-    """`plaude --log`: what to paste when plaude fails."""
+    """`plaude --log`: what to paste when plaude fails. Reports are public, so it names
+    no path, user, project or plan; the logs themselves keep them."""
     tools = os.path.dirname(os.path.realpath(os.path.abspath(__file__)))
     lines = ["plaude: " + (said_by(["git", "-C", tools, "rev-parse", "--short=12", "HEAD"])
                            or "commit unknown"),
-             "python: {} {}".format(sys.executable, platform.python_version()),
-             "tmux: " + (" ".join((tmuxpath.found(), said_by([tmuxpath.found(), "-V"])))
-                        if tmuxpath.found() else "not found: " + tmuxpath.binary()),
+             "python: {} {}".format(neutral(sys.executable, ()), platform.python_version()),
+             "tmux: " + (" ".join((neutral(tmuxpath.found(), ()), said_by([tmuxpath.found(), "-V"])))
+                        if tmuxpath.found() else "not found: " + neutral(tmuxpath.binary(), ())),
              "os: " + platform.platform(),
              "TERM: " + os.environ.get("TERM", "not set"),
-             "sockets: " + ", ".join(instance_socket(tree) for tree in trees)]
+             "trees: {}".format(len(trees))]
     errors = error_records([os.path.join(tree, STATE_DIR, LOG_NAME) for tree in trees]
                            + [fallback_log()])[-ERRORS_SHOWN:]
+    names = private_names(trees) if errors else ()
+    # The stamp and the word ERROR are plaude's own.
+    errors = [line[:at] + neutral(line[at:], names)
+              for line in errors for at in (ERROR_RE.match(line).end(),)]
     lines += ["last errors:"] + errors if errors else ["no errors logged"]
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
     for line in lines:
-        print(tilde(line))
+        print(line)
 
 
 def key_name(key):

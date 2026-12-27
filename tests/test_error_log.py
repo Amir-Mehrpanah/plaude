@@ -266,7 +266,7 @@ class LogCommand(Base):
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         lines = done.stdout.splitlines()
         self.assertLessEqual(len(lines), 60)
-        for name in ("plaude: ", "python: ", "tmux: ", "os: ", "TERM: screen", "sockets: "):
+        for name in ("plaude: ", "python: ", "tmux: ", "os: ", "TERM: screen", "trees: 2"):
             self.assertTrue(any(line.startswith(name) for line in lines), name)
         self.assertEqual([line.split()[-1] for line in lines[-5:]],
                          ["e5", "e6", "e7", "rotated", "newest"])
@@ -282,6 +282,38 @@ class LogCommand(Base):
         self.assertIn("shared", said)
         self.assertNotIn("theirs", said)
         self.assertNotIn("plaude-other", said)
+
+    def test_the_block_names_no_path_user_project_or_plan(self):
+        with open(os.path.join(self.tree, "07-secret.md"), "w", encoding="utf-8") as handle:
+            handle.write("---\nplan: 07-secret\nproject: acme corp\n---\n")
+        home = os.path.join(self.base, "jdoe")
+        at = "2026-01-01 10:00:00 +0100 ERROR pid=1 "
+        self.write(self.log, *(at + text for text in (
+            "PermissionError: Permission denied: ~/my work/x at plantui.py:12 run < a.py:3 b",
+            "tmux new-session failed: error connecting to /tmp/tmux-1/plaude-demo (No such file)",
+            "tmux server plaude-demo-0a1b did not answer: owned by jdoe",
+            "tmux switch-client failed: can't find session: plan-07-secret",
+            "of acme corp | its checkout: {}/plaude | next: '/srv/x y'".format(home))))
+        python = os.path.join(self.base, "my python")
+        os.symlink(sys.executable, python)
+        done = subprocess.run([python, os.path.join(TOOLS, "plantui.py"), "--log"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              encoding="utf-8", env=dict(os.environ, HOME=home), timeout=60)
+        self.assertIn("\npython: <path> 3.", done.stdout)
+        self.assertEqual([line[len(at):] for line in done.stdout.splitlines()[-5:]], [
+            "PermissionError: Permission denied: <path> at plantui.py:12 run < a.py:3 b",
+            "tmux new-session failed: error connecting to <path> (No such file)",
+            "tmux server plaude-<name>-0a1b did not answer: owned by <name>",
+            "tmux switch-client failed: can't find session: plan-<name>",
+            "of <name> | its checkout: <path> | next: '<path>'"])
+
+    def test_an_unknown_name_is_not_in_the_block(self):
+        for args in (("typo",), ("-d", "typo"), ("-n", ".typo"), ("--allow", "typo")):
+            done = self.plaude(*args)
+            self.assertIn("typo", done.stderr)
+        said = self.plaude("--log").stdout
+        self.assertEqual(said.count(" ERROR "), 4, said)
+        self.assertNotIn("typo", said)
 
     def test_no_tree_no_tmux_no_git(self):
         shutil.rmtree(self.config)

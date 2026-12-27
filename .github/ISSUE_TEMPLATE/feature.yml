@@ -1,0 +1,17 @@
+name: Feature
+description: Something plaude should do
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Leave out private names, paths and plan text.
+  - type: textarea
+    id: want
+    attributes:
+      label: What you want
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What it would help you do

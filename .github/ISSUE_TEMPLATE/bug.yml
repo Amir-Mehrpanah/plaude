@@ -1,0 +1,31 @@
+name: Bug
+description: Something in plaude does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Leave out private names, paths and plan text.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Output of `plaude --log`
+      description: It hides paths and the names of your projects and plans. Read it before you post.
+      render: text
