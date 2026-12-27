@@ -75,6 +75,11 @@ class OneChainPerDisplay(unittest.TestCase):
         for tex in [
             r"\[ a = b, \quad c = d \]",
             r"$$ f(x) = g(x) \quad \text{and} \quad h(x) = k(x) $$",
+            r"\[ f(x) = g(x), \quad \|x\| = 1 \]",   # an equality without a word such as "for" is a second equation
+            r"\[ f(x) = g(x), \quad x_1 + x_2 = 1 \]",
+            r"\[ \E[X] = 0, \quad \E[X^2] = 1 \]",
+            r"\[ f(x) \le g(x) \quad \text{and} \quad h(x) \le k(x) \]",
+            r"\begin{gather} f(x) \le g(x) \\ h(x) \le k(x) \end{gather}",
             r"\begin{align} u &= v + w \\ r &= s(t) \end{align}",
             r"\begin{align*} u &= v & r &= s \end{align*}",
             r"\begin{align} u(x) \\ &= v \\ r &= s \end{align}",
@@ -88,6 +93,11 @@ class OneChainPerDisplay(unittest.TestCase):
         for tex in [
             r"\begin{align} u &= v, \\ &\overset{(\ast)}{=} w(a, b) \\ &\le \sum_{i=1}^n z_i . \end{align}",
             r"\[ f(x) = g(x), \quad x > 0 \]",
+            r"\[ f(y) \le C, \quad \|x - y\| \le \delta/2 \]",
+            r"\[ f(y) = C, \quad \|x - y\| \le \delta/2 \text{ and } \|x + y\| \le \delta/3 \]",
+            r"\begin{align} f(y) &= g(y) \\ &\le C, \quad \|x - y\| \le \delta/2 \end{align}",
+            r"\[ f(x) = g(x) \quad \text{for } \|x\| = 1 \]",
+            r"\begin{tabular}{l} a \\[2pt] b = c \end{tabular} Here $x = y, z = w$, so \[ u = v \]",
             r"\[ y = f(x), \quad (x, y) \in A \times B \]",
             r"\[ f_i = g_i, \quad i = 1, \dots, n \]",
             r"\[ f_t = g_t, \quad t = T, T-1, \dots, 1 \]",

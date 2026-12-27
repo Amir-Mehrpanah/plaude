@@ -190,12 +190,12 @@ def paper_subjects(raw):
 # its own left side before a relation starts a chain. Pieces that read as a side condition are not counted, and a doubtful
 # case is left to the critic.
 DISPLAY_BODY = re.compile(r"\\begin\{((?:equation|align|alignat|flalign|gather|multline|eqnarray|displaymath)\*?)\}(.*?)\\end\{\1\}"
-                          r"|\\\[(.*?)\\\]|\$\$(.*?)\$\$", re.S)
+                          r"|(?<!\\)\\\[(.*?)\\\]|\$\$(.*?)\$\$", re.S)
 REL = (r"(?:\\not\s*)?(?::?=|[<>]|\\(?:leq?|geq?|leqslant|geqslant|neq?|ll|gg|lt|gt|equiv|approx|simeq|sim|cong|propto|asymp|doteq|"
        r"triangleq|coloneqq|lesssim|gtrsim|preceq|succeq|prec|succ|subseteq|supseteq|subset|supset|in|notin|implies|impliedby|iff|"
        r"(?:Long(?:left|right|leftright)|Left|Right|Leftright)arrow)(?![A-Za-z]))")
 COND = re.compile(r"\b(?:for|if|when|where|whenever|with|as|on|under|unless|otherwise|given|almost|because|since|by)\b", re.I)
-ATOM = re.compile(r"[-+]?(?:\d[\d.]*|(?:\\?[A-Za-z]+@?)(?:[_^](?:@|\w|\*|\\[A-Za-z]+)|')*#?)")
+ATOM = re.compile(r"[-+]?(?:\d[\d.]*|(?:\\?[A-Za-z]+@?)(?:[_^](?:@|\w|\*|\\[A-Za-z]+)|')*)")
 OPERATOR = re.compile(r"[-+*/|]|\\(?:cdot|times|pm|mp|cup|cap|circ|otimes|oplus|wedge|vee|land|lor)(?![A-Za-z])")
 
 
@@ -203,7 +203,9 @@ def chain_starts(body):
     """The number of chains in the LaTeX body of one display."""
     def text(m):
         w = m.group(1)
-        return " COND " if COND.search(w) else " , " if re.fullmatch(r"[\s~,;]*(?:and|or)?[\s~,;]*", w) else " @ "
+        if COND.search(w):
+            return " COND "
+        return {"and": " , AND ", "or": " , ", "": " , "}.get(w.strip(" \t\n~,;"), " @ ")
     t = re.sub(r"\\(?:label|tag\*?|intertext|shortintertext)\{(?:[^{}]|\{[^{}]*\})*\}|\\(?:nonumber|notag|displaystyle)(?![A-Za-z])", " ", body)
     t = re.sub(r"\\begin\{(\w*(?:cases|matrix)|array)(\*?)\}.*?\\end\{\1\2\}", "@", t, flags=re.S)
     if re.search(r"s\.\s*(?:\\[, ])?\s*t\.|\bsubject\b|such that", t):
@@ -224,23 +226,28 @@ def chain_starts(body):
         row = re.split(r"COND|\\forall|\\exists", row)[0]
         cells = row.split("&")
         row = "".join(c + ("," if i % 2 else " ") for i, c in enumerate(cells))   # every second & parts two columns
+        row = re.sub(r"AND(?:[\s,;]|\\q?quad(?![A-Za-z]))*", "AND ", row)
         pieces = [p.strip(" .") for p in re.split(r"[,;]|\\q?quad(?![A-Za-z])", row)]
         pieces = [p for p in pieces if p]
+        after = condition = False   # a formula stands before this piece on the row; the piece before was a condition
         for i, p in enumerate(pieces):
+            joined, p = p.startswith("AND ") and not condition, p.removeprefix("AND ")
             sides = re.split(REL, p)
             left, right = sides[0].strip(), (sides[1].strip() if len(sides) > 1 else "")
             goes_on = open_end or OPERATOR.match(left)
             open_end = bool(re.search("(?:" + REL + "|" + OPERATOR.pattern + r")\s*$", p))
             if len(sides) == 1 or not left or goes_on:
                 starts = starts or int(len(sides) > 1)   # the left side stands on the line above
+                after = after or len(sides) > 1
                 continue
             rel = re.search(REL, p).group()
-            if rel.lstrip(":") != "=":
-                condition = starts and (rel.endswith("in") or ATOM.fullmatch(left.replace(" ", "")) or ATOM.fullmatch(right.replace(" ", "")))
-            else:   # an index range, or a variable set to a number
+            if rel.lstrip(":") != "=":   # after a formula on its row it is a condition, unless "and" joins the two
+                condition = starts and (after and not joined or rel.endswith("in") or ATOM.fullmatch(left.replace(" ", ""))
+                                        or ATOM.fullmatch(right.replace(" ", "")))
+            else:   # an index range, or a variable set to a number; any other equality is an equation of its own
                 ranged = any(re.match(r"\\[lc]?dots", q) for q in pieces[i + 1:i + 3])
                 condition = i and ATOM.fullmatch(left.replace(" ", "")) and (ranged or re.fullmatch(r"-?\d[\d.]*", right))
-            starts += not condition
+            starts, after = starts + (not condition), True
     return starts
 
 
