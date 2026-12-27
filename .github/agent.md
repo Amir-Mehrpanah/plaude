@@ -14,6 +14,11 @@ comments file. If the comment that started this run is answered, stop: change no
 End each comment you post on the issue with the line `Answers comment <id>, <id>`, naming every owner comment
 that was part of your request. Leave the line out if there was none.
 
+You may edit files in the repository and in the issue file's folder, and run only these commands, with plain
+arguments: `sh tests/run.sh`, `python3 tests/<file>`, `git`, `sleep`, `gh pr create|edit|list|view|checks`,
+`gh run list|view`, `gh issue comment`, and the `gh pr merge` below. Anything else is refused. Write the text of
+a pull request or comment to a file in the issue file's folder and pass it with `--body-file`.
+
 Take the first case that fits:
 
 - **The request is a rollback:** `git revert` the issue's commits (below), newest first, or only the latest
