@@ -74,6 +74,9 @@ class AgenticCicd(unittest.TestCase):
             self.assertIn(text, push)  # the step every round goes through
         self.assertIn("newest pull request is merged or closed", brief)
         self.assertLess(brief.index("open pull request titled `Revert issue"), brief.index("to undo what is merged:**"))
+        back = brief[brief.index("to bring dropped work back:**"):brief.index("- **The request is a question")]
+        self.assertLess(back.index("merge or close\n  it first and stop"), back.index("branch anew"))
+        self.assertIn("the\n  one the owner names, else the newest", back)
 
     def test_a_merge_from_chat_checks_the_base_and_not_the_author(self):
         answer = (SKILL / "task" / "answer.md").read_text(encoding="utf-8")
