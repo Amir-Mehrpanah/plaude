@@ -152,7 +152,8 @@ MAX_TRAIL = 400      # declarations `trail` keeps across turns
 MAX_DONE = 200
 MAX_WORK = 50        # task ids a thread's `work` keeps
 MAX_QUEUE = 20       # own tasks, and pending launches, a thread keeps
-TASK_MAX = 80        # a stored own task text
+TASK_MAX = 500       # an own task text; a longer one is refused, never cut
+TASK_SHOWN = 80      # what a `ready:` line shows of it; records once stored only this
 HOLD_MAX = 200       # a stored --hold reason
 TOLD_SECONDS = 30 * 60  # a due or held task is named again after this long (tell())
 NOTICE_MAX = 400     # queue_notice() stays under this many characters
@@ -1724,12 +1725,25 @@ def find_agent(data, to):
     return None
 
 
+def task_text(text):
+    """An own task's text as it is stored; compared with case ignored (same_task())."""
+    return " ".join(text.split())
+
+
+def same_task(queue, text):
+    """The entries of `queue` that are the task `text`: the same text, else one an older
+    record cut to TASK_SHOWN characters."""
+    key = task_text(text).lower()
+    return ([t for t in queue if task_text(t).lower() == key]
+            or [t for t in queue
+                if len(t) == TASK_SHOWN and key.startswith(task_text(t).lower())])
+
+
 def close_tasks(info, texts=None):
     """Close own tasks of a thread entry: those whose text matches one of `texts`
     (case and spacing ignored), or all with None. Returns the closed texts."""
     queue = info.get("queue") or []
-    keys = None if texts is None else {" ".join(t.split()).lower() for t in texts}
-    closed = [t for t in queue if keys is None or " ".join(t.split()).lower() in keys]
+    closed = list(queue) if texts is None else [t for x in texts for t in same_task(queue, x)]
     rest = [t for t in queue if t not in closed]
     if rest:
         info["queue"] = rest
@@ -1869,9 +1883,12 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             info.setdefault("opened", at)
             data["threads"][str(n)] = info
             if task and task.strip():
-                text = " ".join(task.split())[:TASK_MAX]
+                text = task_text(task)
                 queue = info.setdefault("queue", [])
-                same = [t for t in queue if t.lower() == text.lower()]
+                same = same_task(queue, text)
+                if not same and len(text) > TASK_MAX:
+                    raise Refused("the task text is over {} characters. Shorten it"
+                                  .format(TASK_MAX))
                 if not same:
                     queue.append(text)
                 wait = {}

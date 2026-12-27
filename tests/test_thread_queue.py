@@ -98,6 +98,49 @@ class Base(unittest.TestCase):
             return json.loads(handle.readlines()[-1])["threads"]
 
 
+class LongTasks(Base):
+    """An own task is stored whole: its full text closes it."""
+
+    def command(self, *args, code=0):
+        p = subprocess.run([sys.executable, THREAD, "--session", S, "2"] + list(args),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
+        self.assertEqual(p.returncode, code, p.stderr)
+        return p.stderr.decode()
+
+    def queue(self):
+        return threads.load(S)["threads"]["2"].get("queue", [])
+
+    def test_the_queued_text_closes_it_and_a_shared_start_stays_two(self):
+        one, two = ("rewrite the parser " * 6 + end for end in ("one", "two"))
+        self.command("--task", one)
+        self.command("--task", two, "--hold", "later")
+        self.command("--task", one.upper())  # the same task again
+        self.assertEqual(self.queue(), [one, two])
+        listed = subprocess.check_output([sys.executable, THREAD, "--session", S, "list"],
+                                         env=self.env).decode()
+        self.assertIn(two + " (held: later)", listed)
+        self.assertEqual(self.command("--close", one), "")
+        self.assertEqual(self.queue(), [two])
+        self.assertEqual(self.command("--close", two), "")
+        self.assertEqual(self.queue(), [])
+
+    def test_a_task_an_older_record_cut_closes_with_its_full_text(self):
+        full = "rewrite the parser " * 6
+        self.command("--task", "x")
+        record = threads.load(S)
+        record["threads"]["2"]["queue"] = [full[:80]]
+        threads.save(S, record)
+        self.command("--task", full, "--hold", "later")
+        self.assertEqual(self.queue(), [full[:80]])
+        self.assertEqual(self.command("--close", full), "")
+        self.assertEqual(self.queue(), [])
+
+    def test_a_text_over_the_limit_is_refused_not_cut(self):
+        self.command("--task", "x")
+        self.assertIn("Shorten it", self.command("--task", "y" * 501, code=2))
+        self.assertEqual(self.queue(), ["x"])
+
+
 class Names(Base):
     def test_launch_without_a_thread_is_refused(self):
         out = self.launch()

@@ -216,7 +216,7 @@ def main(argv):
         except Exception as error:  # the declaration stands
             sys.stderr.write("plaude-thread: cannot show thread {}'s launch: {}\n".format(n, error))
     for k, text in ready:
-        print('ready: thread {} "{}"'.format(k, text))
+        print('ready: thread {} "{}"'.format(k, threads.clip(text, threads.TASK_SHOWN)))
     if missing:
         sys.stderr.write("plaude-thread: no open task {!r} on thread {}\n".format(missing[0], n))
     if changed:
