@@ -11,7 +11,7 @@ on:
 permissions: {}
 
 env:
-  BETA: "agentic-cicd" # the one branch the agent works from and merges into
+  BASE: "agentic-cicd" # the branch each beta-<issue> starts from; only the owner merges into it
   OWNER: "Amir-Mehrpanah" # the one person the agent obeys; the condition below names them too
 
 jobs:
@@ -39,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.BETA }}
+          ref: ${{ env.BASE }}
           fetch-depth: 0
           persist-credentials: false
       - name: Install what the tests need
@@ -84,20 +84,20 @@ jobs:
           echo "STARTED=$(date -u +%FT%TZ)" >> "$GITHUB_ENV"
       # The scrub also forces permission mode `default`, whatever mode is asked for: what --allowedTools
       # does not list is refused. The list is the one in agent.md. Tests run code the agent wrote, so the list
-      # is no wall: the rulesets guard main and the beta branch.
+      # is no wall: the ruleset lets only admins update the base branch and main.
       - id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: 1 # commands do not see the subscription token
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          base_branch: ${{ env.BETA }}
+          base_branch: ${{ env.BASE }}
           additional_permissions: "actions: read"
           prompt: |
             Follow .github/agent.md.
             Issue number: ${{ github.event.issue.number }}
             Owner: ${{ env.OWNER }}
-            Beta branch: ${{ env.BETA }}
+            Base branch: ${{ env.BASE }}
             The issue: ${{ runner.temp }}/issue/issue.json
             Id of the comment that started this run: ${{ github.event.comment.id || 'none, the issue or its label did' }}
             The comments, one JSON object a line: ${{ runner.temp }}/issue/comments.json
@@ -116,7 +116,6 @@ jobs:
             --allowedTools "Bash(gh pr list *)"
             --allowedTools "Bash(gh pr view *)"
             --allowedTools "Bash(gh pr checks *)"
-            --allowedTools "Bash(gh pr merge * --auto --squash)"
             --allowedTools "Bash(gh run list *)"
             --allowedTools "Bash(gh run view *)"
             --allowedTools "Bash(gh issue comment *)"
