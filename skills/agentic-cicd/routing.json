@@ -1,14 +1,19 @@
 {
   "skill": "agentic-cicd",
   "contract": 1,
-  "description": "GitHub issues start a Claude agent that changes the project on a beta branch: set it up for a repository.",
+  "description": "GitHub issues, for any project: file one, answer the Claude agent that works on it, or set that agent up for a repository.",
   "dimensions": {
     "task": {
+      "request": "The user reports a bug or wants a feature, in the project they work on or in a tool they use, and it should become a GitHub issue.",
+      "answer": "The user asks what the agent said on an issue, or replies to it: an OK, a change, a rollback, take it to the main branch.",
       "set-up": "Setting up, changing, switching on or switching off the issue agent of the repository the user is in."
     }
   },
   "always": [],
   "routes": [
+    { "when": { "task": "request" }, "files": ["task/request.md"] },
+    { "when": { "task": "answer" }, "files": ["task/answer.md"] },
+    { "when": { "task": ["request", "answer"] }, "files": ["post.md"] },
     { "when": { "task": "set-up" }, "files": ["task/set-up.md"] }
   ],
   "max_lines": 40
