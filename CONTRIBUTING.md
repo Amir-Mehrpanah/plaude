@@ -1,6 +1,8 @@
 # Contributing
 
 Open an issue: Bug or Feature. An agent (Claude, on GitHub's machines) works on it.
+With plaude installed, just tell Claude in any chat: it writes the issue, or your answer to the agent, and posts
+it after your yes (skill `plaude-issue`).
 
 ## How it works
 

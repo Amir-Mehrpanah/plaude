@@ -118,7 +118,8 @@ use: academic-critique, academic-presentation, academic-writing,
 citation-grounding, orchestrator, pedagogical-explanation, relay and
 rigorous-math, each with its
 micro-skill files, `routing.json`, scripts and tests, plus the small `kw`
-skill below. `install.sh` links each one
+skill below and `plaude-issue`, which files your bug reports and wishes for plaude from any chat
+(see `CONTRIBUTING.md`). `install.sh` links each one
 as `~/.claude/skills/<name>` -> `skills/<name>`, so an edit through the familiar
 `~/.claude/skills/...` path is an edit to this checkout, and `git pull` updates
 them. A link, not a copy, for two reasons: a copy would take every agent's
