@@ -81,6 +81,33 @@ none is overwritten), and it does not write a project's
 and lives in the project it fences. It ends by running `plans doctor`, and exits
 with its status.
 
+## Updating
+
+    plaude --update               # the last stable version, the one on main
+    plaude --update beta          # the betas you can try, and what each does
+    plaude --update beta-<number> # the beta of one feature, from its branch
+
+`plaude --update` fetches `main` from origin in the tools checkout, switches to `main` and
+fast-forwards it, then runs `install.sh`. It prints the old and the new version and the
+subjects of the commits in between, or `plaude is already up to date (<commit> <date>)`, and
+then runs nothing.
+
+`plaude --update beta-<number>` fetches that branch and checks it out, detached, then runs
+`install.sh` the same way; `plaude --version` names the beta while it is checked out. Run
+`plaude --update` to go back to stable. `plaude --update beta` lists the `beta-*` branches on
+origin, each with the subject of the first commit of its own (one that no other branch on origin
+has), and changes nothing.
+
+It refuses, in one line and with exit 1, and leaves the install as it was, when there is no
+`git`, the tools folder is not its own checkout, a tracked file has local changes (it names
+them, and never stashes or discards them), local `main` has commits that are not on origin, the
+fetch fails (offline, or no such beta), a file of yours is in the way of the checkout, or the
+name is not `beta-<number>`. When `install.sh` fails on the new version, it goes back to the
+commit it started from, runs `install.sh` there again so the old install keeps working, and
+says so. The shim answers `--update` before it looks for a Python, so it can mend an install
+whose Python is broken. The live checkout's `post-checkout` warning is not shown for these
+switches: the update says itself when you are on a beta.
+
 ## The live checkout
 
 `~/.claude/tools` is the running install: Claude Code runs its hooks and
@@ -603,7 +630,9 @@ already an update.
 
 `plaude --version` (or `-V`, or `plans --version`) prints one line,
 `plaude <short commit> <commit date>`, such as `plaude 3badced 2026-12-27`, from the tools
-checkout, since that is what a `git pull` updates. ` +dirty` follows when a tracked file has
+checkout, since that is what a `git pull` updates. While a beta installed by `plaude --update
+beta-<number>` is checked out, its name follows, as in `plaude 3badced 2026-12-27 beta-3` (see
+[Updating](#updating)). ` +dirty` follows when a tracked file has
 uncommitted changes; untracked files do not count. The shim answers it before it looks for a
 Python, so it never starts the TUI and needs neither Python nor curses. When the tools directory
 is not its own git checkout (a folder inside another repository counts as not one) or there is
