@@ -101,6 +101,7 @@ jobs:
             Id of the comment that started this run: ${{ github.event.comment.id || 'none, the issue or its label did' }}
             The comments, one JSON object a line: ${{ runner.temp }}/issue/comments.json
           claude_args: |
+            --model opus
             --setting-sources user
             --add-dir ${{ runner.temp }}/issue
             --allowedTools "Edit(./**),Edit(/${{ runner.temp }}/issue/**)"
