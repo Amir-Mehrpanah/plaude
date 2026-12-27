@@ -44,6 +44,26 @@ jobs:
         run: | # the action does the isolation part itself only when allowed_non_write_users is set
           sudo apt-get update && sudo apt-get install -y tmux jq bubblewrap socat
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Stop if someone else's issue was edited after the owner last added the label
+        if: github.event.issue.user.login != github.repository_owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: | # lastEditedAt covers the body only, so title changes come from the timeline
+          unchanged=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F issue="$ISSUE" -f query='
+            query($owner: String!, $repo: String!, $issue: Int!) {
+              repository(owner: $owner, name: $repo) { issue(number: $issue) {
+                lastEditedAt
+                timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) { nodes {
+                  ... on LabeledEvent { createdAt actor { login } label { name } }
+                  ... on RenamedTitleEvent { createdAt previousTitle }
+            } } } } }' --jq '.data.repository.issue | .timelineItems.nodes as $events
+            | ([$events[] | select(.label.name == "agent" and .actor.login == env.OWNER) | .createdAt] | max) as $labeled
+            | $labeled != null and all(.lastEditedAt, ($events[] | select(.previousTitle) | .createdAt);
+                . == null or . < $labeled)')
+          [ "$unchanged" = true ] || { echo "::error::Read the issue again, then remove and add the label agent."; exit 1; }
       # Two files, as JSON: no text in an issue can pass for a comment by the owner.
       - name: Save the issue, and the comments of the owner and the agent only
         env:
@@ -52,11 +72,13 @@ jobs:
           COMMENTS: repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments
         run: |
           mkdir "$RUNNER_TEMP/issue"
-          jq '.issue | {by: .user.login, title, labels: [.labels[].name], body}' \
+          # DI: what Unicode says to draw as nothing; Cf, Cc: format and control characters
+          jq 'def visible: (. // "") | gsub("(?![\\n\\t])[\\p{DI}\\p{Cf}\\p{Cc}]"; "");
+            .issue | {by: .user.login, title: (.title | visible), labels: [.labels[].name], body: (.body | visible)}' \
             "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/issue/issue.json"
           gh api --paginate "$COMMENTS" --jq '.[]
             | select(.user.login == env.OWNER or .user.login == "claude[bot]")
-            | {by: .user.login, at: .created_at, body}' > "$RUNNER_TEMP/issue/comments.json"
+            | {id, by: .user.login, at: .created_at, body}' > "$RUNNER_TEMP/issue/comments.json"
       - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: 1 # commands do not see the subscription token
@@ -70,6 +92,7 @@ jobs:
             Owner: ${{ github.repository_owner }}
             Beta branch: ${{ env.BETA }}
             The issue: ${{ runner.temp }}/issue/issue.json
+            Id of the comment that started this run: ${{ github.event.comment.id || 'none, the issue or its label did' }}
             The comments, one JSON object a line: ${{ runner.temp }}/issue/comments.json
           claude_args: |
             --setting-sources user
