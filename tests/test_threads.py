@@ -2004,10 +2004,10 @@ class BandClickOnTmux(Base):
         req = lambda: self.tmux(self.inner, "display", "-p", "-t", "demo",
                                 "#{@plaude_req}").stdout.strip()
 
-        def click(x, wait=0.6):  # x: 0-based column on the bottom row, as SGR's 1-based
-            time.sleep(wait)  # past tmux's double-click time: a single click each
+        def click(x, presses=1):  # x: 0-based column on the bottom row, as SGR's 1-based
+            time.sleep(0.6)  # past tmux's double-click time: not one with the last click
             self.tmux(self.outer, "send-keys", "-t", "o", "-l",
-                      "\x1b[<0;%d;10M\x1b[<0;%d;10m" % (x + 1, x + 1))
+                      "\x1b[<0;%d;10M\x1b[<0;%d;10m" % (x + 1, x + 1) * presses)
 
         line = row()
         # thread 3 (active: it stays): its first glyph cell, then its label
@@ -2016,17 +2016,22 @@ class BandClickOnTmux(Base):
             click(x)
             self.assertTrue(self.wait(lambda: req() == "3", 5), (x, line, req()))
         self.assertEqual(threads.lingering(threads.load("s")), [2])  # 2 still blinks
-        # the second press of a double click does nothing
+        # the second press of a double click does nothing. Both presses go in one write,
+        # so no delay here can part them; the handler, slower than the double-click time
+        # as on a busy computer, logs each click it is run for
+        log = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "clicks")
+        slow = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "slow-mute")
+        with open(slow, "w", encoding="utf-8") as h:
+            h.write('echo "$2" >> "%s"\nsleep 0.5\nexec sh "%s" "$@"\n' % (log, MUTE))
+        self.tmux(self.inner, "set-option", "-g", "@plaude_mute_bin", slow)
         self.tmux(self.inner, "set-option", "-p", "-u", "-t", "demo", "@plaude_req")
-        click(x, 0.6)
+        click(x, presses=2)
         self.assertTrue(self.wait(lambda: req() == "3", 5), req())
-        self.tmux(self.inner, "set-option", "-p", "-u", "-t", "demo", "@plaude_req")
-        click(x, 0)
-        time.sleep(0.8)
-        self.assertEqual(req(), "")
         # thread 2, which rang and blinks: its chat, and seen
         click(line.index("beta"))
         self.assertTrue(self.wait(lambda: req() == "2", 5), (line, req()))
+        with open(log, encoding="utf-8") as h:  # the double click before it: once
+            self.assertEqual(h.read().split(), ["plaude_t3", "plaude_t2"])
         # seen: no longer blinking, so (not active, not lingering) it leaves the band
         self.assertTrue(self.wait(lambda: "beta" not in self.option("@plaude_mute"), 5),
                         self.option("@plaude_mute"))
