@@ -18,7 +18,7 @@ import planbrief  # noqa: E402
 LAUNCH_RULES = ('plaude-thread N "<label>"', "One agent per thread", "`model`",
                 "never general-purpose", "--task", "SendMessage",
                 "declared since the user's last message",
-                "the type the declaration printed",
+                "a type the declaration printed",
                 "`plaude-thread workflow N <saved name | path | run id> <task-name>`",
                 "merge its `args` into yours", "resume on the same thread",
                 "`<glyph>-<task-name>` as `meta.name`", "literal `agentType`",

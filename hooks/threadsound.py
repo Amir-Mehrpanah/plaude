@@ -90,7 +90,7 @@ def dots(n):
 def glyph(n, muted=None):
     """Thread n as every display draws it: notes (note()), or braille dots (dots())
     while muted. `muted` None reads the mute flag (is_muted()). Monochrome, single-width.
-    Agent names use it too (threads.agent_name()): an agent named while muted is ⠇-role."""
+    Agent names use it too (threads.agent_name()): an agent named while muted is ⠇-name."""
     if muted is None:
         muted = is_muted()
     return dots(n) if muted else note(n)

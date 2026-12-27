@@ -20,6 +20,10 @@ def bash(command, **extra):
     return dict(extra, tool_name="Bash", tool_input={"command": command})
 
 
+def web(tool, **extra):
+    return dict(extra, tool_name=tool, tool_input={"query": "q", "url": "https://example.com"})
+
+
 CASES = [
     ("Edit from main", edit(), None, "deny"),
     ("Edit from subagent", edit(**SUB), None, "allow"),
@@ -42,6 +46,12 @@ CASES = [
     ("sed then grep -i", bash("sed 's/a/b/' f | grep -i x"), None, "allow"),
     ("systemctl", bash("systemctl --user restart review-desk"), None, "allow"),
     ("desk env var set", edit(), {"CLAUDE_ALLOW_DIRECT_EDITS": "1"}, "allow"),
+    ("WebSearch from main", web("WebSearch"), None, "deny"),
+    ("WebFetch from main", web("WebFetch"), None, "deny"),
+    ("WebSearch from subagent", web("WebSearch", **SUB), None, "allow"),
+    ("WebFetch from subagent", web("WebFetch", **SUB), None, "allow"),
+    ("WebSearch out of scope", web("WebSearch"), {"CLAUDE_ALLOW_DIRECT_EDITS": "1"}, "allow"),
+    ("WebFetch out of scope", web("WebFetch"), {"CLAUDE_ALLOW_DIRECT_EDITS": "1"}, "allow"),
     ("malformed input", "{not json", None, "allow"),
     ("non-object input", "[1, 2]", None, "allow"),
 ]
@@ -69,6 +79,12 @@ class OrchestratorNoEdits(unittest.TestCase):
         for name, payload, env, want in CASES:
             with self.subTest(name):
                 self.assertEqual(self.run_hook(payload, env), want)
+
+    def test_web_refusal_names_the_agent(self):
+        for tool in ("WebSearch", "WebFetch"):
+            reason = self.run_hook(web(tool), field="permissionDecisionReason")
+            self.assertIn("`researcher`", reason)
+            self.assertLess(len(reason), 160)
 
     def test_memory_dir_under_config_dir_passes(self):
         memory = os.path.join(self.config, "projects", "-home-u-proj", "memory", "note.md")

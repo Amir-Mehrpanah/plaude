@@ -121,7 +121,7 @@ HINT = (" If this project needs it to work, that is the user's decision, not you
         "them. In a normal terminal they can allow reading it with "
         "`plaude --allow {path} {project}`.")
 READONLY = (" The user allowed it for reading only: use Read, Grep, Glob or a plain "
-            "read command ({readers}) with nothing else on the line. Writing there "
+            "read command with nothing else on the line. Writing there "
             "stays refused.")
 STORE = ("This session is fenced to the plan tree {fence} (PLANS_DIR): {path} reaches "
          "the list of what fenced sessions may read, which only the user changes, with "
@@ -497,7 +497,7 @@ class Check:
         what the user can do about it."""
         reason = REASON.format(fence=self.fence, path=word)
         if any(under(real, top) for top in plantree.allowed_paths(self.fence)):
-            return reason + READONLY.format(readers=", ".join(READERS))
+            return reason + READONLY
         project = os.path.basename(self.fence)
         if (real != self.root and os.path.exists(real)
                 and os.path.realpath(os.path.join(self.root, project)) == self.fence):

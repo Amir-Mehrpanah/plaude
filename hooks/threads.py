@@ -4,11 +4,11 @@ of a thread is hooks/threadsound.py's job; hooks/notify.py joins the two.
 One chat can run several threads (topics), numbered 1..9. The main session declares a
 thread (`plaude-thread <N> [label]`) before launching background work for it. Each thread
 keeps a queue of pending tasks: its running background tasks (agents, workflows, shells)
-and the orchestrator's own open tasks (`plaude-thread <N> --task "<text>"`, closed by
-`--close "<text>"`; `--done` closes them all). The thread is finished exactly when its
+and the orchestrator's own open tasks (`plaude-thread <N> --task "<text>"` with `--after`
+or `--hold`, what it waits for; closed by `--close "<text>"`; `--done` closes them all). The thread is finished exactly when its
 queue goes from non-empty to empty (drain()); `--wait` parks it on the user. This module
 keeps that record and answers, from hook payloads, which threads are complete
-(completed()) and which have stalled (idle()). It also names agents: `<glyph>-<role>`,
+(completed()) and which have stalled (idle()). It also names agents: `<glyph>-<name>`,
 one agent per thread and piece of work (reserve(), worker(), used by hooks/agent-named.py).
 
 Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload's
@@ -32,7 +32,8 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
             turn's last message is the thread's closing message. `queue`: the
             orchestrator's own open task texts (`--task`). `waits`: {task text: {"after",
             "state", "hold", "told"}} for the queued tasks that wait: `after` is what for,
-            {"thread": N, "piece", "label"} or {"plan": id, "path": its file}; `state` as
+            {"thread": N, "piece", "label"} (and "own": the task's own thread, waited for until
+            nothing runs there) or {"plan": id, "path": its file}; `state` as
             update_waits() last worked it out; `hold` why the task is not started now;
             `told` when it was last named (epoch, tell()). A launch on the thread takes the oldest
             task whose wait is over (start_task()). `piece`: the id of the thread's piece
@@ -66,9 +67,10 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
   done      ids already finished: never recorded, nor sounded, again.
   owners    {task id: N}: the thread each task first ran for, kept after it ends, so a
             SendMessage that resumes an ended agent puts it back on that thread.
-  names     {task id: agent name}: the `<glyph>-<role>` of each tracked agent (bind(); a
+  names     {task id: agent name}: the `<glyph>-<name>` of each tracked agent (bind(); a
             resumed agent gets its name back on its thread, attribute()).
-  roles     {task id: role}: each named agent's role, kept after it ends, so a resume
+  roles     {task id: name}: each named agent's name without its glyph (one from its
+            task, else its role), kept after it ends, so a resume
             restores its name and holds its thread (one agent per thread).
   workers   {"N": {"id", "name"}}: the agent or workflow that last ran on thread N for its
             current piece of work, live or ended (worker()): outside a Workflow nothing
@@ -151,7 +153,8 @@ MAX_TRAIL = 400      # declarations `trail` keeps across turns
 MAX_DONE = 200
 MAX_WORK = 50        # task ids a thread's `work` keeps
 MAX_QUEUE = 20       # own tasks, and pending launches, a thread keeps
-TASK_MAX = 80        # a stored own task text
+TASK_MAX = 500       # an own task text; a longer one is refused, never cut
+TASK_SHOWN = 80      # what a `ready:` line shows of it; records once stored only this
 HOLD_MAX = 200       # a stored --hold reason
 TOLD_SECONDS = 30 * 60  # a due or held task is named again after this long (tell())
 NOTICE_MAX = 400     # queue_notice() stays under this many characters
@@ -800,6 +803,8 @@ def clean_wait(wait):
     if _thread_no(after.get("thread")) and text("piece"):
         out["after"] = {"thread": _thread_no(after["thread"]), "piece": after["piece"],
                         "label": after["label"] if text("label") else ""}
+        if after.get("own") is True:
+            out["after"]["own"] = True
     elif text("plan") and text("path"):
         out["after"] = {"plan": after["plan"], "path": after["path"]}
     if "after" in out:
@@ -1020,6 +1025,10 @@ def wait_state(data, wait):
     info = data["threads"].get(str(after["thread"])) or {}
     if info.get("piece") != after["piece"]:
         return GONE
+    if after.get("own"):
+        n = after["thread"]
+        busy = n in (data.get("tasks") or {}).values() or kept(data, n)
+        return WAITING if busy else FINISHED
     if info.get("free") or info.get("state") == DONE:
         return FINISHED
     return PARKED if info.get("state") == WAIT else WAITING
@@ -1038,7 +1047,7 @@ def update_waits(data):
 def start_task(data, n):
     """An agent or workflow started on thread n: the oldest task there whose wait is over
     leaves the queue, as that launch is its start. This is no `--done`: the thread stays
-    open. A task that waits for nothing may be the orchestrator's own work and stays."""
+    open. A held task stays, and so does one stored without a reason (older records)."""
     update_waits(data)
     info = data["threads"].get(str(n)) or {}
     waits = info.get("waits") or {}
@@ -1090,7 +1099,8 @@ def waits_on(data, m, n):
 
 def build_after(data, n, target):
     """The `after` of a task on thread n that waits for `target`: a single digit is a
-    thread, anything else a plan id. Refused when that wait could never end or is over."""
+    thread (n itself: what runs there now), anything else a plan id. Refused when that wait
+    could never end or is over."""
     if not re.fullmatch("[0-9]", target):
         path = node_file(target)
         status = node_status(path) if path else None
@@ -1102,17 +1112,21 @@ def build_after(data, n, target):
             raise Refused("{} is done. Start the task now".format(target))
         return {"plan": target, "path": path}
     m = int(target)
-    if m == n:
-        raise Refused("thread {0} cannot wait for itself. Drop --after: the task comes up "
-                      "when thread {0}'s work ends".format(n))
     info = data["threads"].get(target) or {}
+    if m == n:
+        if n not in data["tasks"].values() and not kept(data, n):
+            raise Refused("nothing runs on thread {}. Start the task now".format(n))
+        if not info.get("piece"):
+            new_piece(info)
+        return {"thread": n, "piece": info["piece"], "label": info.get("label") or "",
+                "own": True}
     if info.get("state") == DONE or (info.get("free") and info.get("rang") is not None):
         raise Refused("thread {} has finished. Start the task now".format(m))
     if not info or info.get("free"):
         raise Refused("thread {} is not live. Pick one from `plaude-thread list`".format(m))
     if waits_on(data, m, n):
-        raise Refused("thread {} already waits for thread {}. Drop --after, or --close "
-                      "that task".format(m, n))
+        raise Refused("thread {} already waits for thread {}. --close that task "
+                      "first".format(m, n))
     if not info.get("piece"):  # a record from before the field
         new_piece(info)
     return {"thread": m, "piece": info["piece"], "label": info.get("label") or ""}
@@ -1126,8 +1140,8 @@ def open_waits(data):
 
 
 def wait_note(data, wait):
-    """What `plaude-thread list` shows after a task: ` (waiting for thread 5, docs)`;
-    empty for a plain task."""
+    """What every list of queued tasks shows after one: ` (waiting for thread 5, docs)`;
+    empty for a task stored without a reason."""
     if wait.get("hold"):
         return " (held: {})".format(wait["hold"])
     after = wait.get("after")
@@ -1136,15 +1150,17 @@ def wait_note(data, wait):
     if "path" in after:
         who, over = after["plan"], "is done"
     else:
-        who, over = "thread {}".format(after["thread"]), "finished"
+        info = data["threads"].get(str(after["thread"])) or {}
+        same = info.get("piece") == after["piece"]  # else the number has another topic now
+        label = (info.get("label") if same else "") or after.get("label")
+        who = "thread {}{}".format(after["thread"], ", {},".format(label) if label else "")
+        over = "has nothing running" if after.get("own") else "finished"
     state = wait_state(data, wait)
     if state == FINISHED:
         return " (ready: {} {})".format(who, over)
     if state in (PARKED, GONE):
         return " ({} is {})".format(who, state)
-    label = "" if "path" in after else (
-        data["threads"][str(after["thread"])].get("label") or after.get("label"))
-    return " (waiting for {}{})".format(who, ", " + label if label else "")
+    return " (waiting for {})".format(who.rstrip(","))
 
 
 def due(data):
@@ -1256,8 +1272,8 @@ def queue_notice(data, named):
         lines = ["Queued tasks: {}. See `plaude-thread list`.".format(counts)]
     else:
         lines = ["Queued tasks not started:"]
-    ways = ("Launch it on its thread, or run `plaude-thread N` with `--close \"<task>\"`, "
-            "`--task \"<task>\" --hold \"<why>\"`, or `--wait \"<what you need>\"` for the user.")
+    ways = ("Launch, SendMessage or Workflow on N, or `plaude-thread N` with `--close \"<task>\"`, "
+            "`--task \"<task>\" --hold \"<why>\"` or `--wait \"<what you need>\"`.")
     if len(tasks) <= NOTICE_TASKS:
         room = (NOTICE_MAX - 1 - len(MARKER) - len(lines[0]) - len(ways) - 2) // len(tasks)
         lines += task_lines(data, tasks, room - 1)  # and its newline
@@ -1426,7 +1442,8 @@ def kept(data, n=None):
 
 
 def agent_name(n, role, muted=None):
-    """The visible name of a `role` agent on thread n: `<glyph>-<role>`, e.g. ♫♫-implementer,
+    """The visible name of an agent on thread n: `<glyph>-<role>`, `role` being its role or
+    the name its launch gave (♫♫-short-refusals), e.g. ♫♫-implementer,
     or ⡇-implementer while muted (threadsound.glyph(); `muted` None reads the flag). A name
     keeps the form it was given at launch."""
     return threadsound.glyph(n, muted) + "-" + role
@@ -1690,7 +1707,7 @@ def reserve_resume(data, agent, n, tool, now=None, done_tools=()):
 
 
 def find_agent(data, to):
-    """The task id a SendMessage `to` names: a known agent id, else the `<glyph>-<role>`
+    """The task id a SendMessage `to` names: a known agent id, else the `<glyph>-<name>`
     name of a tracked or ended named agent (the most recent), else None."""
     if not isinstance(to, str) or not to.strip():
         return None
@@ -1710,12 +1727,25 @@ def find_agent(data, to):
     return None
 
 
+def task_text(text):
+    """An own task's text as it is stored; compared with case ignored (same_task())."""
+    return " ".join(text.split())
+
+
+def same_task(queue, text):
+    """The entries of `queue` that are the task `text`: the same text, else one an older
+    record cut to TASK_SHOWN characters."""
+    key = task_text(text).lower()
+    return ([t for t in queue if task_text(t).lower() == key]
+            or [t for t in queue
+                if len(t) == TASK_SHOWN and key.startswith(task_text(t).lower())])
+
+
 def close_tasks(info, texts=None):
     """Close own tasks of a thread entry: those whose text matches one of `texts`
     (case and spacing ignored), or all with None. Returns the closed texts."""
     queue = info.get("queue") or []
-    keys = None if texts is None else {" ".join(t.split()).lower() for t in texts}
-    closed = [t for t in queue if keys is None or " ".join(t.split()).lower() in keys]
+    closed = list(queue) if texts is None else [t for x in texts for t in same_task(queue, x)]
     rest = [t for t in queue if t not in closed]
     if rest:
         info["queue"] = rest
@@ -1802,7 +1832,7 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
     gets True appended when this WAIT is new (the thread was not already waiting for the
     same reason): the caller then plays needs-you. `after` (a thread digit or a plan id)
     or `hold` (a reason) says why `task` is not started now; the same text again replaces
-    it, or clears it with neither. Raises Refused, nothing written, when `after` cannot be
+    it, or clears it with neither (bin/plaude-thread refuses that). Raises Refused, nothing written, when `after` cannot be
     waited for (build_after()). `ready`, a list, gets (thread, task text) of each queued
     task whose wait finished with this declaration.
 
@@ -1855,9 +1885,12 @@ def declare(session_id, n=None, label="", now=None, since=None, mark=None, reaso
             info.setdefault("opened", at)
             data["threads"][str(n)] = info
             if task and task.strip():
-                text = " ".join(task.split())[:TASK_MAX]
+                text = task_text(task)
                 queue = info.setdefault("queue", [])
-                same = [t for t in queue if t.lower() == text.lower()]
+                same = same_task(queue, text)
+                if not same and len(text) > TASK_MAX:
+                    raise Refused("the task text is over {} characters. Shorten it"
+                                  .format(TASK_MAX))
                 if not same:
                     queue.append(text)
                 wait = {}
@@ -2013,14 +2046,17 @@ def listing(data, queues=False, marks=False, is_muted=None):
         if queues:
             out.extend("     agent " + name for name in sorted(live_names(data, int(k))))
             waits = threads[k].get("waits") or {}
-            out.extend("     task  " + text + wait_note(data, waits.get(text) or {})
+            out.extend("     task  " + text + (wait_note(data, waits.get(text) or {})
+                                             or " (waits for nothing: start it)")
                        for text in threads[k].get("queue") or ())
     return out
 
 
 BLOCK_MAX = 400      # a Stop block's text stays under this many characters
-RULE_POINTER = ('Rule: "Thread sounds (plaude)" in the session-start context; '
+# "Ending" and "Thread" are rules of templates/launch-rules.md, whose heading the session sees
+RULE_POINTER = ('Rule: "Ending" in "Before you launch any agent" (session start); '
                 "live threads: `plaude-thread list`.")
+UNDECLARED_POINTER = RULE_POINTER.replace('"Ending"', '"Thread"')
 
 
 def idle_names(data, numbers):
@@ -2039,7 +2075,7 @@ def block_reason(data, stalled=(), queued=()):
         return queued_reason(data, stalled, queued)
     if not stalled:
         return ("{} This turn declared no thread. Run `plaude-thread <N> <short label>`.\n{}"
-                .format(MARKER, RULE_POINTER))
+                .format(MARKER, UNDECLARED_POINTER))
     n = stalled[0] if len(stalled) == 1 else "<N>"
     text = ("{} Not ended: thread(s) {{}}. Run `plaude-thread {} --done`, or "
             "`plaude-thread {} --wait \"<what you need>\"` if it waits on the user, or launch "

@@ -6,11 +6,10 @@
    text. Across runs, two runs never write the same unit, or a unit and one above or below it;
    different paragraphs of one file may be written at once, since each write is an exact
    replacement of the writer's own paragraph or a locked insert.
-2. Units of different files may run in parallel.
+2. Units of different files run in parallel.
 3. Unit boundaries are fixed for the whole run. A writer edits its own unit only; a problem in a
    neighbour is parked for that neighbour's round, not fixed in place.
-4. Every unit has its own ledger and its own cap (writer rounds up to twice its sentence count);
-   what is left at the cap is reported, never looped silently.
+4. Every unit has its own ledger and its own cap on writer rounds.
 5. A decision the user settled for one unit holds for every unit of the run; an item that re-asks it
    is dropped.
 6. Before a large run (more than about ten units), tell the user the estimated number of agent calls
@@ -22,10 +21,7 @@
    the next step starts from the previous commit. Fully specified steps run on the cheaper model;
    the orchestrator reports between steps. A step that would run long or touch many files is split
    further before launch.
-9. Independent tasks never share one agent: each gets its own agent, launched together in one
-   message. A workflow holds one task's own fan-out (one review across dimensions), never unrelated
-   jobs. Dependent steps of one task stay a chain (rule 8).
-10. Every step must fit in the agent time limit (10 minutes); a hook stops longer agents.
+9. A workflow holds the parts of one task (one review across dimensions), never unrelated tasks.
 
 ## Workflow code
 
@@ -37,4 +33,3 @@
 
 - Whether a neighbour problem belongs to the unit being worked on or is parked.
 - Telling the user the estimate and reading the reply.
-- Which tasks are independent (own agents, in parallel) and which depend on another (a chain).

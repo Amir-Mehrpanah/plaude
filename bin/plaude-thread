@@ -18,19 +18,20 @@ launched is for, the orchestrator's own pending tasks on it, or that it waits on
     plaude-thread <N> [label]   thread N (1..9) is open (work for it starts or goes on);
                                 a label (re)names it: N gets the topic. Agent launches
                                 need it: the turn's latest declaration owns them
-    plaude-thread <N> [label] --task "<text>"
-                                your own pending task joins N's queue (holds N open
-                                while its agents end). Without a label it (like
-                                --close) is not a declaration: the next launch
-                                still counts for the turn's latest declaration
     plaude-thread <N> [label] --task "<text>" --after <M | plan-id>
-                                that task waits for thread M (a single digit) or for a
-                                plan node of $PLANS_DIR; a launch on N after that
+                                your own task joins N's queue (holds N open while its
+                                agents end) because it needs the output of thread M (a
+                                single digit; N itself: of what runs there now) or of
+                                a plan node of $PLANS_DIR; a launch on N after that
                                 starts it, taking it off the queue
     plaude-thread <N> [label] --task "<text>" --hold "<why>"
-                                that task is not to be started now, and why. The same
-                                text again replaces its wait or hold (--task alone
-                                clears it)
+                                the same for a task that waits for something else, such
+                                as the user. It stays queued until --close. The same
+                                text again replaces its wait or hold
+                                --task with neither is refused: start that task now,
+                                on its own thread if it is independent. Without a label
+                                --task (like --close) is not a declaration: the next
+                                launch still counts for the turn's latest declaration
     plaude-thread <N> [label] --close "<text>"
                                 that own task leaves N's queue
     plaude-thread <N> [label] --done
@@ -57,7 +58,7 @@ call uses the printed type too); its `plaude-thread workflow` command. A last li
 install.sh when a type is not installed. With --done, --wait, --task or --close it prints
 only N, then a line `ready: thread 2 "<text>"` for each queued task whose wait it ended.
 
-N's queue holds its running agents (named <glyph>-<role> by hooks/agent-named.py),
+N's queue holds its running agents (named <glyph>-<name> by hooks/agent-named.py),
 workflows and shells, and your own open tasks. When it goes from non-empty to empty, N's
 done sound (N times) plays once: at the SubagentStop of the agent whose end emptied it,
 or at this turn's end when --close or --done emptied it. Then N leaves the band and its
@@ -83,8 +84,9 @@ Inside a plan autosync run (PLAUDE_AUTOSYNC_CHILD=1 in an unattended session): a
 no-op (`cue` still prints).
 Exits 1, saying why, with no session id (`cue` and `list` need none) or when the record or
 the copy cannot be written; 2 on a usage error, such as an unknown argument with a leading
-dash (it is never taken as a label), a workflow that cannot be launched, or an --after that
-is over, unknown or would never end (nothing is written).
+dash (it is never taken as a label), a workflow that cannot be launched, a --task that
+waits for nothing, or an --after that is over, unknown or would never end (nothing is
+written).
 """
 import fnmatch
 import glob
@@ -100,13 +102,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import threads  # noqa: E402
 
 USAGE = ("usage: plaude-thread [--session ID] (<N> [label] | <label>) "
-         "[--done | --wait [reason] | --task TEXT | --close TEXT]\n"
+         "[--done | --wait [reason] | --close TEXT]\n"
          "       plaude-thread [--session ID] (<N> [label] | <label>) "
          "--task TEXT (--after <M | plan-id> | --hold WHY)\n"
          "       plaude-thread [--session ID] (list | cue)\n"
          "       plaude-thread workflow <N> <saved name | path | run id> <task-name>\n")
 FLAGS = ("--done", "--wait", "--task", "--close")
-WHEN = ("--after", "--hold")  # with --task: why the task is not started now
+WHEN = ("--after", "--hold")  # --task needs one: why the task is not started now
+NO_WAIT = ("plaude-thread: not queued: start it now, on its own thread if it is independent.\n"
+           "Or say what it waits for: --after <thread | plan-id> (whose output it needs) or "
+           "--hold \"<why>\" (such as the user)\n")
 
 
 def main(argv):
@@ -136,7 +141,7 @@ def main(argv):
         return workflow(session, argv[1:])
     given = [a for a in argv if a in FLAGS]
     if len(given) > 1:
-        sys.stderr.write("plaude-thread: use one of --done, --wait, --task, --close\n")
+        sys.stderr.write("plaude-thread: pass only one of {}\n".format(", ".join(given)))
         return 2
     flag = given[0] if given else None
     value = ""
@@ -158,7 +163,7 @@ def main(argv):
             sys.stderr.write("plaude-thread: --after and --hold need --task \"<text>\"\n")
             return 2
         if len(when) > 1:
-            sys.stderr.write("plaude-thread: use one of --after, --hold\n")
+            sys.stderr.write("plaude-thread: pass only one of {}\n".format(", ".join(when)))
             return 2
         at = argv.index(when[0])
         why = " ".join(argv[at + 1].split()) if at + 1 < len(argv) else ""
@@ -170,6 +175,9 @@ def main(argv):
     unknown = [a for a in argv if a.startswith("-")]
     if unknown:
         sys.stderr.write("plaude-thread: unknown argument {}\n{}".format(unknown[0], USAGE))
+        return 2
+    if flag == "--task" and not when:
+        sys.stderr.write(NO_WAIT)
         return 2
     if not argv:
         sys.stderr.write(USAGE)
@@ -208,7 +216,7 @@ def main(argv):
         except Exception as error:  # the declaration stands
             sys.stderr.write("plaude-thread: cannot show thread {}'s launch: {}\n".format(n, error))
     for k, text in ready:
-        print('ready: thread {} "{}"'.format(k, text))
+        print('ready: thread {} "{}"'.format(k, threads.clip(text, threads.TASK_SHOWN)))
     if missing:
         sys.stderr.write("plaude-thread: no open task {!r} on thread {}\n".format(missing[0], n))
     if changed:
@@ -276,7 +284,7 @@ def workflow_copy(session, number, source, task):
     n, cwd = int(number), os.getcwd()
     named = naming_hook()
     agents = named.threadagents
-    why = agents.task_problem(task, cwd)
+    why = agents.task_problem(task, cwd, n)
     if why:
         raise ValueError(why)
     if RUN_ID.fullmatch(source):
@@ -302,7 +310,7 @@ def workflow_copy(session, number, source, task):
     text = text[:a] + threads.glyph(n, threads.muted()) + "-" + task + text[b:]
     # the hook's own pass over the script: N's types, the helper, every refusal
     call = {"tool_name": "Workflow", "tool_input": {"script": text}}
-    why = named.check(call)
+    why = named.check(call, n)
     if not why:
         why, out = named.workflow_input(call, n)
     if why:

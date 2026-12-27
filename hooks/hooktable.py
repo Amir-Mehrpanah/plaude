@@ -45,8 +45,8 @@ HOOKS = (
     Hook("PreToolUse", "hooks/plans-fence.py", "", 10,
          "Read|Grep|Glob|Edit|Write|NotebookEdit|MultiEdit|Bash", None,
          "hook plans-fence.py"),
-    # The main session hands every file edit to an agent.
-    Hook("PreToolUse", "hooks/orchestrator-no-edits.py", "", 10, EDITS, None,
+    # The main session hands every file edit, web search and web fetch to an agent.
+    Hook("PreToolUse", "hooks/orchestrator-no-edits.py", "", 10, EDITS + "|WebSearch|WebFetch", None,
          "hook orchestrator-no-edits.py"),
     # Auto-memory (projects/*/memory/) is written only with the user's approval: file
     # tools and writing Bash aimed there get "ask".
@@ -54,7 +54,7 @@ HOOKS = (
          "hook memory-gate.py"),
     # The one place agents are named: Agent and Workflow calls that would run
     # general-purpose (or claude, or no type) are refused; in the main session each launch
-    # needs a declared thread, a model and runs as <thread glyph>-<role>, one agent per thread,
+    # needs a declared thread, a model and runs as <thread glyph>-<name>, one agent per thread,
     # live or ended; more work there is a Workflow (a SendMessage that would resume an ended
     # agent onto a thread where another one is live or has run is refused too). Its Post events put the launched (or, by
     # SendMessage, resumed) agent on its thread's queue.

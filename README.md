@@ -32,8 +32,9 @@ which refuses plan-tree edits from anyone but the planner agent and holds a lock
 tree open for its writes, the project fence hook (`hooks/plans-fence.py`, PreToolUse
 on `Read|Grep|Glob|Edit|Write|NotebookEdit|MultiEdit|Bash`; see
 [The project fence](#the-project-fence)), a second `PreToolUse` hook, `hooks/orchestrator-no-edits.py`,
-which refuses file edits
-and file-writing Bash in the main session: calls with `agent_id` pass, as does a
+which refuses file edits,
+file-writing Bash, `WebSearch` and `WebFetch` in the main session (a `researcher` agent searches
+and reads the web): calls with `agent_id` pass, as does a
 session started with `CLAUDE_ALLOW_DIRECT_EDITS=1` (and the plan autosync run's file tools
 inside its own `PLANS_DIR`), the memory gate (`hooks/memory-gate.py`, `PreToolUse`),
 which answers "ask" to file tools aimed inside `projects/*/memory/` (auto-memory:
@@ -346,10 +347,12 @@ SessionStart hook (`plans brief --hook`) loads the launch rules
   refused when neither is known, when notices of several threads came in, when you typed
   something during the turn, or when that thread is done or waiting.
 - Each thread keeps a queue: its running agents, workflows and shells, and the
-  orchestrator's own open tasks (`plaude-thread <N> --task "<text>"`, closed by `--close
-  "<text>"`; `--done` closes them all, the declaration counting as one). `--task "<text>"
-  --after <M | plan-id>` queues a task that waits for thread M or a plan node, `--hold
-  "<why>"` one not to be started now; `list` shows both, and a prompt
+  orchestrator's own open tasks (closed by `--close "<text>"`; `--done` closes them all, the
+  declaration counting as one). A task is queued only when it waits for something:
+  `plaude-thread <N> --task "<text>" --after <M | plan-id>` for the output of thread M (N
+  itself: of what runs there now) or of a plan node, `--hold "<why>"` for anything else, such
+  as you. `--task` with neither is refused: that task starts now, on its own thread if it is
+  independent. `list` shows what each task waits for, and a prompt
   or session start names each task that is ready or held (again after 30 minutes); the
   `Stop` sends a turn that leaves one ready back, once per task. When the queue goes
   from non-empty to empty, N's done sound plays once, N times in the order of its glyph,
@@ -357,12 +360,13 @@ SessionStart hook (`plans brief --hook`) loads the launch rules
   even N all pairs): at the `SubagentStop` of the agent whose end emptied it, or at the
   turn's `Stop` when `--close`/`--done` did; then the number is free. An own task holds the thread open between its agents.
 - Agent names (`hooks/agent-named.py`, the one place that decides them): in the main
-  session each launch is named `<glyph>-<role>`, the role being `subagent_type` (`workflow`
+  session each launch is named `<glyph>-<name>`: any name from the task that the call's
+  `description` is led by (`♫♫-short-refusals: <task>`), else `subagent_type` (`workflow`
   for a Workflow), e.g. `♫♫-implementer`. Claude Code's list shows a workflow by its script's
-  `meta.name`, so the hook refuses one not named `♫♫-<task-name>` (a saved workflow's own name
+  `meta.name`, so the hook refuses one not named `♫♫-<name>` (a saved workflow's own name
   is no task name), and a resume that passes no script:
   `plaude-thread workflow <N> <saved name | path | run id> <task-name>` writes a
-  copy so named and prints the `scriptPath` and `args` to launch it with. When the thread's own agent type exists (below),
+  copy so named and prints the `scriptPath` and `args` to launch it with. When the name is the role and the thread's own agent type exists (below),
   the agent list's first column shows the name, so the Agent call's `description` is the
   task only (a leading name the caller typed is removed); otherwise the hook leads
   `description` with the name (`♫♫-implementer: <task>`; one already led by it is kept).
@@ -387,7 +391,7 @@ SessionStart hook (`plans brief --hook`) loads the launch rules
   running ids still untracked. The hook waits at most 3 s for the thread record's lock
   (its timeout is 10 s): a lock held longer refuses the launch, so none runs unrecorded.
 - Thread agent types: `install.sh` writes one copy of each role agent (the code roles
-  implementer, verifier, auditor, planner, and the writing workflows' outliner, writer,
+  implementer, verifier, auditor, planner, the web's researcher, and the writing workflows' outliner, writer,
   critic, reader, runner) per thread 1..9 into the agents directory
   (`hooks/threadagents.py`): `♪-implementer.md`, `♫-implementer.md`, ... with `name:` set
   to that and the body unchanged, marked as plaude's, refreshed and pruned on every
@@ -413,7 +417,7 @@ SessionStart hook (`plans brief --hook`) loads the launch rules
   missing or wrong (to an inline script only when it calls `plaudeType`);
   any other type throws at the spawn. A thread whose types are not installed takes no Workflow
   (run `install.sh`). A call without `agentType`, with a role plaude does
-  not know (one of the nine above), or with a type it cannot resolve is refused with the
+  not know (one of the ten above), or with a type it cannot resolve is refused with the
   call's line, as is a script it cannot find, and every Workflow when the check itself
   cannot run (it fails closed). `plaude-thread workflow` writes a copy that passes: the
   thread's types in place of literal roles, and the helper where the script needs it. Copies
@@ -428,7 +432,7 @@ SessionStart hook (`plans brief --hook`) loads the launch rules
   of an agent a Workflow script starts is not checked.
 - A `SendMessage` that resumes an ended agent (`resumedAgentId`) puts it back on the
   thread it first ran for (else the turn's declaration) until its `SubagentStop`, under
-  its `<glyph>-<role>` name, so it holds the thread like a launch. A resume onto a thread
+  its `<glyph>-<name>` name, so it holds the thread like a launch. A resume onto a thread
   where another agent is live or launching, or another agent or a workflow has run for the
   current piece of work, is refused (one agent per thread; more is a Workflow); a resume that passes reserves the thread until its call
   returns, so a launch or another resume in the same message is refused too.
@@ -714,7 +718,8 @@ bindings and hooks run (each hook module is imported with it), plaude's screen o
 private tmux server, `tmux` plus live probes of the four features an older
 one lacks (`-L`, `#{m:}`, `=` targets, `pane-died`), `claude`/`jq`/`git`,
 `$TERM`'s terminfo, the `statusLine` contract run on a synthetic payload and
-matched against the regexes that parse it, `agents/planner.md`, and the plans
+matched against the regexes that parse it, `agents/planner.md`, the web hook with its
+`agents/researcher.md`, and the plans
 and state directories (no project yet is fine: the line says how to start one).
 Only a `FAIL` sets the exit status, so `plans doctor` is also the yes/no a script
 can ask.
@@ -1195,8 +1200,8 @@ the one SessionStart mechanism plaude has. Every session gets, first, the launch
 (`templates/launch-rules.md`: every rule a plaude hook refuses on, so no agent has to find one
 by trial; in a session fenced by `PLANS_DIR` one more line states the fence, and a fence that
 does not resolve costs only the project's part, with the error reported), then the orchestrator role: the relay's `orchestrator
-agents=subagents` rules (the main session is the orchestrator everywhere, since
-`orchestrator-no-edits.py` keeps its edits with agents everywhere), and a list of
+agents=subagents` rules (rule 6: when to ask the user; the main session orchestrates
+everywhere: `orchestrator-no-edits.py` leaves edits and web use to agents), and a list of
 reference files -- the `orchestrator` and `relay` skills, the `step=fix` rules, the
 thread-sound details, the workflow scripts -- each with when to read it. Claude Code
 inlines hook context only up to 10,000 characters (past it the model sees a 2 KB preview
@@ -1207,8 +1212,8 @@ assembly still over budget starts with a warning line naming the saved full text
 project's directory -- the one its `PLANS_DIR` fence names, or the one a root's `cwd:` contains -- is told it is that project's
 orchestrator and how plaude works there: the planner owns the tree, code changes
 happen in a worktree per agent in the node's repo and land through `plaude-land`,
-batches run as `plaude-step-loop` / `plaude-round`, waits and records are shell, and
-reversible calls are not questions. The text is `templates/orchestrator-brief.md`,
+independent nodes get own threads, dependent ones `plaude-step-loop` / `plaude-round`,
+and waits and records are shell. The text is `templates/orchestrator-brief.md`,
 filled with the project's roles, landing config, lock and sharing, then the live tree
 (unless the project's own SessionStart hook prints it), after the launch rules and
 before the role. Anywhere
@@ -1336,7 +1341,7 @@ and maps, init converts paths when it shares and asks for checkouts when one joi
 
 `agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`;
 install.sh links every `agents/*.md` the same way, so the named role agents
-`implementer`, `verifier` and `auditor` install beside it.
+`implementer`, `verifier`, `auditor` and `researcher` (web search and fetch) install beside it.
 It is not optional: nine seed strings in `plantui.py` tell a session to "use the
 planner agent", and with the file absent those seeds do not fail — they name an
 agent that does not exist and the session quietly plans without it.

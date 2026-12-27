@@ -178,7 +178,7 @@ class Refusals(unittest.TestCase):
     def test_an_unused_id_fails(self):
         sources = hook_sources()
         del sources["orchestrator-no-edits.py"]
-        self.assertEqual(problems(sources), ["unused id files"])
+        self.assertEqual(problems(sources), ["unused id files", "unused id web"])
 
 
 class Briefing(test_planbrief_role.Size):

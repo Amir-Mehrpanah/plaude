@@ -224,19 +224,18 @@ class Print(Base):
         result = self.cli(*flags(*ANSWERS))
         self.assertEqual(result.returncode, 2)
         self.assertIn("pass --root ID", result.stderr)
-        self.assertIn("demo, demo-two", result.stderr)
+        self.assertNotIn("demo-two", result.stderr)
         picked = self.cli("--root", "demo-two", *flags(*ANSWERS))
         self.assertEqual(picked.returncode, 0, picked.stderr)
         self.assertIn("root demo-two (live)", picked.stdout)
         wrong = self.cli("--root", "nope", *flags(*ANSWERS))
         self.assertEqual(wrong.returncode, 2)
 
-    def test_no_matching_root_names_the_roots_and_says_a_root_needs_cwd(self):
+    def test_no_matching_root_says_a_root_needs_cwd(self):
         other = os.path.join(self.base, "elsewhere")
         os.makedirs(other)
         result = self.cli("--cwd", other, *flags(*ANSWERS))
         self.assertEqual(result.returncode, 2)
-        self.assertIn("demo (cwd: {})".format(self.repo), result.stderr)
         self.assertIn("needs a `cwd:`", result.stderr)
 
     def test_a_backlog_root_is_reported_as_gates_off_and_left_backlog(self):
@@ -393,7 +392,7 @@ class Write(Base):
         code, out = self.pty_run(["--write", "--yes"] + flags(*ANSWERS), typed=typed)
         self.assertEqual(code, 0, out)
         self.assertIn("Several roots", out)
-        self.assertIn("not one of: demo, demo-two", out)
+        self.assertIn("not one of the roots above", out)
         self.assertIn("git:pre-push true", self.root("demo-two"))
         self.assertNotIn("git:pre-push", self.root("demo"))
 

@@ -98,6 +98,50 @@ class Base(unittest.TestCase):
             return json.loads(handle.readlines()[-1])["threads"]
 
 
+class LongTasks(Base):
+    """An own task is stored whole: its full text closes it."""
+
+    def command(self, *args, code=0):
+        p = subprocess.run([sys.executable, THREAD, "--session", S, "2"] + list(args),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
+        self.assertEqual(p.returncode, code, p.stderr)
+        return p.stderr.decode()
+
+    def queue(self):
+        return threads.load(S)["threads"]["2"].get("queue", [])
+
+    def test_the_queued_text_closes_it_and_a_shared_start_stays_two(self):
+        one, two = ("rewrite the parser " * 6 + end for end in ("one", "two"))
+        self.command("--task", one, "--hold", "first")
+        self.command("--task", two, "--hold", "later")
+        self.command("--task", one.upper(), "--hold", "first")  # the same task again
+        self.assertEqual(self.queue(), [one, two])
+        listed = subprocess.check_output([sys.executable, THREAD, "--session", S, "list"],
+                                         env=self.env).decode()
+        self.assertIn(two + " (held: later)", listed)
+        self.assertEqual(self.command("--close", one), "")
+        self.assertEqual(self.queue(), [two])
+        self.assertEqual(self.command("--close", two), "")
+        self.assertEqual(self.queue(), [])
+
+    def test_a_task_an_older_record_cut_closes_with_its_full_text(self):
+        full = "rewrite the parser " * 6
+        self.command("--task", "x", "--hold", "later")
+        record = threads.load(S)
+        record["threads"]["2"]["queue"] = [full[:80]]
+        threads.save(S, record)
+        self.command("--task", full, "--hold", "later")
+        self.assertEqual(self.queue(), [full[:80]])
+        self.assertEqual(self.command("--close", full), "")
+        self.assertEqual(self.queue(), [])
+
+    def test_a_text_over_the_limit_is_refused_not_cut(self):
+        self.command("--task", "x", "--hold", "later")
+        self.assertIn("Shorten it", self.command("--task", "y" * 501, "--hold", "later",
+                                                 code=2))
+        self.assertEqual(self.queue(), ["x"])
+
+
 class Names(Base):
     def test_launch_without_a_thread_is_refused(self):
         out = self.launch()
@@ -272,7 +316,7 @@ class MutedNames(Base):
 class LaunchRules(Base):
     """A refusal names each requirement the launch misses with its fix, and no other; a
     queue edit on another thread never changes which thread the next launch counts for."""
-    PARTS = {"role": "named role", "model": "`model`", "thread": 'plaude-thread N "<label>"',
+    PARTS = {"role": "Generic agent", "model": "`model`", "thread": 'plaude-thread N "<label>"',
              "agent": "one agent per thread"}
 
     def assert_names_only(self, reason, *missing):
@@ -280,8 +324,8 @@ class LaunchRules(Base):
             (self.assertIn if part in missing else self.assertNotIn)(text, reason)
 
     def test_task_on_another_thread_keeps_the_declared_thread(self):
-        for argv in (["3", "fix parser"], ["4", "--task", "later x"],
-                     ["1", "--task", "later y"], ["1", "--close", "later y"]):
+        for argv in (["3", "fix parser"], ["4", "--task", "later x", "--hold", "h"],
+                     ["1", "--task", "later y", "--hold", "h"], ["1", "--close", "later y"]):
             p = subprocess.run([sys.executable, THREAD, "--session", S] + argv,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, env=self.env)
@@ -313,7 +357,7 @@ class LaunchRules(Base):
                                 "tool_name": "Agent", "tool_use_id": "t1", "tool_input": {
                                     "subagent_type": "implementer", "prompt": "x"}})
         reason = out["permissionDecisionReason"]
-        self.assertIn("fable for writing", reason)  # the missing model ...
+        self.assertIn("Pass `model`", reason)  # the missing model ...
         self.assertIn("none is declared in this turn", reason)  # ... and thread, at once
         self.assert_names_only(reason, "model", "thread")
 
@@ -325,7 +369,7 @@ class LaunchRules(Base):
         self.assertIn('`plaude-thread 1 "alpha"`', reason)
         self.assert_names_only(reason, "agent")
 
-    def test_everything_missing_fits_and_lists_plain_roles_only(self):
+    def test_everything_missing_fits_and_lists_no_types(self):
         import threadagents
         agents = os.path.join(self.config, "agents")
         threadagents.write(agents)
@@ -337,8 +381,8 @@ class LaunchRules(Base):
                                         "subagent_type": kind, "prompt": "x"}})
             reason = out["permissionDecisionReason"]
             self.assert_names_only(reason, "role", "model", "thread")
-            self.assertIn(", ".join(sorted(threadagents.ROLES)), reason)
-            self.assertNotRegex(reason, "[" + threads.threadsound.GLYPH_CHARS + "]")
+            self.assertEqual(reason.count("<thread>-<name>"), 1)
+            self.assertNotRegex(reason, "|".join(threadagents.ROLES))
 
     def test_an_ended_or_failed_workflow_is_run_again_or_resumed(self):
         threads.declare(S, 2, "a label " * 20)
@@ -359,8 +403,33 @@ class ThreadTypes(Base):
                                 "tool_name": "Agent", "tool_use_id": "t1", "tool_input": {
                                     "subagent_type": "implementer", "prompt": "x"}})
         self.assertEqual(out["permissionDecision"], "deny")
-        self.assertIn("fable for writing", out["permissionDecisionReason"])
+        self.assertIn("Pass `model`", out["permissionDecisionReason"])
         self.assertIn("updatedInput", self.launch())  # with a model: named, no reservation lost
+
+    def test_a_name_from_the_task_is_the_agents_name(self):
+        import threadagents
+        threadagents.write(os.path.join(self.config, "agents"))
+        threads.declare(S, 2, "alpha")
+        name = "\u266b-short-refusals"
+        given = self.launch(description=name + ": cut them")["updatedInput"]
+        self.assertEqual((given["subagent_type"], given["description"]),
+                         ("\u266b-implementer", name + ": cut them"))
+        self.posted("t1", {"isAsync": True, "status": "async_launched", "agentId": "a1"})
+        self.assertEqual(threads.load(S)["names"], {"a1": name})
+        self.assertIn(name + " is live", self.launch(tool="t2")["permissionDecisionReason"])
+        self.subagent_stop("a1")
+        record = threads.load(S)
+        self.assertEqual(threads.find_agent(record, name), "a1")
+        threads.reserve_resume(record, "a1", 2, "t3")
+        self.assertEqual(threads.live_names(record, 2), {name})
+        generic = self.launch("claude", "t4")["permissionDecisionReason"]
+        self.assertEqual(generic.count("\u266b-<name>"), 1)
+
+    def test_the_built_in_web_fetch_type_passes_led_by_its_thread(self):
+        threads.declare(S, 1, "alpha")
+        given = self.launch("web-fetch")["updatedInput"]
+        self.assertEqual(given["subagent_type"], "web-fetch")
+        self.assertTrue(given["description"].startswith("\u266a-web-fetch"))
 
     def test_launch_runs_the_threads_own_agent_type(self):
         import threadagents
@@ -385,7 +454,9 @@ class ThreadTypes(Base):
         out = self.launch("verifier", "t3", description="\u266b\u266a-verifier")
         self.assertEqual(out["updatedInput"]["description"], "verifier")  # never the name
         for n, typed, task in ((4, "\u266b-verifier:band fix", "band fix"),
-                               (5, "\u266a-implementer:x y", "x y")):  # no space after ':'
+                               (5, "\u266a-short-refusals:x y",  # the caller's name is kept
+                                "\u266b\u266b\u266a-short-refusals: x y"),
+                               (6, "\u266a-workflow: x", "x")):  # no space after ':'
             threads.declare(S, n, "delta")
             out = self.launch("verifier", "t%d" % (n + 10), description=typed)
             self.assertEqual(out["updatedInput"]["description"], task)
@@ -542,7 +613,7 @@ class WorkflowAgentTypes(Base):
         for script, words in (
                 ("await agent('x', { label: 'y' })", ("line 1", "no agentType")),
                 ("\nawait agent('x')", ("line 2", "no agentType")),
-                ("await agent('x', { agentType: 'novelist' })", ("'novelist'", "not a plaude role")),
+                ("await agent('x', { agentType: 'novelist' })", ("'novelist'", "not a plaude type")),
                 ("await agent('x', { agentType: 'general-purpose' })", ("Generic",)),
                 ("await agent('x', { agentType: kind })", ("cannot resolve",)),
                 ("await agent('x', { agentType })", ("variable",)),
@@ -618,6 +689,28 @@ class WorkflowAgentTypes(Base):
             h.write(meta + HELPER_USE)
         self.denied(self.run_wf({"scriptPath": path}), "workflows/plaude-step-loop.js")
 
+    def test_a_script_with_the_earlier_helper_line_still_runs(self):
+        old = ("const plaudeType = (type) => { const own = args && typeof args === 'object' && "
+               "args.plaudeTypes; if (!own) return type; const role = String(type || '')"
+               ".replace(/^[\\u266a\\u266b\\u2801-\\u28ff]+-/, ''); "
+               "if (!Object.prototype.hasOwnProperty.call(own, role)) "
+               "throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: "
+               "${Object.keys(own).join(', ')}`); return own[role] }")
+        path = os.path.join(self.config, "old.js")
+        for line, ok in ((old, True), (old.replace("a plaude role", "a role"), False)):
+            script = META + line + "\n" + HELPER_USE
+            with open(path, "w") as h:
+                h.write(script)
+            for tool_input in ({"script": script}, {"scriptPath": path}):
+                out = self.run_wf(tool_input)
+                if ok:
+                    self.assertEqual(out["updatedInput"]["args"]["plaudeTypes"], self.own)
+                    record = threads.load(S)
+                    threads.unreserve(record, "w1")
+                    threads.save(S, record)
+                else:
+                    self.denied(out, "workflows/plaude-step-loop.js", "right after")
+
     def test_exempt_sessions_are_untouched(self):
         script = "await agent('x', { label: 'no type' })"
         payload = {"hook_event_name": "PreToolUse", "session_id": S, "agent_id": "sub1",
@@ -662,7 +755,7 @@ class WorkflowAgentTypes(Base):
         body = "await agent('x', { agentType: 'writer' })"
         for meta, word in (("", "no name"), ("title: 'a'", "no name"), ("name: x", "literal"),
                            ("name: `a${1}`", "literal"), ("name: 'a' + 'b'", "literal"),
-                           ("name: 'fix'", "must be \u266b\u266b-<task name>"),
+                           ("name: 'fix'", "must be \u266b\u266b-<name>, a name from its task"),
                            ("name: '\u266b-fix'", "must be \u266b\u266b-"),
                            ("name: '\u266b\u266b-plaude-round'", "own name")):
             for extra in ({}, {"resumeFromRunId": "wf_1"}):
@@ -968,12 +1061,12 @@ class WorkflowCommand(Base):
         for source in ("nowhere", "nowhere.js", "wf_none"):
             self.refused("4", source, "fix-login", words=["Pass"])
         for task in ("plaude-round", "Plaude-Step-Loop", "write-section", "workflow", "a b", "../x"):
-            self.refused("4", self.path, task, words=["fix-login"])
+            self.refused("4", self.path, task, words=["\u266b\u266b-<name>"])
         self.refused("4", self.path, "fix-login", cwd=self.config, words=["project's directory"])
         for meta, kind, word in (("name: 'a', name: 'b'", "'planner'", "keep one"),
                                  ("title: 'a'", "'planner'", "no name"),
                                  ("name: x", "'planner'", "literal"),
-                                 ("name: 'a'", "'novelist'", "not a plaude role"),
+                                 ("name: 'a'", "'novelist'", "not a plaude type"),
                                  ("name: 'a'", "'claude'", "Generic"),
                                  ("name: 'a'", "kind", "cannot resolve")):
             self.script(meta, kind)
@@ -1598,7 +1691,7 @@ class Queue(Base):
         run = lambda *a: subprocess.run([sys.executable, THREAD] + list(a), env=env,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         universal_newlines=True)
-        self.assertEqual(run("5", "alpha", "--task", "write post").stdout, "5\n")
+        self.assertEqual(run("5", "alpha", "--task", "write post", "--hold", "x").stdout, "5\n")
         self.assertIn("     task  write post", run("list").stdout)
         self.assertEqual(run("5", "--close").returncode, 2)
         self.assertEqual(run("5", "--task", "x", "--done").returncode, 2)
@@ -2227,21 +2320,21 @@ class WaitCommand(Base):
             "thread": 5, "piece": data["threads"]["5"]["piece"], "label": "parser"}}})
         self.assertEqual(self.note(), " (waiting for thread 5, parser)")
         self.cmd("5", "--wait", "a key")
-        self.assertEqual(self.note(), " (thread 5 is parked)")
+        self.assertEqual(self.note(), " (thread 5, parser, is parked)")
         self.cmd("5")
         self.assertEqual(self.cmd("5", "--done"), '5\nready: thread 2 "t"\n')
-        self.assertEqual(self.note(), " (ready: thread 5 finished)")
+        self.assertEqual(self.note(), " (ready: thread 5, parser, finished)")
         self.assertEqual(self.cmd("5", "--done"), "5\n")  # said once
 
     def test_a_closed_last_task_makes_ready_too(self):
-        self.cmd("5", "--task", "own")
+        self.cmd("5", "--task", "own", "--hold", "x")
         self.cmd("--session", S, "docs", "--after", "5", "--task", "t")  # any order, by label
         self.assertEqual(self.cmd("5", "--close", "own"), '5\nready: thread 2 "t"\n')
 
     def test_gone(self):
         self.cmd("2", "--task", "t", "--after", "5")
         self.assertEqual(self.cmd("5", "release").count("ready:"), 0)
-        self.assertEqual(self.note(), " (thread 5 is gone)")
+        self.assertEqual(self.note(), " (thread 5, parser, is gone)")
 
     def test_no_ready_line_while_its_agent_runs(self):
         self.cmd("2", "--task", "t", "--after", "5")
@@ -2272,10 +2365,54 @@ class WaitCommand(Base):
         self.assertEqual(self.note(), " (waiting for thread 5, parser)")
         self.cmd("2", "--task", "t", "--hold", "later")
         self.assertEqual(self.note(), " (held: later)")
-        self.cmd("2", "--task", "t")
-        self.assertEqual(self.note(), "")
+        self.refused_plain("2", "--task", "t")  # nor does it clear the hold
+        self.assertEqual(self.note(), " (held: later)")
+        threads.declare(S, 2, task="t")  # stored without a reason: an older record
+        self.assertEqual(self.note(), " (waits for nothing: start it)")
         info = threads.load(S)["threads"]["2"]
         self.assertEqual((info["queue"], info.get("waits")), (["t"], None))
+
+    def refused_plain(self, *args):
+        with open(threads.state_path(S)) as handle:
+            before = handle.read()
+        error = self.cmd(*args, code=2)
+        self.assertEqual(error.count("\n"), 2, error)
+        for says in ("start it now", "its own thread", "--after <thread | plan-id>", "--hold"):
+            self.assertIn(says, error)
+        with open(threads.state_path(S)) as handle:
+            self.assertEqual(handle.read(), before)
+
+    def test_a_task_that_waits_for_nothing_is_refused(self):
+        self.refused_plain("2", "--task", "t")
+        self.refused_plain("3", "new topic", "--task", "t")
+
+    def test_after_what_runs_on_its_own_thread(self):
+        self.refused("nothing runs on thread 2. Start the task now",
+                     "2", "--task", "t", "--after", "2")
+        with threads.locked(S):
+            data = threads.load(S)
+            threads.attribute(data, ["a2"], 2)
+            threads.save(S, data)
+        self.cmd("2", "--task", "t", "--after", "2")
+        self.assertEqual(self.note(), " (waiting for thread 2, docs)")
+        with threads.locked(S):
+            data = threads.load(S)
+            self.assertEqual(threads.due(data), [])
+            data["tasks"].pop("a2")
+            threads.update_waits(data)
+            self.assertEqual(threads.due(data), [(2, "t")])
+            threads.save(S, data)
+        self.assertEqual(self.note(), " (ready: thread 2, docs, has nothing running)")
+        with threads.locked(S):
+            data = threads.load(S)
+            threads.start_task(data, 2)  # the next launch there is its start
+            self.assertNotIn("queue", data["threads"]["2"])
+
+    def test_a_finished_threads_label_outlives_its_number(self):
+        self.cmd("2", "--task", "t", "--after", "5")
+        self.cmd("5", "--done")
+        self.cmd("5", "release")
+        self.assertIn("thread 5, parser,", self.note())
 
     def test_usage(self):
         for says, args in (
@@ -2284,8 +2421,8 @@ class WaitCommand(Base):
                 ("need --task", ("2", "--done", "--after", "5")),
                 ("need --task", ("2", "--task", "--after", "5")),
                 ("need --task", ("2", "--task", " ", "--after", "5")),
-                ("use one of", ("2", "--task", "t", "--after", "5", "--hold", "x")),
-                ("use one of", ("2", "--task", "t", "--after", "5", "--after", "6")),
+                ("only one of", ("2", "--task", "t", "--after", "5", "--hold", "x")),
+                ("only one of", ("2", "--task", "t", "--after", "5", "--after", "6")),
                 ("needs a thread", ("2", "--task", "t", "--after")),
                 ("needs the reason", ("2", "--task", "t", "--hold", ""))):
             with self.subTest(args=args):
@@ -2294,7 +2431,6 @@ class WaitCommand(Base):
 
     def test_refused_threads(self):
         after = lambda m: ("2", "--task", "t", "--after", m)
-        self.refused("cannot wait for itself", *after("2"))
         for m in ("7", "0"):
             self.refused("not live", *after(m))
         threads.declare(S, 5, mark=threads.DONE)
@@ -2312,7 +2448,7 @@ class WaitCommand(Base):
         self.cmd("6", "--task", "b", "--after", "5")
         self.refused("already waits", "2", "--task", "t", "--after", "6")
         self.cmd("6", "--task", "c", "--after", "2")  # no cycle
-        self.cmd("5", "--task", "a")  # the wait is dropped, and so is the cycle
+        self.cmd("5", "--task", "a", "--hold", "x")  # the wait is dropped, and so is the cycle
         self.cmd("5", "--close", "a")
         threads.declare(S, 5, "parser")
         self.cmd("2", "--task", "t", "--after", "5")

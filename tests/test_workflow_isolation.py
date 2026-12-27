@@ -138,7 +138,7 @@ class Behaviour(unittest.TestCase):
         """args.plaudeTypes (filled by hooks/agent-named.py) turns each role into the
         thread's own type; without it the type passes as given."""
         own = {r: "\u266b\u266b-" + r for r in ("auditor", "implementer", "planner", "verifier", "outliner",
-                                                  "writer", "critic", "reader", "runner")}
+                                                  "writer", "critic", "reader", "runner", "researcher")}
         out = self.loop(plaudeTypes=own)
         self.assertEqual(len(out["calls"]), 6)
         for call in out["calls"]:

@@ -1,7 +1,7 @@
 export const meta = {
   name: 'plaude-round',
-  description: 'Run a round of plaude nodes at once from a task table: dependencies, locks, implementers and verifiers only; pauses for the orchestrator on NO-GO or a waiting dependent',
-  whenToUse: 'The JSON of `plans round table <parent>... --json` plus maxAgents, gate, answers and plansDir as args. Pass plansDir (the absolute path of the plans tree holding the tasks, the one the table was made from) whenever the parent is not in the launching session\'s own PLANS_DIR tree; omit it only when it is. The orchestrator reads the gate, waits, records and sets statuses in shell (README, Rounds); this script spawns only implement and verify agents',
+  description: 'Run a table of plaude nodes with dependencies among them, each after what it needs; no planner or shell agent; pauses for you on NO-GO or a waiting dependent',
+  whenToUse: 'Nodes that depend on each other; independent ones get their own threads. args: `plans round table <parent>... --json` plus maxAgents, gate, answers, plansDir. Pass plansDir (absolute path of the table\'s plans tree) whenever the parent is not in the launching session\'s own PLANS_DIR tree; omit it only when it is. The orchestrator reads the gate, waits, records and sets statuses in shell (README, Rounds); this script spawns only implement and verify agents',
   phases: [
     { title: 'run', detail: 'implement each task, and verify those with tests, as dependencies, locks and the gate allow' },
   ],
@@ -213,7 +213,7 @@ const badAnswer = (a, i) => {
     const r = a.records[plan]
     if (!r || typeof r !== 'object' || typeof r.recorded !== 'boolean') return `args.answers[${i}].records.${plan}.recorded is not a boolean`
     if (r.onFail !== null && r.onFail !== undefined) {
-      if (typeof r.onFail !== 'object' || ACTIONS.indexOf(r.onFail.action) < 0) return `args.answers[${i}].records.${plan}.onFail.action is not one of ${ACTIONS.join(', ')}`
+      if (typeof r.onFail !== 'object' || ACTIONS.indexOf(r.onFail.action) < 0) return `args.answers[${i}].records.${plan}.onFail.action ${JSON.stringify(r.onFail.action)} is not an action`
     }
   }
   return null
@@ -402,7 +402,7 @@ const covers = (need) => maxAgents - (agents - continuations) >= need
 
 // The thread's own agent types (♫♫-implementer): hooks/agent-named.py fills args.plaudeTypes when a
 // plaude main session starts this workflow, and accepts plaudeType only as this exact line.
-const plaudeType = (type) => { const own = args && typeof args === 'object' && args.plaudeTypes; if (!own) return type; const role = String(type || '').replace(/^[\u266a\u266b\u2801-\u28ff]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: ${Object.keys(own).join(', ')}`); return own[role] }
+const plaudeType = (type) => { const own = args && typeof args === 'object' && args.plaudeTypes; if (!own) return type; const role = String(type || '').replace(/^[\u266a\u266b\u2801-\u28ff]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) throw new Error(`agentType ${JSON.stringify(type)} is not a plaude type. Use one that plaude-thread printed; a name from the task, <thread>-<name>, goes in meta.name`); return own[role] }
 
 // One plain object literal per agent() call (hooks/agent-named.py checks agentType only there), one per
 // combination of the stage's optional model and effort, so neither is ever passed as undefined: a stage without

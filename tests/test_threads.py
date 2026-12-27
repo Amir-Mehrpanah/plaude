@@ -157,7 +157,7 @@ class Command(Base):
                     self.assertEqual((lines[0], lines[2:]), (glyph, [command]))
                     self.assertEqual(json.loads(lines[1]), {"plaudeTypes": {
                         r: "\u266b\u266b-" + r for r in threadagents.ROLES}})
-        for flags in (("--task", "x"), ("--close", "x"), ("--wait", "x"), ("--done",)):
+        for flags in (("--task", "x", "--hold", "y"), ("--close", "x"), ("--wait", "x"), ("--done",)):
             self.assertEqual(self.launch("4", "docs", *flags), [], flags)
 
     def test_a_missing_type_says_run_install(self):
@@ -208,7 +208,8 @@ class Command(Base):
                 self.assertIn("usage: plaude-thread", done.stderr)
                 self.assertEqual(threads.load("sess-1")["threads"], {})
         # a flag's own text may start with a dash
-        self.assertEqual(self.run_cmd("3", "docs", "--task", "--list is broken").returncode, 0)
+        self.assertEqual(self.run_cmd("3", "docs", "--task", "--list is broken",
+                                      "--hold", "x").returncode, 0)
         self.assertEqual(self.run_cmd("3", "--wait", "--force: approve it?").returncode, 0)
         self.assertEqual(threads.load("sess-1")["threads"]["3"]["reason"],
                          "--force: approve it?")
@@ -367,7 +368,8 @@ class StopHook(Base):
         undeclared = threads.block_reason(threads.sanitize({}))
         self.assertIn("declared no thread", undeclared)
         self.assertIn("`plaude-thread <N> <short label>`", undeclared)
-        self.assertEqual(undeclared.split("\n")[1:], [threads.RULE_POINTER])
+        self.assertEqual(undeclared.split("\n")[1:], [threads.UNDECLARED_POINTER])
+        self.assertIn('Rule: "Thread" in', undeclared)
 
     def test_every_block_reason_is_under_400_characters(self):
         for label in ("x", "{0} {braces}", "w" * threads.LABEL_MAX, "w" * 1000):
@@ -2002,10 +2004,10 @@ class BandClickOnTmux(Base):
         req = lambda: self.tmux(self.inner, "display", "-p", "-t", "demo",
                                 "#{@plaude_req}").stdout.strip()
 
-        def click(x, wait=0.6):  # x: 0-based column on the bottom row, as SGR's 1-based
-            time.sleep(wait)  # past tmux's double-click time: a single click each
+        def click(x, presses=1):  # x: 0-based column on the bottom row, as SGR's 1-based
+            time.sleep(0.6)  # past tmux's double-click time: not one with the last click
             self.tmux(self.outer, "send-keys", "-t", "o", "-l",
-                      "\x1b[<0;%d;10M\x1b[<0;%d;10m" % (x + 1, x + 1))
+                      "\x1b[<0;%d;10M\x1b[<0;%d;10m" % (x + 1, x + 1) * presses)
 
         line = row()
         # thread 3 (active: it stays): its first glyph cell, then its label
@@ -2014,17 +2016,22 @@ class BandClickOnTmux(Base):
             click(x)
             self.assertTrue(self.wait(lambda: req() == "3", 5), (x, line, req()))
         self.assertEqual(threads.lingering(threads.load("s")), [2])  # 2 still blinks
-        # the second press of a double click does nothing
+        # the second press of a double click does nothing. Both presses go in one write,
+        # so no delay here can part them; the handler, slower than the double-click time
+        # as on a busy computer, logs each click it is run for
+        log = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "clicks")
+        slow = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "slow-mute")
+        with open(slow, "w", encoding="utf-8") as h:
+            h.write('echo "$2" >> "%s"\nsleep 0.5\nexec sh "%s" "$@"\n' % (log, MUTE))
+        self.tmux(self.inner, "set-option", "-g", "@plaude_mute_bin", slow)
         self.tmux(self.inner, "set-option", "-p", "-u", "-t", "demo", "@plaude_req")
-        click(x, 0.6)
+        click(x, presses=2)
         self.assertTrue(self.wait(lambda: req() == "3", 5), req())
-        self.tmux(self.inner, "set-option", "-p", "-u", "-t", "demo", "@plaude_req")
-        click(x, 0)
-        time.sleep(0.8)
-        self.assertEqual(req(), "")
         # thread 2, which rang and blinks: its chat, and seen
         click(line.index("beta"))
         self.assertTrue(self.wait(lambda: req() == "2", 5), (line, req()))
+        with open(log, encoding="utf-8") as h:  # the double click before it: once
+            self.assertEqual(h.read().split(), ["plaude_t3", "plaude_t2"])
         # seen: no longer blinking, so (not active, not lingering) it leaves the band
         self.assertTrue(self.wait(lambda: "beta" not in self.option("@plaude_mute"), 5),
                         self.option("@plaude_mute"))
@@ -2552,7 +2559,11 @@ class Injection(Base):
         with open(os.path.join(ROOT, "templates", "thread-sounds.md"), encoding="utf-8") as h:
             self.assertLessEqual(len(h.read().strip().splitlines()), 6)
         with open(os.path.join(ROOT, "templates", "launch-rules.md"), encoding="utf-8") as h:
-            self.assertLessEqual(len(h.read()), 2000)  # inside Claude Code's 2 KB preview
+            text = h.read()
+        self.assertLessEqual(len(text), 2000)  # inside Claude Code's 2 KB preview
+        self.assertIn("## Before you launch any agent", text)  # threads.RULE_POINTER names
+        self.assertIn("**Ending.**", text)                      # both
+        self.assertIn("**Thread**", text)                       # UNDECLARED_POINTER
 
 
 if __name__ == "__main__":
