@@ -368,7 +368,8 @@ class StopHook(Base):
         undeclared = threads.block_reason(threads.sanitize({}))
         self.assertIn("declared no thread", undeclared)
         self.assertIn("`plaude-thread <N> <short label>`", undeclared)
-        self.assertEqual(undeclared.split("\n")[1:], [threads.RULE_POINTER])
+        self.assertEqual(undeclared.split("\n")[1:], [threads.UNDECLARED_POINTER])
+        self.assertIn('Rule: "Thread" in', undeclared)
 
     def test_every_block_reason_is_under_400_characters(self):
         for label in ("x", "{0} {braces}", "w" * threads.LABEL_MAX, "w" * 1000):
@@ -2557,6 +2558,7 @@ class Injection(Base):
         self.assertLessEqual(len(text), 2000)  # inside Claude Code's 2 KB preview
         self.assertIn("## Before you launch any agent", text)  # threads.RULE_POINTER names
         self.assertIn("**Ending.**", text)                      # both
+        self.assertIn("**Thread**", text)                       # UNDECLARED_POINTER
 
 
 if __name__ == "__main__":

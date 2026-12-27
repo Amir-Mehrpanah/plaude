@@ -2051,9 +2051,10 @@ def listing(data, queues=False, marks=False, is_muted=None):
 
 
 BLOCK_MAX = 400      # a Stop block's text stays under this many characters
-# "Ending" is a rule of templates/launch-rules.md, whose heading the session sees
+# "Ending" and "Thread" are rules of templates/launch-rules.md, whose heading the session sees
 RULE_POINTER = ('Rule: "Ending" in "Before you launch any agent" (session start); '
                 "live threads: `plaude-thread list`.")
+UNDECLARED_POINTER = RULE_POINTER.replace('"Ending"', '"Thread"')
 
 
 def idle_names(data, numbers):
@@ -2072,7 +2073,7 @@ def block_reason(data, stalled=(), queued=()):
         return queued_reason(data, stalled, queued)
     if not stalled:
         return ("{} This turn declared no thread. Run `plaude-thread <N> <short label>`.\n{}"
-                .format(MARKER, RULE_POINTER))
+                .format(MARKER, UNDECLARED_POINTER))
     n = stalled[0] if len(stalled) == 1 else "<N>"
     text = ("{} Not ended: thread(s) {{}}. Run `plaude-thread {} --done`, or "
             "`plaude-thread {} --wait \"<what you need>\"` if it waits on the user, or launch "

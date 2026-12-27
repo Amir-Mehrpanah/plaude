@@ -1,7 +1,7 @@
 export const meta = {
   name: 'plaude-round',
-  description: 'Run a round of plaude nodes at once from a task table: dependencies, locks, implementers and verifiers only; pauses for the orchestrator on NO-GO or a waiting dependent',
-  whenToUse: 'The JSON of `plans round table <parent>... --json` plus maxAgents, gate, answers and plansDir as args. Pass plansDir (the absolute path of the plans tree holding the tasks, the one the table was made from) whenever the parent is not in the launching session\'s own PLANS_DIR tree; omit it only when it is. The orchestrator reads the gate, waits, records and sets statuses in shell (README, Rounds); this script spawns only implement and verify agents',
+  description: 'Run a table of plaude nodes with dependencies among them, each after what it needs; no planner or shell agent; pauses for you on NO-GO or a waiting dependent',
+  whenToUse: 'Nodes that depend on each other; independent ones get their own threads. args: `plans round table <parent>... --json` plus maxAgents, gate, answers, plansDir. Pass plansDir (absolute path of the table\'s plans tree) whenever the parent is not in the launching session\'s own PLANS_DIR tree; omit it only when it is. The orchestrator reads the gate, waits, records and sets statuses in shell (README, Rounds); this script spawns only implement and verify agents',
   phases: [
     { title: 'run', detail: 'implement each task, and verify those with tests, as dependencies, locks and the gate allow' },
   ],

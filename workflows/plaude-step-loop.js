@@ -1,7 +1,7 @@
 export const meta = {
   name: 'plaude-step-loop',
-  description: 'Run the runnable children of a plan one at a time: plan, implement in a worktree, verify, judge, shell',
-  whenToUse: 'A plaude parent whose backlog children are each one session of work. args: {parent, maxAgents, plansDir}. Pass plansDir (the absolute path of the plans tree holding parent) whenever parent is not in the launching session\'s own PLANS_DIR tree; omit it only when it is',
+  description: 'Run the dependent children of a plan one at a time: plan, implement in a worktree, verify, judge, shell',
+  whenToUse: 'A plaude parent whose one-session children depend on each other. args: {parent, maxAgents, plansDir}. Pass plansDir (the absolute path of the plans tree holding parent) whenever parent is not in the launching session\'s own PLANS_DIR tree; omit it only when it is',
   phases: [
     { title: 'plan', detail: 'planner judges the first runnable child' },
     { title: 'implement', detail: 'one worktree agent per step' },
