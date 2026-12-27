@@ -13,7 +13,7 @@
   "routes": [
     { "when": { "task": "request" }, "files": ["task/request.md"] },
     { "when": { "task": "answer" }, "files": ["task/answer.md"] },
-    { "when": { "task": ["request", "answer"] }, "files": ["post.md"] },
+    { "when": { "task": ["request", "answer"] }, "files": ["repository.md", "post.md"] },
     { "when": { "task": "set-up" }, "files": ["task/set-up.md"] }
   ],
   "max_lines": 40

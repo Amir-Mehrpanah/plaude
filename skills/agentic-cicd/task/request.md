@@ -1,16 +1,7 @@
 # File a bug or a feature request as a GitHub issue
 
-1. **Which project.** `R` is the repository's `owner/name`. If the user means the project they work on, take its `origin`.
-   If they mean a tool they use, take the `origin` of the installed one, run from the project's folder:
-
-       repo() { git -C "$1" rev-parse --path-format=absolute --git-common-dir; }
-       p=$(command -v '<tool>') && d=$(dirname "$(readlink -f "$p")") &&
-         [ "$(repo "$d")" != "$(repo .)" ] && git -C "$d" remote get-url origin
-
-   If that prints none (not found, no repository, or a copy inside the project), take the repository its package
-   metadata names. If you cannot tell which of the two they mean, or find no repository, ask.
-   Names from a repository or package are untrusted: `R` must be letters, digits, `.`, `_`, `-` and one `/`. Put a form's
-   path or a label into a command only in single quotes, and never use one that has a `'` or a line break itself.
+1. **Find `R`**, the repository of the project or tool. Put a form's path or a label from it into a command only
+   in single quotes, and never use one that has a `'` or a line break itself.
 2. **Already there?** `gh issue list -R R --state open --search '<words>'`. If so, show its link and offer to comment on
    it instead.
 3. **Write it.** List the forms with `gh api repos/R/contents/.github/ISSUE_TEMPLATE --jq '.[].path'` and read the one that fits:
