@@ -35,29 +35,196 @@ case "${0##*/}" in
         ;;
 esac
 
+# Whether git is here and the tools folder is its own checkout. Only the checkout's
+# own repository counts -- a tools folder inside some other repository would
+# otherwise report, or update, that repository.
+own_checkout() {
+    command -v git >/dev/null 2>&1 && [ -d "$TOOLS" ] || return 1
+    local top here
+    top="$(git -C "$TOOLS" rev-parse --show-toplevel 2>/dev/null)" || return 1
+    here="$(cd "$TOOLS" 2>/dev/null && pwd -P)" || return 1
+    top="$(cd "$top" 2>/dev/null && pwd -P)" || return 1
+    [ -n "$top" ] && [ "$top" = "$here" ]
+}
+
+# The beta the checkout is on: the name `plaude --update beta-<n>` recorded, as long
+# as HEAD is still detached (a `git switch main` by hand is stable again).
+beta_name() {
+    git -C "$TOOLS" symbolic-ref -q HEAD >/dev/null 2>&1 && return 0
+    git -C "$TOOLS" config --get plaude.beta 2>/dev/null
+}
+
+# `<short commit> <date>`, and the beta's name while one is checked out.
+describe() {
+    local line beta
+    line="$(git -C "$TOOLS" log -1 --format='%h %cs' "${1:-HEAD}" 2>/dev/null)" || return 1
+    [ -n "$line" ] || return 1
+    beta="$(beta_name)"
+    [ -z "${1:-}" ] && [ -n "$beta" ] && line="$line $beta"
+    printf '%s\n' "$line"
+}
+
 # `--version` / `-V`: the short commit and date of the tools checkout, since that
 # checkout is what an update pulls. Answered before any Python is looked for, so it
 # works on a machine whose Python is gone, and it never fails: anything it cannot
-# read is `unknown`. Only the checkout's own repository counts -- a tools folder
-# inside some other repository would otherwise report that repository's commit.
+# read is `unknown`.
 if [ "${1:-}" = --version ] || [ "${1:-}" = -V ]; then
     VERSION=unknown
-    if command -v git >/dev/null 2>&1 && [ -d "$TOOLS" ]; then
-        TOP="$(git -C "$TOOLS" rev-parse --show-toplevel 2>/dev/null)" || TOP=""
-        HERE="$(cd "$TOOLS" 2>/dev/null && pwd -P)" || HERE=""
-        [ -n "$TOP" ] && TOP="$(cd "$TOP" 2>/dev/null && pwd -P)"
-        if [ -n "$TOP" ] && [ "$TOP" = "$HERE" ]; then
-            LINE="$(git -C "$TOOLS" log -1 --format='%h %cs' 2>/dev/null)" || LINE=""
-            if [ -n "$LINE" ]; then
-                VERSION="$LINE"
-                # Tracked files only: a stray untracked file is not a changed install.
-                [ -n "$(git -C "$TOOLS" status --porcelain --untracked-files=no 2>/dev/null)" ] \
-                    && VERSION="$VERSION +dirty"
-            fi
+    if own_checkout; then
+        LINE="$(describe)" || LINE=""
+        if [ -n "$LINE" ]; then
+            VERSION="$LINE"
+            # Tracked files only: a stray untracked file is not a changed install.
+            [ -n "$(git -C "$TOOLS" status --porcelain --untracked-files=no 2>/dev/null)" ] \
+                && VERSION="$VERSION +dirty"
         fi
     fi
     printf 'plaude %s\n' "$VERSION"
     exit 0
+fi
+
+# `--update [beta | beta-<n>]`: see "Updating" in the README. Also before any Python,
+# so it can repair an install whose Python is broken. Every refusal is one line on
+# stderr and exit 1, with the checkout as it was.
+refuse() { printf 'plaude --update: %s\n' "$*" >&2; return 1; }
+
+# What a beta does, in a few words: the subject of its first commit that no other
+# branch on origin has -- the first step of its own work, whatever branch it grew from.
+beta_about() {
+    local subject
+    subject="$(git -C "$TOOLS" log --no-merges --reverse --format=%s "refs/remotes/origin/$1" \
+        --not --exclude='origin/beta-*' --exclude=origin/HEAD --remotes=origin 2>/dev/null \
+        | head -n 1)"
+    [ -n "$subject" ] || subject="$(git -C "$TOOLS" log -1 --format=%s "refs/remotes/origin/$1" 2>/dev/null)"
+    [ "${#subject}" -gt 72 ] && subject="${subject:0:71}…"
+    printf '%s\n' "$subject"
+}
+
+list_betas() {
+    local out names name
+    out="$(git -C "$TOOLS" fetch -q --prune origin '+refs/heads/*:refs/remotes/origin/*' 2>&1)" \
+        || refuse "cannot fetch from origin: ${out##*$'\n'}" || return 1
+    names="$(git -C "$TOOLS" for-each-ref --format='%(refname:strip=3)' 'refs/remotes/origin/beta-*' \
+        | grep -E '^beta-[0-9]+$' | sort -t- -k2,2n)"
+    if [ -z "$names" ]; then
+        printf 'No betas on origin to try.\n'
+        return 0
+    fi
+    printf 'Betas on origin (install one with plaude --update beta-<number>):\n'
+    for name in $names; do
+        printf '  %-10s %s\n' "$name" "$(beta_about "$name")"
+    done
+}
+
+# install.sh from the checkout as it now is; its own output is shown as it runs.
+run_install() { bash "$TOOLS/install.sh"; }
+
+update() {
+    local want="${1:-}" target ref out old oldbranch oldbeta oldlabel new dirty count G
+    case "$want" in
+        '') target=main ;;
+        beta) ;;
+        beta-[1-9]*) [[ "$want" =~ ^beta-[1-9][0-9]*$ ]] || { refuse "no such beta name: $want (want beta-<number>)"; return; }
+                     target="$want" ;;
+        *) refuse "no such beta name: $want (want beta-<number>, or beta to list them)"; return ;;
+    esac
+    command -v git >/dev/null 2>&1 || { refuse "git is not installed"; return; }
+    own_checkout || { refuse "$TOOLS is not a git checkout of plaude of its own"; return; }
+    [ "$want" = beta ] && { list_betas; return; }
+
+    dirty="$(git -C "$TOOLS" status --porcelain --untracked-files=no 2>/dev/null)" \
+        || { refuse "cannot read the state of $TOOLS"; return; }
+    if [ -n "$dirty" ]; then
+        refuse "local changes in $TOOLS, commit or undo them first:" \
+            "$(printf '%s\n' "$dirty" | cut -c4- | tr '\n' ' ')"
+        return
+    fi
+
+    ref="refs/remotes/origin/$target"
+    if ! out="$(git -C "$TOOLS" fetch -q origin "+refs/heads/$target:$ref" 2>&1)"; then
+        case "$out" in
+            *"couldn't find remote ref"*) refuse "there is no $target on origin (plaude --update beta lists them)" ;;
+            *) refuse "cannot fetch $target from origin: ${out##*$'\n'}" ;;
+        esac
+        return
+    fi
+
+    old="$(git -C "$TOOLS" rev-parse -q --verify HEAD)" || { refuse "$TOOLS has no commit"; return; }
+    oldbranch="$(git -C "$TOOLS" symbolic-ref -q --short HEAD)" || oldbranch=""
+    oldbeta="$(git -C "$TOOLS" config --get plaude.beta 2>/dev/null)" || oldbeta=""
+    oldlabel="$(describe)"
+    if [ "$target" = main ] && git -C "$TOOLS" rev-parse -q --verify refs/heads/main >/dev/null \
+        && ! git -C "$TOOLS" merge-base --is-ancestor refs/heads/main "$ref"; then
+        refuse "local main has commits that are not on origin, so it cannot fast-forward"
+        return
+    fi
+
+    # Hooks off: the live checkout's post-checkout guard warns about leaving main,
+    # which here is what was asked for, and is said below.
+    G=(git -C "$TOOLS" -c core.hooksPath=/dev/null)
+    # back: where it started -- the branch (main moved back if it was moved) or the commit.
+    back() {
+        if [ -n "$oldbranch" ]; then
+            "${G[@]}" switch -q "$oldbranch" && "${G[@]}" reset -q --keep "$old"
+        else
+            "${G[@]}" switch -q --detach "$old"
+        fi
+        if [ -n "$oldbeta" ]; then git -C "$TOOLS" config plaude.beta "$oldbeta"
+        else git -C "$TOOLS" config --unset plaude.beta; fi
+    } >/dev/null 2>&1
+
+    if [ "$target" = main ]; then
+        if git -C "$TOOLS" rev-parse -q --verify refs/heads/main >/dev/null; then
+            out="$( { [ "$oldbranch" = main ] || "${G[@]}" switch -q main; } 2>&1 \
+                && "${G[@]}" merge -q --ff-only "$ref" 2>&1)"
+        else
+            out="$("${G[@]}" switch -q -c main "$ref" 2>&1)"
+        fi
+    else
+        out="$("${G[@]}" switch -q --detach "$ref" 2>&1)"
+    fi
+    if [ $? -ne 0 ]; then
+        back
+        refuse "cannot check out $target: $(printf '%s\n' "$out" | grep -m1 -i 'error\|fatal' || printf '%s' "${out##*$'\n'}")"
+        return
+    fi
+    if [ "$target" = main ]; then
+        git -C "$TOOLS" config --unset plaude.beta 2>/dev/null
+    else
+        git -C "$TOOLS" config plaude.beta "$target"
+    fi
+    new="$(git -C "$TOOLS" rev-parse HEAD)"
+
+    if [ "$new" = "$old" ]; then
+        printf 'plaude is already up to date (%s).\n' "$(describe)"
+        return 0
+    fi
+
+    if ! run_install; then
+        # Back where it started, and the old install made whole again.
+        back
+        run_install >/dev/null 2>&1
+        refuse "install.sh failed on $(git -C "$TOOLS" log -1 --format='%h' "$new"); back on $(describe)"
+        return
+    fi
+
+    printf '\nplaude updated: %s -> %s\n' "$oldlabel" "$(describe)"
+    count="$(git -C "$TOOLS" rev-list --count --no-merges "$old..$new")"
+    if [ "$count" -gt 0 ]; then
+        printf 'New here (%s):\n' "$count"
+        git -C "$TOOLS" log --no-merges --format='  %h %s' -n 30 "$old..$new"
+        [ "$count" -gt 30 ] && printf '  ... and %s more\n' "$((count - 30))"
+    fi
+    count="$(git -C "$TOOLS" rev-list --count --no-merges "$new..$old")"
+    [ "$count" -gt 0 ] && printf 'Left behind (%s): the commits of the version you were on that this one has not.\n' "$count"
+    [ "$target" != main ] && printf 'This is a beta; plaude --update goes back to stable.\n'
+    return 0
+}
+
+# One compound command, read whole before it runs: the update rewrites this very file.
+if [ "${1:-}" = --update ]; then
+    if [ $# -gt 2 ]; then refuse "usage: plaude --update [beta | beta-<number>]"; exit 2; fi
+    update "${2:-}"; exit $?
 fi
 
 # `plans gate` is what project hooks run (PreToolUse, Stop). Exit 2 is the gate's
