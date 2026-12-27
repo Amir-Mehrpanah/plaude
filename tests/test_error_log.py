@@ -2,6 +2,8 @@
 terminal, and `plaude --log` prints a block to paste. Real tmux on a scratch
 TMUX_TMPDIR and config dir; the user's servers are never seen."""
 
+import contextlib
+import io
 import os
 import pty
 import re
@@ -152,12 +154,12 @@ class Module(Base):
         self.fails(SystemExit(None))
         self.assertEqual(read(self.fallback), "")
 
-    def test_records_are_cut_and_home_is_a_tilde(self):
+    def test_records_are_whole_and_home_is_a_tilde(self):
         home = os.path.expanduser("~")
         plantui.log_error("{0}/a {0}x \x1b[1m".format(home) + "y" * 900)
         text = re.sub("^" + RECORD, "", read(self.fallback)).rstrip("\n")
         self.assertTrue(text.startswith("~/a {}x  [1my".format(home)), text)
-        self.assertEqual(len(text), 300)
+        self.assertTrue(text.endswith("y" * 900), text)
 
     def test_other_lines_cannot_pass_for_errors(self):
         plantui.use_plans_dir(self.tree)
@@ -306,6 +308,21 @@ class LogCommand(Base):
             "tmux server plaude-<name>-0a1b did not answer: owned by <name>",
             "tmux switch-client failed: can't find session: plan-<name>",
             "of <name> | its checkout: <path> | next: '<path>"])
+
+    def test_a_long_record_is_cut_only_after_its_names_are_hidden(self):
+        os.mkdir(os.path.join(self.plans, "acme corp"))
+        for length in range(270, 301):
+            plantui.log_error("y" * length + " acme corp " + "z" * 400)
+        shown = io.StringIO()
+        with mock.patch.object(plantui, "ERRORS_SHOWN", 100), \
+                contextlib.redirect_stdout(shown):
+            plantui.show_log([os.path.join(self.plans, "acme corp")])
+        records = [line.partition(" ERROR ")[2] for line in shown.getvalue().splitlines()
+                   if " ERROR " in line]
+        self.assertEqual([len(record) for record in records], [300] * 31)
+        self.assertIn(" <name> z", records[0])
+        for record in records:
+            self.assertNotRegex(record, " a")
 
     def test_a_path_is_hidden_whole_whatever_its_directories_are_called(self):
         for name in ("a (b) c", "it's d", 'e" f', "g] h", "i: j", "k at x:3", "l) m"):

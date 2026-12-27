@@ -3232,6 +3232,8 @@ LOG_MAX_BYTES = 1 << 20
 LOG_STAMP = "%Y-%m-%d %H:%M:%S %z"
 # Only `log_error` writes ERROR in this place; every other line has `debug` there.
 ERROR_RE = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}) ERROR ")
+# Of a record in `plaude --log`. Cut only there, after the names are hidden: half a name
+# is not known as one.
 ERROR_CHARS = 300
 ERRORS_SHOWN = 5
 _LOG = None
@@ -3319,7 +3321,7 @@ def log_error(text):
     """One ERROR record, in the first log that takes it. Never raises."""
     line = log_line("ERROR", "pid={}{} {}".format(
         os.getpid(), " start=" + _START_ID if _START_ID else "",
-        tilde(text.strip())[:ERROR_CHARS]))
+        tilde(text.strip())))
     for path in error_paths():
         try:
             with open_append(path) as handle:
@@ -3488,7 +3490,7 @@ def show_log(trees):
                            + [fallback_log()])[-ERRORS_SHOWN:]
     names = private_names(trees) if errors else ()
     # The stamp and the word ERROR are plaude's own.
-    errors = [line[:at] + neutral(line[at:], names)
+    errors = [line[:at] + neutral(line[at:], names)[:ERROR_CHARS]
               for line in errors for at in (ERROR_RE.match(line).end(),)]
     lines += ["last errors:"] + errors if errors else ["no errors logged"]
     if hasattr(sys.stdout, "reconfigure"):

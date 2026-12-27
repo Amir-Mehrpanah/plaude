@@ -22,6 +22,8 @@ On first import it puts into os.environ, which every subprocess inherits or copi
 - PLAUDE_SESSION_PID: the suite's own process, so every thread record a test saves
   names a running session (hooks/threads.py session_process) whether or not the suite
   runs under Claude Code: the band shows it; a test of an ended session names another pid;
+- this checkout's own plaude commands first on PATH, never the installed ones, which may
+  be missing or older; plaude-mute is a decoy;
 - stub aplay first on PATH (notifyguard stubs the other players and notify-send).
 """
 
@@ -49,6 +51,11 @@ if "PLAUDE_TEST_HERMETIC" not in os.environ:
             _handle.write('#!/bin/sh\necho "$(basename "$0") $*" >> "${PLAUDE_TEST_NOTIFY_LOG:-/dev/null}" '
                           '2>/dev/null\nexit 0\n')
         os.chmod(_path, 0o755)
+    # As install.sh links them.
+    for _name, _file in (("plaude", "plaude-shim"), ("plans", "plaude-shim"),
+                         ("plaude-land", "plaude-land"), ("plaude-ff", "plaude-ff"),
+                         ("plaude-thread", "plaude-thread")):
+        os.symlink(os.path.join(TOOLS, "bin", _file), os.path.join(_BIN, _name))
     # A decoy plaude-mute ahead of any installed copy (~/.local/bin): plaude must call
     # its own bin/plaude-mute by path, so a call that reaches PATH is a bug -- logged,
     # never an older version redrawing a test server's band.
