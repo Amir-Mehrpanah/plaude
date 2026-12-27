@@ -29,9 +29,5 @@ Dimensions: `step` (setup, sort, angles, brief, filter, converge, blind, checks,
 `scale` (single, batch), `agents` (subagents, inline). Read the returned files in order and follow
 only those.
 
-Each file says which of its steps are workflow code (loops, caps, ordering, fan-out, waiting, the
-convergence test, storage, diffs, counts) and which are judgement for the orchestrating model
-(filtering items, comparing purposes, deciding what reaches the user). The code side lives in
-`workflows/`.
-
-Layout: `step/`, `scale/`, `agents/` (one file per dimension value), `workflows/` (workflow code).
+In each file, "Workflow code" marks what a script does (it lives in `workflows/`) and "Judgement" what
+you decide yourself.

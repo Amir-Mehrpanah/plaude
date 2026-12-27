@@ -14,7 +14,7 @@
       "report": "Writing the report of a finished run to the user.",
       "variants": "Comparing two versions of a unit for the user.",
       "fix": "An error made by an agent, a workflow or a tool is being fixed: finding its cause, placing the guard, searching for the same act elsewhere, accepting the fix.",
-      "sort": "Sorting each piece of the user's text into a thread (new or existing), queueing the orchestrator's own tasks on it, and launching its one agent or workflow."
+      "sort": "Splitting the user's text into tasks, starting each independent one at once on its own thread with its own agent or workflow, and queueing only a task that waits, with what it waits for."
     },
     "scale": {
       "single": "The run covers one unit of work.",

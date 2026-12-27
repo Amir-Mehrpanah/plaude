@@ -11,7 +11,8 @@ chooses one, never opens a skill file, and never gets a summary of a skill. `R=~
    skill, and constrain its output with the schema from `python3 $R schema --output <skill> ...`.
 2. Resolve every skill the role needs in one call:
    `python3 $R resolve <skill> dim=value ... + <skill2> dim=value ...`,
-   or `python3 $R resolve --from <classifier-output.json>`.
+   or `python3 $R resolve --from <classifier-output.json>`. A small agent may run it and return the
+   output verbatim.
 3. Give the role its rules in one of two forms, in their own labelled section of the brief: the
    output pasted verbatim and whole (no trimming, reordering, rewording or summarising), or the
    exact `resolve` command with that descriptor, which the role runs first and applies as its rules.
