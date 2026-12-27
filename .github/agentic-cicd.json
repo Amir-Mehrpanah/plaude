@@ -4,6 +4,10 @@
   "BETA": "agentic-cicd",
   "MAIN": "main",
   "TEST": "sh tests/run.sh",
+  "AGENT_COMMANDS": [
+    "python3 tests/*"
+  ],
+  "MODEL": "opus",
   "CHECKS": [
     "tests (3.10)",
     "tests (3.12)"

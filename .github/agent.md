@@ -14,6 +14,28 @@ comments file. If the comment that started this run is answered, stop: change no
 End each comment you post on the issue with the line `Answers comment <id>, <id>`, naming every owner comment
 that was part of your request. Leave the line out if there was none.
 
+You may edit files in the repository and in the issue file's folder, and run only these commands, where `*` stands
+for plain arguments:
+
+    sh tests/run.sh
+    python3 tests/*
+    git *
+    date *
+    sleep *
+    gh pr create *
+    gh pr edit *
+    gh pr list *
+    gh pr view *
+    gh pr checks *
+    gh pr merge * --auto --squash
+    gh run list *
+    gh run view *
+    gh issue comment *
+
+Anything else is refused, and so is a command with `$( )` in it: run the inner command by itself and write out what
+it printed. Write the text of a pull request or comment to a file in the issue file's folder and pass it with
+`--body-file`.
+
 Take the first case that fits:
 
 - **The request is a rollback:** `git revert` the issue's commits (below), newest first, or only the latest
@@ -39,7 +61,7 @@ the issue and stop.
 
 ## The change
 
-1. Branch `issue-<number>` from the beta branch; for a later round, add the date and time to the name.
+1. Branch `issue-<number>` from the beta branch; for a later round, add what `date +%Y%m%d-%H%M` prints to the name.
    If the issue has an open pull request, work on that one. Keep one pull request per issue and round.
 2. Change only what the issue needs. Update the README part that describes it.
 3. Run `sh tests/run.sh` until it passes. Never weaken or skip a test to get there.

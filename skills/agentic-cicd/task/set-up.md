@@ -3,13 +3,15 @@
 `R` is the repository's `owner/name`; `gh` must be signed in as an admin of it. A git rule of the project wins.
 A setup in place is changed the same way: new values, then steps 2 to 4 for what differs. Its values, `.github/agentic-cicd.json`,
 are on its beta branch, seldom in the checkout. After `git fetch origin`, look on every branch:
-`git for-each-ref --format='%(refname)' refs/remotes/origin | while read -r b; do git cat-file -e "$b:.github/agentic-cicd.json" 2>/dev/null && echo "$b"; done`.
-Of several, the one that the `BETA` in its own file names counts; read it with `git show '<ref>:.github/agentic-cicd.json'`.
+`git for-each-ref --format='%(refname)' refs/remotes/origin | while read -r b; do git show "$b:.github/agentic-cicd.json" 2>/dev/null && echo "^ $b"; done`.
+Of several, the one that the `BETA` in its own file names counts. Never put a branch name with a quote or `$` into a command; ask for another branch.
 
 1. **Values.** Read how the project is tested (its CI, scripts, docs) and propose the values, as JSON. Ask only what you cannot find.
    - `PROJECT`, `MAIN` (main branch), `BETA` (a branch only this setup uses), `OWNER`: the exact login of the one
      person the agent obeys (`gh api user --jq .login` if it is the user), who needs write access.
    - `TEST`: one plain command without quotes, commas or `&&`; if the project needs more, a script of its own.
+   - `AGENT_COMMANDS`: a list of what else the agent must run to build and test, like `go build *`, `go test *` (`*`: any
+     arguments), since all that is not listed is refused; `git`, `gh`, `date` and `sleep` are in. `MODEL`: `opus` or another.
    - Lists of YAML lines, `[]` if none: `AGENT_SETUP` and `TEST_SETUP`, the steps that install what the tests need;
      `TEST_MATRIX`, the job's `strategy:`. Pin each action to a full commit hash.
    - `CHECKS`: the names of the GitHub Actions checks that must pass, `tests` or, with a matrix, `tests (3.12)`.
@@ -32,9 +34,7 @@ Of several, the one that the `BETA` in its own file names counts; read it with `
 5. **By the user.** Install https://github.com/apps/claude on this repository only. In their own terminal, never in the chat:
    `claude setup-token`, then `gh secret set CLAUDE_CODE_OAUTH_TOKEN -R R`. It lasts a year. `gh secret list -R R` shows it is there.
 6. **Switch on, with a yes of its own.** Say that from now on each issue of `OWNER` starts a run on their Claude subscription.
-   Then put `.github/workflows/agent.yml` and `.github/ISSUE_TEMPLATE/`, as on `BETA`, on `MAIN`, the way the project does.
-   GitHub reads both only there: copy them again after a change. Suggest a small bug as the first issue, then one
-   that changes a protected file: its pull request must wait for `OWNER`.
+   Then put `.github/workflows/agent.yml` and `.github/ISSUE_TEMPLATE/`, as on `BETA`, on `MAIN`, the way the project does. GitHub
+   reads both only there: copy them again after a change. Suggest a small bug first, then a change to a protected file: it must wait for `OWNER`.
 
-**Switch off:** `gh workflow disable agent -R R`; `enable` switches it on again. To remove it, after a yes to the list: delete the two
-from `MAIN`, both rulesets, the secret, and `BETA` once nothing on it is still wanted.
+**Switch off:** `gh workflow disable agent -R R`; `enable` switches it on again. To remove it, after a yes to the list: delete the two from `MAIN`, both rulesets, the secret, and `BETA` once nothing on it is still wanted.

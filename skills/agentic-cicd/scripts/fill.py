@@ -7,10 +7,15 @@ import re
 import sys
 
 TEMPLATES = pathlib.Path(__file__).resolve().parent.parent / "templates"
-LISTS = {"AGENT_SETUP", "BUG_FIELDS", "CHECKS", "PROTECTED", "TEST_MATRIX", "TEST_SETUP"}
-TEXTS = {"BETA": ".+", "FORM_NOTE": ".+", "MAIN": ".+", "PROJECT": ".+",
+# What agent.md needs in every project. After TEST and AGENT_COMMANDS, it is the list in both agent.md and agent.yml.
+COMMANDS = ["git *", "date *", "sleep *", "gh pr create *", "gh pr edit *", "gh pr list *", "gh pr view *",
+            "gh pr checks *", "gh pr merge * --auto --squash", "gh run list *", "gh run view *", "gh issue comment *"]
+COMMAND = r"""[\w./][^'"`,;&|<>()$\\\n]*"""  # stands in the agent's --allowedTools
+BRANCH = r"[\w./@+-]+"  # stands in shell commands
+LISTS = {"AGENT_COMMANDS", "AGENT_SETUP", "BUG_FIELDS", "CHECKS", "PROTECTED", "TEST_MATRIX", "TEST_SETUP"}
+TEXTS = {"BETA": BRANCH, "FORM_NOTE": ".+", "MAIN": BRANCH, "PROJECT": ".+", "MODEL": r"[\w.-]+",
          "OWNER": r"[\w-]+",  # stands in a workflow expression
-         "TEST": r"""[^'"`,;&|<>()$\\\n]+"""}  # stands in the agent's --allowedTools
+         "TEST": COMMAND}
 
 
 def check(values):
@@ -18,6 +23,9 @@ def check(values):
         lines = values.get(name)
         if not isinstance(lines, list) or not all(isinstance(line, str) and "\n" not in line for line in lines):
             sys.exit(f"fill.py: {name} must be a list of lines, [] if there are none; it is {json.dumps(lines)}")
+    for command in values["AGENT_COMMANDS"]:
+        if not re.fullmatch(COMMAND, command):
+            sys.exit(f"fill.py: AGENT_COMMANDS must be commands that match {COMMAND}; one is {json.dumps(command)}")
     for name, form in TEXTS.items():
         text = values.get(name)
         if not isinstance(text, str) or not re.fullmatch(form, text):
@@ -26,7 +34,9 @@ def check(values):
 
 def fill(text, values, quoted):
     checks = [json.dumps({"context": name, "integration_id": 15368}) for name in values["CHECKS"]]  # 15368: GitHub Actions
-    values = dict(values, CHECKS=[check + "," for check in checks[:-1]] + checks[-1:])
+    commands = [values["TEST"]] + values["AGENT_COMMANDS"] + COMMANDS
+    values = dict(values, CHECKS=[check + "," for check in checks[:-1]] + checks[-1:], COMMANDS=commands,
+                  ALLOWED=[f'--allowedTools "Bash({command})"' for command in commands])
     text = re.sub(r"(?m)^( *)\[\[([A-Z_]+)\]\]\n",
                   lambda m: "".join((m[1] + line).rstrip() + "\n" for line in values[m[2]]), text)
     return re.sub(r"\[\[([A-Z_]+)\]\]", lambda m: json.dumps(values[m[1]], ensure_ascii=False)[1:-1] if quoted else values[m[1]], text)

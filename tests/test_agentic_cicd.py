@@ -13,6 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills" / "agentic-cicd"
 VALUES = ROOT / ".github" / "agentic-cicd.json"
 SHOP = {"PROJECT": "shop", "OWNER": "ann", "BETA": "next", "MAIN": "trunk", "TEST": "npm test",
+        "AGENT_COMMANDS": ["npm run *", "node --test *"], "MODEL": "sonnet",
         "CHECKS": ["tests", "lint"], "AGENT_SETUP": [], "TEST_MATRIX": [], "TEST_SETUP": [],
         "PROTECTED": ["/package.json @ann"], "FORM_NOTE": "Be brief.", "BUG_FIELDS": []}
 
@@ -42,7 +43,7 @@ class AgenticCicd(unittest.TestCase):
         out = self.fill(SHOP)
         text = "".join(p.read_text(encoding="utf-8") for part in ("repo", "rulesets")
                        for p in (out / part).rglob("*") if p.is_file())
-        for word in ("plaude", "Mehrpanah", "tests/run.sh", "[["):
+        for word in ("plaude", "Mehrpanah", "tests/run.sh", "[[", "python", "Python", "opus"):
             self.assertNotIn(word, text)
         beta, main = (json.loads((out / "rulesets" / name).read_text(encoding="utf-8"))
                       for name in ("beta.json", "main.json"))
@@ -50,6 +51,15 @@ class AgenticCicd(unittest.TestCase):
         self.assertEqual(main["conditions"]["ref_name"]["include"], ["refs/heads/trunk"])
         self.assertEqual([c["context"] for r in beta["rules"] if r["type"] == "required_status_checks"
                           for c in r["parameters"]["required_status_checks"]], ["tests", "lint"])
+
+    def test_the_brief_and_the_workflow_list_the_same_commands(self):
+        repo = self.fill(SHOP) / "repo" / ".github"
+        allowed = re.findall(r'(?m)^ {12}--allowedTools "Bash\((.*)\)"$',
+                             (repo / "workflows" / "agent.yml").read_text(encoding="utf-8"))
+        listed = re.search(r"arguments:\n\n((?:    .*\n)+)", (repo / "agent.md").read_text(encoding="utf-8"))
+        self.assertEqual([line.strip() for line in listed[1].splitlines()], allowed)
+        for command in ("npm test", "npm run *", "node --test *", "git *", "date *"):
+            self.assertIn(command, allowed)
 
     def test_a_text_stays_one_yaml_string(self):
         values = dict(SHOP, PROJECT="shop: #1", BETA="1.10", TEST="make test: all",
@@ -70,7 +80,9 @@ class AgenticCicd(unittest.TestCase):
 
     def test_a_value_of_the_wrong_kind_stops_with_its_name(self):
         for name, value in (("PROTECTED", "/package.json @ann"), ("CHECKS", "tests"), ("BUG_FIELDS", None),
-                            ("PROJECT", ["shop"]), ("TEST", 'npm test "a"'), ("OWNER", "@ann")):
+                            ("AGENT_COMMANDS", ["*"]), ("AGENT_COMMANDS", ["make a, b"]), ("MODEL", "opus --x"),
+                            ("BETA", "it's"), ("MAIN", "a$(id)"),
+                            ("PROJECT", ["shop"]),("TEST", 'npm test "a"'), ("OWNER", "@ann")):
             with self.subTest(name), tempfile.TemporaryDirectory() as out:
                 given = pathlib.Path(out) / "values.json"
                 given.write_text(json.dumps(dict(SHOP, **{name: value})), encoding="utf-8")
