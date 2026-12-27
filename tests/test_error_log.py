@@ -290,7 +290,7 @@ class LogCommand(Base):
         at = "2026-01-01 10:00:00 +0100 ERROR pid=1 "
         self.write(self.log, *(at + text for text in (
             "PermissionError: Permission denied: ~/my work/x at plantui.py:12 run < a.py:3 b",
-            "tmux new-session failed: error connecting to /tmp/tmux-1/plaude-demo (No such file)",
+            "tmux new-session failed: error connecting to /tmp/tmux-1/plaude-demo (No such file or directory)",
             "tmux server plaude-demo-0a1b did not answer: owned by jdoe",
             "tmux switch-client failed: can't find session: plan-07-secret",
             "of acme corp | its checkout: {}/plaude | next: '/srv/x y'".format(home))))
@@ -302,10 +302,29 @@ class LogCommand(Base):
         self.assertIn("\npython: <path> 3.", done.stdout)
         self.assertEqual([line[len(at):] for line in done.stdout.splitlines()[-5:]], [
             "PermissionError: Permission denied: <path> at plantui.py:12 run < a.py:3 b",
-            "tmux new-session failed: error connecting to <path> (No such file)",
+            "tmux new-session failed: error connecting to <path> (No such file or directory)",
             "tmux server plaude-<name>-0a1b did not answer: owned by <name>",
             "tmux switch-client failed: can't find session: plan-<name>",
-            "of <name> | its checkout: <path> | next: '<path>'"])
+            "of <name> | its checkout: <path> | next: '<path>"])
+
+    def test_a_path_is_hidden_whole_whatever_its_directories_are_called(self):
+        for name in ("a (b) c", "it's d", 'e" f', "g] h", "i: j", "k at x:3", "l) m"):
+            for path in ("/srv/{}/secret", "~/{}/secret", "./{}/secret", "../{}/secret"):
+                path = path.format(name)
+                for text in ("denied: {} at plantui.py:12 run < a.py:3 <module>",
+                             "connecting to {} (Connection refused)", "in {} | next: x",
+                             "next: ls -ld {}"):
+                    for shown in (path, repr(path), plantui.shlex.quote(path)):
+                        with self.subTest(text=text, shown=shown):
+                            said = plantui.neutral(text.format(shown), ())
+                            self.assertEqual(said.replace("'<", "<").replace('"<', "<"),
+                                             text.format("<path>"))
+
+    def test_names_are_hidden_in_any_case_but_plain_words_stay(self):
+        names = {"acme", "JDoe", "at", "Server", "tmux"}
+        self.assertEqual(plantui.neutral(
+            "tmux server plaude-server-0a1b of Acme did not answer: jdoe at plan-TMUX", names),
+            "tmux server plaude-<name>-0a1b of <name> did not answer: <name> at plan-<name>")
 
     def test_an_unknown_name_is_not_in_the_block(self):
         for args in (("typo",), ("-d", "typo"), ("-n", ".typo"), ("--allow", "typo")):

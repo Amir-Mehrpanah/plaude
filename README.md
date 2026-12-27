@@ -688,6 +688,7 @@ reason to pay for `subprocess`.
 
 `plaude --log` prints the versions in use and the last 5 errors, to paste in a report.
 It shows paths as `<path>` and the names of the user, projects and plans as `<name>`; the logs keep them.
+A name that is an ordinary word of its messages, such as `server`, can stay.
 It reads `<tree>/.plaude/plaude.log` and `<config dir>/plaude-logs/plaude.log`.
 
 ## Tests

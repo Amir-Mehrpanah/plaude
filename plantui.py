@@ -31,6 +31,7 @@ import atexit
 import base64
 import curses
 import datetime
+import errno
 import functools
 import hashlib
 import json
@@ -3422,10 +3423,22 @@ def said_by(argv):
     return (done.stdout.strip().splitlines() or [""])[0] if done.returncode == 0 else ""
 
 
-# A path in a record, up to where the record goes on; it may hold spaces. What the
-# system installs says nothing of the user.
-PATH_RE = re.compile(r"(?<![\w<>.~/])(?!/(?:usr|bin|dev|opt/homebrew)/)~?/"
-                     r".*?(?= at \S+:\d+ | \| | \(|: |['\")]|$)")
+# A path in a record. A directory name may hold spaces, quotes and brackets, so it ends
+# only where plaude's own text surely goes on: the next line, the trace, or tmux's reason.
+# What the system installs says nothing of the user.
+PATH_RE = re.compile(
+    r"(?<![\w<>.~/])(?!/(?:usr|bin|dev|opt/homebrew)/)(?:~|\.\.?)?/"
+    r".*?(?= \| | at [^/\s]+:\d+ [^/]*$| \((?:{})\)(?: \||$)|$)".format("|".join(
+        re.escape(os.strerror(code))
+        for code in (errno.ENOENT, errno.ECONNREFUSED, errno.EACCES))))
+# Words of plaude's own records. As a name they are hidden only in that of a socket or
+# session, or the record could not be read.
+PLAIN_WORDS = frozenset("""a already an and another answer at attach belongs binary by cannot
+    checkout client config connecting could create denied did directory end error exists
+    failed file found in install instance is it its logged move name next no not of on open
+    option or path permission plan plans plaude process project reason reply run running
+    said server session sessions set socket start status stopped such switch terminal the
+    this tmux to tree under usable version window with""".split())
 
 
 def private_names(trees):
@@ -3441,15 +3454,21 @@ def private_names(trees):
             names.update((plan["plan"], plan.get("project") or ""))
     # As sockets and sessions spell them too.
     names |= {re.sub(r"[^A-Za-z0-9_-]", "-", name) for name in names}
-    return names - {"", PLAUDE_SESSION, "plans"}
+    return names - {""}
 
 
 def neutral(text, names):
     """TEXT for a public report: each path as `<path>`, each of NAMES as `<name>`."""
+    def hide(found):
+        plain = found.group().lower() in PLAIN_WORDS
+        named = found.string.endswith(("plaude-", "plan-"), 0, found.start())
+        return found.group() if plain and not named else "<name>"
+
     text = PATH_RE.sub("<path>", text)
     if names:
         text = re.sub(r"(?<![A-Za-z0-9<])(?:{})(?![A-Za-z0-9>])".format("|".join(
-            re.escape(name) for name in sorted(names, key=len, reverse=True))), "<name>", text)
+            re.escape(name) for name in sorted(names, key=len, reverse=True))), hide, text,
+            flags=re.IGNORECASE)
     return text
 
 
