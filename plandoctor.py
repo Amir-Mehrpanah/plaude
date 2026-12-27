@@ -598,6 +598,27 @@ def check_planner():
     return [(OK, "planner agent", "{} ({} bytes)".format(path, size))]
 
 
+def check_web():
+    """Web search and fetch go through an agent: the hook's matcher in settings.json names
+    both tools, and the researcher its refusal points to is installed."""
+    path = os.path.join(plantree.claude_dir(), "agents", "researcher.md")
+    if not os.path.isfile(path):
+        return [(WARN, "web", "{} is missing -- {}".format(path, RERUN))]
+    try:
+        with open(os.path.join(plantree.claude_dir(), "settings.json"),
+                  encoding="utf-8") as handle:
+            groups = json.load(handle)["hooks"]["PreToolUse"]
+        matchers = [group.get("matcher") or "" for group in groups
+                    if any("orchestrator-no-edits.py" in (item.get("command") or "")
+                           for item in group.get("hooks") or ())]
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        matchers = []
+    held = {tool for matcher in matchers for tool in matcher.split("|")}
+    if not matchers or not ("" in held or "*" in held or {"WebSearch", "WebFetch"} <= held):
+        return [(WARN, "web", "no hook keeps WebSearch and WebFetch with agents -- " + RERUN)]
+    return [(OK, "web", "WebSearch and WebFetch go through agents ({})".format(path))]
+
+
 def writable(path):
     """Whether a directory can actually be written, asked by writing -- `os.access`
     answers from the permission bits, which is a different question on a read-only
@@ -657,6 +678,7 @@ def report(plans_dir, color):
     findings += check_term()
     findings += check_statusline(ui)
     findings += check_planner()
+    findings += check_web()
     findings += check_dirs(plans_dir)
 
     out = ["plans doctor -- {}".format(plans_dir), ""]

@@ -72,6 +72,7 @@ FENCE_RULE = ("**Plans fence**: read and write this project's plan tree only; no
               "recursive search over a directory that holds every project's plans, nor through "
               "a link that leaves the tree; keep `PLANS_DIR`; only the user runs "
               "`plaude --allow` and `--disallow`. Use `git -C`, not `cd`.\n")
+WEB_RULE = "**Web.** You run no WebSearch or WebFetch: a `researcher` does.\n"
 LAND_STEPS = ("The agent commits in its worktree, runs `plaude-land </dev/null` there (rebase, the "
               "repo's test command, push; parks on backup/<branch> if red), then "
               "`plaude-ff </dev/null`, then removes its worktree. ")
@@ -309,12 +310,12 @@ def references():
 
 
 def threads():
-    """The launch rules (threads, one agent per thread, role and model), muted or not:
+    """The launch rules (threads, one agent per thread, role and model) and WEB_RULE, muted or not:
     mute silences sounds and pop-ups only, every launch still belongs to a declared
     thread (hooks/agent-named.py). The thread-sounds micro skill is named in
     references()."""
     with open(LAUNCH, encoding="utf-8") as handle:
-        return handle.read().strip() + "\n"
+        return handle.read().strip() + "\n" + WEB_RULE
 
 
 def fence_rule():

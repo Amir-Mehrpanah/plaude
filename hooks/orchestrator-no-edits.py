@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: the orchestrating main session never edits files itself.
+"""PreToolUse hook: the orchestrating main session never edits files or uses the web itself.
 
 The main session is the orchestrator (SessionStart loads the role); every file
 edit, mechanical ones included, goes to an agent briefed through a workflow.
@@ -25,7 +25,8 @@ Denied in the main session:
     A here-doc into a file is caught by its redirection or tee. Everything else
     passes (git, systemctl, scripts, tests, reads); the patterns do not try to
     catch every program that can write a file. The denial of a write aimed at
-    auto-memory adds that Write or Edit is the tool for it.
+    auto-memory adds that Write or Edit is the tool for it;
+  * WebSearch and WebFetch: an agent does both (agents/researcher.md).
 Unparseable input passes (fail open).
 """
 import json
@@ -43,6 +44,9 @@ PROJECTS = os.path.realpath(os.path.join(
 REASON = ("The orchestrator never edits files itself, mechanical edits included. "
           "Brief an agent through a workflow to make this edit (a fully specified "
           "edit runs on sonnet); the orchestrator only runs commands.")
+WEB_TOOLS = ("WebSearch", "WebFetch")
+WEB_REASON = ("The orchestrator uses no WebSearch or WebFetch itself. "
+              "Launch a `researcher` agent with the question; it does both.")
 MEMORY_HINT = " auto-memory: use Write or Edit"
 # a shell write aimed at projects/<project>/memory, or a cd into it
 MEMORY_WRITE = re.compile(r"(?:>|\b(?:tee|cd)\s|\b(?:sed|perl)(?:\s[^;&|<>\n]*?)?\s-(?:[a-zA-Z]*i|-in-place))"
@@ -113,6 +117,8 @@ def decide(event):
     if event.get("agent_id") or os.environ.get(ENV_EXEMPT) == "1":
         return None
     tool, args = event.get("tool_name"), event.get("tool_input") or {}
+    if tool in WEB_TOOLS:
+        return "deny"
     if tool in FILE_TOOLS:
         path = args.get("file_path") or args.get("notebook_path") or ""
         if path and (memory_file(path) or autosync_tree_file(path)):
@@ -129,6 +135,9 @@ def main():
     except ValueError:
         return
     if isinstance(event, dict) and decide(event):
+        if event["tool_name"] in WEB_TOOLS:
+            json.dump(rules.deny("web", WEB_REASON), sys.stdout)
+            return
         reason = REASON
         if event.get("tool_name") == "Bash" and MEMORY_WRITE.search(
                 re.sub(r"['\"]", "", event["tool_input"]["command"])):

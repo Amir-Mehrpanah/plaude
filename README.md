@@ -32,8 +32,9 @@ which refuses plan-tree edits from anyone but the planner agent and holds a lock
 tree open for its writes, the project fence hook (`hooks/plans-fence.py`, PreToolUse
 on `Read|Grep|Glob|Edit|Write|NotebookEdit|MultiEdit|Bash`; see
 [The project fence](#the-project-fence)), a second `PreToolUse` hook, `hooks/orchestrator-no-edits.py`,
-which refuses file edits
-and file-writing Bash in the main session: calls with `agent_id` pass, as does a
+which refuses file edits,
+file-writing Bash, `WebSearch` and `WebFetch` in the main session (a `researcher` agent searches
+and reads the web): calls with `agent_id` pass, as does a
 session started with `CLAUDE_ALLOW_DIRECT_EDITS=1` (and the plan autosync run's file tools
 inside its own `PLANS_DIR`), the memory gate (`hooks/memory-gate.py`, `PreToolUse`),
 which answers "ask" to file tools aimed inside `projects/*/memory/` (auto-memory:
@@ -360,7 +361,7 @@ SessionStart hook (`plans brief --hook`) loads the launch rules
   running ids still untracked. The hook waits at most 3 s for the thread record's lock
   (its timeout is 10 s): a lock held longer refuses the launch, so none runs unrecorded.
 - Thread agent types: `install.sh` writes one copy of each role agent (the code roles
-  implementer, verifier, auditor, planner, and the writing workflows' outliner, writer,
+  implementer, verifier, auditor, planner, the web's researcher, and the writing workflows' outliner, writer,
   critic, reader, runner) per thread 1..9 into the agents directory
   (`hooks/threadagents.py`): `♪-implementer.md`, `♫-implementer.md`, ... with `name:` set
   to that and the body unchanged, marked as plaude's, refreshed and pruned on every
@@ -386,7 +387,7 @@ SessionStart hook (`plans brief --hook`) loads the launch rules
   missing or wrong (to an inline script only when it calls `plaudeType`);
   any other type throws at the spawn. A thread whose types are not installed takes no Workflow
   (run `install.sh`). A call without `agentType`, with a role plaude does
-  not know (one of the nine above), or with a type it cannot resolve is refused with the
+  not know (one of the ten above), or with a type it cannot resolve is refused with the
   call's line, as is a script it cannot find, and every Workflow when the check itself
   cannot run (it fails closed). `plaude-thread workflow` writes a copy that passes: the
   thread's types in place of literal roles, and the helper where the script needs it. Copies
@@ -677,7 +678,8 @@ bindings and hooks run (each hook module is imported with it), plaude's screen o
 private tmux server, `tmux` plus live probes of the four features an older
 one lacks (`-L`, `#{m:}`, `=` targets, `pane-died`), `claude`/`jq`/`git`,
 `$TERM`'s terminfo, the `statusLine` contract run on a synthetic payload and
-matched against the regexes that parse it, `agents/planner.md`, and the plans
+matched against the regexes that parse it, `agents/planner.md`, the web hook with its
+`agents/researcher.md`, and the plans
 and state directories (no project yet is fine: the line says how to start one).
 Only a `FAIL` sets the exit status, so `plans doctor` is also the yes/no a script
 can ask.
@@ -1156,7 +1158,7 @@ the one SessionStart mechanism plaude has. Every session gets, first, the launch
 by trial; in a session fenced by `PLANS_DIR` one more line states the fence, and a fence that
 does not resolve costs only the project's part, with the error reported), then the orchestrator role: the relay's `orchestrator
 agents=subagents` rules (the main session is the orchestrator everywhere, since
-`orchestrator-no-edits.py` keeps its edits with agents everywhere), and a list of
+`orchestrator-no-edits.py` keeps its edits and web use with agents everywhere), and a list of
 reference files -- the `orchestrator` and `relay` skills, the `step=fix` rules, the
 thread-sound details, the workflow scripts -- each with when to read it. Claude Code
 inlines hook context only up to 10,000 characters (past it the model sees a 2 KB preview
@@ -1296,7 +1298,7 @@ and maps, init converts paths when it shares and asks for checkouts when one joi
 
 `agents/planner.md` is tracked here and installs to `~/.claude/agents/planner.md`;
 install.sh links every `agents/*.md` the same way, so the named role agents
-`implementer`, `verifier` and `auditor` install beside it.
+`implementer`, `verifier`, `auditor` and `researcher` (web search and fetch) install beside it.
 It is not optional: nine seed strings in `plantui.py` tell a session to "use the
 planner agent", and with the file absent those seeds do not fail — they name an
 agent that does not exist and the session quietly plans without it.

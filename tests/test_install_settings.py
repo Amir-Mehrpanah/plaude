@@ -182,6 +182,38 @@ class InstallSettings(unittest.TestCase):
         self.assertEqual(self.commands()[:2],
                          [guarded("hooks/orchestrator-no-edits.py"), edited])
 
+    def test_an_update_puts_the_web_tools_under_the_hook(self):
+        def group():
+            return [g for g in json.loads(self.read())["hooks"]["PreToolUse"]
+                    if "orchestrator-no-edits" in g["hooks"][0]["command"]]
+        env = dict(os.environ, HOME=self.home, CLAUDE_CONFIG_DIR=self.config)
+        def doctor():
+            return subprocess.run([sys.executable, "-c", "import plandoctor; "
+                                   "print(plandoctor.check_web()[0])"], cwd=TOOLS, env=env,
+                                  stdout=subprocess.PIPE, universal_newlines=True).stdout
+        self.install()
+        web = "Edit|Write|NotebookEdit|MultiEdit|Bash|WebSearch|WebFetch"
+        self.assertEqual([g["matcher"] for g in group()], [web])
+        self.assertIn("go through agents", doctor())
+        data = json.loads(self.read())
+        for g in data["hooks"]["PreToolUse"]:
+            if "orchestrator-no-edits" in g["hooks"][0]["command"]:
+                g["matcher"] = web.replace("|WebSearch|WebFetch", "")
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        self.assertIn("no hook keeps", doctor())
+        self.assertIn("updated        hook orchestrator-no-edits.py on PreToolUse (matcher)",
+                      self.install())
+        self.assertEqual([g["matcher"] for g in group()], [web])
+        agents = os.path.join(self.config, "agents")
+        for name in ("researcher", "\u266a-researcher", "\u266b\u266b-researcher"):
+            with open(os.path.join(agents, name + ".md"), encoding="utf-8") as handle:
+                text = handle.read()
+            self.assertIn("\nname: " + name + "\n", text)
+            self.assertIn("\ntools: WebSearch, WebFetch, Read, Bash, Grep, Glob\n", text)
+        os.remove(os.path.join(agents, "researcher.md"))
+        self.assertIn("is missing", doctor())
+
     def test_an_entry_of_plaudes_on_another_python_is_rewritten(self):
         script = os.path.join(TOOLS, "hooks", "planner-owns-plans.py")
         theirs = "/usr/bin/python3 /srv/mine.py"

@@ -45,8 +45,8 @@ HOOKS = (
     Hook("PreToolUse", "hooks/plans-fence.py", "", 10,
          "Read|Grep|Glob|Edit|Write|NotebookEdit|MultiEdit|Bash", None,
          "hook plans-fence.py"),
-    # The main session hands every file edit to an agent.
-    Hook("PreToolUse", "hooks/orchestrator-no-edits.py", "", 10, EDITS, None,
+    # The main session hands every file edit, web search and web fetch to an agent.
+    Hook("PreToolUse", "hooks/orchestrator-no-edits.py", "", 10, EDITS + "|WebSearch|WebFetch", None,
          "hook orchestrator-no-edits.py"),
     # Auto-memory (projects/*/memory/) is written only with the user's approval: file
     # tools and writing Bash aimed there get "ask".

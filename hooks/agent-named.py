@@ -68,7 +68,7 @@ launching) is refused, and so is one without a session_id or a readable tool_inp
     literal whose entries are all `name: value` or `name` (no spread, no quoted, computed
     or accessor key) with exactly one agentType, whose value is exactly
       - a literal plaude role (threadagents.ROLES: the code roles auditor,
-        implementer, planner, verifier, and the writing roles outliner, writer,
+        implementer, planner, verifier, researcher, and the writing roles outliner, writer,
         critic, reader, runner; a type of
         another thread, ♪-verifier, reads as its role): rewritten to the thread's own
         type, ♫♫-verifier. Only an inline script is rewritten: a saved workflow would
@@ -268,7 +268,7 @@ def named_types():
 def reason(what):
     have = ""
     for name in named_types():  # whole names only, as many as fit
-        if len(have) + len(name) > 88:
+        if len(have) + len(name) > 100:
             break
         have += name + ", "
     return "Generic agent: {}. Use a named role: {}Explore or Plan.".format(what, have)

@@ -406,6 +406,12 @@ class ThreadTypes(Base):
         self.assertIn("fable for writing", out["permissionDecisionReason"])
         self.assertIn("updatedInput", self.launch())  # with a model: named, no reservation lost
 
+    def test_the_built_in_web_fetch_type_passes_led_by_its_thread(self):
+        threads.declare(S, 1, "alpha")
+        given = self.launch("web-fetch")["updatedInput"]
+        self.assertEqual(given["subagent_type"], "web-fetch")
+        self.assertTrue(given["description"].startswith("\u266a-web-fetch"))
+
     def test_launch_runs_the_threads_own_agent_type(self):
         import threadagents
         agents = os.path.join(self.config, "agents")
