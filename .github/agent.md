@@ -53,4 +53,4 @@ the issue and stop.
 
 End with one short comment on the issue: what changed, the pull request, and how to try it
 (`git fetch && git switch <beta branch> && git pull`, then the steps that show the change).
-If you could not finish, say what is missing. The repository is public: no private names, paths or tokens.
+If you could not finish, say what is missing. Write as for a public repository: no private names, paths or tokens.

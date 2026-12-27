@@ -1,0 +1,15 @@
+{
+  "skill": "agentic-cicd",
+  "contract": 1,
+  "description": "GitHub issues start a Claude agent that changes the project on a beta branch: set it up for a repository.",
+  "dimensions": {
+    "task": {
+      "set-up": "Setting up, changing, switching on or switching off the issue agent of the repository the user is in."
+    }
+  },
+  "always": [],
+  "routes": [
+    { "when": { "task": "set-up" }, "files": ["task/set-up.md"] }
+  ],
+  "max_lines": 40
+}

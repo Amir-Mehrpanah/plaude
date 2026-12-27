@@ -1,0 +1,47 @@
+{
+  "PROJECT": "plaude",
+  "OWNER": "Amir-Mehrpanah",
+  "BETA": "agentic-cicd",
+  "MAIN": "main",
+  "TEST": "sh tests/run.sh",
+  "CHECKS": [
+    "tests (3.10)",
+    "tests (3.12)"
+  ],
+  "AGENT_SETUP": [
+    "- name: Install what the tests need",
+    "  run: sudo apt-get update && sudo apt-get install -y tmux"
+  ],
+  "TEST_MATRIX": [
+    "strategy:",
+    "  fail-fast: false",
+    "  matrix:",
+    "    # The oldest Python plaude supports and the newest its tests are known to pass on.",
+    "    python: [\"3.10\", \"3.12\"]"
+  ],
+  "TEST_SETUP": [
+    "- uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0",
+    "  with:",
+    "    python-version: ${{ matrix.python }}",
+    "- name: Install tmux and jq",
+    "  run: sudo apt-get update && sudo apt-get install -y tmux jq",
+    "- name: Check node and Python # without node its tests would be skipped",
+    "  run: |",
+    "    node --version",
+    "    python3 -c 'import sys, curses; print(sys.version); assert \"%d.%d\" % sys.version_info[:2] == \"${{ matrix.python }}\"'"
+  ],
+  "PROTECTED": [
+    "/tests/     @Amir-Mehrpanah",
+    "# No owner: the tests themselves wait for nobody. Any other file in tests/ could replace a module of the runner.",
+    "/tests/test*.py"
+  ],
+  "FORM_NOTE": "Issues are public. Leave out private names, paths and plan text.",
+  "BUG_FIELDS": [
+    "- type: textarea",
+    "  id: log",
+    "  attributes:",
+    "    label: Output of `plaude --log`",
+    "    description: It hides paths and the names of your projects and plans. Read it before you post.",
+    "    render: text"
+  ]
+}

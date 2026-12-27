@@ -115,7 +115,8 @@ to date; a hook you wrote or whose command you edited stays as it is.
 
 `skills/` holds the Claude Code skills plaude's workflows and the review desk
 use: academic-critique, academic-presentation, academic-writing,
-citation-grounding, orchestrator, pedagogical-explanation, relay and
+agentic-cicd (sets up any GitHub repository so that an issue starts an agent that
+changes the project on a beta branch), citation-grounding, orchestrator, pedagogical-explanation, relay and
 rigorous-math, each with its
 micro-skill files, `routing.json`, scripts and tests, plus the small `kw`
 skill below and `plaude-issue`, which files your bug reports and wishes for plaude from any chat

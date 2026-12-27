@@ -1,0 +1,100 @@
+# An issue starts an agent; CONTRIBUTING.md says how it works.
+# GitHub runs this file only as it stands on [[MAIN]]: a change here works once it is copied there.
+name: agent
+
+on:
+  issues:
+    types: [opened, labeled]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+env:
+  BETA: [[BETA]] # the one branch the agent works from and merges into
+  OWNER: [[OWNER]] # the one person the agent obeys; the condition below names them too
+
+jobs:
+  agent:
+    # Only what the owner does starts a run. Someone else's issue also needs the label `agent`.
+    if: >-
+      github.event.sender.login == '[[OWNER]]' && !github.event.issue.pull_request && (
+        github.event.action == 'labeled'
+        && github.event.label.name == 'agent'
+        && github.event.issue.user.login != '[[OWNER]]'
+        || github.event.action != 'labeled'
+        && (github.event.issue.user.login == '[[OWNER]]'
+            || contains(github.event.issue.labels.*.name, 'agent'))
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency: # one run per issue at a time; different issues run side by side
+      group: agent-${{ github.event.issue.number }}
+      queue: max
+    permissions: # of the workflow's own token; the agent writes with the Claude app's
+      contents: read
+      issues: read
+      id-token: write # the action trades it for the Claude app's token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BETA }}
+          fetch-depth: 0
+          persist-credentials: false
+      [[AGENT_SETUP]]
+      - name: Install jq, and what isolates the agent's commands
+        run: | # the action does the isolation part itself only when allowed_non_write_users is set
+          sudo apt-get update && sudo apt-get install -y jq bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Stop if someone else's issue was edited after the owner last added the label
+        if: github.event.issue.user.login != env.OWNER
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: | # lastEditedAt covers the body only, so title changes come from the timeline
+          unchanged=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F issue="$ISSUE" -f query='
+            query($owner: String!, $repo: String!, $issue: Int!) {
+              repository(owner: $owner, name: $repo) { issue(number: $issue) {
+                lastEditedAt
+                timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) { nodes {
+                  ... on LabeledEvent { createdAt actor { login } label { name } }
+                  ... on RenamedTitleEvent { createdAt previousTitle }
+            } } } } }' --jq '.data.repository.issue | .timelineItems.nodes as $events
+            | ([$events[] | select(.label.name == "agent" and .actor.login == env.OWNER) | .createdAt] | max) as $labeled
+            | $labeled != null and all(.lastEditedAt, ($events[] | select(.previousTitle) | .createdAt);
+                . == null or . < $labeled)')
+          [ "$unchanged" = true ] || { echo "::error::Read the issue again, then remove and add the label agent."; exit 1; }
+      # Two files, as JSON: no text in an issue can pass for a comment by the owner.
+      - name: Save the issue, and the comments of the owner and the agent only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENTS: repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments
+        run: |
+          mkdir "$RUNNER_TEMP/issue"
+          # DI: what Unicode says to draw as nothing; Cf, Cc: format and control characters
+          jq 'def visible: (. // "") | gsub("(?![\\n\\t])[\\p{DI}\\p{Cf}\\p{Cc}]"; "");
+            .issue | {by: .user.login, title: (.title | visible), labels: [.labels[].name], body: (.body | visible)}' \
+            "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/issue/issue.json"
+          gh api --paginate "$COMMENTS" --jq '.[]
+            | select(.user.login == env.OWNER or .user.login == "claude[bot]")
+            | {id, by: .user.login, at: .created_at, body}' > "$RUNNER_TEMP/issue/comments.json"
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        env:
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: 1 # commands do not see the subscription token
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          base_branch: ${{ env.BETA }}
+          additional_permissions: "actions: read"
+          prompt: |
+            Follow .github/agent.md.
+            Issue number: ${{ github.event.issue.number }}
+            Owner: ${{ env.OWNER }}
+            Beta branch: ${{ env.BETA }}
+            The issue: ${{ runner.temp }}/issue/issue.json
+            Id of the comment that started this run: ${{ github.event.comment.id || 'none, the issue or its label did' }}
+            The comments, one JSON object a line: ${{ runner.temp }}/issue/comments.json
+          claude_args: |
+            --setting-sources user
+            --add-dir ${{ runner.temp }}/issue
+            --allowedTools "Bash([[TEST]]),Bash(gh pr create *),Bash(gh pr merge * --auto --squash),Bash(gh issue comment *)"

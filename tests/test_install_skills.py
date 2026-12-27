@@ -43,8 +43,8 @@ class InstallSkills(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)
 
-    def test_ships_the_ten_skills(self):
-        self.assertEqual(SHIPPED, ["academic-critique", "academic-presentation", "academic-writing",
+    def test_ships_the_eleven_skills(self):
+        self.assertEqual(SHIPPED, ["academic-critique", "academic-presentation", "academic-writing", "agentic-cicd",
                                    "citation-grounding", "kw", "orchestrator", "pedagogical-explanation",
                                    "plaude-issue", "relay", "rigorous-math"])
 

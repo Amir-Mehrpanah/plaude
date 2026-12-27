@@ -12,17 +12,18 @@ permissions: {}
 
 env:
   BETA: agentic-cicd # the one branch the agent works from and merges into
+  OWNER: Amir-Mehrpanah # the one person the agent obeys; the condition below names them too
 
 jobs:
   agent:
     # Only what the owner does starts a run. Someone else's issue also needs the label `agent`.
     if: >-
-      github.event.sender.login == github.repository_owner && !github.event.issue.pull_request && (
+      github.event.sender.login == 'Amir-Mehrpanah' && !github.event.issue.pull_request && (
         github.event.action == 'labeled'
         && github.event.label.name == 'agent'
-        && github.event.issue.user.login != github.repository_owner
+        && github.event.issue.user.login != 'Amir-Mehrpanah'
         || github.event.action != 'labeled'
-        && (github.event.issue.user.login == github.repository_owner
+        && (github.event.issue.user.login == 'Amir-Mehrpanah'
             || contains(github.event.issue.labels.*.name, 'agent'))
       )
     runs-on: ubuntu-24.04
@@ -40,16 +41,17 @@ jobs:
           ref: ${{ env.BETA }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Install tmux and jq, and what isolates the agent's commands
+      - name: Install what the tests need
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Install jq, and what isolates the agent's commands
         run: | # the action does the isolation part itself only when allowed_non_write_users is set
-          sudo apt-get update && sudo apt-get install -y tmux jq bubblewrap socat
+          sudo apt-get update && sudo apt-get install -y jq bubblewrap socat
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Stop if someone else's issue was edited after the owner last added the label
-        if: github.event.issue.user.login != github.repository_owner
+        if: github.event.issue.user.login != env.OWNER
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          OWNER: ${{ github.repository_owner }}
           ISSUE: ${{ github.event.issue.number }}
         run: | # lastEditedAt covers the body only, so title changes come from the timeline
           unchanged=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F issue="$ISSUE" -f query='
@@ -68,7 +70,6 @@ jobs:
       - name: Save the issue, and the comments of the owner and the agent only
         env:
           GH_TOKEN: ${{ github.token }}
-          OWNER: ${{ github.repository_owner }}
           COMMENTS: repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments
         run: |
           mkdir "$RUNNER_TEMP/issue"
@@ -89,7 +90,7 @@ jobs:
           prompt: |
             Follow .github/agent.md.
             Issue number: ${{ github.event.issue.number }}
-            Owner: ${{ github.repository_owner }}
+            Owner: ${{ env.OWNER }}
             Beta branch: ${{ env.BETA }}
             The issue: ${{ runner.temp }}/issue/issue.json
             Id of the comment that started this run: ${{ github.event.comment.id || 'none, the issue or its label did' }}

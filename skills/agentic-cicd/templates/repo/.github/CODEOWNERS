@@ -1,0 +1,4 @@
+# Pull requests that change these wait for the owner's review.
+/.github/   @[[OWNER]]
+/.claude/   @[[OWNER]]
+[[PROTECTED]]
