@@ -14,7 +14,7 @@ Every session, in a project or not, also gets the orchestrator role: the relay's
 this checkout's). The orchestrator and relay skill bodies, the `step=fix` rules,
 templates/thread-sounds.md and the workflow scripts are not inlined: references()
 names each with when to read it. This is the one SessionStart mechanism: it
-pairs with hooks/orchestrator-no-edits.py, which keeps file edits out of the main
+pairs with hooks/orchestrator-no-edits.py, which keeps file edits and web use out of the main
 session everywhere, so the role is loaded everywhere. Missing skills print nothing for
 that part.
 
