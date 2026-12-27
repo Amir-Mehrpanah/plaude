@@ -839,7 +839,7 @@ def set_statuses(plans, status, ids, note=None):
     if note is not None and (not note.strip() or "\n" in note or "\r" in note):
         return ["--note must be one non-empty line"]
     if status not in STATUS_STYLE:
-        return ["unknown status: {} (one of {})".format(status, ", ".join(sorted(STATUS_STYLE)))]
+        return ["unknown status: {}".format(status)]
     if not ids:
         return ["usage: plans status <status> <id>..."]
     refusals = [ "unknown plan: {}".format(i) for i in ids if i not in plans]

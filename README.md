@@ -331,12 +331,13 @@ SessionStart hook (`plans brief --hook`) loads the launch rules
   even N all pairs): at the `SubagentStop` of the agent whose end emptied it, or at the
   turn's `Stop` when `--close`/`--done` did; then the number is free. An own task holds the thread open between its agents.
 - Agent names (`hooks/agent-named.py`, the one place that decides them): in the main
-  session each launch is named `<glyph>-<role>`, the role being `subagent_type` (`workflow`
+  session each launch is named `<glyph>-<name>`: any name from the task that the call's
+  `description` is led by (`♫♫-short-refusals: <task>`), else `subagent_type` (`workflow`
   for a Workflow), e.g. `♫♫-implementer`. Claude Code's list shows a workflow by its script's
-  `meta.name`, so the hook refuses one not named `♫♫-<task-name>` (a saved workflow's own name
+  `meta.name`, so the hook refuses one not named `♫♫-<name>` (a saved workflow's own name
   is no task name), and a resume that passes no script:
   `plaude-thread workflow <N> <saved name | path | run id> <task-name>` writes a
-  copy so named and prints the `scriptPath` and `args` to launch it with. When the thread's own agent type exists (below),
+  copy so named and prints the `scriptPath` and `args` to launch it with. When the name is the role and the thread's own agent type exists (below),
   the agent list's first column shows the name, so the Agent call's `description` is the
   task only (a leading name the caller typed is removed); otherwise the hook leads
   `description` with the name (`♫♫-implementer: <task>`; one already led by it is kept).
@@ -402,7 +403,7 @@ SessionStart hook (`plans brief --hook`) loads the launch rules
   of an agent a Workflow script starts is not checked.
 - A `SendMessage` that resumes an ended agent (`resumedAgentId`) puts it back on the
   thread it first ran for (else the turn's declaration) until its `SubagentStop`, under
-  its `<glyph>-<role>` name, so it holds the thread like a launch. A resume onto a thread
+  its `<glyph>-<name>` name, so it holds the thread like a launch. A resume onto a thread
   where another agent is live or launching, or another agent or a workflow has run for the
   current piece of work, is refused (one agent per thread; more is a Workflow); a resume that passes reserves the thread until its call
   returns, so a launch or another resume in the same message is refused too.

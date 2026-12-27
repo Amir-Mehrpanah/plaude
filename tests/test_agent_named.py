@@ -67,12 +67,11 @@ class AgentNamed(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.run_hook(payload)[0], want)
 
-    def test_reason_lists_named_types(self):
-        for name in ("\u266a-implementer", "\u2801-verifier"):  # a thread's copies: never listed
-            open(os.path.join(self.config, "agents", name + ".md"), "w").close()
+    def test_reason_shows_the_name_template_and_lists_no_types(self):
         decision, why = self.run_hook(agent(subagent_type="general-purpose"))
         self.assertEqual(decision, "deny")
-        self.assertIn("role: implementer, verifier, Explore or Plan.", why)
+        self.assertEqual(why.count("<thread>-<name>, a name from its task"), 1)
+        self.assertNotRegex(why, "implementer|verifier|Explore")
 
     def test_script_path_is_read(self):
         path = os.path.join(self.config, "wf.js")

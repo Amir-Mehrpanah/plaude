@@ -146,8 +146,7 @@ def main(argv):
                                       mapping.get(name) or "NOT CHECKED OUT HERE"))
         return 0
     if args.name not in names:
-        sys.stderr.write("plans repo: no root declares {}; declared: {}\n".format(
-            args.name, ", ".join(sorted(names)) or "none"))
+        sys.stderr.write("plans repo: no root declares {}\n".format(args.name))
         return 2
     try:
         if args.clone:

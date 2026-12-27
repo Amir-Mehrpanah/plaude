@@ -316,7 +316,7 @@ class MutedNames(Base):
 class LaunchRules(Base):
     """A refusal names each requirement the launch misses with its fix, and no other; a
     queue edit on another thread never changes which thread the next launch counts for."""
-    PARTS = {"role": "named role", "model": "`model`", "thread": 'plaude-thread N "<label>"',
+    PARTS = {"role": "Generic agent", "model": "`model`", "thread": 'plaude-thread N "<label>"',
              "agent": "one agent per thread"}
 
     def assert_names_only(self, reason, *missing):
@@ -369,7 +369,7 @@ class LaunchRules(Base):
         self.assertIn('`plaude-thread 1 "alpha"`', reason)
         self.assert_names_only(reason, "agent")
 
-    def test_everything_missing_fits_and_lists_plain_roles_only(self):
+    def test_everything_missing_fits_and_lists_no_types(self):
         import threadagents
         agents = os.path.join(self.config, "agents")
         threadagents.write(agents)
@@ -381,8 +381,8 @@ class LaunchRules(Base):
                                         "subagent_type": kind, "prompt": "x"}})
             reason = out["permissionDecisionReason"]
             self.assert_names_only(reason, "role", "model", "thread")
-            self.assertIn(", ".join(sorted(threadagents.ROLES)), reason)
-            self.assertNotRegex(reason, "[" + threads.threadsound.GLYPH_CHARS + "]")
+            self.assertEqual(reason.count("<thread>-<name>"), 1)
+            self.assertNotRegex(reason, "|".join(threadagents.ROLES))
 
     def test_an_ended_or_failed_workflow_is_run_again_or_resumed(self):
         threads.declare(S, 2, "a label " * 20)
@@ -405,6 +405,25 @@ class ThreadTypes(Base):
         self.assertEqual(out["permissionDecision"], "deny")
         self.assertIn("fable for writing", out["permissionDecisionReason"])
         self.assertIn("updatedInput", self.launch())  # with a model: named, no reservation lost
+
+    def test_a_name_from_the_task_is_the_agents_name(self):
+        import threadagents
+        threadagents.write(os.path.join(self.config, "agents"))
+        threads.declare(S, 2, "alpha")
+        name = "\u266b-short-refusals"
+        given = self.launch(description=name + ": cut them")["updatedInput"]
+        self.assertEqual((given["subagent_type"], given["description"]),
+                         ("\u266b-implementer", name + ": cut them"))
+        self.posted("t1", {"isAsync": True, "status": "async_launched", "agentId": "a1"})
+        self.assertEqual(threads.load(S)["names"], {"a1": name})
+        self.assertIn(name + " is live", self.launch(tool="t2")["permissionDecisionReason"])
+        self.subagent_stop("a1")
+        record = threads.load(S)
+        self.assertEqual(threads.find_agent(record, name), "a1")
+        threads.reserve_resume(record, "a1", 2, "t3")
+        self.assertEqual(threads.live_names(record, 2), {name})
+        generic = self.launch("claude", "t4")["permissionDecisionReason"]
+        self.assertEqual(generic.count("\u266b-<name>"), 1)
 
     def test_the_built_in_web_fetch_type_passes_led_by_its_thread(self):
         threads.declare(S, 1, "alpha")
@@ -435,7 +454,9 @@ class ThreadTypes(Base):
         out = self.launch("verifier", "t3", description="\u266b\u266a-verifier")
         self.assertEqual(out["updatedInput"]["description"], "verifier")  # never the name
         for n, typed, task in ((4, "\u266b-verifier:band fix", "band fix"),
-                               (5, "\u266a-implementer:x y", "x y")):  # no space after ':'
+                               (5, "\u266a-short-refusals:x y",  # the caller's name is kept
+                                "\u266b\u266b\u266a-short-refusals: x y"),
+                               (6, "\u266a-workflow: x", "x")):  # no space after ':'
             threads.declare(S, n, "delta")
             out = self.launch("verifier", "t%d" % (n + 10), description=typed)
             self.assertEqual(out["updatedInput"]["description"], task)
@@ -592,7 +613,7 @@ class WorkflowAgentTypes(Base):
         for script, words in (
                 ("await agent('x', { label: 'y' })", ("line 1", "no agentType")),
                 ("\nawait agent('x')", ("line 2", "no agentType")),
-                ("await agent('x', { agentType: 'novelist' })", ("'novelist'", "not a plaude role")),
+                ("await agent('x', { agentType: 'novelist' })", ("'novelist'", "not a plaude type")),
                 ("await agent('x', { agentType: 'general-purpose' })", ("Generic",)),
                 ("await agent('x', { agentType: kind })", ("cannot resolve",)),
                 ("await agent('x', { agentType })", ("variable",)),
@@ -712,7 +733,7 @@ class WorkflowAgentTypes(Base):
         body = "await agent('x', { agentType: 'writer' })"
         for meta, word in (("", "no name"), ("title: 'a'", "no name"), ("name: x", "literal"),
                            ("name: `a${1}`", "literal"), ("name: 'a' + 'b'", "literal"),
-                           ("name: 'fix'", "must be \u266b\u266b-<task name>"),
+                           ("name: 'fix'", "must be \u266b\u266b-<name>, a name from its task"),
                            ("name: '\u266b-fix'", "must be \u266b\u266b-"),
                            ("name: '\u266b\u266b-plaude-round'", "own name")):
             for extra in ({}, {"resumeFromRunId": "wf_1"}):
@@ -1018,12 +1039,12 @@ class WorkflowCommand(Base):
         for source in ("nowhere", "nowhere.js", "wf_none"):
             self.refused("4", source, "fix-login", words=["Pass"])
         for task in ("plaude-round", "Plaude-Step-Loop", "write-section", "workflow", "a b", "../x"):
-            self.refused("4", self.path, task, words=["fix-login"])
+            self.refused("4", self.path, task, words=["\u266b\u266b-<name>"])
         self.refused("4", self.path, "fix-login", cwd=self.config, words=["project's directory"])
         for meta, kind, word in (("name: 'a', name: 'b'", "'planner'", "keep one"),
                                  ("title: 'a'", "'planner'", "no name"),
                                  ("name: x", "'planner'", "literal"),
-                                 ("name: 'a'", "'novelist'", "not a plaude role"),
+                                 ("name: 'a'", "'novelist'", "not a plaude type"),
                                  ("name: 'a'", "'claude'", "Generic"),
                                  ("name: 'a'", "kind", "cannot resolve")):
             self.script(meta, kind)
@@ -2378,8 +2399,8 @@ class WaitCommand(Base):
                 ("need --task", ("2", "--done", "--after", "5")),
                 ("need --task", ("2", "--task", "--after", "5")),
                 ("need --task", ("2", "--task", " ", "--after", "5")),
-                ("use one of", ("2", "--task", "t", "--after", "5", "--hold", "x")),
-                ("use one of", ("2", "--task", "t", "--after", "5", "--after", "6")),
+                ("only one of", ("2", "--task", "t", "--after", "5", "--hold", "x")),
+                ("only one of", ("2", "--task", "t", "--after", "5", "--after", "6")),
                 ("needs a thread", ("2", "--task", "t", "--after")),
                 ("needs the reason", ("2", "--task", "t", "--hold", ""))):
             with self.subTest(args=args):

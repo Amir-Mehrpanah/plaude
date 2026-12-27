@@ -58,7 +58,7 @@ call uses the printed type too); its `plaude-thread workflow` command. A last li
 install.sh when a type is not installed. With --done, --wait, --task or --close it prints
 only N, then a line `ready: thread 2 "<text>"` for each queued task whose wait it ended.
 
-N's queue holds its running agents (named <glyph>-<role> by hooks/agent-named.py),
+N's queue holds its running agents (named <glyph>-<name> by hooks/agent-named.py),
 workflows and shells, and your own open tasks. When it goes from non-empty to empty, N's
 done sound (N times) plays once: at the SubagentStop of the agent whose end emptied it,
 or at this turn's end when --close or --done emptied it. Then N leaves the band and its
@@ -141,7 +141,7 @@ def main(argv):
         return workflow(session, argv[1:])
     given = [a for a in argv if a in FLAGS]
     if len(given) > 1:
-        sys.stderr.write("plaude-thread: use one of --done, --wait, --task, --close\n")
+        sys.stderr.write("plaude-thread: pass only one of {}\n".format(", ".join(given)))
         return 2
     flag = given[0] if given else None
     value = ""
@@ -163,7 +163,7 @@ def main(argv):
             sys.stderr.write("plaude-thread: --after and --hold need --task \"<text>\"\n")
             return 2
         if len(when) > 1:
-            sys.stderr.write("plaude-thread: use one of --after, --hold\n")
+            sys.stderr.write("plaude-thread: pass only one of {}\n".format(", ".join(when)))
             return 2
         at = argv.index(when[0])
         why = " ".join(argv[at + 1].split()) if at + 1 < len(argv) else ""
@@ -284,7 +284,7 @@ def workflow_copy(session, number, source, task):
     n, cwd = int(number), os.getcwd()
     named = naming_hook()
     agents = named.threadagents
-    why = agents.task_problem(task, cwd)
+    why = agents.task_problem(task, cwd, n)
     if why:
         raise ValueError(why)
     if RUN_ID.fullmatch(source):
@@ -310,7 +310,7 @@ def workflow_copy(session, number, source, task):
     text = text[:a] + threads.glyph(n, threads.muted()) + "-" + task + text[b:]
     # the hook's own pass over the script: N's types, the helper, every refusal
     call = {"tool_name": "Workflow", "tool_input": {"script": text}}
-    why = named.check(call)
+    why = named.check(call, n)
     if not why:
         why, out = named.workflow_input(call, n)
     if why:

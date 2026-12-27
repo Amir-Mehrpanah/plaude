@@ -54,7 +54,7 @@ HOOKS = (
          "hook memory-gate.py"),
     # The one place agents are named: Agent and Workflow calls that would run
     # general-purpose (or claude, or no type) are refused; in the main session each launch
-    # needs a declared thread, a model and runs as <thread glyph>-<role>, one agent per thread,
+    # needs a declared thread, a model and runs as <thread glyph>-<name>, one agent per thread,
     # live or ended; more work there is a Workflow (a SendMessage that would resume an ended
     # agent onto a thread where another one is live or has run is refused too). Its Post events put the launched (or, by
     # SendMessage, resumed) agent on its thread's queue.

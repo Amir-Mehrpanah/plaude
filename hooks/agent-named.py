@@ -9,8 +9,8 @@ PreToolUse, every session:
   included.
   Workflow: denied when the inline script (tool_input.script) or the file at
   tool_input.scriptPath sets agentType to 'general-purpose' or 'claude'.
-  The reason lists the named types in ~/.claude/agents (CLAUDE_CONFIG_DIR honoured), a
-  thread's glyphed copies left out.
+  No refusal lists the types there are: one about a type or a name shows the name's template
+  once, `♫♫-<name>` (threadagents.name_form(); `<thread>-<name>` while no thread is known).
   Every refusal goes through refusal(): what failed, the fix for each, one pointer line to
   the rules (POINTER), under REASON_LIMIT characters.
 
@@ -24,8 +24,10 @@ launching) is refused, and so is one without a session_id or a readable tool_inp
     that declares nothing, it is the thread of the task the notice names, else the latest
     declaration since the user's last message. With none of these the call is denied: run
     `plaude-thread N "<label>"` first.
-  * The agent's name is `<thread glyph>-<role>` (♪ 1, ♫ 2, ♫♪ 3, ♫♫ 4, ♫♫♪ 5 ...), the
-    role being subagent_type, or "workflow" for a Workflow call: e.g. ♫♫-implementer.
+  * The agent's name is `<thread glyph>-<name>` (♪ 1, ♫ 2, ♫♪ 3, ♫♫ 4, ♫♫♪ 5 ...), the
+    name being the one the caller led `description` with (`♫♫-short-refusals: <task>`: any
+    name from the task; given_name()), else subagent_type, or "workflow" for a Workflow
+    call: e.g. ♫♫-implementer. The agent type stays a loaded one: it decides the tools.
     Muted, the glyph is braille dots, as on the band (⠁ 1, ⠃ 2, ⠇ 3, ⡇ 4 ...): ⡇-implementer;
     the agent type (below) stays in notes.
   * Muted or not, the same: mute silences sounds and pop-ups only. A launch that passes
@@ -46,9 +48,10 @@ launching) is refused, and so is one without a session_id or a readable tool_inp
     call whose input a hook changed after its review.
   * Agent: a call that needs a change goes on with updatedInput (no permissionDecision, so
     the permission flow is unchanged). With the thread's own agent type (below), whose
-    name the agent list's first column already shows, `description` is the task only: a leading
-    `<glyph>-<role>` the caller typed is removed (an empty one becomes the role).
-    Without that type (another role, not installed) the name shows nowhere else, so
+    name the agent list's first column already shows, `description` is the task only: that
+    name typed in front is removed (an empty description becomes the role).
+    With a name of the caller's own, or without that type (another role, not installed),
+    the name shows nowhere else, so
     `description` is led by it, `♫♫-implementer: <short task>` (one already led by it is
     kept as is). Only `description` is touched: the Agent
     tool's schema allows no extra key (additionalProperties false), so an unknown `name`
@@ -98,7 +101,7 @@ launching) is refused, and so is one without a session_id or a readable tool_inp
     whose copies of the types are missing takes no Workflow (install.sh writes them). The
     Workflow's own name, ♫♫-workflow, is held on the thread.
   * The workflow's row (row_refusal()): Claude Code's agent list shows a workflow by its
-    script's meta.name, so that must be ♫♫-<task name> (threadagents.name_problem(), which
+    script's meta.name, so that must be ♫♫-<name> (threadagents.name_problem(), which
     refuses a saved workflow's own name as a task name). It is checked, never rewritten.
     The refusal gives the `plaude-thread workflow` command that writes a named copy. A
     resume (resumeFromRunId) alone or with a workflow's name would show the old run's name
@@ -115,7 +118,7 @@ launching) is refused, and so is one without a session_id or a readable tool_inp
   The name is reserved on the thread (threads.reserve(); pending, not yet a task).
 
 PreToolUse on SendMessage (main session, same exemptions): a message to an ended agent
-(tool_input.to: its id or `<glyph>-<role>` name, threads.find_agent()) resumes it on its
+(tool_input.to: its id or `<glyph>-<name>` name, threads.find_agent()) resumes it on its
 thread (threads.resume_target()). It is denied when another agent is live or launching on
 that thread, or another agent or a workflow has run there for its current piece of work
 (threads.resume_conflict()): one agent per thread, more work is a Workflow. An agent id
@@ -128,7 +131,7 @@ until its PostToolUse or PostToolUseFailure drops the reservation (or it lapses)
 
 PostToolUse on SendMessage (main session): a reply that resumed an ended agent
 (tool_response.resumedAgentId) puts it back on its thread's queue (the thread it first
-ran for, else the turn's declaration) under its `<glyph>-<role>` name (its role is kept
+ran for, else the turn's declaration) under its `<glyph>-<name>` name (kept
 past its end, threads.remember()) until its SubagentStop, so it holds the thread like a
 launch; the Stop reads the same from the transcript (threads.resumes()).
 
@@ -253,29 +256,13 @@ SCRIPT_GENERIC = re.compile(r"""agentType\s*:\s*(['"`])(general-purpose|claude)\
 WORKFLOW_ROLE = "workflow"
 
 
-def named_types():
-    """The agent types in <config dir>/agents, plaude's roles first; a thread's own copy
-    (a glyphed name) is left out: a launch names the plain role."""
-    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-    try:
-        names = [n[:-3] for n in os.listdir(os.path.join(home, "agents"))
-                 if n.endswith(".md") and not threadagents.GLYPHED.match(n)]
-    except OSError:
-        names = []
-    return sorted(names, key=lambda name: (name not in threadagents.ROLES, name))
+def reason(what, n, field="lead `description` with"):
+    return "Generic agent: {}. Use a type the declaration printed, and {} {}.".format(
+        what, field, threadagents.name_form(n))
 
 
-def reason(what):
-    have = ""
-    for name in named_types():  # whole names only, as many as fit
-        if len(have) + len(name) > 100:
-            break
-        have += name + ", "
-    return "Generic agent: {}. Use a named role: {}Explore or Plan.".format(what, have)
-
-
-def check(data):
-    """The generic-type refusal, or None."""
+def check(data, n=None):
+    """The generic-type refusal (n: the launch's thread, when known), or None."""
     tool = data.get("tool_name")
     tool_input = data.get("tool_input")
     if not isinstance(tool_input, dict):
@@ -284,9 +271,9 @@ def check(data):
         kind = tool_input.get("subagent_type")
         kind = kind.strip() if isinstance(kind, str) else kind
         if not kind:
-            return rules.tied("role", reason("no subagent_type"))
+            return rules.tied("role", reason("no subagent_type", n))
         if kind in GENERIC:
-            return rules.tied("role", reason("subagent_type " + repr(kind)))
+            return rules.tied("role", reason("subagent_type " + repr(kind), n))
         return None
     if tool == "Workflow":
         script = tool_input.get("script")
@@ -302,7 +289,7 @@ def check(data):
         m = SCRIPT_GENERIC.search(script)
         if m:
             return rules.tied("workflow", reason("the workflow script sets agentType "
-                                                 + repr(m.group(2))))
+                                                 + repr(m.group(2)), n, "set `meta.name` to"))
     return None
 
 
@@ -329,24 +316,35 @@ def thread_type(n, role):
     return name if os.path.isfile(path) and threadagents.ours(path) else None
 
 
-def strip_name(text):
-    """A description without a leading `<glyph>-<role>` (a retried call keeps one)."""
-    return re.sub("^[" + GLYPH_CHARS + r"]+-[^\s:]+:?\s*", "", text or "").strip()
+def led_by(text):
+    """(the name, the task) of a description led by `<glyph>-<name>`; (None, text) without."""
+    m = re.match(r"\s*[" + GLYPH_CHARS + r"]+-([^\s:]+):?", text)
+    return (m.group(1), text[m.end():].strip()) if m else (None, text.strip())
+
+
+def given_name(data):
+    """The name an Agent call's description is led by, whatever its glyph, else None. One
+    that would read as a Workflow's ("workflow") does not count."""
+    text = data["tool_input"].get("description")
+    if data.get("tool_name") != "Agent" or not isinstance(text, str):
+        return None
+    name = led_by(text)[0]
+    return name if name != WORKFLOW_ROLE else None
 
 
 def label(name, tool_input, kind=None):
     """updatedInput for an Agent call named `name`, run as agent type `kind` (the
-    thread's own copy of the role, which the agent list shows) when given. With `kind`
-    the description is the task only (the name is in the first column); without it the
-    description is led by the name."""
+    thread's own copy of the role, which the agent list shows) when given. The description
+    is the task only when `kind` shows the name in the first column, else led by the name."""
     out = dict(tool_input)
     if kind:
         out["subagent_type"] = kind
     given = tool_input.get("description") if isinstance(tool_input.get("description"), str) else ""
-    if kind:  # the first column shows the name: the description is the task only
-        out["description"] = strip_name(given) or name.split("-", 1)[1]
+    own = name.split("-", 1)[1]
+    if kind and own == threadagents.base_role(kind):  # the first column shows the name
+        out["description"] = led_by(given)[1] or own
     elif given.strip() != name and not given.startswith(name + ":"):
-        task = strip_name(given)
+        task = led_by(given)[1]
         out["description"] = name + (": " + task if task else "")
     if os.environ.get("PLAUDE_AGENT_SET_NAME", "").strip() == "1":
         out["name"] = name  # opt-in: only where the Agent tool's schema has `name`
@@ -361,12 +359,19 @@ PLAUDE_TYPE_HELPER = (
     "const plaudeType = (type) => { const own = args && typeof args === 'object' && "
     "args.plaudeTypes; if (!own) return type; const role = String(type || '')"
     ".replace(/^[\\u266a\\u266b\\u2801-\\u28ff]+-/, ''); if (!Object.prototype.hasOwnProperty.call(own, role)) "
-    "throw new Error(`agentType ${JSON.stringify(type)} is not a plaude role: "
-    "${Object.keys(own).join(', ')}`); return own[role] }")
+    "throw new Error(`agentType ${JSON.stringify(type)} is not a plaude type. Use one that "
+    "plaude-thread printed; a name from the task, <thread>-<name>, goes in meta.name`); "
+    "return own[role] }")
 TYPES_ARG = "plaudeTypes"
 WORKFLOW_HOW = ("An inline script may use a literal role, agentType: 'implementer' (the plaudeType "
                 "helper is added); a scriptPath script must carry the helper line of "
                 "workflows/plaude-step-loop.js and use plaudeType('implementer').")
+
+
+def type_how(n):
+    """The fix of an agentType plaude does not know."""
+    return "Use one the declaration printed; the workflow's meta.name is {}.".format(
+        threadagents.name_form(n))
 
 
 def thread_types(n):
@@ -384,8 +389,8 @@ def workflow_source(data):
     tool_input = data["tool_input"]
     given = [k for k in SCRIPT_KEYS if tool_input.get(k) not in (None, "")]
     if len(given) > 1:  # Claude Code prefers scriptPath: the hook would check another script
-        return None, None, ("it sets {} together; pass exactly one of script, scriptPath "
-                            "and name".format(" and ".join(given)))
+        return None, None, ("it sets {} together; pass exactly "
+                            "one".format(" and ".join(given)))
     script = tool_input.get("script")
     if isinstance(script, str) and script:
         return "script", script, None
@@ -493,7 +498,7 @@ def names_map(nc, code, literals):
     return None
 
 
-def agent_types_in(src, types):
+def agent_types_in(src, types, n=None):
     """(deny reason, rewritten src) for a workflow script: every agent() call passes, as its
     second and last argument, one plain object literal whose single agentType entry is a
     literal plaude role (rewritten to the thread's own type) or plaudeType(<literal or
@@ -603,9 +608,8 @@ def agent_types_in(src, types):
             value = src[lit[0] + 1:lit[1] - 1]
             role = threadagents.base_role(value.strip())
             if role not in types:
-                return ("the agent() call on line {} sets agentType {!r}, not a plaude role. Use "
-                        "one of {}.".format(line, clip(value, 40),
-                                            ", ".join(sorted(threadagents.ROLES)))), src
+                return ("the agent() call on line {} sets agentType {!r}, not a plaude type. {}"
+                        .format(line, clip(value, 40), type_how(n))), src
             if value != types[role]:
                 edits.append((lit[0] + 1, lit[1] - 1, types[role]))
             continue
@@ -656,7 +660,7 @@ def workflow_input(data, n):
             return "Workflow refused: " + why + ".", None
         if src is not None:
             try:
-                why, new = agent_types_in(with_helper(src) if how == "script" else src, types)
+                why, new = agent_types_in(with_helper(src) if how == "script" else src, types, n)
             except Exception as exc:  # fail closed: an unchecked script would run unnamed agents
                 return ("Workflow refused: the agent-type check of the workflow script could not "
                         "run ({}: {}). Try again; if it keeps failing, tell the user.".format(
@@ -689,8 +693,8 @@ def workflow_input(data, n):
         for stage, st in sorted(stages.items()):
             kind = st.get("agentType") if isinstance(st, dict) else None
             if isinstance(kind, str) and threadagents.base_role(kind.strip()) not in types:
-                return ("Workflow refused: args.stages.{}.agentType {!r} is not a plaude role. "
-                        "Use one of {}.".format(clip(stage, 40), clip(kind, 40), ", ".join(types))), None
+                return ("Workflow refused: args.stages.{}.agentType {!r} is not a plaude type. "
+                        "{}".format(clip(stage, 40), clip(kind, 40), type_how(n))), None
     if needs_map:
         out["args"] = dict(args, **{TYPES_ARG: types})
     return None, out
@@ -710,8 +714,8 @@ def row_refusal(data, n):
     resume = resume if isinstance(resume, str) else ""
     more = " with resumeFromRunId" if resume else ""
     if resume and how not in ("script", "scriptPath"):
-        return rules.tied("name", "Workflow refused: a resume must pass a script named for its "
-                          "thread and task. " + copy_command(n, shlex.quote(resume), more))
+        return rules.tied("name", "Workflow refused: a resume must pass a script named "
+                          + threadagents.name_form(n) + ". " + copy_command(n, shlex.quote(resume), more))
     if src is None:
         return rules.tied("name", "Workflow refused: it names no script. "
                           + copy_command(n, "<saved name | path | run id>"))
@@ -722,8 +726,8 @@ def row_refusal(data, n):
     names = threadagents.meta_names(src)
     if how == "script" or len(names) != 1 or names[0] is None:  # the command needs one name
         return rules.tied("name", "Workflow refused: " + why + ".")
-    return rules.tied("name", "Workflow refused: its row would not show thread {} and its task. "
-                      .format(n) + copy_command(n, shlex.quote(tool_input[how]), more))
+    return rules.tied("name", "Workflow refused: its meta.name must be {}. "
+                      .format(threadagents.name_form(n)) + copy_command(n, shlex.quote(tool_input[how]), more))
 
 
 def copy_command(n, source, more=""):
@@ -755,7 +759,7 @@ def name_launch(data):
             row = row_refusal(data, n)
             if row:
                 return row, None
-        name, taken = threads.reserve(record, n, role, data.get("tool_use_id") or "",
+        name, taken = threads.reserve(record, n, given_name(data) or role, data.get("tool_use_id") or "",
                                       done_tools=done_tools,
                                       workflow=data["tool_name"] == "Workflow")
         if name is None:
@@ -801,22 +805,21 @@ def current_note(record, n):
 def launch_problems(data):
     """Every launch requirement this main-session Agent/Workflow call misses, as one
     refusal (generic type, no model, no thread declared), or None."""
-    problems = []
-    why = check(data)
+    problems, n = [], None
+    try:
+        n = threads.turn_thread(threads.load(data["session_id"]), transcript_state(data)[0])
+        no_thread = n is None
+    except Exception:
+        no_thread = False
+    why = check(data, n)
     if why:
         problems.append(why)
     why = no_model(data)
     if why:
         problems.append(why)
-    if problems:
-        try:
-            record = threads.load(data["session_id"])
-            if threads.turn_thread(record, transcript_state(data)[0]) is None:
-                problems.append(rules.tied("thread", NO_THREAD))
-        except Exception:
-            pass
-        return rules.joined(problems)
-    return None
+    if problems and no_thread:
+        problems.append(rules.tied("thread", NO_THREAD))
+    return rules.joined(problems)
 
 
 def no_model(data):

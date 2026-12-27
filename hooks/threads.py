@@ -8,7 +8,7 @@ and the orchestrator's own open tasks (`plaude-thread <N> --task "<text>"` with 
 or `--hold`, what it waits for; closed by `--close "<text>"`; `--done` closes them all). The thread is finished exactly when its
 queue goes from non-empty to empty (drain()); `--wait` parks it on the user. This module
 keeps that record and answers, from hook payloads, which threads are complete
-(completed()) and which have stalled (idle()). It also names agents: `<glyph>-<role>`,
+(completed()) and which have stalled (idle()). It also names agents: `<glyph>-<name>`,
 one agent per thread and piece of work (reserve(), worker(), used by hooks/agent-named.py).
 
 Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload's
@@ -67,9 +67,10 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
   done      ids already finished: never recorded, nor sounded, again.
   owners    {task id: N}: the thread each task first ran for, kept after it ends, so a
             SendMessage that resumes an ended agent puts it back on that thread.
-  names     {task id: agent name}: the `<glyph>-<role>` of each tracked agent (bind(); a
+  names     {task id: agent name}: the `<glyph>-<name>` of each tracked agent (bind(); a
             resumed agent gets its name back on its thread, attribute()).
-  roles     {task id: role}: each named agent's role, kept after it ends, so a resume
+  roles     {task id: name}: each named agent's name without its glyph (one from its
+            task, else its role), kept after it ends, so a resume
             restores its name and holds its thread (one agent per thread).
   workers   {"N": {"id", "name"}}: the agent or workflow that last ran on thread N for its
             current piece of work, live or ended (worker()): outside a Workflow nothing
@@ -1441,7 +1442,8 @@ def kept(data, n=None):
 
 
 def agent_name(n, role, muted=None):
-    """The visible name of a `role` agent on thread n: `<glyph>-<role>`, e.g. ♫♫-implementer,
+    """The visible name of an agent on thread n: `<glyph>-<role>`, `role` being its role or
+    the name its launch gave (♫♫-short-refusals), e.g. ♫♫-implementer,
     or ⡇-implementer while muted (threadsound.glyph(); `muted` None reads the flag). A name
     keeps the form it was given at launch."""
     return threadsound.glyph(n, muted) + "-" + role
@@ -1705,7 +1707,7 @@ def reserve_resume(data, agent, n, tool, now=None, done_tools=()):
 
 
 def find_agent(data, to):
-    """The task id a SendMessage `to` names: a known agent id, else the `<glyph>-<role>`
+    """The task id a SendMessage `to` names: a known agent id, else the `<glyph>-<name>`
     name of a tracked or ended named agent (the most recent), else None."""
     if not isinstance(to, str) or not to.strip():
         return None

@@ -318,8 +318,8 @@ class Examples(test_thread_turns.Session):
             saved = self.printed(command, "plaude-step-loop", {"parent": "r"})
             self.workflow(saved, "w%d1" % n)
             self.workflow(self.printed(command, saved["scriptPath"]), "w%d2" % n)
-            name = self.example("<glyph>-<task-name>").replace("<glyph>", glyph).replace(
-                "<task-name>", "docs")
+            name = self.example("<glyph>-<name>").replace("<glyph>", glyph).replace(
+                "<name>", "docs")
             script = ("export const meta = { name: '%s', description: 'd' }\n"
                       "return await agent('x', { agentType: '%s' })\n"
                       % (name, types["plaudeTypes"]["verifier"]))
