@@ -433,7 +433,7 @@ class QueueNotice(Session):
         self.user(self.notice("w1"))
         text = self.prompted(self.notice("w1"))
         self.assertIn("2 write docs (ready: thread 1, alpha, finished)", text)
-        for way in ("Launch it", "--close", "--hold", "--wait"):
+        for way in ("SendMessage", "--close", "--hold", "--wait"):
             self.assertIn(way, text)
         self.assertLess(len(text), 400)
         self.assertEqual(threads.completed(threads.load(S)), [1])  # it rings at the Stop

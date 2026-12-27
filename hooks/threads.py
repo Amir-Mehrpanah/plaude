@@ -1270,8 +1270,8 @@ def queue_notice(data, named):
         lines = ["Queued tasks: {}. See `plaude-thread list`.".format(counts)]
     else:
         lines = ["Queued tasks not started:"]
-    ways = ("Launch it on its thread, or run `plaude-thread N` with `--close \"<task>\"`, "
-            "`--task \"<task>\" --hold \"<why>\"`, or `--wait \"<what you need>\"` for the user.")
+    ways = ("Launch, SendMessage or Workflow on N, or `plaude-thread N` with `--close \"<task>\"`, "
+            "`--task \"<task>\" --hold \"<why>\"` or `--wait \"<what you need>\"`.")
     if len(tasks) <= NOTICE_TASKS:
         room = (NOTICE_MAX - 1 - len(MARKER) - len(lines[0]) - len(ways) - 2) // len(tasks)
         lines += task_lines(data, tasks, room - 1)  # and its newline
@@ -2034,7 +2034,8 @@ def listing(data, queues=False, marks=False, is_muted=None):
 
 
 BLOCK_MAX = 400      # a Stop block's text stays under this many characters
-RULE_POINTER = ('Rule: "Thread sounds (plaude)" in the session-start context; '
+# "Ending" is a rule of templates/launch-rules.md, whose heading the session sees
+RULE_POINTER = ('Rule: "Ending" in "Before you launch any agent" (session start); '
                 "live threads: `plaude-thread list`.")
 
 

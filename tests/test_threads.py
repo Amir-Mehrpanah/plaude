@@ -2553,7 +2553,10 @@ class Injection(Base):
         with open(os.path.join(ROOT, "templates", "thread-sounds.md"), encoding="utf-8") as h:
             self.assertLessEqual(len(h.read().strip().splitlines()), 6)
         with open(os.path.join(ROOT, "templates", "launch-rules.md"), encoding="utf-8") as h:
-            self.assertLessEqual(len(h.read()), 2000)  # inside Claude Code's 2 KB preview
+            text = h.read()
+        self.assertLessEqual(len(text), 2000)  # inside Claude Code's 2 KB preview
+        self.assertIn("## Before you launch any agent", text)  # threads.RULE_POINTER names
+        self.assertIn("**Ending.**", text)                      # both
 
 
 if __name__ == "__main__":

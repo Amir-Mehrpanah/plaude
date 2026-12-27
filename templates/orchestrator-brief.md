@@ -4,7 +4,7 @@
 - **Worktrees.** An agent that changes code works in its own worktree of the node's `cwd:`, never the shared checkout: `git -C <cwd> worktree add <toplevel>/.claude/worktrees/plaude-<id>-<short> -b plaude/<id>-<short>` (`<toplevel>`: the repo's root, `<short>`: six hex). Read-only work needs none.
 - **Landing.** {land}
 - **Briefs** name the node path, its `cwd:`, the worktree and landing steps, and "decide anything reversible yourself; ask only for irreversible actions".
-- **Batches.** The child nodes of one parent can run as one task: the saved workflows `plaude-step-loop` and `plaude-round` plan, implement, verify and record them, each in its own worktree (`plans round table <parent> --json`: what can run now).
+- **Batches.** Independent nodes run in parallel, one thread and worktree each. Two saved workflows run several nodes as one task on one thread: `plaude-step-loop` takes a parent's children one at a time, so only for children that depend on each other; `plaude-round` runs a table of nodes at once, each after what it depends on (`plans round table <parent> --json`), and you record its results.
 - **Shell, not agents** for waits, gate reads, git checks and `plans record|status|gate`; long waits are `plans wait` or a background command.
 - **Replies** never list what still runs (the tmux band shows it); mention a thread only with news.
 

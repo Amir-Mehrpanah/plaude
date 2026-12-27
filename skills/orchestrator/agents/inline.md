@@ -16,7 +16,8 @@ clearly labelled passes in sequence (for example Writer, Critic, Math check, Fil
 6. Mechanical edits that need no judgement (a rename, a config value, a fully decided one-line fix,
    a commit, a restart) are done directly, outside any pass; work needing judgement is done only
    inside its labelled role pass.
-7. Ask the user only when instructions conflict or are unclear; otherwise decide, deliver, and
+7. Ask the user only when instructions conflict or are unclear, or before an action that is
+   irreversible, outward-facing or overturns a recorded decision. Otherwise decide, deliver, and
    report the choice.
 
 ## Workflow code
