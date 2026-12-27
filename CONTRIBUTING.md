@@ -17,6 +17,8 @@ agent, and posts it after your yes.
   Only admins can merge, and GitHub calls it a bypass of the rules: look that the checks are green first.
 - On the issue the owner can also ask to bring the beta up to date with `agentic-cicd`, or to undo a change that is
   merged: the agent opens a pull request for that.
+- After a pull request is closed without merging, the next change starts anew from the base, unless the owner asks for
+  the dropped work back.
 - **A bug in a beta** goes in a comment on that beta's issue: `beta-12` belongs to issue 12.
 - If two betas change the same lines, the owner decides which goes first.
 - Issues run side by side. Comments on one issue are handled one after another.

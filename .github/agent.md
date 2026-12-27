@@ -37,12 +37,19 @@ it printed. Write the text of a pull request or comment to a file in the issue f
 
 Take the first case that fits:
 
-- **The request is to undo what is merged:** if the issue has an open pull request, ask the owner to merge or close
+Look up the issue's pull requests before you choose (step 1 below). One closed without merging is dropped: its work
+counts as not built, and an OK given before it was closed no longer counts.
+
+- **The request is to change what an open pull request titled `Revert issue #<issue>: ` does**, or to undo more or less:
+  change that pull request as asked, from step 1 below. To undo more, `git revert` those merged commits too; to undo
+  less, `git revert` the commit that undid them.
+- **The request is to undo what is merged:** if the issue has another open pull request, ask the owner to merge or close
   it first and stop. Else make the issue's branch (below) anew from the base branch and `git revert` the issue's
-  merged commits (below), newest first, or only those the owner names. Title the pull request
-  `Revert issue #<issue>: <what>`, with a line `This reverts commit <full hash>.` in the text for each.
+  merged commits (below), newest first, or only those the owner names. Then go on at step 2 below.
 - **The request is to bring the beta up to date, or to solve its conflicts:** merge `origin/<base branch>` into the
-  issue's branch, then go on at step 3 below.
+  issue's branch, then go on at step 3 below. If no pull request is open, say so on the issue and stop.
+- **The request is to bring dropped work back:** make the issue's branch anew from that pull request (step 1 below),
+  merge `origin/<base branch>` into it, make any change the owner asks for with it, and go on at step 2 below.
 - **The request is a question:** answer it on the issue and stop.
 - **A feature not built yet, and the owner has not OK'd your latest proposal in a comment after it:** comment in a
   few lines what you would build, with what the owner asked to change, ask for the OK and stop. This
@@ -62,18 +69,24 @@ the issue and stop.
 ## The change
 
 1. The issue has one branch, `beta-<issue>`, with one open pull request to the base branch. Look for both:
-   `git ls-remote origin beta-<issue>` and `gh pr list --head beta-<issue> --state all --json number,state,isCrossRepository`.
+   `git ls-remote origin beta-<issue>` and `gh pr list --head beta-<issue> --state all --json number,title,state,closedAt,isCrossRepository`.
    Ignore a pull request with `isCrossRepository` true: it is someone else's.
+   - An open pull request: add your commits to its branch.
    - No branch: make it from `origin/<base branch>`.
-   - A branch whose newest pull request is merged, or any branch left when you undo: `git push origin --delete beta-<issue>`, then make it anew.
-   - Else add your commits to it. Never force a push.
+   - A branch whose newest pull request is merged or closed, or any branch left when you start to undo:
+     `git push origin --delete beta-<issue>`, then make it anew from `origin/<base branch>`, without its old commits.
+   - A branch that never had a pull request: add your commits to it.
+   Only to bring dropped work back, make it from that pull request instead, after deleting any branch left:
+   `git fetch origin pull/<number>/head`, then `git switch -c beta-<issue> FETCH_HEAD`. Never force a push.
    Before any other work, push the branch: `git push -u origin beta-<issue>`. If GitHub refuses the push, comment on
    the issue what it said and stop: the work would be lost with this run.
 2. Change only what the issue needs. Update the README part that describes it.
 3. Run `sh tests/run.sh` until it passes. Never weaken or skip a test to get there.
-4. Push the branch. If it has no open pull request, open one to the base branch, titled `Issue #<issue>: <what>`, with
-   `Closes #<issue>` in the text (`Refs #<issue>` if it undoes something). Else edit its title and text to fit the
-   whole change. They become the commit when the owner merges, and undoing finds the commit by that title.
+4. Push the branch. If it has no open pull request, open one to the base branch. Else edit its title and text to fit the
+   whole change. They become the commit when the owner merges, and undoing finds commits by them, so in every round:
+   - A pull request that undoes merged commits is titled `Revert issue #<issue>: <what>`. Its text has `Refs #<issue>`
+     and, for each commit it undoes, a line `This reverts commit <full hash>.`
+   - Any other is titled `Issue #<issue>: <what>`, with `Closes #<issue>` in the text.
 5. Wait up to 20 minutes for the checks and fix what fails. You cannot push changes to `.github/workflows/`: put them
    in a comment for the owner.
 6. Never merge a pull request, and push to no branch but `beta-<issue>`: the owner merges.

@@ -66,6 +66,21 @@ class AgenticCicd(unittest.TestCase):
         for name in ("agent.md", "workflows/agent.yml"):
             self.assertNotIn("gh pr merge", (out / "repo" / ".github" / name).read_text(encoding="utf-8"))
 
+    def test_a_revert_keeps_its_title_and_dropped_work_stays_dropped(self):
+        brief = (self.fill(SHOP) / "repo" / ".github" / "agent.md").read_text(encoding="utf-8")
+        push = brief[brief.index("\n4. Push the branch."):brief.index("\n5. Wait")]
+        for text in ("titled `Revert issue #<issue>: <what>`", "`This reverts commit <full hash>.`",
+                     "titled `Issue #<issue>: <what>`"):
+            self.assertIn(text, push)  # the step every round goes through
+        self.assertIn("newest pull request is merged or closed", brief)
+        self.assertLess(brief.index("open pull request titled `Revert issue"), brief.index("to undo what is merged:**"))
+
+    def test_a_merge_from_chat_checks_the_base_and_not_the_author(self):
+        answer = (SKILL / "task" / "answer.md").read_text(encoding="utf-8")
+        fields = re.search(r"gh pr list .*--json (\S+)`", answer)[1].split(",")
+        self.assertLessEqual({"baseRefName", "isCrossRepository", "headRefOid"}, set(fields))
+        self.assertNotIn("author", fields)  # gh names a bot app/<name>, not <name>[bot]
+
     def test_the_brief_and_the_workflow_list_the_same_commands(self):
         repo = self.fill(SHOP) / "repo" / ".github"
         allowed = re.findall(r'(?m)^ {12}--allowedTools "Bash\((.*)\)"$',
