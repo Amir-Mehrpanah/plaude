@@ -1,6 +1,6 @@
 """fill.py <values.json> <out dir>: the templates with [[NAME]] replaced by the project's values.
 <out>/repo mirrors the repository, <out>/rulesets is for gh api. A list fills a line of its own, one line an item.
-BASE is the branch each beta-<issue> starts from and is merged into, normally MAIN: to move it, change that value.
+BASE is the branch each beta-<issue> starts from and is merged into, main if left out.
 In YAML and JSON a text is escaped for the double quotes its template puts around it."""
 import json
 import pathlib
@@ -11,11 +11,11 @@ TEMPLATES = pathlib.Path(__file__).resolve().parent.parent / "templates"
 # What agent.md needs in every project. After TEST and AGENT_COMMANDS, it is the list in both agent.md and agent.yml.
 COMMANDS = ["git *", "date *", "sleep *", "gh pr create *", "gh pr edit *", "gh pr list *", "gh pr view *",
             "gh pr checks *", "gh pr merge --squash --match-head-commit *",
-            "gh pr merge --merge --match-head-commit *", "gh run list *", "gh run view *", "gh issue comment *"]
+            "gh run list *", "gh run view *", "gh issue comment *"]
 COMMAND = r"""[\w./][^'"`,;&|<>()$\\\n]*"""  # stands in the agent's --allowedTools
 BRANCH = r"[\w./@+-]+"  # stands in shell commands
 LISTS = {"AGENT_COMMANDS", "AGENT_SETUP", "BUG_FIELDS", "CHECKS", "PROTECTED", "TEST_MATRIX", "TEST_SETUP"}
-TEXTS = {"BASE": BRANCH, "FORM_NOTE": ".+", "MAIN": BRANCH, "PROJECT": ".+", "MODEL": r"[\w.-]+",
+TEXTS = {"BASE": BRANCH, "FORM_NOTE": ".+", "PROJECT": ".+", "MODEL": r"[\w.-]+",
          "OWNER": r"[\w-]+",  # stands in a workflow expression
          "TEST": COMMAND}
 
@@ -36,10 +36,9 @@ def check(values):
 
 def fill(text, values, quoted):
     checks = [json.dumps({"context": name, "integration_id": 15368}) for name in values["CHECKS"]]  # 15368: GitHub Actions
-    branches = [json.dumps("refs/heads/" + name) for name in dict.fromkeys([values["BASE"], values["MAIN"]])]
     commands = [values["TEST"]] + values["AGENT_COMMANDS"] + COMMANDS
     values = dict(values, CHECKS=[check + "," for check in checks[:-1]] + checks[-1:],
-                  BRANCHES=[name + "," for name in branches[:-1]] + branches[-1:], COMMANDS=commands,
+                  COMMANDS=commands,
                   ALLOWED=[f'--allowedTools "Bash({command})"' for command in commands])
     text = re.sub(r"(?m)^( *)\[\[([A-Z_]+)\]\]\n",
                   lambda m: "".join((m[1] + line).rstrip() + "\n" for line in values[m[2]]), text)
@@ -47,7 +46,7 @@ def fill(text, values, quoted):
 
 
 if __name__ == "__main__":
-    given = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+    given = {"BASE": "main", **json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))}
     check(given)
     for source in sorted(p for p in TEMPLATES.rglob("*") if p.is_file()):
         target = pathlib.Path(sys.argv[2]) / source.relative_to(TEMPLATES)

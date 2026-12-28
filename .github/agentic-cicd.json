@@ -1,8 +1,7 @@
 {
   "PROJECT": "plaude",
   "OWNER": "Amir-Mehrpanah",
-  "BASE": "agentic-cicd",
-  "MAIN": "main",
+  "BASE": "main",
   "TEST": "sh tests/run.sh",
   "AGENT_COMMANDS": [
     "python3 tests/*"

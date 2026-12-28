@@ -12,14 +12,14 @@ agent, and posts it after your yes.
 - **Feature:** it comments what it would build and waits for the owner's OK in a comment.
 - Each issue has its own branch, `beta-<issue number>`: `[[BASE]]` plus this one change, with a pull request to
   `[[BASE]]`. When the tests pass, the agent comments how to try it.
-- The owner tries it, then replies with a change, or with "ok": the agent merges it into `[[BASE]]` (squash) once every
-  check passed. "merge with [[MAIN]]" also brings everything merged so far to `[[MAIN]]`. Any plain wording does.
-  Closing the pull request drops the change. The owner can also merge with the button or by asking Claude in a chat.
-- The agent merges only on such a reply, and only what was there when it was written. If GitHub refuses, because of a
+- Betas stay open side by side for as long as the owner likes. They try one, then reply with a change, or with
+  "merge with [[BASE]]" in any plain wording: the agent merges that one pull request (squash) once every check passed. A bare
+  "ok" does not merge. Closing the pull request drops the change. The owner can also merge with the button or by asking Claude in a chat.
+- The agent merges only what was there when the owner asked. If GitHub refuses, because of a
   workflow file or a file in `.github/CODEOWNERS`, it says what the owner must do.
 - On the issue the owner can also ask to bring the beta up to date with `[[BASE]]`, or to undo a change that is
   merged: the agent opens a pull request for that.
-- After a pull request is closed without merging, the next change starts anew from the base, unless the owner asks for
+- After a pull request is closed without merging, the next change starts anew from `[[BASE]]`, unless the owner asks for
   the dropped work back.
 - **A bug in a beta** goes in a comment on that beta's issue: `beta-12` belongs to issue 12.
 - If two betas change the same lines, the owner decides which goes first.
@@ -33,4 +33,4 @@ with an error: read it again, then remove the label and add it again.
 
 The skill `agentic-cicd` sets this up, changes it and switches it off. The files in `.github/` come from its
 templates and the values in `.github/agentic-cicd.json`: change a value or a template and fill them again.
-`BASE` there is the branch the betas start from, now `[[BASE]]`. It is normally the main branch; to move it, change that value.
+`BASE` there is the branch the betas start from and are merged into, `[[BASE]]`.

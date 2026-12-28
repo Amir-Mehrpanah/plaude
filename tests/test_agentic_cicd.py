@@ -13,7 +13,7 @@ import notifyguard  # noqa: F401  (stub notifier and sound player for every test
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills" / "agentic-cicd"
 VALUES = ROOT / ".github" / "agentic-cicd.json"
-SHOP = {"PROJECT": "shop", "OWNER": "ann", "BASE": "next", "MAIN": "trunk", "TEST": "npm test",
+SHOP = {"PROJECT": "shop", "OWNER": "ann", "BASE": "trunk", "TEST": "npm test",
         "AGENT_COMMANDS": ["npm run *", "node --test *"], "MODEL": "sonnet",
         "CHECKS": ["tests", "lint"], "AGENT_SETUP": [], "TEST_MATRIX": [], "TEST_SETUP": [],
         "PROTECTED": ["/package.json @ann"], "FORM_NOTE": "Be brief.", "BUG_FIELDS": []}
@@ -47,7 +47,7 @@ class AgenticCicd(unittest.TestCase):
         for word in ("plaude", "Mehrpanah", "tests/run.sh", "[[", "python", "Python", "opus"):
             self.assertNotIn(word, text)
         base = self.ruleset(out)
-        self.assertEqual(base["conditions"]["ref_name"]["include"], ["refs/heads/next", "refs/heads/trunk"])
+        self.assertEqual(base["conditions"]["ref_name"]["include"], ["refs/heads/trunk"])
         self.assertEqual([c["context"] for r in base["rules"] if r["type"] == "required_status_checks"
                           for c in r["parameters"]["required_status_checks"]], ["tests", "lint"])
 
@@ -55,22 +55,29 @@ class AgenticCicd(unittest.TestCase):
         self.assertEqual([p.name for p in (out / "rulesets").iterdir()], ["base.json"])
         return json.loads((out / "rulesets" / "base.json").read_text(encoding="utf-8"))
 
-    def test_the_main_branch_can_be_the_base(self):
-        base = self.ruleset(self.fill(dict(SHOP, BASE="trunk")))
-        self.assertEqual(base["conditions"]["ref_name"]["include"], ["refs/heads/trunk"])
+    def test_the_base_is_main_if_left_out(self):
+        base = self.ruleset(self.fill({name: value for name, value in SHOP.items() if name != "BASE"}))
+        self.assertEqual(base["conditions"]["ref_name"]["include"], ["refs/heads/main"])
 
     def test_the_agent_merges_only_by_a_checked_pull_request(self):
         out = self.fill(SHOP)
         base = self.ruleset(out)
         rules = {r["type"]: r.get("parameters") for r in base["rules"]}
         self.assertEqual(set(rules), {"deletion", "non_fast_forward", "pull_request", "required_status_checks"})
-        self.assertEqual(rules["pull_request"]["allowed_merge_methods"], ["squash", "merge"])
+        self.assertEqual(rules["pull_request"]["allowed_merge_methods"], ["squash"])
         self.assertTrue(rules["pull_request"]["require_code_owner_review"])
         self.assertEqual([a["actor_type"] for a in base["bypass_actors"]], ["RepositoryRole"])
         flow = (out / "repo" / ".github" / "workflows" / "agent.yml").read_text(encoding="utf-8")
-        self.assertEqual(re.findall(r"gh pr merge [^)]*", flow), ["gh pr merge --squash --match-head-commit *",
-                                                                  "gh pr merge --merge --match-head-commit *"])
-        self.assertIn('MAIN: "trunk"', flow)
+        self.assertEqual(re.findall(r"gh pr merge [^)]*", flow), ["gh pr merge --squash --match-head-commit *"])
+
+    def test_only_a_request_to_merge_merges(self):
+        brief = (self.fill(SHOP) / "repo" / ".github" / "agent.md").read_text(encoding="utf-8")
+        cases = [case for case in brief.split("\n- **") if "go to Merging below" in case]
+        self.assertEqual(len(cases), 1)
+        self.assertIn('"merge with trunk"', cases[0])
+        self.assertNotIn('"ok"', cases[0])
+        self.assertRegex(brief, r'only an "ok" or praise, and no proposal or question of yours waits for it:\*\* merge nothing')
+        self.assertIn('replying "merge with trunk" puts this change on `trunk`', brief)
 
     def test_a_run_belongs_to_the_owners_issue_or_its_own_pull_request(self):
         flow = (self.fill(SHOP) / "repo" / ".github" / "workflows" / "agent.yml").read_text(encoding="utf-8")
@@ -151,8 +158,8 @@ class AgenticCicd(unittest.TestCase):
     def test_a_value_of_the_wrong_kind_stops_with_its_name(self):
         for name, value in (("PROTECTED", "/package.json @ann"), ("CHECKS", "tests"), ("BUG_FIELDS", None),
                             ("AGENT_COMMANDS", ["*"]), ("AGENT_COMMANDS", ["make a, b"]), ("MODEL", "opus --x"),
-                            ("BASE", "it's"), ("MAIN", "a$(id)"),
-                            ("PROJECT", ["shop"]),("TEST", 'npm test "a"'), ("OWNER", "@ann")):
+                            ("BASE", "it's"), ("BASE", "a$(id)"),
+                            ("PROJECT", ["shop"]), ("TEST", 'npm test "a"'), ("OWNER", "@ann")):
             with self.subTest(name), tempfile.TemporaryDirectory() as out:
                 given = pathlib.Path(out) / "values.json"
                 given.write_text(json.dumps(dict(SHOP, **{name: value})), encoding="utf-8")
