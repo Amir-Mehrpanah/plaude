@@ -352,6 +352,34 @@ class LogCommand(Base):
         self.assertEqual(said.count(" ERROR "), 4, said)
         self.assertNotIn("typo", said)
 
+    def first_line(self, tools):
+        shown = io.StringIO()
+        with mock.patch.object(plantui, "__file__", os.path.join(tools, "plantui.py")), \
+                contextlib.redirect_stdout(shown):
+            plantui.show_log([])
+        return shown.getvalue().splitlines()[0]
+
+    def test_the_beta_is_named_only_while_it_is_checked_out(self):
+        tools = os.path.join(self.base, "tools")
+        os.mkdir(tools)
+
+        def git(*args):
+            return subprocess.run(["git", "-C", tools, "-c", "user.name=t", "-c", "user.email=t@t",
+                                   *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, encoding="utf-8",
+                                  check=True).stdout.strip()
+
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "one")
+        commit = git("rev-parse", "--short=12", "HEAD")
+        self.assertEqual(self.first_line(tools), "plaude: " + commit)
+        git("switch", "-q", "--detach", "HEAD")
+        git("config", "plaude.beta", "beta-3")
+        self.assertEqual(self.first_line(tools), "plaude: {} beta-3".format(commit))
+        # Back on a branch by hand: the old setting no longer names what is installed.
+        git("switch", "-q", "main")
+        self.assertEqual(self.first_line(tools), "plaude: " + commit)
+
     def test_no_tree_no_tmux_no_git(self):
         shutil.rmtree(self.config)
         done = self.plaude("--log", PATH=self.sockets)
