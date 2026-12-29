@@ -245,7 +245,8 @@ SEED_WRITE = (
 SEED_NEW_ROOT = (
     "Write a new root plan in {dir} for project `{project}`. Ask me what it is for, "
     "then use the planner agent to write it -- a root declares `plan:` and "
-    "`project:` and no `parent:`."
+    "`project:`, no `parent:`, and `cwd:` with the project's folder; ask me for "
+    "that folder unless another root of the project names it."
 )
 SEED_NEW_CHILD = (
     "Write a new plan in {dir} as a child of `{parent}` -- read {path} first, so "
@@ -267,7 +268,8 @@ SEED_NEW_PROJECT = (
     "Write a new root plan in a new directory {dir}/<project>/ named for the "
     "project, which has none yet. Ask me which project it starts and what it is "
     "for, then use the planner agent to write it -- a root declares `plan:` and "
-    "`project:` and no `parent:`."
+    "`project:`, no `parent:`, and `cwd:` with the project's folder; ask me for "
+    "that folder unless another root of the project names it."
 )
 # `c` drives both halves: the running session writes the record, then a fresh one
 # picks that record up. Single-line on purpose -- it is typed into the input box.
@@ -1045,11 +1047,63 @@ def plan_cwd(plan, default):
     return plantree.plan_cwd(plan, default) or os.path.expanduser(default)
 
 
+def top_root(plans, plan):
+    top, seen = plan, set()
+    while top.get("parent") in plans and top["plan"] not in seen:
+        seen.add(top["plan"])
+        top = plans[top["parent"]]
+    return top
+
+
+def project_root(plans, plan):
+    """The root plan whose `cwd:` is the project folder: the first root of the plan's
+    project that has one, else the first root. None when the project has no root."""
+    project = plan.get("project")
+    roots = [root for root in plantree.roots_of(plans)
+             if project and root.get("project") == project]
+    return next((root for root in roots if root.get("cwd")), roots[0] if roots else top_root(plans, plan))
+
+
+def project_folder(plans, plan):
+    """The project folder a plan's sessions share, or "" when no root names a usable one."""
+    root = project_root(plans, plan) if plan else None
+    return plantree.plan_cwd(root) if root else ""
+
+
+def shared_cwd(plans, plan):
+    """Where a plan without `cwd:` starts: its own root's `cwd:`, else the project folder."""
+    return (plantree.plan_cwd(top_root(plans, plan)) if plan else "") or project_folder(plans, plan)
+
+
+def folder_problem(plans, plan):
+    """One line saying why a session on `plan` has no directory to start in, or None."""
+    root = project_root(plans, plan)
+    if not root.get("cwd"):
+        return "{} has no project folder -- add `cwd: <folder>` to {}".format(
+            root.get("project") or root["plan"], root["path"])
+    for owner in (root, top_root(plans, plan), plan):
+        if owner.get("cwd") and not os.path.isdir(plantree.plan_cwd(owner)):
+            return "cwd: {} of {} is not an existing directory -- correct it in {}".format(
+                owner["cwd"], owner["plan"], owner["path"])
+    return None
+
+
+def memory_dir(folder):
+    """The memory folder Claude Code itself gives a session started in `folder`:
+    `<config dir>/projects/<path, each character but a-z A-Z 0-9 as ->/memory`. None
+    without a folder, and for a name over 200 characters, which it shortens its own way."""
+    name = re.sub(r"[^a-zA-Z0-9]", "-", os.path.realpath(folder)) if folder else ""
+    if not name or len(name) > 200:
+        return None
+    return os.path.join(os.path.abspath(plantree.claude_dir()), "projects", name, "memory")
+
+
 def node_cwd(node, plans, default):
     """cwd follows the plan, never the host: a record carries no `cwd:` of its own,
-    and a session hosted on one is still doing the plan's work."""
-    owner = owning_plan(plans, None, node)
-    return plan_cwd(owner or node, default)
+    and a session hosted on one is still doing the plan's work. A plan without one
+    uses `shared_cwd`; `default` is only for a tree that names none."""
+    owner = owning_plan(plans, None, node) or node
+    return plan_cwd(owner, shared_cwd(plans, owner) or default)
 
 
 def short_path(path):
@@ -1072,13 +1126,13 @@ def short_path(path):
 
 def cwd_parts(owner, default):
     """`(path, suffix)` of where a session on this plan starts: the plan's own
-    `cwd:` as written, or the directory plaude was launched from (suffix
-    ` (launch dir)`) -- either one through `short_path`, since it shares the
+    `cwd:` as written, or the project folder `default` (suffix
+    ` (root's cwd)`) -- either one through `short_path`, since it shares the
     bottom row."""
     raw = (owner or {}).get("cwd")
     if raw:
         return short_path(raw), ""
-    return short_path(default), " (launch dir)"
+    return (short_path(default), " (root's cwd)") if default else ("no project folder", "")
 
 
 def apply_session_cwd(owner, text):
@@ -1091,7 +1145,7 @@ def apply_session_cwd(owner, text):
         if not text:
             plantree.clear_field(owner["path"], "cwd")
             owner.pop("cwd", None)
-            return "{}: cwd cleared -- its session starts where plaude was launched".format(
+            return "{}: cwd cleared -- its session starts in the project folder".format(
                 owner["plan"])
         tree = os.path.dirname(owner["path"])
         resolved = planrepos.resolve(text, tree)
@@ -1105,10 +1159,12 @@ def apply_session_cwd(owner, text):
 
 
 def starts_in(owner, default):
-    """`starts in: <dir> (cwd: | launch dir)` -- the directory `start_session` will
+    """`starts in: <dir> (cwd: | project folder)` -- the directory `start_session` will
     use for this plan (`node_cwd`'s own resolution), and which rule picked it."""
     declared = plantree.plan_cwd(owner or {}, "")
-    where = "cwd:" if declared else "launch dir"
+    if not declared and not default:
+        return "starts in: no project folder yet"
+    where = "cwd:" if declared else "project folder"
     return "starts in: {} ({})".format(plan_cwd(owner or {}, default), where)
 
 
@@ -1120,7 +1176,7 @@ def session_dir_chooser(stdscr, owner, default, redraw=None):
 
     def edit():
         text, confirmed = text_box(
-            stdscr, "session directory (empty: where plaude was launched)",
+            stdscr, "session directory (empty: the project folder)",
             multiline=False, initial=owner.get("cwd") or "", redraw=redraw)
         return apply_session_cwd(owner, text) if confirmed else ""
     return label, edit
@@ -3879,12 +3935,15 @@ def tmux_prefix_label():
 DETACHED_SIZE = ("200", "50")
 
 
-def fenced(argv, fence):
+def fenced(argv, fence, memory=None):
     """`argv` run under `PLANS_DIR=fence`, so a bare `plans` in that session reads
     one project rather than every project in the tree. `env` rather than tmux's
     `-e`, which needs tmux 3.2 and this runs on 2.7; no shell, so argv stays
-    unjoined. No fence -- a session tied to no project -- leaves argv alone."""
-    return ["env", "PLANS_DIR=" + os.path.abspath(fence)] + list(argv) if fence else list(argv)
+    unjoined. No fence -- a session tied to no project -- leaves argv alone.
+    `memory` is exported the same way, as `PLAUDE_MEMORY_DIR`."""
+    exports = (["PLANS_DIR=" + os.path.abspath(fence)] if fence else []) + (
+        ["PLAUDE_MEMORY_DIR=" + memory] if memory else [])
+    return (["env"] + exports if exports else []) + list(argv)
 
 
 def plan_fence(plan):
@@ -3893,22 +3952,26 @@ def plan_fence(plan):
     return os.path.dirname(plan["path"]) if plan and plan.get("project") and plan.get("path") else None
 
 
-def new_session(name, cwd, argv, writing=False, fence=None):
+def new_session(name, cwd, argv, writing=False, fence=None, memory=None):
     """Every claude plaude starts comes through here -- detached, under a reserved
     `plan-*` name so the key bindings reach it, argv unjoined so tmux puts no shell
     between claude and its seed. A name already taken is refused, not raced.
     `abspath` because tmux resolves `-c` against its server, not against plaude.
     `fence` is the project directory exported as `PLANS_DIR` to the session (see
-    `fenced`); None leaves it unfenced.
+    `fenced`); None leaves it unfenced. `memory` is the project's memory folder
+    (`memory_dir`), given to claude as a setting and to its hooks as a variable; no
+    other `--settings` is ever in `argv`.
     The one place a session is made on a plaude server. The call may start the server,
     so it marks it first: no pane ever runs on a server that names no owner.
     Returns whether it started, and what to say if not."""
     if session_exists(name):
         return False, name + " is already running -- <CR> attaches to it"
+    if memory:
+        argv = [argv[0], "--settings", json.dumps({"autoMemoryDirectory": memory})] + argv[1:]
     code, _ = tmux(*(["start-server", ";"] + mark_commands()
                      + ["new-session", "-d", "-s", name, "-c", os.path.abspath(cwd),
                         "-x", DETACHED_SIZE[0], "-y", DETACHED_SIZE[1]]
-                     + fenced(argv, fence)), must="new-session")
+                     + fenced(argv, fence, memory)), must="new-session")
     if code == 0 and writing:
         # A second call because the option is a session's and the session has to
         # exist to carry it; `new-session` has no flag that would set one.
@@ -4025,6 +4088,53 @@ def close_dead_panes():
         session_ended(name)
 
 
+def read_folder(name, default):
+    """The project folder typed at the terminal; Enter takes `default`."""
+    while True:
+        try:
+            text = input("folder of project {} [{}]: ".format(name, default)).strip() or default
+        except (EOFError, KeyboardInterrupt):
+            raise Refused("no project folder given", "no project folder given")
+        folder = os.path.abspath(os.path.expanduser(text))
+        if os.path.isdir(folder):
+            return folder
+        print("not an existing directory: " + folder)
+
+
+def require_folder(plans_dir, project=None):
+    """Before a project opens: ask once for a missing project folder and record it as
+    its root plan's `cwd:`; without a terminal, or when the folder is gone, refuse in
+    one line. A tree without a plan yet, or with several projects, opens: the start of
+    a session asks there."""
+    plans = plantree.load(plans_dir)[0]
+    roots = [root for root in plantree.roots_of(plans)
+             if not project or root.get("project") == project]
+    if not roots or len({root.get("project") for root in roots}) > 1:
+        return
+    root = project_root(plans, roots[0])
+    if not root.get("cwd") and sys.stdin.isatty() and sys.stdout.isatty():
+        folder = read_folder(root.get("project") or root["plan"], os.getcwd())
+        plantree.set_field(root["path"], "cwd", folder)
+        return
+    problem = folder_problem(plans, root)
+    if problem:
+        raise Refused(problem, "the project has no usable folder")
+
+
+def ask_folder(stdscr, plans, plan, default, redraw=None):
+    """`require_folder` inside the tree, for a project whose root was written since:
+    "" once the project has a folder, else what to say instead of starting."""
+    root = project_root(plans, plan)
+    if root.get("cwd"):
+        return folder_problem(plans, plan) or ""
+    text, confirmed = text_box(stdscr, "project folder of " + (root.get("project") or root["plan"]),
+                               multiline=False, initial=default, redraw=redraw)
+    if not confirmed or not text.strip():
+        return folder_problem(plans, plan)
+    said = apply_session_cwd(root, text.strip())
+    return "" if root.get("cwd") else said
+
+
 def hand_off_to_plaude_session(plans_dir, project):
     """`run`'s entry point when this process is not already the `PLAUDE_SESSION`
     itself: ensures that session exists, running this same TUI, then puts the
@@ -4118,11 +4228,15 @@ def start_session(under, seed, model, default_cwd, plans, flags=(), **fields):
 
     The seed is also what says whether this one is writing the plan, so no caller
     has to remember to mark it: the two are the same fact said once."""
+    owner = owning_plan(plans, None, under) or under
+    problem = folder_problem(plans, owner)
+    if problem:
+        return False, problem
     started = new_session(session_name(under["plan"]),
                           node_cwd(under, plans, default_cwd),
                           claude_argv(under, seed, model, flags, **fields),
                           writing=seed in WRITING_SEEDS,
-                          fence=plan_fence(owning_plan(plans, None, under) or under))
+                          fence=plan_fence(owner), memory=memory_dir(project_folder(plans, owner)))
     if started[0]:
         try:
             plantree.take_claim(under)
@@ -5384,10 +5498,10 @@ def draw(stdscr, rows, selected, states, quota, top, message, plans_dir, scroll,
     if 0 <= selected < len(rows) and (rows[selected]["plan"] or rows[selected]["report"]):
         current = rows[selected]["plan"] or rows[selected]["report"]
         path = short_path(current["path"])
-        where = cwd_parts(owning_plan(plans, rows[selected]["plan"], current),
-                          default_cwd or "")
+        owner = owning_plan(plans, rows[selected]["plan"], current)
+        where = cwd_parts(owner, shared_cwd(plans, owner))
     elif default_cwd:
-        where = cwd_parts({}, default_cwd)
+        where = short_path(default_cwd), " (launch dir)"
     for x, text, level in bottom_row(width, quota, time.time(), where, path):
         # Each figure is its own `addnstr` so each can wear its own pace
         # colour (see `pace_level`); one without a pace, and the hint, stay dim.
@@ -5987,16 +6101,24 @@ def create_plan(stdscr, fallback, plans_dir, project=None, parent=None):
             question = "write a new root plan, starting a new project?"
         if not ask(stdscr, question):
             return ""
+        # The plan's own project decides; a project without a root yet has no folder.
+        plans = plantree.load(plans_dir)[0]
+        member = parent or next((p for p in plans.values()
+                                 if project and p.get("project") == project), None)
+        folder = project_folder(plans, member)
+        folder = folder if os.path.isdir(folder) else ""
+        start = folder or plans_dir
         model, confirmed = choose_model(
-            stdscr, fallback, where=(lambda: "starts in: {} (plans dir)".format(plans_dir), None))
+            stdscr, fallback, where=(lambda: "starts in: {} ({})".format(
+                start, "project folder" if folder else "plans dir"), None))
         if not confirmed:
             return ""
         seed = SEED_NEW_CHILD if parent else (SEED_NEW_ROOT if project else SEED_NEW_PROJECT)
         fence = (plan_fence(parent) if parent else
                  plantree.project_dir(plans_dir, project) if project else None)
         started, problem = new_session(
-            name, plans_dir, claude_new_argv(seed, model, plans_dir, project, parent),
-            fence=fence)
+            name, start, claude_new_argv(seed, model, plans_dir, project, parent),
+            fence=fence, memory=memory_dir(folder))
         if not started:
             return problem
     attach_session(stdscr, name)
@@ -6452,10 +6574,13 @@ def loop(stdscr, args):
                 # Creating here would only re-raise "which seed", and `s` already
                 # answers it: the record, then the plan.
                 message = "no session on this record -- s starts one"
+            elif (problem := ask_folder(stdscr, plans, plan, default_cwd, redraw)):
+                message = problem
             else:
                 model, confirmed = choose_model(
                     stdscr, fallback, plan,
-                    where=session_dir_chooser(stdscr, plan, default_cwd, redraw))
+                    where=session_dir_chooser(
+                        stdscr, plan, shared_cwd(plans, plan), redraw))
                 if confirmed:
                     seed = SEED_WRITE if plan.get("status") == "draft" else SEED_MODIFY
                     started, problem = start_session(plan, seed, model, default_cwd, plans)
@@ -6491,7 +6616,8 @@ def loop(stdscr, args):
             if owner is None:
                 message = "that report's plan is gone"
             else:
-                note = session_dir_chooser(stdscr, owner, default_cwd, redraw)[1]()
+                note = session_dir_chooser(
+                    stdscr, owner, shared_cwd(plans, owner), redraw)[1]()
                 if note:
                     message = note
                     reload_now = True
@@ -6506,10 +6632,13 @@ def loop(stdscr, args):
                 name = session_name(under["plan"])
                 if under["plan"] in states:
                     attach_session(stdscr, name)
+                elif (problem := ask_folder(stdscr, plans, owner, default_cwd, redraw)):
+                    message = problem
                 else:
                     model, flags, confirmed = choose_launch(
                         stdscr, fallback, owner,
-                        where=session_dir_chooser(stdscr, owner, default_cwd, redraw))
+                        where=session_dir_chooser(
+                    stdscr, owner, shared_cwd(plans, owner), redraw))
                     if confirmed:
                         seed, extra = workflow_seed(under, plans, _PLANS_DIR)
                         started, problem = (
@@ -6536,6 +6665,8 @@ def loop(stdscr, args):
                 message = "no session to hand off -- s starts one"
             elif host["plan"] in handing_off(queue):
                 message = "already handing off " + name
+            elif (problem := ask_folder(stdscr, plans, owner, default_cwd, redraw)):
+                message = problem
             else:
                 # One question and one job, whatever the session is doing: the
                 # job's own `status` condition is what "when it stops" means,
@@ -6554,7 +6685,8 @@ def loop(stdscr, args):
                 if ask(stdscr, question):
                     model, confirmed = choose_model(
                         stdscr, fallback,
-                        where=session_dir_chooser(stdscr, owner, default_cwd, redraw))
+                        where=session_dir_chooser(
+                    stdscr, owner, shared_cwd(plans, owner), redraw))
                     if confirmed:
                         queue.append(handoff_job(host, owner, model, time.time()))
                         save_queue(queue)
@@ -6855,6 +6987,10 @@ def start():
         open_log()
         dispatch_key(args.key, args.pane, args.client)
         return
+    if not args.start_id:
+        require_folder(args.plans_dir, args.project)
+    # A plaude opened from another project's session must not pass that memory on.
+    os.environ.pop("PLAUDE_MEMORY_DIR", None)
     run(args.plans_dir, args.project)
 
 

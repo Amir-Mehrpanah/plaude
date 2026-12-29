@@ -28,8 +28,8 @@ def fence_of(argv):
     i = argv.index("env") if "env" in argv else None
     if i is None:
         return None
-    assert argv[i + 1].startswith("PLANS_DIR=")
-    return argv[i + 1][len("PLANS_DIR="):]
+    found = [word for word in argv[i + 1:argv.index("claude")] if word.startswith("PLANS_DIR=")]
+    return found[0].partition("=")[2] if found else None
 
 
 class Fence(unittest.TestCase):
@@ -41,6 +41,7 @@ class Fence(unittest.TestCase):
 
     def plan(self, project="demo", path=None):
         return {"plan": "p1", "project": project, "status": "live", "title": "t",
+                "cwd": self.tmp,
                 "path": path or os.path.join(self.proj, "p1.md")}
 
     def start(self, plan, plans=None):

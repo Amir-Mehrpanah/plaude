@@ -405,7 +405,7 @@ def check_screen():
         tree = os.path.join(tmp, "tree")
         os.mkdir(tree)
         with open(os.path.join(tree, "00-probe.md"), "w", encoding="utf-8") as handle:
-            handle.write("---\nplan: 00-probe\nproject: probe\nstatus: live\ntitle: {}\n---\n"
+            handle.write("---\nplan: 00-probe\nproject: probe\nstatus: live\ncwd: /\ntitle: {}\n---\n"
                          .format(SCREEN_TITLE))
         # `read` keeps the pane, and so the last words, after plaude ends
         line = "{} --plans-dir {}; echo plaude ended; read x".format(

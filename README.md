@@ -104,6 +104,31 @@ with its status.
 session, see [The project fence](#the-project-fence)) and exits 2. `plans tui` does the same
 without `--project` or `--plans-dir`.
 
+## Project folder, settings and memory
+
+A project's folder is the `cwd:` of its root plan. When it is missing, plaude asks for it
+once when the project opens, offering the directory it was launched from, and writes the
+answer into the root plan. Without a terminal it stops and names the file to add
+`cwd: <folder>` to; a folder that does not exist stops it too. A plan without its own `cwd:`
+starts in its root's. A new project (`plaude -n <name>`) has no root plan yet: the session
+that writes it asks for the folder, and starting a session asks if it is still missing.
+
+| file | what belongs there |
+| --- | --- |
+| `~/.claude/settings.json` | plaude's own entries, and what applies to every project |
+| `<project>/.claude/settings.json` | the project's, checked in |
+| `<project>/.claude/settings.local.json` | the project's, on this machine only |
+
+Claude Code reads the project files from the directory a session starts in. They are meant to
+override single values of `~/.claude/settings.json`; how lists such as permission rules
+combine was not tested here.
+
+Every session of a project shares one memory folder, `<config dir>/projects/<name>/memory`,
+also when it starts in a subfolder or under another plan's `cwd:`. `<name>` is the project
+folder's path with every character but `a-z A-Z 0-9` as `-`. plaude passes the folder as
+`autoMemoryDirectory` with `--settings`, and exports it as `PLAUDE_MEMORY_DIR`. A name over
+200 characters is left to Claude Code.
+
 ## Updating
 
     plaude --update               # the last stable version, the one on main

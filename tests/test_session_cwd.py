@@ -60,7 +60,7 @@ class SessionCwd(unittest.TestCase):
 
     def test_detail_line_shows_both_cases(self):
         self.assertEqual(plantui.cwd_parts({"cwd": "~/x"}, "/launch"), ("~/x", ""))
-        self.assertEqual(plantui.cwd_parts({}, "/launch"), ("/launch", " (launch dir)"))
+        self.assertEqual(plantui.cwd_parts({}, "/launch"), ("/launch", " (root's cwd)"))
         plan = {"plan": "a", "path": self.path, "cwd": "~/x", "status": "live"}
         rows = [{"kind": "plan", "key": "a", "plan": plan, "report": None}]
         text, _ = plantui.footer_for("", rows, 0, {}, {}, {"a": plan}, {}, [], "/launch")
@@ -117,7 +117,7 @@ class Chooser(unittest.TestCase):
     def test_line_both_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
             (result, titles) = self.run_chooser([10], {"plan": "a"}, [])
-            self.assertTrue(any("starts in: /launch (launch dir)" in t for t in titles))
+            self.assertTrue(any("starts in: /launch (project folder)" in t for t in titles))
             owner = {"plan": "a", "path": "/x", "cwd": tmp}
             (result, titles) = self.run_chooser([10], owner, [])
             self.assertTrue(any("starts in: {} (cwd:)".format(os.path.realpath(tmp))

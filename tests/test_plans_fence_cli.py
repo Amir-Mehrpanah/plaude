@@ -21,7 +21,7 @@ def write(path, text):
 
 
 def plan(pid, project, parent=None):
-    return "---\nplan: {}\nproject: {}\n{}status: live\n---\n".format(
+    return "---\nplan: {}\nproject: {}\n{}status: live\ncwd: /\n---\n".format(
         pid, project, "parent: {}\n".format(parent) if parent else "")
 
 

@@ -18,7 +18,7 @@ import plantui  # noqa: E402
 QUOTA = {"five_hour": 21, "seven_day": 8}
 
 
-WHERE = ("/work/demo", " (launch dir)")
+WHERE = ("/work/demo", " (root's cwd)")
 PATH = ".../alpha/demo.md"
 
 
@@ -74,11 +74,11 @@ class BottomRow(unittest.TestCase):
 
     def test_cwd_sits_between_hint_and_budget_on_one_row(self):
         pieces = plantui.bottom_row(60, QUOTA, 0, WHERE)
-        self.assertEqual(texts(pieces), ["? for help", "cwd: /work/demo (launch dir)",
+        self.assertEqual(texts(pieces), ["? for help", "cwd: /work/demo (root's cwd)",
                                          "5h 21%", "7d 8%"])
         self.assertEqual(pieces[1][0], 12)
         self.assertEqual(pieces[1][2], "where")
-        self.assertEqual(line(pieces, 60), "? for help  cwd: /work/demo (launch dir)"
+        self.assertEqual(line(pieces, 60), "? for help  cwd: /work/demo (root's cwd)"
                          + " " * 6 + "5h 21%  7d 8%")
         self.assertEqual(texts(plantui.bottom_row(60, None, 0, ("~/alpha", ""))),
                          ["? for help", "cwd: ~/alpha"])
@@ -86,12 +86,12 @@ class BottomRow(unittest.TestCase):
     def test_narrow_cuts_cwd_then_budget_then_cwd_keeps_hint(self):
         def row(width):
             return line(plantui.bottom_row(width, QUOTA, 0, WHERE), width)
-        self.assertEqual(row(56).strip(), "? for help  cwd: /work/demo (launch dir)  5h 21%  7d 8%")
+        self.assertEqual(row(56).strip(), "? for help  cwd: /work/demo (root's cwd)  5h 21%  7d 8%")
         self.assertIn("…", row(50))
         self.assertIn("7d 8%", row(50))
         self.assertTrue(row(43).endswith("5h 21%") and "7d" not in row(43))
         self.assertNotIn("5h", row(40))
-        self.assertIn("(launch dir)", row(40))
+        self.assertIn("(root's cwd)", row(40))
         self.assertEqual(row(34).strip(), "? for help")
         self.assertEqual(row(6).strip(), "? for")
 
@@ -112,21 +112,21 @@ class BottomRow(unittest.TestCase):
     def test_plan_path_sits_after_hint_before_cwd_on_one_row(self):
         pieces = plantui.bottom_row(80, QUOTA, 0, WHERE, PATH)
         self.assertEqual(texts(pieces), ["? for help", PATH,
-                                         "cwd: /work/demo (launch dir)", "5h 21%", "7d 8%"])
+                                         "cwd: /work/demo (root's cwd)", "5h 21%", "7d 8%"])
         self.assertEqual([level for _x, _t, level in pieces[:3]], ["hint", "path", "where"])
         self.assertEqual(line(pieces, 80),
-                         "? for help  .../alpha/demo.md  cwd: /work/demo (launch dir)"
+                         "? for help  .../alpha/demo.md  cwd: /work/demo (root's cwd)"
                          + " " * 7 + "5h 21%  7d 8%")
 
     def test_narrow_cuts_cwd_then_path_from_the_left(self):
         # Whole it takes 74 columns, so width 75 fits it all.
         row = line(plantui.bottom_row(70, QUOTA, 0, WHERE, PATH), 70)
-        self.assertEqual(row, "? for help  .../alpha/demo.md  cwd: …demo (launch dir)"
+        self.assertEqual(row, "? for help  .../alpha/demo.md  cwd: …demo (root's cwd)"
                          "  5h 21%  7d 8%")
         row = line(plantui.bottom_row(60, QUOTA, 0, WHERE, PATH), 60)
         # The plan path is already `short_path`ed, so it gives up its parent
         # whole rather than taking a second ellipsis; the budget then gives way.
-        self.assertEqual(row, "? for help  .../demo.md  cwd: …emo (launch dir)"
+        self.assertEqual(row, "? for help  .../demo.md  cwd: …emo (root's cwd)"
                          + " " * 6 + "5h 21%")
         # Narrower still: figures go, then the cwd, and the path holds on longest.
         self.assertEqual(texts(plantui.bottom_row(31, QUOTA, 0, WHERE, PATH)),
@@ -183,9 +183,9 @@ class BottomRow(unittest.TestCase):
         self.assertEqual(texts(plantui.bottom_row(28, QUOTA, 0, None, PATH)),
                          ["? for help", ".../demo.md"])
         self.assertEqual(texts(plantui.bottom_row(74, QUOTA, 0,
-                                                  (".../projects/alpha", " (launch dir)"),
+                                                  (".../projects/alpha", " (root's cwd)"),
                                                   PATH)),
-                         ["? for help", PATH, "cwd: .../alpha (launch dir)",
+                         ["? for help", PATH, "cwd: .../alpha (root's cwd)",
                           "5h 21%", "7d 8%"])
         for width in range(1, 120):
             for where in (None, WHERE, (".../projects/alpha", "")):
@@ -237,7 +237,7 @@ class ShortPath(unittest.TestCase):
 
     def test_footer_cwd_is_short(self):
         self.assertEqual(plantui.cwd_parts({"cwd": "/a/b/c/d"}, "/l"), (".../c/d", ""))
-        self.assertEqual(plantui.cwd_parts({}, "/a/b/c"), (".../b/c", " (launch dir)"))
+        self.assertEqual(plantui.cwd_parts({}, "/a/b/c"), (".../b/c", " (root's cwd)"))
 
     def test_tmux_status_right_has_no_cwd(self):
         # Claude's own status line shows the working directory: the tmux bar gives
