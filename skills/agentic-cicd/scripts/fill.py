@@ -1,6 +1,7 @@
 """fill.py <values.json> <out dir>: the templates with [[NAME]] replaced by the project's values.
 <out>/repo mirrors the repository, <out>/rulesets is for gh api. A list fills a line of its own, one line an item.
 BASE is the branch each beta-<issue> starts from and is merged into, main if left out.
+TRY is the command that installs a beta, BACK the one that goes back to BASE; git commands if left out.
 In YAML and JSON a text is escaped for the double quotes its template puts around it."""
 import json
 import pathlib
@@ -17,7 +18,8 @@ BRANCH = r"[\w./@+-]+"  # stands in shell commands
 LISTS = {"AGENT_COMMANDS", "AGENT_SETUP", "BUG_FIELDS", "CHECKS", "PROTECTED", "TEST_MATRIX", "TEST_SETUP"}
 TEXTS = {"BASE": BRANCH, "FORM_NOTE": ".+", "PROJECT": ".+", "MODEL": r"[\w.-]+",
          "OWNER": r"[\w-]+",  # stands in a workflow expression
-         "TEST": COMMAND}
+         "TEST": COMMAND,
+         "TRY": r"[^`\n]*beta-<issue>[^`\n]*", "BACK": r"[^`\n]+"}  # stand between backticks in agent.md
 
 
 def check(values):
@@ -47,6 +49,7 @@ def fill(text, values, quoted):
 
 if __name__ == "__main__":
     given = {"BASE": "main", **json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))}
+    given = {"TRY": "git fetch && git switch --detach origin/beta-<issue>", "BACK": f"git switch {given['BASE']}", **given}
     check(given)
     for source in sorted(p for p in TEMPLATES.rglob("*") if p.is_file()):
         target = pathlib.Path(sys.argv[2]) / source.relative_to(TEMPLATES)

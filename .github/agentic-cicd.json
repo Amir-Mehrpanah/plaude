@@ -2,6 +2,8 @@
   "PROJECT": "plaude",
   "OWNER": "Amir-Mehrpanah",
   "BASE": "main",
+  "TRY": "plaude --update beta-<issue>",
+  "BACK": "plaude --update",
   "TEST": "sh tests/run.sh",
   "AGENT_COMMANDS": [
     "python3 tests/*"

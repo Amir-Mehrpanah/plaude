@@ -19,7 +19,7 @@ that branch goes to the main branch. Then drop those two values and set `BASE` t
    - `CHECKS`: the names of the GitHub Actions checks that must pass, `tests` or, with a matrix, `tests (3.12)`.
    - `PROTECTED`: CODEOWNERS lines, with `@OWNER`, for all that decides how tests run or that a setup step runs: runner,
      config, package manifest, build file. Without them the agent could change its own judge. Test files need none.
-   - `FORM_NOTE`, one line on what to leave out of an issue; `BUG_FIELDS`, more fields of the bug form, or `[]`.
+   - `FORM_NOTE`, one line on what to leave out of an issue; `BUG_FIELDS`, more fields of the bug form, or `[]`. `TRY`, the command that installs a beta, with `beta-<issue>` in it, and `BACK`, the one that goes back to `BASE`: git commands if left out; set both if users update the program another way.
 2. **Show.** Run `python3 ~/.claude/skills/agentic-cicd/scripts/fill.py <values.json> <new temporary folder>`. Compare its `repo/`
    with `BASE`. Merge into files the project has, never replace them: add to CONTRIBUTING, and keep existing CODEOWNERS lines above ours, since the last match wins. If its own CI runs the tests, leave out `tests.yml`.
    Show the user the values, the files, and what step 4 changes on GitHub. Say that the ruleset lets

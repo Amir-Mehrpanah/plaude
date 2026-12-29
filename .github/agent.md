@@ -102,8 +102,9 @@ the issue and stop.
    in a comment for the owner.
 6. Push to no branch but `beta-<issue>`, and merge nothing but as Merging below says.
 
-End with one short comment: what changed, the pull request, and how to try it
-(`git fetch && git switch --detach origin/beta-<issue>`, then the steps that show the change). Say if it conflicts with the
+End with one short comment: what changed, the pull request, and how to try it:
+`plaude --update beta-<issue>`, then the steps a user takes with the program this gives them to see the change, then
+`plaude --update` to go back. Give no other setup: no git settings, and no file run from a checkout this command did not make. Say if it conflicts with the
 base branch, and name each changed file that has an owner in `.github/CODEOWNERS`, for the owner to read before merging.
 Once the checks pass, end it with one line: replying "merge with main" puts this change on `main`.
 If you could not finish, say what is missing. Write as for a public repository: no private names, paths or tokens.

@@ -59,6 +59,17 @@ class AgenticCicd(unittest.TestCase):
         base = self.ruleset(self.fill({name: value for name, value in SHOP.items() if name != "BASE"}))
         self.assertEqual(base["conditions"]["ref_name"]["include"], ["refs/heads/main"])
 
+    def test_the_closing_comment_gives_the_projects_command_to_try_a_beta(self):
+        for values, tried, back in (
+                (SHOP, "git fetch && git switch --detach origin/beta-<issue>", "git switch trunk"),
+                (dict(SHOP, TRY="shop get beta-<issue>", BACK="shop get"), "shop get beta-<issue>", "shop get")):
+            with self.subTest(tried):
+                brief = (self.fill(values) / "repo" / ".github" / "agent.md").read_text(encoding="utf-8")
+                end = brief[brief.index("End with one short comment"):brief.index("## Merging")]
+                self.assertIn("how to try it:\n`%s`, then" % tried, end)
+                self.assertIn("`%s` to go back" % back, end)
+                self.assertEqual("git switch" in end, values is SHOP)
+
     def test_the_agent_merges_only_by_a_checked_pull_request(self):
         out = self.fill(SHOP)
         base = self.ruleset(out)
