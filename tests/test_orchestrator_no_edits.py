@@ -9,6 +9,7 @@ import unittest
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "orchestrator-no-edits.py")
+GATE = os.path.join(os.path.dirname(HOOK), "memory-gate.py")
 SUB = {"agent_id": "a123", "agent_type": "workflow-subagent"}
 
 
@@ -63,12 +64,12 @@ class OrchestratorNoEdits(unittest.TestCase):
         self.config = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.config)
 
-    def run_hook(self, payload, env=None, field="permissionDecision"):
+    def run_hook(self, payload, env=None, field="permissionDecision", hook=HOOK):
         stdin = payload if isinstance(payload, str) else json.dumps(payload)
         full = {k: v for k, v in os.environ.items() if k != "CLAUDE_ALLOW_DIRECT_EDITS"}
         full["CLAUDE_CONFIG_DIR"] = self.config
         full.update(env or {})
-        r = subprocess.run([sys.executable, HOOK], input=stdin.encode(), stdout=subprocess.PIPE,
+        r = subprocess.run([sys.executable, hook], input=stdin.encode(), stdout=subprocess.PIPE,
                            env=full)
         self.assertEqual(r.returncode, 0)
         if not r.stdout:
@@ -94,6 +95,26 @@ class OrchestratorNoEdits(unittest.TestCase):
         other = os.path.join(self.config, "projects", "-home-u-proj", "x.md")
         write["tool_input"]["file_path"] = other
         self.assertEqual(self.run_hook(write), "deny")
+
+    def test_global_rules_file_is_left_to_the_memory_gate(self):
+        def calls(path):
+            return ({"tool_name": "Write", "tool_input": {"file_path": path, "content": "- Be brief.\n"}},
+                    edit(path))
+        config, link = os.path.join(self.config, ".claude"), os.path.join(self.config, "link")
+        env = {"HOME": self.config, "CLAUDE_CONFIG_DIR": config}
+        os.mkdir(config)
+        os.symlink(config, link)
+        for folder in (config, "~/.claude", link):
+            for call in calls(folder + "/MEMORY.md"):
+                with self.subTest(folder, tool=call["tool_name"]):
+                    self.assertEqual(self.run_hook(call, env), "allow")
+                    self.assertEqual(self.run_hook(call, env, hook=GATE), "ask")
+            for name in ("settings.json", "CLAUDE.md", "skills/MEMORY.md"):
+                for call in calls(folder + "/" + name):
+                    with self.subTest(folder, name=name, tool=call["tool_name"]):
+                        self.assertEqual(self.run_hook(call, env), "deny")
+        for call in calls("/home/u/proj/MEMORY.md"):
+            self.assertEqual(self.run_hook(call, env), "deny")
 
     def test_bash_write_to_memory_names_the_tool(self):
         # text only, never created; outside /tmp, where the hook allows writes

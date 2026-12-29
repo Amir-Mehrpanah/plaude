@@ -15,7 +15,8 @@ its PLANS_DIR only; everything else it does is judged like any main session's.
 Denied in the main session:
   * Edit, Write, MultiEdit, NotebookEdit -- except files under
     ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/*/memory/ (the memory system
-    writes there);
+    writes there) and the global MEMORY.md directly in that config dir (the
+    user's rules for all projects); hooks/memory-gate.py asks the user about both;
   * Bash commands that write a file directly, by these simple patterns, read
     after quoted strings and here-doc bodies are removed:
       - `sed -i` / `sed --in-place`, `perl -i` (also -pi, -i.bak);
@@ -35,6 +36,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import memorylayout  # noqa: E402
 import rules  # noqa: E402
 
 ENV_EXEMPT = "CLAUDE_ALLOW_DIRECT_EDITS"
@@ -121,7 +123,9 @@ def decide(event):
         return "deny"
     if tool in FILE_TOOLS:
         path = args.get("file_path") or args.get("notebook_path") or ""
-        if path and (memory_file(path) or autosync_tree_file(path)):
+        full = os.path.join(event.get("cwd") or "", os.path.expanduser(path))
+        if path and (memory_file(path) or memorylayout.is_global(full)
+                     or autosync_tree_file(path)):
             return None
         return "deny"
     if tool == "Bash" and bash_writes(args.get("command") or ""):

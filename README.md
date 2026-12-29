@@ -36,7 +36,8 @@ which refuses file edits,
 file-writing Bash, `WebSearch` and `WebFetch` in the main session (a `researcher` agent searches
 and reads the web): calls with `agent_id` pass, as does a
 session started with `CLAUDE_ALLOW_DIRECT_EDITS=1` (and the plan autosync run's file tools
-inside its own `PLANS_DIR`), the memory gate (`hooks/memory-gate.py`, `PreToolUse`),
+inside its own `PLANS_DIR`); Edit and Write on auto-memory and on the config dir's own
+`MEMORY.md` are left to the next hook, the memory gate (`hooks/memory-gate.py`, `PreToolUse`),
 which holds auto-memory (`projects/*/memory/`: `MEMORY.md` and its notes) to standard forms.
 Reading never asks: Read, Grep, Glob, or a Bash command made only of `cat`, `ls`, `head`,
 `tail`, `wc`, `grep`, `jq`, `diff`, `stat` and `cd`, globs allowed. Writing always asks you:
@@ -374,8 +375,8 @@ meanwhile run next, merged. The run's process group is killed when it exits, and
 session has no `PLANS_DIR`, or the plans fence is not exactly that directory; nor while
 `plaude-python` is missing or does not run: the reports stay queued for the first sync after
 `install.sh`, and a message tells you so once per session. Inside the run
-(`PLAUDE_AUTOSYNC_CHILD=1`) the notify hook, `plaude-thread` and the SessionStart briefing do
-nothing, so the planner session never rings, declares threads or syncs itself (in an attended
+(`PLAUDE_AUTOSYNC_CHILD=1`) the notify hook only adds the global rules (the config dir's
+`MEMORY.md`) at session start, and `plaude-thread` and the SessionStart briefing do nothing, so the planner session never rings, declares threads or syncs itself (in an attended
 session that inherits the variable, `plaude-thread` still declares and the briefing loads); plaude's tmux
 server and sessions and the detached `plans watch` never inherit `PLAUDE_AUTOSYNC_CHILD` or
 `CLAUDE_ALLOW_DIRECT_EDITS`, whoever starts them.

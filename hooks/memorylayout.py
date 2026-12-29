@@ -30,6 +30,24 @@ GLOBAL_HEAD = "**The user's rules for all projects** ({}):\n"
 ENTRY = re.compile(r"- \[.+?\]\(([^()/\s]+\.md)\) — \S.*")
 
 
+def config_dir():
+    return os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
+
+
+def below_config(path):
+    """The full path's part below the config dir, from "/" on; None outside it."""
+    for config in (os.path.abspath(config_dir()), os.path.realpath(config_dir())):
+        for each in (os.path.normpath(path), os.path.realpath(path)):
+            if (each + "/").startswith(config + "/"):
+                return each[len(config):] or "/"
+    return None
+
+
+def is_global(path):
+    """The full path is the global MEMORY.md."""
+    return path.startswith("/") and below_config(path) == "/" + INDEX
+
+
 def value(raw):
     """A one-line frontmatter value without its quotes."""
     raw = (raw or "").strip()

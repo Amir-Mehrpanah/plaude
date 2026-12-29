@@ -54,6 +54,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import memorylayout  # noqa: E402
 import memoryowner  # noqa: E402
 import rules  # noqa: E402
+from memorylayout import below_config, config_dir, is_global  # noqa: E402
 
 FILE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 MEMORY = re.compile(r"(?<![\w.-])projects/+[^/\s]+/+memory(?![\w.-])")
@@ -76,7 +77,6 @@ IN_CONFIG = re.compile(CONFIG + r"/+(?:\./+)*([^/\s;|&<>()]+)(?![^\s;|&<>()])")
 CONFIG_ITSELF = re.compile(CONFIG + r"/*(?![\w./*?\[-])")
 LOOSE = re.compile(r"(?<![\w./-])(?:\./+)?MEMORY\.md(?![\w.-])")
 THROUGH = re.compile(r"\$(?:\w+|\{\w+\})/+MEMORY\.md(?![\w.-])")
-GLOBAL = "/" + memorylayout.INDEX
 ASK = "This writes to Claude's auto-memory; it needs the user's approval."
 ASK_GLOBAL = "This writes the rules for all your projects (MEMORY.md in the config dir)."
 
@@ -94,19 +94,6 @@ TOKEN = re.compile(r"""
   | (?P<join>\|(?![|&])|&&|;|\n)
   | (?P<word>(?:%s)+)
 """ % PIECE, re.X)
-
-
-def config_dir():
-    return os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
-
-
-def below_config(path):
-    """The full path's part below the config dir, from "/" on; None outside it."""
-    for config in (os.path.abspath(config_dir()), os.path.realpath(config_dir())):
-        for each in (os.path.normpath(path), os.path.realpath(path)):
-            if (each + "/").startswith(config + "/"):
-                return each[len(config):] or "/"
-    return None
 
 
 def own_projects(event):
@@ -129,11 +116,6 @@ def is_other(paths, own):
     found = [BELOW.fullmatch(below_config(each) or "")
              for path in paths for each in (os.path.normpath(path), os.path.realpath(path))]
     return own is not None and any(m and m[1] not in own for m in found)
-
-
-def is_global(path):
-    """The full path is the global MEMORY.md."""
-    return path.startswith("/") and below_config(path) == GLOBAL
 
 
 def names_global(plain, cwd):
