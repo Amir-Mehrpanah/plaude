@@ -3472,12 +3472,28 @@ def neutral(text, names):
     return text
 
 
+def beta_name(tools):
+    """The beta TOOLS is on, as `plaude --version` reads it: the name `plaude --update
+    beta-<n>` recorded, as long as HEAD is still detached. "" on a branch, or unknown."""
+    try:
+        head = subprocess.run(["git", "-C", tools, "symbolic-ref", "-q", "HEAD"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=SERVER_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    # 1 is a detached HEAD; 0 is a branch, anything else no checkout.
+    if head.returncode != 1:
+        return ""
+    return said_by(["git", "-C", tools, "config", "--get", "plaude.beta"])
+
+
 def show_log(trees):
     """`plaude --log`: what to paste when plaude fails. Reports are public, so it names
     no path, user, project or plan; the logs themselves keep them."""
     tools = os.path.dirname(os.path.realpath(os.path.abspath(__file__)))
-    lines = ["plaude: " + (said_by(["git", "-C", tools, "rev-parse", "--short=12", "HEAD"])
-                           or "commit unknown"),
+    commit = said_by(["git", "-C", tools, "rev-parse", "--short=12", "HEAD"])
+    beta = beta_name(tools) if commit else ""
+    lines = ["plaude: " + (" ".join(filter(None, (commit, beta))) or "commit unknown"),
              "python: {} {}".format(neutral(sys.executable, ()), platform.python_version()),
              "tmux: " + (" ".join((neutral(tmuxpath.found(), ()), said_by([tmuxpath.found(), "-V"])))
                         if tmuxpath.found() else "not found: " + neutral(tmuxpath.binary(), ())),
