@@ -408,7 +408,7 @@ if [ -n "$TMUX_BIN" ] && [ -n "$OLD" ] && [ "$(real_path "$OLD")" != "$(real_pat
     done
     if [ -n "$RUNNING" ]; then
         printf 'Still running under the old tmux: %s\n' "$RUNNING"
-        printf 'Their sessions go on. If plaude cannot open one: PLAUDE_TMUX=%s plaude\n\n' "$OLD"
+        printf 'Their sessions go on. If plaude cannot open one: PLAUDE_TMUX=%s plaude <name>\n\n' "$OLD"
     fi
 fi
 

@@ -81,6 +81,16 @@ none is overwritten), and it does not write a project's
 and lives in the project it fences. It ends by running `plans doctor`, and exits
 with its status.
 
+## Opening a project
+
+    plaude <name>       # open a project, a directory in the plans directory
+    plaude -n <name>    # start a new one
+    plaude -l           # list them
+
+`plaude` alone opens nothing: it asks for a name, lists the projects (never in a fenced
+session, see [The project fence](#the-project-fence)) and exits 2. `plans tui` does the same
+without `--project` or `--plans-dir`.
+
 ## Updating
 
     plaude --update               # the last stable version, the one on main
@@ -680,7 +690,7 @@ hooks and `plaude-mute` skip their tmux work.
 A server that is running keeps its tmux until it exits, and plaude never ends one. When the
 choice changes, `install.sh` names the projects still running under the old tmux. If the new
 one cannot talk to such a server, `plaude` stops and says how to go on: open it with
-`PLAUDE_TMUX=<old path> plaude`, or end it and start again. `plans doctor` lists the servers
+`PLAUDE_TMUX=<old path> plaude <name>`, or end it and start again. `plans doctor` lists the servers
 whose version differs. No minimum tmux version is known; 2.7 runs plaude.
 
 ## Mods

@@ -88,7 +88,7 @@ plans gate <event>         # run the active plans' checks for <event>: GO / NO-G
                            #   exit 2 on any NO-GO -- hooks call it, you rarely do
 plans route                # wire every declared event into its cwd's
                            #   .claude/settings.json or git hook; run after a check:
-plans tui                  # the user's interactive view (`plaude`) -- not for agent use
+plans tui --project NAME   # the user's interactive view (`plaude NAME`) -- not for agent use
                            #   (arrows, ? for keys, one tmux session per plan)
 ```
 

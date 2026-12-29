@@ -1501,11 +1501,8 @@ def previous_that_answers():
 
 
 def plaude_command():
-    """The command that opens this tree."""
-    here = os.path.abspath(_PLANS_DIR)
-    if here == os.path.abspath(plantree.PLANS_DIR):
-        return "plaude"
-    return "plaude --plans-dir " + shlex.quote(here)
+    """The command that opens this tree, always named: a bare `plaude` opens nothing."""
+    return "plaude --plans-dir " + shlex.quote(os.path.abspath(_PLANS_DIR))
 
 
 def server_socket_path():
@@ -1701,6 +1698,20 @@ def resolve_instance(name):
     raise Refused("no such instance: {0} (plaude --list shows them)\n"
                   "to start one: plaude -n {0} -- plaude opens trees, it does not "
                   "create them".format(name), "no such instance")
+
+
+def require_name(*named):
+    """Exit 2 when an opening names no project: none of NAMED (a name, a `--project`,
+    an explicit `--plans-dir`) is given. Asked before `use_plans_dir`, so nothing is
+    made. A fenced session is told no other project's name."""
+    if any(named):
+        return
+    lines = ["plaude needs a project name: plaude <name>"]
+    if plantree.fence() is None:
+        names = instance_dirs()
+        lines += ["projects: " + ", ".join(names) if names else "no projects yet",
+                  "to start one: plaude -n <name>"]
+    plantree.refuse("\n".join(lines))
 
 
 def create_instance(name):
@@ -4240,8 +4251,8 @@ def key_path_python():
 def key_runner(plans_dir=None):
     """How the tmux bindings and hooks call back into this file.
 
-    The tree is named only when it is not the default one, so the binding a plain
-    `plaude` installs is character-for-character the one it installed before there
+    The tree is named only when it is not the default one, so the binding the
+    default tree installs is character-for-character the one it installed before there
     were trees to tell apart -- and a press dispatched by it reaches the same
     state, because an absent `--plans-dir` resolves to the same default.
 
@@ -6737,8 +6748,8 @@ def start():
                              "in a report")
     parser.add_argument("--start-id", help=argparse.SUPPRESS)
     parser.add_argument("instance", nargs="?",
-                        help="the tree to open, a directory under the plans "
-                             "directory; omit for every project at once")
+                        help="the project to open, a directory under the plans "
+                             "directory; needed to open one")
     parser.add_argument("--project", help="show only this project's roots")
     parser.add_argument("--plans-dir", default=None)
     parser.add_argument("--key", choices=DETACH_KEYS,
@@ -6757,6 +6768,7 @@ def start():
     if args.start_id and re.fullmatch(r"[0-9a-f]{1,32}", args.start_id):
         _START_ID = args.start_id
     explicit = args.plans_dir
+    named = (args.instance, args.new, args.project, explicit)
     if args.log:
         if args.list or args.new or args.delete or args.allow or args.disallow \
                 or args.instance or args.project:
@@ -6819,6 +6831,8 @@ def start():
             parser.error("-n makes a tree; it takes neither an instance nor --plans-dir")
         args.plans_dir = create_instance(args.new)
         args.project = args.project or args.new
+    if not (args.kill_plaude_queue_check or args.session_ended or args.key):
+        require_name(*named)
     if args.instance:
         if args.plans_dir != plantree.PLANS_DIR:
             parser.error("give an instance or --plans-dir, not both")

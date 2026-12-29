@@ -120,7 +120,7 @@ class Run:
 
 def start(run, mod=True, **options):
     run.box = box = sandbox.Sandbox(**options)
-    box.open("plaude")
+    box.open("plaude demo")
     run.wait(lambda: "demo (root)" in box.screen())
     time.sleep(0.5)
     for key in ("Down", "Enter"):
@@ -359,7 +359,7 @@ def restart(run):
     time.sleep(1)
     box.keys("y")
     run.check("plaude has quit", run.wait(lambda: not box.screen().strip()) is not None)
-    box.open("plaude")
+    box.open("plaude demo")
     run.sees("plaude again", "demo (root)")
     time.sleep(0.5)
     box.keys("Down")

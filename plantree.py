@@ -491,8 +491,8 @@ def project_dir(plans_dir, project):
 def plan_files(plans_dir):
     """Every plan file in a tree: the directory's own, then one level down.
 
-    A tree is either the plans directory -- every project at once, which is what
-    a bare `plaude` means -- or one project's directory inside it. Loading the
+    A tree is either the plans directory -- every project at once, which
+    `plaude` opens only when `--plans-dir` names it -- or one project's directory inside it. Loading the
     parent therefore has to reach into the children, and loading a child reaches
     only its own files: the same walk from a different starting point, which is
     why an instance needs no loader of its own.
@@ -1195,6 +1195,9 @@ def main():
         if not permitted(args.plans_dir):
             return 0
     else:
+        if args.command == "tui":
+            import plantui
+            plantui.require_name(args.project, args.plans_dir)
         args.plans_dir = fenced_or_exit(args.plans_dir, args.project)
 
     color = args.color == "always" or (args.color == "auto" and sys.stdout.isatty())
@@ -1298,7 +1301,6 @@ def main():
         return 0
 
     if args.command == "tui":
-        import plantui
         return plantui.logged(plantui.run, args.plans_dir, args.project)
 
     # `--project` narrows what is *read*, not only what is drawn: the project's own

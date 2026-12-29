@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import notifyguard  # noqa: F401  (stub notifier and sound player for every test)
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -153,6 +154,70 @@ class Fenced(Base):
         # unfenced, the whole tree still knows the parent
         code, out = self.run_plans("--plans-dir", self.root, "check")
         self.assertNotIn("c.md", out)
+
+
+class NameRequired(Base):
+    """Opening the TUI takes a project: without one nothing is opened, made or logged."""
+    ASK = "plaude needs a project name: plaude <name>\n"
+
+    def setUp(self):
+        super().setUp()
+        self.calls = os.path.join(self.home, "tmux-calls")
+        stub = os.path.join(self.home, "tmux")
+        write(stub, '#!/bin/sh\necho "$*" >> "{}"\nexit 1\n'.format(self.calls))
+        os.chmod(stub, 0o755)
+        patch = mock.patch.dict(os.environ, PLAUDE_TMUX=stub)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def everything(self):
+        return sorted(os.path.join(at, name) for at, dirs, files in os.walk(self.home)
+                      for name in dirs + files)
+
+    def bare(self, want, fence=None):
+        before = self.everything()
+        for script, argv in (("plantui.py", []), ("plantui.py", [""]), ("plantree.py", ["tui"])):
+            with self.subTest(script=script, argv=argv):
+                self.assertEqual(self.run_plans(*argv, fence=fence,
+                                                script=os.path.join(TOOLS, script)), (2, want))
+                self.assertEqual(self.everything(), before)
+
+    def test_unfenced_lists_the_projects(self):
+        self.bare(self.ASK + "projects: demo, other\nto start one: plaude -n <name>\n")
+
+    def test_fenced_names_no_project(self):
+        self.bare(self.ASK, fence=self.demo)
+
+    def test_no_projects(self):
+        want = self.ASK + "no projects yet\nto start one: plaude -n <name>\n"
+        shutil.rmtree(self.demo)
+        shutil.rmtree(self.other)
+        self.bare(want)
+        os.rmdir(self.root)
+        self.bare(want)
+
+    def test_a_named_project_goes_on_to_tmux(self):
+        for script, argv, fence in (
+                ("plantui.py", ["demo"], None), ("plantui.py", ["demo"], self.demo),
+                ("plantui.py", ["--project", "demo"], None),
+                ("plantui.py", ["--plans-dir", self.root], None),
+                ("plantui.py", ["-n", "fresh"], None),
+                ("plantree.py", ["tui", "--project", "demo"], None),
+                ("plantree.py", ["tui", "--plans-dir", self.demo], self.demo)):
+            with self.subTest(script=script, argv=argv, fence=fence):
+                _code, out = self.run_plans(*argv, fence=fence, script=os.path.join(TOOLS, script))
+                self.assertNotIn("needs a project name", out)
+                self.assertTrue(os.path.exists(self.calls), out)
+                os.remove(self.calls)
+
+    def test_the_tmux_callbacks_need_no_name(self):
+        script = os.path.join(TOOLS, "plantui.py")
+        for argv, want in ((["--kill-plaude-queue-check", "--session", "plaude"], 1),
+                           (["--session-ended", "--session", "plan-a"], 0),
+                           (["--key", "Left", "--pane", "%0", "--client", "/dev/null"], 0)):
+            code, out = self.run_plans(*argv, script=script)
+            self.assertNotIn("needs a project name", out)
+            self.assertEqual(code, want, (argv, out))
 
 
 class Unfenced(Base):
