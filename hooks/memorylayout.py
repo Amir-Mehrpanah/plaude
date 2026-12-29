@@ -6,6 +6,10 @@ a one-line `description:` and `metadata:` holding `type:` (TYPES), then a body. 
 are allowed: Claude Code adds its own under `metadata`. MEMORY.md, the index, holds only
 lines `- [Title](file.md) — hook`, each linking a file directly in the folder.
 
+The global MEMORY.md, directly in the config dir, holds the user's rules for all projects: no
+frontmatter, only lines `- <rule>`, each the rule itself and no link. Claude Code does not load
+it; global_context() is the text plaude's hooks add to each session and agent.
+
 hooks/memory-gate.py denies a write whose result breaks it (after_write, write_problems);
 `memory-gate.py --check` prints what breaks it on disk (check). Frontmatter is read by
 line, not as full YAML. Nothing here writes a file.
@@ -18,6 +22,11 @@ TYPES = ("user", "feedback", "project", "reference")
 LINE = "- [Title](file.md) — hook"
 NAME = re.compile(r"[a-z0-9-]+")
 KEY = re.compile(r"([\w-]+):(?:[ \t]+(.*))?")
+RULE_LINE = "- <rule>"
+# not a [link](x), a [[link]] or a lone path or URL
+RULE = re.compile(r"- (?!\[\[|\[[^\]]*\]\(|\S+\Z)\S.*")
+GLOBAL_MAX = 4000  # characters; hook context is inlined up to 10,000 (planbrief.INLINE_LIMIT)
+GLOBAL_HEAD = "**The user's rules for all projects** ({}):\n"
 ENTRY = re.compile(r"- \[.+?\]\(([^()/\s]+\.md)\) — \S.*")
 
 
@@ -75,16 +84,50 @@ def links(text):
     return [m[1] for m in found if m]
 
 
-def index_problems(text):
+def index_problems(text, form=ENTRY, line_form=LINE):
     """The form of the index's lines; where they link is dangling()'s."""
     if frontmatter(text)[0] is not None:
-        return ["{} takes no frontmatter, only lines `{}`".format(INDEX, LINE)]
+        return ["{} takes no frontmatter, only lines `{}`".format(INDEX, line_form)]
     bad = [str(i) for i, line in enumerate(text.split("\n"), 1)
-           if line.strip() and not ENTRY.fullmatch(line.rstrip())]
+           if line.strip() and not form.fullmatch(line.rstrip())]
     if not bad:
         return []
     more = " and {} more".format(len(bad) - 5) if len(bad) > 5 else ""
-    return ["write {} line {}{} as `{}`".format(INDEX, ", ".join(bad[:5]), more, LINE)]
+    return ["write {} line {}{} as `{}`".format(INDEX, ", ".join(bad[:5]), more, line_form)]
+
+
+def global_problems(text):
+    """What is wrong with the global MEMORY.md holding `text`."""
+    return [p if "frontmatter" in p else p + ", the rule itself and no link"
+            for p in index_problems(text, RULE, RULE_LINE)]
+
+
+def global_write_problems(tool, args, path):
+    """What the call would break in the global MEMORY.md."""
+    if tool == "NotebookEdit":
+        return ["{} is no notebook: write it with Edit or Write".format(INDEX)]
+    return global_problems(after_write(tool, args, path) or "")
+
+
+def global_context(config):
+    """The global MEMORY.md under a heading, cut at a line end to GLOBAL_MAX characters, which
+    the text then says; "" when it is missing, empty or unreadable."""
+    path = os.path.join(config, INDEX)
+    try:
+        if not os.path.isfile(path):
+            return ""
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read(GLOBAL_MAX + 1)
+    except (OSError, ValueError):
+        return ""
+    cut = len(text) > GLOBAL_MAX
+    if cut and "\n" in text.strip():
+        text = text[:text.rstrip().rfind("\n")]
+    text = text[:GLOBAL_MAX].strip()
+    if not text:
+        return ""
+    more = "\n(Cut at {} characters: read the rest in the file.)".format(GLOBAL_MAX) if cut else ""
+    return GLOBAL_HEAD.format(path) + text + more + "\n"
 
 
 def dangling(folder, names):
@@ -149,9 +192,17 @@ def write_problems(tool, args, path, name):
 
 
 def check(config):
-    """Lines naming what breaks the layout in every project's memory folder, and a count."""
+    """Lines naming what breaks the layout in the global MEMORY.md and in every project's
+    memory folder, and a count."""
     projects = os.path.join(config, "projects")
     out, folders, files = [], 0, 0
+    path = os.path.join(config, INDEX)
+    if os.path.lexists(path):
+        text, files = read(path), 1
+        wrong = global_problems(text) if text is not None else ["unreadable"]
+        if len(text or "") > GLOBAL_MAX:
+            wrong.append("only its first {} characters are loaded".format(GLOBAL_MAX))
+        out += ["all projects: {}: {}".format(INDEX, w) for w in wrong]
     for project in sorted(os.listdir(projects)) if os.path.isdir(projects) else []:
         folder = os.path.join(projects, project, "memory")
         if not os.path.isdir(folder):

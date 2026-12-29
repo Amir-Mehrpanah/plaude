@@ -430,6 +430,145 @@ class OnDisk(unittest.TestCase):
                                    content="x")[0], "deny")
 
 
+class Global(OnDisk):
+    """The MEMORY.md in the config dir: the user's rules for all projects."""
+
+    RULES = "- Write in plain language.\n\n- See [the guide](x.md) before a release.\n"
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.config + "/MEMORY.md"
+
+    def fill(self, text):
+        with open(self.path, "wb") as handle:
+            handle.write(text if isinstance(text, bytes) else text.encode())
+
+    def start(self, script="memory-gate.py", event="SubagentStart", **env):
+        """The context a hook adds at a start; "" for none."""
+        env = dict(os.environ, HOME=self.home, CLAUDE_CONFIG_DIR=self.config, **env)
+        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(HOOK), script)],
+                           input=json.dumps({"hook_event_name": event, "cwd": self.home,
+                                             "session_id": "s1"}).encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        out = json.loads(r.stdout.decode())["hookSpecificOutput"] if r.stdout else {}
+        self.assertEqual(out.get("hookEventName", event), event)
+        return out.get("additionalContext", "")
+
+    def test_rules_ask(self):
+        for text in (self.RULES, ""):
+            self.assertEqual(self.call("Write", file_path=self.path, content=text)[0], "ask")
+        self.assertEqual(self.call("Write", file_path="~/.claude/MEMORY.md", cwd="/srv/other",
+                                   content=self.RULES)[0], "ask")
+        self.fill(self.RULES)
+        edit = {"old_string": "plain", "new_string": "simple"}
+        self.assertEqual(self.call("Edit", file_path=self.path, **edit)[0], "ask")
+        self.assertEqual(self.call("MultiEdit", file_path=self.path, edits=[edit])[0], "ask")
+
+    def test_a_bad_layout_is_denied_with_the_fix(self):
+        for text, want in (
+                ("---\nname: x\n---\n" + self.RULES, "no frontmatter"), ("# Rules\n", "line 1 "),
+                (self.RULES + "a rule\n", "line 4 "), ("-\n", "line 1 "),
+                ("- [T](t.md) — hook\n", "no link"), ("- [[t]] says it\n", "no link"),
+                ("- https://example.com/rules\n", "no link"), ("- rule one\n  goes on\n", "line 2 ")):
+            with self.subTest(text):
+                got = self.call("Write", file_path=self.path, content=text)
+                self.refused(got, want)
+                self.assertIn("`- <rule>`", got[1])
+        self.refused(self.call("NotebookEdit", notebook_path=self.path), "Edit or Write")
+
+    def test_commands(self):
+        self.fill(self.RULES)
+        self.bash("pass", "cat ~/.claude/MEMORY.md", "grep -n plain ~/.claude/*.md | head -3",
+                  "cd ~/.claude && cat MEMORY.md", "git commit -m 'load ~/.claude/MEMORY.md'")
+        self.bash("ask", "rm ~/.claude/MEMORY.md", "rm " + self.path,
+                  "rm ~/.claude/MEMORY.md ~/.claude/projects/p/memory/n.md")
+        self.bash("deny", "echo x >> ~/.claude/MEMORY.md", "tee " + self.path,
+                  "sed -i s/a/b/ $HOME/.claude/MEMORY.md", "rm -f ~/.claude/MEMORY.md",
+                  "rm ~/.claude/MEMORY.md && ls", "rm ~/.claude/MEMORY.md /tmp/x",
+                  "cd ~/.claude && echo x > MEMORY.md", "D=~/.claude; echo x > $D/MEMORY.md",
+                  "echo x > $CLAUDE_CONFIG_DIR/MEMORY.md", "rm ~/.claude/MEM*.md",
+                  "cp /tmp/x ~/.claude/./MEMORY.md", "echo x > .claude/MEMORY.md")
+        self.bash("deny", "echo x > MEMORY.md", "rm MEMORY.md", cwd=self.config)
+
+    def test_other_files_are_free(self):
+        self.bash("pass", "echo x > MEMORY.md", "echo x > repo/.claude/MEMORY.md",
+                  "echo x > ~/.claude/OTHER.md", "ls ~/.claude/* | sort",
+                  "cd docs && echo x > MEMORY.md", "sed -i s/a/b/ ~/.claude/settings.json")
+        self.assertEqual(self.call("Write", file_path=self.home + "/repo/.claude/MEMORY.md",
+                                   content="x")[0], "pass")
+
+    def test_a_config_dir_of_another_name(self):
+        self.config = self.home + "/conf"
+        os.makedirs(self.config)
+        self.bash("deny", "echo x > ~/conf/MEMORY.md")
+        self.bash("ask", "rm ~/conf/MEMORY.md")
+        self.bash("pass", "cat ~/conf/MEMORY.md")
+
+    def test_agents_and_sessions_get_the_text_once(self):
+        self.fill(self.RULES)
+        agent, session = self.start(), self.start("notify.py", "SessionStart")
+        self.assertTrue(agent.startswith(rules.MEMORY_RULE))
+        self.assertEqual(agent[len(rules.MEMORY_RULE):], session)
+        self.assertTrue(session.startswith("**The user's rules for all projects**"))
+        self.assertIn(self.RULES, session)
+        run = {"PLAUDE_AUTOSYNC_CHILD": "1", "CLAUDE_CODE_SESSION_ATTENDED": "0"}
+        self.assertEqual(self.start("notify.py", "SessionStart", **run), session)
+        self.assertEqual(self.start("notify.py", "UserPromptSubmit"), "")
+        # of all hooks of the session's start, one gives it
+        sys.path.insert(0, os.path.join(os.path.dirname(HOOK)))
+        import hooktable
+        said = ""
+        for hook in hooktable.HOOKS:
+            if hook.event == "SessionStart":
+                r = subprocess.run(
+                    [sys.executable, os.path.join(os.path.dirname(HOOK), "..", hook.script)]
+                    + hook.args.split(), stdout=subprocess.PIPE,
+                    input=json.dumps({"hook_event_name": "SessionStart", "session_id": "s1",
+                                      "cwd": self.home}).encode(),
+                    env=dict(os.environ, HOME=self.home, CLAUDE_CONFIG_DIR=self.config))
+                said += r.stdout.decode()
+        self.assertEqual(said.count("Write in plain language."), 1)
+
+    def test_nothing_to_say(self):
+        for text in (None, "", " \n\n"):
+            if text is not None:
+                self.fill(text)
+            self.assertEqual(self.start(), rules.MEMORY_RULE)
+            self.assertEqual(self.start("notify.py", "SessionStart"), "")
+
+    def test_a_broken_file_breaks_no_hook(self):
+        self.fill(b"- a rule \xff\x00 here\n")
+        self.assertIn("- a rule", self.start())
+        self.assertIn("- a rule", self.start("notify.py", "SessionStart"))
+        os.remove(self.path)
+        os.makedirs(self.path)
+        self.assertEqual(self.start(), rules.MEMORY_RULE)
+        self.assertEqual(self.start("notify.py", "SessionStart"), "")
+
+    def test_a_long_file_is_cut_at_a_line_and_says_so(self):
+        for text in ("- a rule of some length\n" * 400, "- " + "long " * 2000):
+            self.fill(text)
+            got = self.start("notify.py", "SessionStart")
+            self.assertLess(len(got), 4300)
+            self.assertIn("(Cut at 4000 characters", got.splitlines()[-1])
+            if text.count("\n") > 1:
+                self.assertEqual(set(got.splitlines()[1:-1]), {"- a rule of some length"})
+            self.assertLess(len(self.start()), 9000)
+
+    def test_check_covers_it(self):
+        self.fill("- [T](t.md) — hook\n")
+        self.assertEqual(self.hook("--check").splitlines(), [
+            "all projects: MEMORY.md: write MEMORY.md line 1 as `- <rule>`, the rule itself and "
+            "no link", "1 memory folders, 1 files, 1 problems"])
+        self.fill(self.RULES)
+        self.assertEqual(self.hook("--check"), "1 memory folders, 1 files, 0 problems\n")
+
+
+for _name in [n for n in dir(OnDisk) if n.startswith("test_")]:
+    setattr(Global, _name, None)  # run in OnDisk
+
+
 class OwnProject(unittest.TestCase):
     """Writes stay in the session's own project; reads do not."""
 
@@ -512,6 +651,25 @@ class OwnProject(unittest.TestCase):
                  '{"type": "mode"}\n' + json.dumps({"cwd": self.repo}) + "\n")
         self.assertEqual(self.write(self.own, cwd="/")[0], "ask")
         self.assertEqual(self.write(self.other, cwd="/"), self.REFUSED)
+
+    def test_a_given_memory_folder_is_the_only_own_one(self):
+        env = {"PLAUDE_MEMORY_DIR": self.other.rstrip("/")}
+        for how in ({}, {"cwd": "/"}, {"event": {"transcript_path": None}}):
+            with self.subTest(how):
+                self.assertEqual(self.write(self.other, env=env, **how)[0], "ask")
+                self.assertEqual(self.write(self.own, env=env, **how), self.REFUSED)
+        self.assertEqual(self.call("Bash", env=env, command="rm " + self.own + "n.md"),
+                         self.REFUSED)
+        self.assertEqual(self.write(self.other, env={"PLAUDE_MEMORY_DIR": self.other})[0], "ask")
+
+    def test_an_unfit_memory_folder_is_ignored(self):
+        for value in ("", "thesis/memory", "~/.claude/projects/x/memory", "/srv/memory",
+                      self.home + "/projects/x/memory", self.other + "sub",
+                      self.other + "../..", self.folder(self.repo)):
+            with self.subTest(value):
+                env = {"PLAUDE_MEMORY_DIR": value}
+                self.assertEqual(self.write(self.own, env=env)[0], "ask")
+                self.assertEqual(self.write(self.other, env=env), self.REFUSED)
 
     def test_an_unknown_own_project_asks(self):
         for how in ({"event": {"transcript_path": None}}, {"cwd": "/"},

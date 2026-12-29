@@ -43,14 +43,21 @@ Reading never asks: Read, Grep, Glob, or a Bash command made only of `cat`, `ls`
 Edit or Write on a file there, or a lone `rm <full file paths>`. Only the session's own
 project is written: a write or delete in another project's memory is denied, to be made in a
 session of that project. Own is the project the session started in; a repo's subfolders and
-worktrees count as its main checkout, whose memory they share (`hooks/memoryowner.py`). If it
+worktrees count as its main checkout, whose memory they share (`hooks/memoryowner.py`). When
+`PLAUDE_MEMORY_DIR` names a `projects/*/memory` folder of the config dir by its full path, only
+that folder is own, wherever the session started. If it
 cannot be told, you are asked. A write whose result breaks
 the layout is denied with what to fix, before you are asked: a note is `<name>.md` with
 frontmatter (`name:` as the file, a one-line `description:`, `type:` under `metadata:`: user,
 feedback, project or reference) and a body; `MEMORY.md` holds only `- [Title](file.md) — hook`
 lines, each new one for a note that exists (`hooks/memorylayout.py`).
 `python3 hooks/memory-gate.py --check` lists what breaks it in every project's memory, dangling
-index links and notes missing from their index; it changes nothing. Only the config dir
+index links and notes missing from their index; it changes nothing. Rules that hold for all your projects go to `MEMORY.md` directly in
+the config dir (`~/.claude/MEMORY.md`): no frontmatter, one `- <rule>` per line, the rule itself
+and no link. It is gated the same way, any project's session may ask to write it, and `--check`
+covers it. Claude Code does not load it, so plaude does: `hooks/notify.py` on `SessionStart` (also
+in the plan autosync run) and `hooks/memory-gate.py` on `SubagentStart` add its text, up to 4,000
+characters, and say so when they cut it. Only the config dir
 (`$CLAUDE_CONFIG_DIR` or `~/.claude`) is covered, not a repo's own `projects/foo/memory`. Any other command that names
 or runs in the folder is denied, except a few that only mention it (read-only git,
 `git commit -m`, a script fed quoted test input). The briefing states the rule to the main

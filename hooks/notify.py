@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Stop / SubagentStop / Notification hook: desktop notifications, one per finished thread;
-on UserPromptSubmit / SessionStart, a reminder of idle threads (additionalContext).
+on UserPromptSubmit / SessionStart, a reminder of idle threads (additionalContext); on
+SessionStart also the user's rules for all projects, the MEMORY.md in the config dir
+(memorylayout.global_context()), in every session, muted, unattended or the planner run. They
+come here and not in the briefing, whose size budget has no room for them; each hook's context
+has a limit of its own.
 
 Thread state (numbering, declarations, task attribution, finished detection) is
 hooks/threads.py; audio (patterns, players, the play queue) is hooks/threadsound.py.
@@ -104,7 +108,7 @@ that empties no queue, blocks and short turns sync nothing. The outcome is the
 event log's `autosync` field; a sync refused because the hooks' Python wrapper does not run is
 told to the user at the next prompt or session start (on_prompt()). Inside the planner run
 (threads.autosync_child(): PLAUDE_AUTOSYNC_CHILD=1 in an unattended session)
-this hook does nothing at all: no record, no sound, no sync.
+this hook only adds the rules for all projects: no record, no sound, no sync.
 """
 import json
 import os
@@ -525,11 +529,26 @@ def on_notification(data, project, quiet=False):
     return notices
 
 
+def global_rules():
+    """The user's rules for all projects, "" without any; never an error."""
+    try:
+        import memorylayout
+        return memorylayout.global_context(
+            os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"))
+    except Exception:
+        return ""
+
+
 def on_prompt(data, event, quiet=False):
     """UserPromptSubmit / SessionStart: one JSON object with the reminder for Claude
-    (reminder()) and, for the user, that plan autosync is off (autosync.off_notice()),
+    (reminder(), after global_rules() at a session's start) and, for the user, that plan autosync is off (autosync.off_notice()),
     muted or not. Returns the Notices (event log), None when there was nothing to say."""
-    text, notices = reminder(data, event, quiet)
+    try:
+        text, notices = reminder(data, event, quiet)
+    except Exception:  # a broken record must not cost a session its rules
+        text, notices = None, None
+    if event == "SessionStart":
+        text = "\n".join(filter(None, (global_rules(), text)))
     off = None
     if not unattended() and not data.get("agent_id"):
         try:
@@ -637,6 +656,11 @@ def on_seen(data):
 
 def main():
     if threads.autosync_child():  # the autosync planner run: never a record, sound or sync
+        starts = json.load(sys.stdin).get("hook_event_name") == "SessionStart"
+        text = global_rules() if starts else ""
+        if text:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "SessionStart", "additionalContext": text}}))
         return
     # Muted: completions are still processed (tasks end, threads are marked rung and
     # freed), silently, so nothing rings late after unmuting; nothing blocks.

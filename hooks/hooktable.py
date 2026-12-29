@@ -49,9 +49,9 @@ HOOKS = (
     Hook("PreToolUse", "hooks/orchestrator-no-edits.py", "", 10, EDITS + "|WebSearch|WebFetch", None,
          "hook orchestrator-no-edits.py"),
     # Auto-memory (projects/*/memory/): standard reads pass, a file tool or a lone `rm`
-    # gets "ask", but is denied in another project's, as is any other command there.
-    # SubagentStart tells each agent so;
-    # the briefing tells the main session.
+    # gets "ask", but is denied in another project's, as is any other command there. So for
+    # the config dir's MEMORY.md, the user's rules for all projects. SubagentStart tells each
+    # agent so, with those rules; the briefing and notify.py tell the main session.
     Hook("PreToolUse", "hooks/memory-gate.py", "", 10, EDITS, None,
          "hook memory-gate.py"),
     Hook("SubagentStart", "hooks/memory-gate.py", "", 10, None, None,
@@ -109,7 +109,7 @@ HOOKS = (
          "Loading the plaude briefing", "the orchestrator briefing on SessionStart"),
     # Idle threads (open, empty queue, neither done nor waiting) left from earlier turns
     # are named to Claude as context at the next prompt or session start, never as a Stop
-    # block.
+    # block. SessionStart also gives the user's rules for all projects.
     Hook("UserPromptSubmit", "hooks/notify.py", "", 10, None, None,
          "hook notify.py on UserPromptSubmit"),
     Hook("SessionStart", "hooks/notify.py", "", 10, None, None,

@@ -8,7 +8,8 @@ On first import it puts into os.environ, which every subprocess inherits or copi
 - HOME and CLAUDE_CONFIG_DIR: fresh temp dirs, so no code path falls back to the real
   ~/.claude, and the test trees sit outside the real plans root, which is all an
   ancestor session's PLANS_DIR fence binds (plantree.ancestor_walls);
-- no PLANS_DIR: a fenced session's own fence is not handed to the code under test;
+- no PLANS_DIR, no PLAUDE_MEMORY_DIR: a session's own fence and memory folder are not handed
+  to the code under test;
 - no mark of an unattended session or an autosync child, whatever session runs the suite: the
   hooks let much more pass in those;
 - PLAUDE_TOOLS: this checkout, so the CLIs and shims resolve to the code under test;
@@ -79,7 +80,7 @@ if "PLAUDE_TEST_HERMETIC" not in os.environ:
     os.environ["HOME"] = _HOME
     os.environ["CLAUDE_CONFIG_DIR"] = _CONFIG
     os.environ["PATH"] = _BIN + os.pathsep + os.environ.get("PATH", os.defpath)
-for _name in ("PLANS_DIR", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_ENTRYPOINT",
+for _name in ("PLANS_DIR", "PLAUDE_MEMORY_DIR", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_ENTRYPOINT",
               "PLAUDE_AUTOSYNC_CHILD"):
     os.environ.pop(_name, None)
 os.environ.pop("XDG_CONFIG_HOME", None)

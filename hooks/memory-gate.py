@@ -14,6 +14,10 @@ Auto-memory lives in ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<project>/memory/
     (rules.OTHER_REASON), also an `rm` that names files of both; when the own project
     cannot be told, it asks;
   * anything else that names the folder or runs in it is denied (rules.MEMORY_REASON).
+The global MEMORY.md, directly in the config dir, holds the user's rules for all projects. It is
+gated the same way, with a layout of its own, and a session of any project may ask to write it.
+PLAUDE_MEMORY_DIR, the full path of a projects/<project>/memory folder in the config dir, makes
+that folder the session's only own one, wherever the session started.
 All other calls, and unparseable hook input, pass silently. So does a like-named folder
 outside the config dir (~/projects/foo/memory) when its path clearly leads there (elsewhere).
 
@@ -30,12 +34,13 @@ name could become an option). An expansion, a comment or an output redirection (
 commands.
 
 The rule is stated to the main session by the briefing (planbrief.py) and to every
-subagent by this script on SubagentStart; both print rules.MEMORY_RULE.
+subagent by this script on SubagentStart; both print rules.MEMORY_RULE. The text of the global
+MEMORY.md goes to every subagent here too, and to the main session by notify.py.
 
 Not seen: a script run by name whose own code writes to memory; a path that does not
 spell out the folder (a variable, several cd steps, a link; a glob outside .claude/projects);
-a command on a folder above it, such as `rm -r` of the project's folder; where Claude Code's
-autoMemoryDirectory setting puts memory (elsewhere it is free, in another project's it is denied).
+a command on a folder above it, such as `rm -r` of the project's folder; memory
+that Claude Code's autoMemoryDirectory setting puts outside the config dir.
 """
 import fnmatch
 import glob
@@ -64,7 +69,16 @@ MOVES = re.compile(r"(?<![\w.-])(?:cd|pushd|popd|chdir)(?![\w.-])|(?<!\S)-\w*C"
                    r"|--(?:directory|chdir|git-dir|work-tree)")
 REMAPS = re.compile(r"(?<![\w.-])(?:ln|mount)(?![\w.-])|HOME=")
 MEMORY_FILE = re.compile(r"(?:/|~/)(?:.*/)?projects/+[^/\s]+/+memory/+[^/].*")
+# the global MEMORY.md: spelled out or by a glob that is more than a bare *; or, in a command
+# that names the config dir, reached through a cd or a variable
+CONFIG = r"(?:\.claude|CLAUDE_CONFIG_DIR\}?)"
+IN_CONFIG = re.compile(CONFIG + r"/+(?:\./+)*([^/\s;|&<>()]+)(?![^\s;|&<>()])")
+CONFIG_ITSELF = re.compile(CONFIG + r"/*(?![\w./*?\[-])")
+LOOSE = re.compile(r"(?<![\w./-])(?:\./+)?MEMORY\.md(?![\w.-])")
+THROUGH = re.compile(r"\$(?:\w+|\{\w+\})/+MEMORY\.md(?![\w.-])")
+GLOBAL = "/" + memorylayout.INDEX
 ASK = "This writes to Claude's auto-memory; it needs the user's approval."
+ASK_GLOBAL = "This writes the rules for all your projects (MEMORY.md in the config dir)."
 
 READERS = {"cat", "ls", "head", "tail", "wc", "grep", "jq", "stat"}
 DIFF_OPTION = re.compile(r"-[abBciNqrsuwy]+|-U\d+|--brief|--unified|--recursive")
@@ -97,6 +111,13 @@ def below_config(path):
 
 def own_projects(event):
     """The names below projects/ that the session owns; None when they cannot be told."""
+    given = os.environ.get("PLAUDE_MEMORY_DIR") or ""
+    if given.startswith("/"):
+        found = [BELOW.fullmatch(below_config(each) or "")
+                 for each in (os.path.normpath(given), os.path.realpath(given))]
+        names = {m[1] for m in found if m and not m[2]}
+        if names:
+            return names
     path = event.get("transcript_path")
     path = os.path.expanduser(path) if isinstance(path, str) else ""
     found = re.match(r"/projects/([^/]+)/", below_config(path) or "") if path[:1] == "/" else None
@@ -108,6 +129,19 @@ def is_other(paths, own):
     found = [BELOW.fullmatch(below_config(each) or "")
              for path in paths for each in (os.path.normpath(path), os.path.realpath(path))]
     return own is not None and any(m and m[1] not in own for m in found)
+
+
+def is_global(path):
+    """The full path is the global MEMORY.md."""
+    return path.startswith("/") and below_config(path) == GLOBAL
+
+
+def names_global(plain, cwd):
+    """A word of the unquoted command leads to the global MEMORY.md, or may."""
+    return (bool(CONFIG_ITSELF.search(plain)) and bool(
+                THROUGH.search(plain) or MOVES.search(plain) and LOOSE.search(plain))
+            or any(is_global(os.path.join(cwd, os.path.expanduser(word)))
+                   for word in SHELL_WORD.findall(plain) if word.endswith(memorylayout.INDEX)))
 
 
 def elsewhere(plain, start, end, cwd):
@@ -161,10 +195,13 @@ def without_elsewhere(command, cwd):
 
 
 def named(text):
-    """The text names a memory folder, spelled out or by a glob."""
+    """The text names a memory folder or the global MEMORY.md, spelled out or by a glob."""
+    globs = text.replace("[^", "[!")
     return bool(MEMORY.search(text)) or any(
         fnmatch.fnmatchcase("projects", m[1]) and fnmatch.fnmatchcase("memory", m[2])
-        for m in GLOBBED.finditer(text.replace("[^", "[!")))
+        for m in GLOBBED.finditer(globs)) or any(
+        m[1].strip("*") and fnmatch.fnmatchcase(memorylayout.INDEX, m[1])
+        for m in IN_CONFIG.finditer(globs))
 
 
 def hot(text):
@@ -287,35 +324,39 @@ def all_listed(commands, inside):
 
 
 def is_delete(commands):
-    """Only `rm` of files in memory, each by its full path."""
+    """Only `rm` of files in memory or of the global MEMORY.md, each by its full path."""
     commands = [c for c in commands if c.words or c.heredoc]
     if len(commands) != 1 or commands[0].heredoc or commands[0].words[0] != "rm":
         return False
     paths = commands[0].words[1:]
     return bool(paths) and all(
-        not p.glob and MEMORY_FILE.fullmatch(p) and not re.search(r"/\.\.?(?:/|\Z)", p)
+        not p.glob and (MEMORY_FILE.fullmatch(p) or is_global(os.path.expanduser(p)))
+        and not re.search(r"/\.\.?(?:/|\Z)", p)
         for p in paths)
 
 
 def judge(command, cwd="", own=None):
-    """None, "ask", "deny" or "other" (another project's memory) for a Bash command."""
+    """None, "ask", "global" (ask, for the global MEMORY.md), "deny" or "other" (another
+    project's memory) for a Bash command."""
     plain = without_elsewhere(command, cwd)
     here = below_config(cwd) if cwd else None
     inside = here is not None and bool(
         BELOW.fullmatch(here) or re.match(r"/projects(?:/|\Z)", here) and WORD.search(plain))
-    if not (inside or named(plain) or PROJECTS.search(plain) and WORD.search(plain)):
+    if not (inside or named(plain) or names_global(plain, cwd) or PROJECTS.search(plain) and WORD.search(plain)):
         return None
     commands = split(command)
     if commands is None:
         return "deny"
     if is_delete(commands):
         paths = [os.path.expanduser(p) for c in commands for p in c.words[1:]]
-        return "other" if is_other(paths, own) else "ask"
+        if is_other(paths, own):
+            return "other"
+        return "global" if any(map(is_global, paths)) else "ask"
     return None if all_listed(commands, inside) else "deny"
 
 
 def judge_file(tool, args, cwd, own=None):
-    """(None, "ask", "deny" or "other", what is wrong with the layout) for a file tool."""
+    """(judge()'s answer, what is wrong with the layout) for a file tool."""
     path = args.get("file_path") or args.get("notebook_path") or ""
     full = os.path.join(cwd, os.path.expanduser(path))
     if is_other([full], own):
@@ -325,11 +366,14 @@ def judge_file(tool, args, cwd, own=None):
         if found:
             wrong = memorylayout.write_problems(tool, args, each, found[2] or "")
             return ("deny", "; ".join(wrong)) if wrong else ("ask", "")
+    if is_global(full):
+        wrong = memorylayout.global_write_problems(tool, args, full)
+        return ("deny", "; ".join(wrong)) if wrong else ("global", "")
     return None, ""
 
 
 def decide(event):
-    """(None, "ask", "deny" or "other", what is wrong with the layout) for a call."""
+    """(judge()'s answer, what is wrong with the layout) for a call."""
     tool, args = event.get("tool_name"), event.get("tool_input") or {}
     cwd = event.get("cwd") or ""
     if tool in FILE_TOOLS:
@@ -351,12 +395,15 @@ def main():
     if not isinstance(event, dict):
         return
     if event.get("hook_event_name") == "SubagentStart":
+        text = rules.MEMORY_RULE + memorylayout.global_context(config_dir())
         json.dump({"hookSpecificOutput": {"hookEventName": "SubagentStart",
-                                          "additionalContext": rules.MEMORY_RULE}}, sys.stdout)
+                                          "additionalContext": text}}, sys.stdout)
         return
     answer, wrong = decide(event)
     if answer == "ask":
         json.dump(rules.ask(ASK), sys.stdout)
+    elif answer == "global":
+        json.dump(rules.ask(ASK_GLOBAL), sys.stdout)
     elif answer == "other":
         json.dump(rules.deny("own", rules.OTHER_REASON), sys.stdout)
     elif wrong:

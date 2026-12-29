@@ -4,7 +4,9 @@ Claude Code keeps a session's transcript in projects/<slug of the folder it star
 also when the shell or a subagent works elsewhere. Auto-memory goes by the main checkout of
 that folder's git repo: its subfolders and worktrees share one memory. So a session owns both
 names. A slug does not give its path back; the start folder is looked for among the paths
-known of the session, and without it the owner is unknown. Nothing here writes a file.
+known of the session, and without it the owner is unknown. PLAUDE_MEMORY_DIR, which plaude
+exports with the value of Claude Code's autoMemoryDirectory, comes before all this
+(own_projects() in the gate). Nothing here writes a file.
 """
 import itertools
 import json

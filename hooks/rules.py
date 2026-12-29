@@ -34,10 +34,10 @@ MEMORY_RULE = (
     "**Auto-memory** (`projects/*/memory/`). Read it with Read, Grep, Glob, or only `cat`, "
     "`ls`, `head`, `tail`, `wc`, `grep`, `jq`, `diff`, `stat`, `cd`. Write it with Edit or "
     "Write, delete with a lone `rm <full file paths>`: the user is asked. "
-    "Write only this project's memory, another's in a session of that project. Any other command "
-    "on it is refused. A note is `<name>.md` directly there: frontmatter with `name:` (the file "
+    "Write only this project's memory; `~/.claude/MEMORY.md` (lines `- <rule>`) is only for a rule "
+    "the user says holds for all projects. Any other command on it is refused. A note is `<name>.md` directly there: frontmatter with `name:` (the file "
     "name, `_` as `-`), a one-line `description:` and, under `metadata:`, `type:` user, feedback, "
-    "project or reference; then a body. `MEMORY.md` has only lines `- [Title](file.md) — hook`, "
+    "project or reference; then a body. The folder's `MEMORY.md` has only lines `- [Title](file.md) — hook`, "
     "added after their note. A write that breaks this layout is refused.\n")
 MEMORY_REASON = (
     "Read auto-memory with Read, Grep, Glob, or only cat, ls, head, tail, wc, grep, jq, diff, "
