@@ -1,6 +1,7 @@
 """Pipe tests for hooks/memory-gate.py: each case runs the hook as Claude Code does."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -269,6 +270,7 @@ class MemoryGate(unittest.TestCase):
                                "additionalContext": rules.MEMORY_RULE})
         self.assertIn(rules.RULES["memory"], rules.MEMORY_RULE)
         self.assertIn(rules.RULES["layout"], rules.MEMORY_RULE)
+        self.assertIn(rules.RULES["own"], rules.MEMORY_RULE)
 
 
 class OnDisk(unittest.TestCase):
@@ -426,6 +428,100 @@ class OnDisk(unittest.TestCase):
         self.bash("deny", "echo x > n.md", cwd=self.home + "/link/projects/p/memory")
         self.assertEqual(self.call("Write", file_path=self.home + "/link/projects/p/memory/n.md",
                                    content="x")[0], "deny")
+
+
+class OwnProject(unittest.TestCase):
+    """Writes stay in the session's own project; reads do not."""
+
+    REFUSED = ("deny", rules.OTHER_REASON)
+
+    def setUp(self):
+        base = tempfile.TemporaryDirectory()
+        self.addCleanup(base.cleanup)
+        self.home = os.path.realpath(base.name)
+        self.repo = self.home + "/my.repo"
+        self.tree = self.repo + "/.claude/worktrees/w"
+        os.makedirs(self.repo + "/sub")
+        self.own, self.other = self.memory(self.repo), self.memory(self.home + "/thesis")
+
+    def folder(self, start):
+        return self.home + "/.claude/projects/" + re.sub("[^a-zA-Z0-9]", "-", start)
+
+    def memory(self, start):
+        return self.folder(start) + "/memory/"
+
+    def put(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def call(self, tool, start=None, cwd=None, env=None, event=None, **tool_input):
+        """(decision, reason) in a session started in `start` (the repo)."""
+        start = start or self.repo
+        event = dict({"tool_name": tool, "tool_input": tool_input, "cwd": cwd or start,
+                      "transcript_path": self.folder(start) + "/s1.jsonl"}, **event or {})
+        full = dict(os.environ, HOME=self.home, CLAUDE_CONFIG_DIR=self.home + "/.claude")
+        full.pop("CLAUDE_PROJECT_DIR", None)
+        full.update(env or {})
+        r = subprocess.run([sys.executable, HOOK], input=json.dumps(event).encode(),
+                           stdout=subprocess.PIPE, env=full)
+        r.check_returncode()
+        out = json.loads(r.stdout.decode())["hookSpecificOutput"] if r.stdout else {}
+        return out.get("permissionDecision", "pass"), out.get("permissionDecisionReason", "")
+
+    def write(self, memory, **how):
+        return self.call("Write", file_path=memory + "n.md", content=NOTE.format("n"), **how)
+
+    def test_file_tools(self):
+        edit = {"old_string": "", "new_string": NOTE.format("n")}
+        for tool, args in (("Write", {"content": NOTE.format("n")}), ("Edit", edit),
+                           ("MultiEdit", {"edits": [edit]})):
+            with self.subTest(tool):
+                self.assertEqual(self.call(tool, file_path=self.own + "n.md", **args)[0], "ask")
+                self.assertEqual(self.call(tool, file_path=self.other + "n.md", **args),
+                                 self.REFUSED)
+
+    def test_rm(self):
+        own, other = self.own + "n.md", self.other + "n.md"
+        self.assertEqual(self.call("Bash", command="rm " + own)[0], "ask")
+        for paths in ([other], [own, other], [other, own]):
+            with self.subTest(paths):
+                self.assertEqual(self.call("Bash", command="rm " + " ".join(paths)), self.REFUSED)
+
+    def test_reads_of_another_project_pass(self):
+        self.assertEqual(self.call("Bash", command="cat " + self.other + "*.md")[0], "pass")
+        self.assertEqual(self.call("Read", file_path=self.other + "n.md")[0], "pass")
+
+    def test_a_subagent_or_a_moved_shell_keeps_the_sessions_project(self):
+        how = {"cwd": self.home + "/thesis", "env": {"CLAUDE_PROJECT_DIR": self.repo},
+               "event": {"agent_id": "a1", "agent_type": "implementer"}}
+        self.assertEqual(self.write(self.own, **how)[0], "ask")
+        self.assertEqual(self.write(self.other, **how), self.REFUSED)
+
+    def test_worktrees_and_subfolders_share_the_main_checkouts(self):
+        git = self.repo + "/.git/worktrees/w"
+        self.put(git + "/commondir", "../..\n")
+        self.put(self.tree + "/.git", "gitdir: " + git + "\n")
+        for start in (self.tree, self.repo + "/sub"):
+            with self.subTest(start):
+                self.assertEqual(self.write(self.own, start=start)[0], "ask")
+                self.assertEqual(self.write(self.other, start=start), self.REFUSED)
+
+    def test_the_transcript_tells_the_start_folder(self):
+        self.put(self.folder(self.repo) + "/s1.jsonl",
+                 '{"type": "mode"}\n' + json.dumps({"cwd": self.repo}) + "\n")
+        self.assertEqual(self.write(self.own, cwd="/")[0], "ask")
+        self.assertEqual(self.write(self.other, cwd="/"), self.REFUSED)
+
+    def test_an_unknown_own_project_asks(self):
+        for how in ({"event": {"transcript_path": None}}, {"cwd": "/"},
+                    {"event": {"transcript_path": "/tmp/s1.jsonl"}}):
+            with self.subTest(how):
+                self.assertEqual(self.write(self.other, **how)[0], "ask")
+
+    def test_the_refusal_is_one_short_line(self):
+        self.assertEqual(len(rules.OTHER_REASON.splitlines()), 1)
+        self.assertLess(len(rules.OTHER_REASON), 100)
 
 
 if __name__ == "__main__":

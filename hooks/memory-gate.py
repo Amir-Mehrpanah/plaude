@@ -9,7 +9,10 @@ Auto-memory lives in ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<project>/memory/
   * a write gets "ask", so the user decides: Edit, Write or MultiEdit on a file in the folder,
     or a Bash command that is only `rm <full literal file paths>`. A write whose result
     breaks the layout (hooks/memorylayout.py) is denied instead, with what to fix; one whose
-    result cannot be told (the old text is not in the file) asks;
+    result cannot be told (the old text is not in the file) asks. A write or delete in the
+    memory of another project than the session's own (hooks/memoryowner.py) is denied
+    (rules.OTHER_REASON), also an `rm` that names files of both; when the own project
+    cannot be told, it asks;
   * anything else that names the folder or runs in it is denied (rules.MEMORY_REASON).
 All other calls, and unparseable hook input, pass silently. So does a like-named folder
 outside the config dir (~/projects/foo/memory) when its path clearly leads there (elsewhere).
@@ -31,7 +34,8 @@ subagent by this script on SubagentStart; both print rules.MEMORY_RULE.
 
 Not seen: a script run by name whose own code writes to memory; a path that does not
 spell out the folder (a variable, several cd steps, a link; a glob outside .claude/projects);
-a command on a folder above it, such as `rm -r` of the project's folder.
+a command on a folder above it, such as `rm -r` of the project's folder; where Claude Code's
+autoMemoryDirectory setting puts memory (elsewhere it is free, in another project's it is denied).
 """
 import fnmatch
 import glob
@@ -43,6 +47,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import memorylayout  # noqa: E402
+import memoryowner  # noqa: E402
 import rules  # noqa: E402
 
 FILE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -51,7 +56,7 @@ PROJECTS = re.compile(r"(?:\.claude|CLAUDE_CONFIG_DIR\}?)/+projects(?![\w.-])")
 # <config>/<projects>/<project>/<memory>, any of the parts perhaps a glob
 GLOBBED = re.compile(r"(?:\.claude|CLAUDE_CONFIG_DIR\}?)/+([^/\s]+)/+[^/\s]+/+([^/\s;|&<>()]+)")
 WORD = re.compile(r"(?<![\w.-])memory(?![\w.-])")
-BELOW = re.compile(r"/projects/[^/]+/memory(?:/(.*))?", re.S)
+BELOW = re.compile(r"/projects/([^/]+)/memory(?:/(.*))?", re.S)
 SHELL_WORD = re.compile(r"[^\s;|&<>()=`]+")
 PLAIN_PATH = re.compile(r"(?:(?:~[\w-]*|\$HOME|\$\{HOME\})(?=/))?[\w./+@%*?\[\]-]+")
 # a command with MOVES may read a relative path from another folder; with REMAPS, any path
@@ -88,6 +93,21 @@ def below_config(path):
             if (each + "/").startswith(config + "/"):
                 return each[len(config):] or "/"
     return None
+
+
+def own_projects(event):
+    """The names below projects/ that the session owns; None when they cannot be told."""
+    path = event.get("transcript_path")
+    path = os.path.expanduser(path) if isinstance(path, str) else ""
+    found = re.match(r"/projects/([^/]+)/", below_config(path) or "") if path[:1] == "/" else None
+    return memoryowner.owned(found[1], path, event.get("cwd")) if found else None
+
+
+def is_other(paths, own):
+    """One of the full paths is in the memory of a project outside `own`."""
+    found = [BELOW.fullmatch(below_config(each) or "")
+             for path in paths for each in (os.path.normpath(path), os.path.realpath(path))]
+    return own is not None and any(m and m[1] not in own for m in found)
 
 
 def elsewhere(plain, start, end, cwd):
@@ -277,8 +297,8 @@ def is_delete(commands):
         for p in paths)
 
 
-def judge(command, cwd=""):
-    """None, "ask" or "deny" for a Bash command."""
+def judge(command, cwd="", own=None):
+    """None, "ask", "deny" or "other" (another project's memory) for a Bash command."""
     plain = without_elsewhere(command, cwd)
     here = below_config(cwd) if cwd else None
     inside = here is not None and bool(
@@ -289,30 +309,33 @@ def judge(command, cwd=""):
     if commands is None:
         return "deny"
     if is_delete(commands):
-        return "ask"
+        paths = [os.path.expanduser(p) for c in commands for p in c.words[1:]]
+        return "other" if is_other(paths, own) else "ask"
     return None if all_listed(commands, inside) else "deny"
 
 
-def judge_file(tool, args, cwd):
-    """(None, "ask" or "deny", what is wrong with the layout) for a file tool."""
+def judge_file(tool, args, cwd, own=None):
+    """(None, "ask", "deny" or "other", what is wrong with the layout) for a file tool."""
     path = args.get("file_path") or args.get("notebook_path") or ""
     full = os.path.join(cwd, os.path.expanduser(path))
+    if is_other([full], own):
+        return "other", ""
     for each in (os.path.normpath(full), os.path.realpath(full)):
         found = BELOW.fullmatch(below_config(each) or "")
         if found:
-            wrong = memorylayout.write_problems(tool, args, each, found[1] or "")
+            wrong = memorylayout.write_problems(tool, args, each, found[2] or "")
             return ("deny", "; ".join(wrong)) if wrong else ("ask", "")
     return None, ""
 
 
 def decide(event):
-    """(None, "ask" or "deny", what is wrong with the layout) for a call."""
+    """(None, "ask", "deny" or "other", what is wrong with the layout) for a call."""
     tool, args = event.get("tool_name"), event.get("tool_input") or {}
     cwd = event.get("cwd") or ""
     if tool in FILE_TOOLS:
-        return judge_file(tool, args, cwd)
+        return judge_file(tool, args, cwd, own_projects(event))
     if tool == "Bash":
-        return judge(args.get("command") or "", cwd), ""
+        return judge(args.get("command") or "", cwd, own_projects(event)), ""
     return None, ""
 
 
@@ -334,6 +357,8 @@ def main():
     answer, wrong = decide(event)
     if answer == "ask":
         json.dump(rules.ask(ASK), sys.stdout)
+    elif answer == "other":
+        json.dump(rules.deny("own", rules.OTHER_REASON), sys.stdout)
     elif wrong:
         json.dump(rules.deny("layout", "Memory layout: " + wrong + "."), sys.stdout)
     elif answer:

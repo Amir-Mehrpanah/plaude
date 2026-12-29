@@ -49,7 +49,8 @@ HOOKS = (
     Hook("PreToolUse", "hooks/orchestrator-no-edits.py", "", 10, EDITS + "|WebSearch|WebFetch", None,
          "hook orchestrator-no-edits.py"),
     # Auto-memory (projects/*/memory/): standard reads pass, a file tool or a lone `rm`
-    # gets "ask", any other command there is denied. SubagentStart tells each agent so;
+    # gets "ask", but is denied in another project's, as is any other command there.
+    # SubagentStart tells each agent so;
     # the briefing tells the main session.
     Hook("PreToolUse", "hooks/memory-gate.py", "", 10, EDITS, None,
          "hook memory-gate.py"),
