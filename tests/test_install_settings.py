@@ -107,6 +107,7 @@ class InstallSettings(unittest.TestCase):
         # notify.py on UserPromptSubmit and SessionStart: the idle-thread reminder
         self.assertIn("added          hook notify.py on UserPromptSubmit", out)
         self.assertIn("added          hook notify.py on SessionStart", out)
+        self.assertIn("added          hook memory-gate.py on SubagentStart", out)
         # notify.py on SubagentStop: a background agent's end rings its thread at once
         self.assertIn("added          hook notify.py on SubagentStop", out)
         want_subagent = [guarded("hooks/strays.py"), guarded("hooks/notify.py")]
@@ -327,7 +328,7 @@ class InstallSettings(unittest.TestCase):
         commands = {(event, entry["command"]) for event, groups in hooks.items()
                     for group in groups for entry in group["hooks"]}
         # notify.py on SubagentStop, UserPromptSubmit and SessionStart, agent-named.py on Post*
-        self.assertEqual(len(commands), 25)
+        self.assertEqual(len(commands), 26)
         logged = os.path.getsize(notifyguard.LOG) if os.path.exists(notifyguard.LOG) else 0
         for event, command in sorted(commands):
             present = self.run_command(command, dict(main_write, hook_event_name=event,
@@ -338,6 +339,8 @@ class InstallSettings(unittest.TestCase):
                                  ["permissionDecision"], "deny")
             elif command.endswith(" brief --hook"):  # not the path: a checkout may be named *brief*
                 json.loads(present.stdout)  # the role, from the linked skills
+            elif event == "SubagentStart":
+                self.assertIn("Auto-memory", present.stdout)
             else:
                 self.assertEqual(present.stdout, "")
             if command == CLOSED:

@@ -48,10 +48,13 @@ HOOKS = (
     # The main session hands every file edit, web search and web fetch to an agent.
     Hook("PreToolUse", "hooks/orchestrator-no-edits.py", "", 10, EDITS + "|WebSearch|WebFetch", None,
          "hook orchestrator-no-edits.py"),
-    # Auto-memory (projects/*/memory/) is written only with the user's approval: file
-    # tools and writing Bash aimed there get "ask".
+    # Auto-memory (projects/*/memory/): standard reads pass, a file tool or a lone `rm`
+    # gets "ask", any other command there is denied. SubagentStart tells each agent so;
+    # the briefing tells the main session.
     Hook("PreToolUse", "hooks/memory-gate.py", "", 10, EDITS, None,
          "hook memory-gate.py"),
+    Hook("SubagentStart", "hooks/memory-gate.py", "", 10, None, None,
+         "hook memory-gate.py on SubagentStart"),
     # The one place agents are named: Agent and Workflow calls that would run
     # general-purpose (or claude, or no type) are refused; in the main session each launch
     # needs a declared thread, a model and runs as <thread glyph>-<name>, one agent per thread,

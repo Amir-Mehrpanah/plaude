@@ -20,10 +20,22 @@ RULES = {
     "queue": "It leaves no ready task, nor one on such a thread",
     "files": "You write none, with Edit/Write (except your memory files) or with Bash",
     "web": "You run no WebSearch or WebFetch",
+    "memory": "Any other command on it is refused",
     "hook": "A refusal that names a broken hook is not a rule",
     "fence": "read and write this project's plan tree only",
     "planner": "**Planner owns the tree**",
 }
+
+# The auto-memory rule: planbrief.py prints it to the main session, memory-gate.py to each
+# subagent. MEMORY_REASON is the refusal.
+MEMORY_RULE = (
+    "**Auto-memory** (`projects/*/memory/`). Read it with Read, Grep, Glob, or only `cat`, "
+    "`ls`, `head`, `tail`, `wc`, `grep`, `jq`, `diff`, `stat`, `cd`. Write it with Edit or "
+    "Write, delete with a lone `rm <full file paths>`: the user is asked. Any other command "
+    "on it is refused.\n")
+MEMORY_REASON = (
+    "Read auto-memory with Read, Grep, Glob, or only cat, ls, head, tail, wc, grep, jq, diff, "
+    "stat, cd.\nWrite it with Edit or Write; delete with a lone `rm <full file paths>`.")
 
 
 class Tied(str):
@@ -46,6 +58,13 @@ def deny(rule, reason):
     """The PreToolUse answer that refuses a call for `rule`."""
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                    "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}
+
+
+def ask(reason):
+    """The PreToolUse answer that lets the user decide."""
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                   "permissionDecision": "ask",
                                    "permissionDecisionReason": reason}}
 
 

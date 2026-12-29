@@ -29,8 +29,9 @@ Run the script by this exact path (the `allowed-tools` rule matches it, so no pr
 - For `show`, print its field block (everything before the `--- <ref> ---` line) verbatim
   in a code block, then give a short summary of the ref file.
 - When the user defines a keyword in chat, run `add` with a one or two line meaning in the
-  user's words, `--global` only when it applies outside this project, and `--ref` to the memory
-  or doc file that holds the full procedure when there is one; then tell the user it was
+  user's words, `--global` only when it applies outside this project, and `--ref` to the doc
+  file that holds the full procedure when there is one (not an auto-memory path: plaude refuses
+  it in this command, so give that file's name in the meaning); then tell the user it was
   recorded. `add` on an existing keyword changes only the fields given and keeps the rest.
 - If the script cannot run, Read the file directly and list its `##` sections.
 - Auto-match: plaude's `UserPromptSubmit` hook (`hooks/kwmatch.py`) finds this project's

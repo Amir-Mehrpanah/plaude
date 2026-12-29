@@ -37,13 +37,15 @@ file-writing Bash, `WebSearch` and `WebFetch` in the main session (a `researcher
 and reads the web): calls with `agent_id` pass, as does a
 session started with `CLAUDE_ALLOW_DIRECT_EDITS=1` (and the plan autosync run's file tools
 inside its own `PLANS_DIR`), the memory gate (`hooks/memory-gate.py`, `PreToolUse`),
-which answers "ask" to file tools aimed inside `projects/*/memory/` (auto-memory:
-`MEMORY.md` and its notes) and to every Bash command that names or runs in that folder,
-unless all of it fits a short list of simple forms (plain readers such as `cat` and
-`grep`, read-only git, `git commit -m`, a script fed quoted test input), so Claude Code
-asks you before memory is written (two gaps: a script run by name whose own code writes
-there, and a path that does not spell out the folder, such as a glob, a variable or
-several `cd` steps), a third `PreToolUse` hook,
+which holds auto-memory (`projects/*/memory/`: `MEMORY.md` and its notes) to standard forms.
+Reading never asks: Read, Grep, Glob, or a Bash command made only of `cat`, `ls`, `head`,
+`tail`, `wc`, `grep`, `jq`, `diff`, `stat` and `cd`, globs allowed. Writing always asks you:
+Edit or Write on a file there, or a lone `rm <full file paths>`. Any other command that names
+or runs in the folder is denied, except a few that only mention it (read-only git,
+`git commit -m`, a script fed quoted test input). The briefing states the rule to the main
+session, and the same script on `SubagentStart` to every agent. It does not see a script run
+by name whose own code writes there, a path that does not spell out the folder (a variable,
+several `cd` steps, a link), or a command on a folder above it, a third `PreToolUse` hook,
 `hooks/agent-named.py` on `Agent|Workflow|SendMessage`, which refuses an agent with a generic
 name (no `subagent_type`, `general-purpose` or `claude`, or a workflow script that
 sets such an `agentType`) and, in the main session, names each launch after its thread

@@ -22,7 +22,7 @@ import test_planbrief_role  # noqa: E402
 import test_thread_turns  # noqa: E402
 
 # not launch, message, turn-end, no-edits or fence rules
-EXEMPT = ("memory-gate.py", "agent-time-limit.py", "rules.py")
+EXEMPT = ("agent-time-limit.py", "rules.py")
 WRITERS = ("deny", "block")
 KEYS = ("permissionDecision", "decision")
 

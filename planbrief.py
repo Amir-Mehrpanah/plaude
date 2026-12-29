@@ -56,6 +56,9 @@ import sys
 
 import plantree
 
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks"))
+import rules  # noqa: E402
+
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
                         "orchestrator-brief.md")
 THREADS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates",
@@ -310,12 +313,13 @@ def references():
 
 
 def threads():
-    """The launch rules (threads, one agent per thread, role and model) and WEB_RULE, muted or not:
+    """The launch rules (threads, one agent per thread, role and model), WEB_RULE and
+    rules.MEMORY_RULE, muted or not:
     mute silences sounds and pop-ups only, every launch still belongs to a declared
     thread (hooks/agent-named.py). The thread-sounds micro skill is named in
     references()."""
     with open(LAUNCH, encoding="utf-8") as handle:
-        return handle.read().strip() + "\n" + WEB_RULE
+        return handle.read().strip() + "\n" + WEB_RULE + rules.MEMORY_RULE
 
 
 def fence_rule():
