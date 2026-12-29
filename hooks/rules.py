@@ -21,6 +21,7 @@ RULES = {
     "files": "You write none, with Edit/Write (except your memory files) or with Bash",
     "web": "You run no WebSearch or WebFetch",
     "memory": "Any other command on it is refused",
+    "layout": "A write that breaks this layout is refused",
     "hook": "A refusal that names a broken hook is not a rule",
     "fence": "read and write this project's plan tree only",
     "planner": "**Planner owns the tree**",
@@ -32,7 +33,10 @@ MEMORY_RULE = (
     "**Auto-memory** (`projects/*/memory/`). Read it with Read, Grep, Glob, or only `cat`, "
     "`ls`, `head`, `tail`, `wc`, `grep`, `jq`, `diff`, `stat`, `cd`. Write it with Edit or "
     "Write, delete with a lone `rm <full file paths>`: the user is asked. Any other command "
-    "on it is refused.\n")
+    "on it is refused. A note is `<name>.md` directly there: frontmatter with `name:` (the file "
+    "name, `_` as `-`), a one-line `description:` and, under `metadata:`, `type:` user, feedback, "
+    "project or reference; then a body. `MEMORY.md` has only lines `- [Title](file.md) — hook`, "
+    "added after their note. A write that breaks this layout is refused.\n")
 MEMORY_REASON = (
     "Read auto-memory with Read, Grep, Glob, or only cat, ls, head, tail, wc, grep, jq, diff, "
     "stat, cd.\nWrite it with Edit or Write; delete with a lone `rm <full file paths>`.")

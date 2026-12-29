@@ -11,9 +11,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import rules  # noqa: E402
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "memory-gate.py")
-# a config dir that is never created: the hook only reads the command's text
-CONFIG = os.path.join(tempfile.gettempdir(), "memory-gate-test", ".claude")
+# a config dir that is never created; HOME is its parent, so ~/.claude is the same dir
+HOME = os.path.join(tempfile.gettempdir(), "memory-gate-test")
+CONFIG = os.path.join(HOME, ".claude")
 MEMORY = CONFIG + "/projects/-home-u-proj/memory/"
+
+
+NOTE = "---\nname: {}\ndescription: what it says\nmetadata:\n  type: user\n---\n\nThe fact.\n"
 
 
 def run_hook(tool, cwd="/home/u/proj", **tool_input):
@@ -25,7 +29,7 @@ def run_hook(tool, cwd="/home/u/proj", **tool_input):
 def answer(event):
     """The hook's hookSpecificOutput for an event, None when it is silent."""
     r = subprocess.run([sys.executable, HOOK], input=json.dumps(event).encode(),
-                       stdout=subprocess.PIPE, env=dict(os.environ, CLAUDE_CONFIG_DIR=CONFIG))
+                       stdout=subprocess.PIPE, env=dict(os.environ, CLAUDE_CONFIG_DIR=CONFIG, HOME=HOME))
     r.check_returncode()
     return json.loads(r.stdout.decode())["hookSpecificOutput"] if r.stdout else None
 
@@ -33,7 +37,8 @@ def answer(event):
 class MemoryGate(unittest.TestCase):
 
     def test_file_tools_into_memory_ask(self):
-        self.assertEqual(run_hook("Write", file_path=MEMORY + "MEMORY.md", content="x"), "ask")
+        self.assertEqual(run_hook("Write", file_path=MEMORY + "note.md",
+                                  content=NOTE.format("note")), "ask")
         self.assertEqual(run_hook("Edit", file_path=MEMORY + "note.md",
                                   old_string="a", new_string="b"), "ask")
 
@@ -236,10 +241,14 @@ class MemoryGate(unittest.TestCase):
 
     def test_file_tools_ask_however_the_path_is_written(self):
         for tool in ("Edit", "Write", "MultiEdit"):
-            self.assertEqual(run_hook(tool, file_path=MEMORY + "n.md"), "ask")
-            self.assertEqual(run_hook(tool, file_path=MEMORY + "../x/../memory/n.md"), "ask")
-        self.assertEqual(run_hook("NotebookEdit", notebook_path=MEMORY + "n.ipynb"), "ask")
-        self.assertEqual(run_hook("Write", file_path=CONFIG + "/projects/p/x/../memory/n.md"), "ask")
+            for path in (MEMORY + "n.md", MEMORY + "../x/../memory/n.md",
+                         CONFIG + "/projects/p/x/../memory/n.md",
+                         "~/.claude/projects/p/memory/n.md"):
+                for text, want in ((NOTE.format("n"), "ask"), ("x", "deny")):
+                    edit = {"old_string": "", "new_string": text}
+                    self.assertEqual(run_hook(tool, file_path=path, content=text, edits=[edit],
+                                              **edit), want)
+        self.assertEqual(run_hook("NotebookEdit", notebook_path=MEMORY + "n.ipynb"), "deny")
         self.assertEqual(run_hook("Read", file_path=MEMORY + "n.md"), "pass")
 
     def test_commands_off_memory_are_silent(self):
@@ -259,6 +268,164 @@ class MemoryGate(unittest.TestCase):
         self.assertEqual(out, {"hookEventName": "SubagentStart",
                                "additionalContext": rules.MEMORY_RULE})
         self.assertIn(rules.RULES["memory"], rules.MEMORY_RULE)
+        self.assertIn(rules.RULES["layout"], rules.MEMORY_RULE)
+
+
+class OnDisk(unittest.TestCase):
+    """The layout and the config-dir limit, on a throwaway home."""
+
+    def setUp(self):
+        base = tempfile.TemporaryDirectory()
+        self.addCleanup(base.cleanup)
+        self.home = os.path.realpath(base.name)
+        self.config = self.home + "/.claude"
+        self.memory = self.config + "/projects/p/memory/"
+        self.repo = self.home + "/projects/foo/memory/"
+        os.makedirs(self.memory)
+        os.makedirs(self.repo)
+
+    def put(self, name, text):
+        with open(self.memory + name, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def hook(self, *args, stdin=""):
+        env = dict(os.environ, HOME=self.home, CLAUDE_CONFIG_DIR=self.config)
+        r = subprocess.run([sys.executable, HOOK] + list(args), input=stdin.encode(),
+                           stdout=subprocess.PIPE, env=env)
+        r.check_returncode()
+        return r.stdout.decode()
+
+    def call(self, tool, cwd=None, **tool_input):
+        """(decision, reason) of the hook."""
+        out = self.hook(stdin=json.dumps({"tool_name": tool, "tool_input": tool_input,
+                                          "cwd": cwd or self.home}))
+        out = json.loads(out)["hookSpecificOutput"] if out else {}
+        return out.get("permissionDecision", "pass"), out.get("permissionDecisionReason", "")
+
+    def write(self, name, text):
+        return self.call("Write", file_path=self.memory + name, content=text)
+
+    def refused(self, got, part):
+        self.assertEqual(got[0], "deny", got)
+        self.assertIn(part, got[1])
+        self.assertLess(len(got[1]), 200)
+        self.assertEqual(len(got[1].splitlines()), 1)
+
+    def test_valid_notes_ask(self):
+        good = NOTE.format("my-note")
+        for text in (good, good.replace("my-note", '"my-note"').replace("user", "'project'"),
+                     good.replace("  type", "  node_type: memory\n  originSessionId: a-1\n"
+                                  "  modified: 2026-12-29T10:00:00Z\n  type"),
+                     good.replace("metadata", "extra: 1\nmetadata"),
+                     good.replace("what it says", "one: two, [three](x)")):
+            for name in ("my-note.md", "my_note.md"):
+                with self.subTest(name + text):
+                    self.assertEqual(self.write(name, text)[0], "ask")
+
+    def test_invalid_notes_name_only_what_is_wrong(self):
+        good = NOTE.format("n")
+        for text, want in (
+                ("x", "frontmatter"), (good.replace("name: n", "name: other"), "`name: n`"),
+                (good.replace("name: n\n", ""), "`name: n`"),
+                (good.replace("what it says", ""), "`description:`"),
+                (good.replace("what it says", '""'), "`description:`"),
+                (good.replace("what it says", "|\n  two\n  lines"), "`description:`"),
+                (good.replace("type: user", "type: note"), "`type:`"),
+                (good.replace("metadata:\n  type", "type"), "`type:`"),
+                (good.replace("The fact.\n", ""), "body")):
+            with self.subTest(text):
+                got = self.write("n.md", text)
+                self.refused(got, want)
+                self.assertNotIn(";", got[1])
+
+    def test_other_places_are_denied(self):
+        for name in ("n.txt", "Big.md", "a b.md", "sub/n.md"):
+            with self.subTest(name):
+                self.refused(self.write(name, NOTE.format("n")), "<name>.md")
+        self.refused(self.call("NotebookEdit", notebook_path=self.memory + "n.ipynb"), "notebook")
+
+    def test_index_lines_and_links(self):
+        self.put("a.md", NOTE.format("a"))
+        line = "- [A](a.md) — hook\n"
+        self.assertEqual(self.write("MEMORY.md", line + "\n" + line)[0], "ask")
+        for text, want in (("# Memory\n" + line, "line 1 "), (line + "- [A](a.md)\n", "line 2 "),
+                           ("---\nname: x\n---\n" + line, "frontmatter"),
+                           (line + "- [B](b.md) — hook\n", "b.md does not exist"),
+                           ("- [A](sub/a.md) — hook\n", "line 1 ")):
+            with self.subTest(text):
+                self.refused(self.write("MEMORY.md", text), want)
+
+    def test_an_old_dangling_link_blocks_no_edit(self):
+        self.put("a.md", NOTE.format("a"))
+        self.put("MEMORY.md", "- [Old](gone.md) — hook\n")
+        for new, want in (("a.md", "ask"), ("b.md", "deny")):
+            self.assertEqual(self.call("Edit", file_path=self.memory + "MEMORY.md",
+                                       old_string="hook\n",
+                                       new_string="hook\n- [N](%s) — hook\n" % new)[0], want)
+
+    def test_edits_are_judged_on_the_result(self):
+        self.put("n.md", NOTE.format("n"))
+        path = self.memory + "n.md"
+        self.assertEqual(self.call("Edit", file_path=path, old_string="fact",
+                                   new_string="x")[0], "ask")
+        self.refused(self.call("Edit", file_path=path, old_string="type: user",
+                               new_string="type: x"), "`type:`")
+        self.assertEqual(self.call("Edit", file_path=path, old_string="absent",
+                                   new_string="type: x")[0], "ask")
+        broken = {"old_string": "name: n", "new_string": "name: x"}
+        mended = {"old_string": "name: x", "new_string": "name: n"}
+        self.refused(self.call("MultiEdit", file_path=path, edits=[broken]), "`name: n`")
+        self.assertEqual(self.call("MultiEdit", file_path=path, edits=[broken, mended])[0], "ask")
+        self.assertEqual(self.call("MultiEdit", file_path=path, edits=["x"])[0], "ask")
+
+    def test_check_lists_and_changes_nothing(self):
+        self.put("a.md", NOTE.format("a"))
+        self.put("b.md", NOTE.format("x"))
+        self.put("MEMORY.md", "- [A](a.md) — hook\n- [G](gone.md) — hook\n")
+        before = {n: os.stat(self.memory + n).st_mtime_ns for n in os.listdir(self.memory)}
+        self.assertEqual(self.hook("--check").splitlines(), [
+            "p: MEMORY.md links gone.md, which does not exist", "p: b.md: set `name: b`",
+            "p: b.md: not in MEMORY.md", "1 memory folders, 3 files, 3 problems"])
+        self.assertEqual(before, {n: os.stat(self.memory + n).st_mtime_ns
+                                  for n in os.listdir(self.memory)})
+
+    def bash(self, want, *commands, cwd=None):
+        for command in commands:
+            with self.subTest(command):
+                self.assertEqual(self.call("Bash", cwd=cwd, command=command)[0], want)
+
+    def test_a_like_named_folder_elsewhere_is_free(self):
+        self.assertEqual(self.call("Write", file_path=self.repo + "x", content="x")[0], "pass")
+        self.bash("pass", "echo x > ~/projects/foo/memory/n.md", "rm -rf " + self.repo,
+                  "sed -i 's/a/b/' \"$HOME/projects/foo/memory/n.md\"",
+                  "cd ~/projects/foo/memory && make", "sed -i s/a/b/ ~/projects/*/memory/*.md",
+                  "sed -i 's/a b/c/' projects/foo/memory/n.md",
+                  "touch /srv/x/.claude/projects/p/memory/n.md")
+        self.bash("pass", "echo x > n.md", cwd=self.repo)
+
+    def test_the_config_dir_stays_covered(self):
+        os.symlink(self.config, self.home + "/link")
+        os.symlink(self.config, self.home + "/my link")
+        os.symlink(self.memory, self.repo + "in")
+        self.bash("deny", "echo x > ~/.claude/projects/p/memory/n.md",
+                  "echo x > $HOME/.claude/projects/p/memory/n.md",
+                  "echo x > ${HOME}/.claude/projects/p/memory/n.md",
+                  "echo x > .claude/projects/p/memory/n.md",
+                  "cd ~/.claude && echo x > projects/p/memory/n.md",
+                  "cd .claude; rm -r projects/p/memory", "make -C .claude projects/p/memory/n.md",
+                  "echo x > ~/link/projects/p/memory/n.md",
+                  "echo x > ~/'my link'/projects/p/memory/n.md",
+                  "echo x > ~/my\\ link/projects/p/memory/n.md",
+                  "echo x > ~/projects/foo/memory/in/n.md", "touch ~/projects/foo/memory/*/n.md",
+                  "echo x > ~/projects/foo/memory/../../../.claude/projects/p/memory/n.md",
+                  "echo x > $D/projects/p/memory/n.md", "echo x > $(pwd)/projects/p/memory/n.md",
+                  "echo x > `pwd`/projects/p/memory/n.md", "touch ~/.cl*/projects/p/memory/n.md",
+                  "ln -s ~/.claude /tmp/l; echo x > /tmp/l/projects/p/memory/n.md",
+                  "echo x > ~/projects/foo/memory/n.md; echo x > ~/.claude/projects/p/memory/n")
+        self.bash("deny", "echo x > projects/p/memory/n.md", cwd=self.home + "/link")
+        self.bash("deny", "echo x > n.md", cwd=self.home + "/link/projects/p/memory")
+        self.assertEqual(self.call("Write", file_path=self.home + "/link/projects/p/memory/n.md",
+                                   content="x")[0], "deny")
 
 
 if __name__ == "__main__":

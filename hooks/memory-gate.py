@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """PreToolUse hook: auto-memory is read and written in standard forms; only writing asks.
+`memory-gate.py --check` prints the existing files that break the layout; it changes nothing.
 
 Auto-memory lives in ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<project>/memory/
 (MEMORY.md and one .md file per memory). A call that touches it gets one of three answers:
   * a read passes silently: Read, Grep and Glob (this hook is not run for them), or a Bash
     command made only of readers: cat, ls, head, tail, wc, grep, jq, diff, stat, cd;
-  * a write gets "ask", so the user decides: Edit, Write, MultiEdit or NotebookEdit on a
-    file in the folder, or a Bash command that is only `rm <full literal file paths>`;
+  * a write gets "ask", so the user decides: Edit, Write or MultiEdit on a file in the folder,
+    or a Bash command that is only `rm <full literal file paths>`. A write whose result
+    breaks the layout (hooks/memorylayout.py) is denied instead, with what to fix; one whose
+    result cannot be told (the old text is not in the file) asks;
   * anything else that names the folder or runs in it is denied (rules.MEMORY_REASON).
-All other calls, and unparseable hook input, pass silently.
+All other calls, and unparseable hook input, pass silently. So does a like-named folder
+outside the config dir (~/projects/foo/memory) when its path clearly leads there (elsewhere).
 
 These forms only mention memory, and pass alone or next to readers:
   * git status, log, diff or show, without --output or --ext-diff;
@@ -30,12 +34,15 @@ spell out the folder (a variable, several cd steps, a link; a glob outside .clau
 a command on a folder above it, such as `rm -r` of the project's folder.
 """
 import fnmatch
+import glob
 import json
 import os
 import re
+import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import memorylayout  # noqa: E402
 import rules  # noqa: E402
 
 FILE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -44,6 +51,13 @@ PROJECTS = re.compile(r"(?:\.claude|CLAUDE_CONFIG_DIR\}?)/+projects(?![\w.-])")
 # <config>/<projects>/<project>/<memory>, any of the parts perhaps a glob
 GLOBBED = re.compile(r"(?:\.claude|CLAUDE_CONFIG_DIR\}?)/+([^/\s]+)/+[^/\s]+/+([^/\s;|&<>()]+)")
 WORD = re.compile(r"(?<![\w.-])memory(?![\w.-])")
+BELOW = re.compile(r"/projects/[^/]+/memory(?:/(.*))?", re.S)
+SHELL_WORD = re.compile(r"[^\s;|&<>()=`]+")
+PLAIN_PATH = re.compile(r"(?:(?:~[\w-]*|\$HOME|\$\{HOME\})(?=/))?[\w./+@%*?\[\]-]+")
+# a command with MOVES may read a relative path from another folder; with REMAPS, any path
+MOVES = re.compile(r"(?<![\w.-])(?:cd|pushd|popd|chdir)(?![\w.-])|(?<!\S)-\w*C"
+                   r"|--(?:directory|chdir|git-dir|work-tree)")
+REMAPS = re.compile(r"(?<![\w.-])(?:ln|mount)(?![\w.-])|HOME=")
 MEMORY_FILE = re.compile(r"(?:/|~/)(?:.*/)?projects/+[^/\s]+/+memory/+[^/].*")
 ASK = "This writes to Claude's auto-memory; it needs the user's approval."
 
@@ -61,6 +75,69 @@ TOKEN = re.compile(r"""
   | (?P<join>\|(?![|&])|&&|;|\n)
   | (?P<word>(?:%s)+)
 """ % PIECE, re.X)
+
+
+def config_dir():
+    return os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
+
+
+def below_config(path):
+    """The full path's part below the config dir, from "/" on; None outside it."""
+    for config in (os.path.abspath(config_dir()), os.path.realpath(config_dir())):
+        for each in (os.path.normpath(path), os.path.realpath(path)):
+            if (each + "/").startswith(config + "/"):
+                return each[len(config):] or "/"
+    return None
+
+
+def elsewhere(plain, start, end, cwd):
+    """The word of the unquoted command is a path that surely lies outside the config dir."""
+    path = plain[start:end]
+    if (plain[:start].endswith((")", "`")) or plain.startswith(("(", "=", "`"), end)
+            or not PLAIN_PATH.fullmatch(path) or REMAPS.search(plain)):
+        return False
+    full = os.path.expanduser(re.sub(r"^\$(?:HOME|\{HOME\})", "~", path))
+    if not full.startswith("/"):
+        if full.startswith("~") or not cwd.startswith("/") or MOVES.search(plain):
+            return False
+        full = os.path.join(cwd, full)
+    if full.startswith(("/proc/", "/dev/")):
+        return False
+    found = [full]
+    if glob.has_magic(full):
+        fixed = os.path.dirname(re.split(r"[*?\[]", full)[0])
+        config = os.path.realpath(config_dir()) + "/"
+        if "/.." in full or config.startswith(os.path.realpath(fixed).rstrip("/") + "/"):
+            return False
+        found = [fixed]
+        while glob.has_magic(full):             # a folder it matches may be a link
+            found += glob.glob(full)
+            full = os.path.dirname(full)
+    return all(below_config(each) is None for each in found)
+
+
+def whole_words(command):
+    """The command's words, to tell a relative path from the end of a quoted one."""
+    words = shlex.shlex(command, posix=True, punctuation_chars=True)
+    words.whitespace_split, words.commenters = True, ""
+    try:
+        return set(words)
+    except ValueError:
+        return set()
+
+
+def without_elsewhere(command, cwd):
+    """The command unquoted, less the paths that surely lie outside the config dir."""
+    plain = re.sub(r"\\\n|['\"\\]", "", command)
+    if not hot(plain):
+        return plain
+    words = whole_words(command)
+
+    def keep(word):
+        whole = word[0].startswith(("/", "~", "$")) or word[0] in words
+        gone = hot(word[0]) and whole and elsewhere(plain, word.start(), word.end(), cwd)
+        return "" if gone else word[0]
+    return SHELL_WORD.sub(keep, plain)
 
 
 def named(text):
@@ -202,8 +279,10 @@ def is_delete(commands):
 
 def judge(command, cwd=""):
     """None, "ask" or "deny" for a Bash command."""
-    plain = re.sub(r"\\\n|['\"\\]", "", command)
-    inside = named(cwd) or bool(PROJECTS.search(cwd) and WORD.search(plain))
+    plain = without_elsewhere(command, cwd)
+    here = below_config(cwd) if cwd else None
+    inside = here is not None and bool(
+        BELOW.fullmatch(here) or re.match(r"/projects(?:/|\Z)", here) and WORD.search(plain))
     if not (inside or named(plain) or PROJECTS.search(plain) and WORD.search(plain)):
         return None
     commands = split(command)
@@ -214,20 +293,34 @@ def judge(command, cwd=""):
     return None if all_listed(commands, inside) else "deny"
 
 
+def judge_file(tool, args, cwd):
+    """(None, "ask" or "deny", what is wrong with the layout) for a file tool."""
+    path = args.get("file_path") or args.get("notebook_path") or ""
+    full = os.path.join(cwd, os.path.expanduser(path))
+    for each in (os.path.normpath(full), os.path.realpath(full)):
+        found = BELOW.fullmatch(below_config(each) or "")
+        if found:
+            wrong = memorylayout.write_problems(tool, args, each, found[1] or "")
+            return ("deny", "; ".join(wrong)) if wrong else ("ask", "")
+    return None, ""
+
+
 def decide(event):
+    """(None, "ask" or "deny", what is wrong with the layout) for a call."""
     tool, args = event.get("tool_name"), event.get("tool_input") or {}
     cwd = event.get("cwd") or ""
     if tool in FILE_TOOLS:
-        path = args.get("file_path") or args.get("notebook_path") or ""
-        full = os.path.join(cwd, os.path.expanduser(path))
-        paths = (path, os.path.normpath(full), os.path.realpath(full))
-        return "ask" if any(MEMORY.search(p) for p in paths) else None
+        return judge_file(tool, args, cwd)
     if tool == "Bash":
-        return judge(args.get("command") or "", cwd)
-    return None
+        return judge(args.get("command") or "", cwd), ""
+    return None, ""
 
 
 def main():
+    if sys.argv[1:] == ["--check"]:
+        found, count = memorylayout.check(config_dir())
+        print("\n".join(found + [count]))
+        return
     try:
         event = json.load(sys.stdin)
     except ValueError:
@@ -238,9 +331,11 @@ def main():
         json.dump({"hookSpecificOutput": {"hookEventName": "SubagentStart",
                                           "additionalContext": rules.MEMORY_RULE}}, sys.stdout)
         return
-    answer = decide(event)
+    answer, wrong = decide(event)
     if answer == "ask":
         json.dump(rules.ask(ASK), sys.stdout)
+    elif wrong:
+        json.dump(rules.deny("layout", "Memory layout: " + wrong + "."), sys.stdout)
     elif answer:
         json.dump(rules.deny("memory", rules.MEMORY_REASON), sys.stdout)
 

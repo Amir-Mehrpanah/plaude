@@ -40,7 +40,14 @@ inside its own `PLANS_DIR`), the memory gate (`hooks/memory-gate.py`, `PreToolUs
 which holds auto-memory (`projects/*/memory/`: `MEMORY.md` and its notes) to standard forms.
 Reading never asks: Read, Grep, Glob, or a Bash command made only of `cat`, `ls`, `head`,
 `tail`, `wc`, `grep`, `jq`, `diff`, `stat` and `cd`, globs allowed. Writing always asks you:
-Edit or Write on a file there, or a lone `rm <full file paths>`. Any other command that names
+Edit or Write on a file there, or a lone `rm <full file paths>`. A write whose result breaks
+the layout is denied with what to fix, before you are asked: a note is `<name>.md` with
+frontmatter (`name:` as the file, a one-line `description:`, `type:` under `metadata:`: user,
+feedback, project or reference) and a body; `MEMORY.md` holds only `- [Title](file.md) — hook`
+lines, each new one for a note that exists (`hooks/memorylayout.py`).
+`python3 hooks/memory-gate.py --check` lists what breaks it in every project's memory, dangling
+index links and notes missing from their index; it changes nothing. Only the config dir
+(`$CLAUDE_CONFIG_DIR` or `~/.claude`) is covered, not a repo's own `projects/foo/memory`. Any other command that names
 or runs in the folder is denied, except a few that only mention it (read-only git,
 `git commit -m`, a script fed quoted test input). The briefing states the rule to the main
 session, and the same script on `SubagentStart` to every agent. It does not see a script run
