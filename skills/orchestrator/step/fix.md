@@ -20,14 +20,14 @@ workflow or produced text: before the fix is briefed, and again before it is rep
    preference, never "do not repeat this error".
 6. Brief: a fix agent's brief names the cause (1), the layer (2) and the sibling search (3), and
    never fences off the component that owns the cause.
-7. Accept: the fix is reported done only after a test tries the error through every path found
-   in (3) and is refused or cannot occur.
+7. Accept: the fix is reported done only after the error is tried through every path found in
+   (3), by a trial run or an existing test, and is refused or cannot occur. No new test by default.
 
 ## Workflow code
 
-- The sibling search across the repos; the tests that try the error through each path.
+- The sibling search across the repos; the runs that try the error through each path.
 
 ## Report
 
 The cause; where the guard now lives; the paths searched and what was done with each; the damage
-cleaned; the tests run and their results.
+cleaned; the trials and tests run and their results.

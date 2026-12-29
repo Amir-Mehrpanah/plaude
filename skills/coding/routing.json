@@ -1,0 +1,21 @@
+{
+  "skill": "coding",
+  "contract": 1,
+  "description": "Default rules for changing code: config, logging, tests and scope.",
+  "dimensions": {
+    "rule": {
+      "config": "The change contains or reads numbers or paths: sizes, rates, thresholds, tolerances, timings, file locations.",
+      "logging": "The change adds or alters behaviour that someone will run and check.",
+      "tests": "The change could add, alter or remove a test, or fixes a bug.",
+      "scope": "Any code change: how much one task covers, when to stop, how fast its runs go."
+    }
+  },
+  "always": [],
+  "routes": [
+    { "when": { "rule": "config" }, "files": ["rule/config.md"] },
+    { "when": { "rule": "logging" }, "files": ["rule/logging.md"] },
+    { "when": { "rule": "tests" }, "files": ["rule/tests.md"] },
+    { "when": { "rule": "scope" }, "files": ["rule/scope.md"] }
+  ],
+  "max_lines": 40
+}

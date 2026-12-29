@@ -218,7 +218,7 @@ record a do/don't rule, ask **can this be coded?**
   governs, on the earliest automatic event: a `PreToolUse:<Tool>`,
   `PostToolUse:<Tool>`, `Stop`, `SubagentStop` or `git:pre-push` hook over
   `manual`, which runs only under an explicit `plans gate manual`. **And** file a
-  `backlog` child scoped "write this check script with tests". You never write the
+  `backlog` child scoped "write this check script". You never write the
   script; an implementer does. Then run `plans route`, or say in the child that it
   must run once the script exists.
 - **No** -- add `- '<why it cannot be coded> -- <the rule>'` to `prose_only:`.
