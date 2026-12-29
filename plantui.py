@@ -4437,7 +4437,7 @@ def mute_flag():
 
 def mute_label(project=None, label_width=None):
     """The tmux status cue: the active threads (note-glyph id plus topic) of the most
-    recently active session, ids as notes, e.g. `[♪docs, ♫cleaning-tests]`, braille dots
+    recently active session on this tree's tmux server, ids as notes, e.g. `[♪docs, ♫cleaning-tests]`, braille dots
     (one per thread number: `[⠁docs, ⠃cleaning-tests]`) while muted; led by `project` when given, `[demo: ♪docs]`, `[demo]` with none
     muted or not (hooks/threads.py cue, the same text `plaude-mute --icon` prints). When
     the cue cannot be read it is `[?]` / `[demo: ?]`: unknown, never empty."""
@@ -4447,7 +4447,8 @@ def mute_label(project=None, label_width=None):
         if hooks not in sys.path:
             sys.path.insert(0, hooks)
         import threads
-        return threads.cue(threads.latest_record(), muted, project=project,
+        server = server_socket_path() if _SOCKET else None
+        return threads.cue(threads.latest_record(server=server), muted, project=project,
                            label_width=label_width)
     except Exception:
         # The cue could not be read: what runs is unknown, so never draw an empty band

@@ -143,7 +143,10 @@ class MuteTmuxLabel(unittest.TestCase):
         # As plaude starts the band is right at once, its threads clickable.
         self.assertEqual(self.option(), "")
         open(os.path.join(self.dir, "plaude-muted"), "w").close()
+        os.environ["TMUX"] = os.path.join(  # session s1 runs on this server
+            self.tmpdir, "tmux-%d" % os.getuid(), self.socket) + ",1,0"
         threads.declare("s1", 1, "alpha")
+        del os.environ["TMUX"]
         old = plantui._SOCKET
         plantui._SOCKET = self.socket
         try:
@@ -399,6 +402,9 @@ class BandRoom(unittest.TestCase):
         deadline = time.time() + 5
         while not self.tmux("list-clients").stdout.strip() and time.time() < deadline:
             time.sleep(0.05)
+        # session w runs on this server
+        os.environ["TMUX"] = os.path.join(
+            self.tmpdir, "tmux-%d" % os.getuid(), self.socket) + ",1,0"
         for n in range(1, 10):
             threads.declare("w", n, "a rather long topic label %d" % n)
 

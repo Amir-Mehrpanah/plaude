@@ -1299,6 +1299,8 @@ class Cue(Base):
                     '  set-option) printf "%s\\t%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(
                         sockpath, log, os.path.realpath(self.config), os.path.realpath(ROOT)))
         os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
+        os.environ["TMUX"] = sockpath + ",1,0"  # session w runs on that server
+        self.addCleanup(os.environ.pop, "TMUX", None)
         for n in range(1, 10):
             threads.declare("w", n, "a rather long topic label %d" % n)
         e = dict(os.environ, PATH=stubs + os.pathsep + os.environ["PATH"])
@@ -1336,6 +1338,8 @@ class Cue(Base):
                     '  set-option) printf "%s\\t%s\\n" "$6" "$*" >> "{1}" ;;\nesac\n'.format(
                         sockpath, log, os.path.realpath(self.config), os.path.realpath(ROOT)))
         os.chmod(os.path.join(stubs, "tmux"), stat.S_IRWXU)
+        os.environ["TMUX"] = sockpath + ",1,0"  # session w runs on that server
+        self.addCleanup(os.environ.pop, "TMUX", None)
         threads.declare("w", 1, "first topic here")
         threads.declare("w", 2, "second topic here")
         threads.declare("w", 3, "third topic")
@@ -1658,6 +1662,9 @@ class BandOnTmux(Base):
         # call back through PATH, not this checkout's script, shows in the log
         self.env = dict(os.environ, TERM="xterm-256color")
         self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+        # the sessions these tests declare run on the inner server
+        os.environ["TMUX"] = os.path.join(self.sockdir, self.inner) + ",1,0"
+        self.addCleanup(os.environ.pop, "TMUX", None)
 
     def tmux(self, name, *args):
         return subprocess.run(["tmux", "-L", name] + list(args), env=self.env,
@@ -1687,7 +1694,7 @@ class BandOnTmux(Base):
         toggle = lambda: subprocess.run(["sh", mute], env=self.env, stdout=subprocess.PIPE,
                                         universal_newlines=True).stdout.strip()
         self.assertEqual(toggle(), "muted")
-        env = dict(self.env, CLAUDE_CODE_SESSION_ID="band-s")
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="band-s", TMUX=os.environ["TMUX"])
         self.assertEqual(subprocess.run([sys.executable, THREAD, "3", "gamma"], env=env,
                                         stdout=subprocess.PIPE, universal_newlines=True
                                         ).stdout.split("\n")[0], "3")
@@ -1968,6 +1975,9 @@ class BandClickOnTmux(Base):
         self.outer = "clickouter-" + tag
         self.env = dict(os.environ, TERM="xterm-256color")
         self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+        # the sessions these tests declare run on the inner server
+        os.environ["TMUX"] = os.path.join(self.sockdir, self.inner) + ",1,0"
+        self.addCleanup(os.environ.pop, "TMUX", None)
 
     def test_click_asks_for_the_chat_and_stops_the_blink(self):
         conf = os.path.join(ROOT, "plaude.tmux.conf")
@@ -2314,6 +2324,129 @@ class BandClickOnTmux(Base):
         self.assertIn(b"\x1b]52;;aGVsbA==", b"".join(seen))  # base64 of "hell"
         self.assertEqual(self.tmux(self.inner, "display", "-p", "#{pane_in_mode}"
                                    ).stdout.strip(), "0")  # copy-mode left on release
+
+
+@unittest.skipUnless(shutil.which("tmux"), "no tmux")
+class BandPerServer(Base):
+    """Two projects, each its own tmux server with a live session: each band shows, and a
+    click on it changes, only the sessions of its own server."""
+
+    def setUp(self):
+        super().setUp()
+        self.env = dict(os.environ)
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.addCleanup(os.environ.pop, "TMUX", None)
+        tag = "%d-%d" % (os.getpid(), int(time.time() * 1000) % 100000)
+        self.sock = {}
+        for name in ("ent", "thesis"):
+            self.sock[name] = os.path.join(tmux_sockdir(), "plaude-%s-%s" % (name, tag))
+            self.assertEqual(self.tmux(name, "-f", os.devnull, "new-session", "-d", "-s", "x",
+                                       "sleep 600").returncode, 0)
+            self.addCleanup(self.tmux, name, "kill-server")
+            self.tmux(name, "set-option", "-g", "@plaude_project", name)
+
+    def tmux(self, name, *args):
+        return subprocess.run(["tmux", "-S", self.sock[name]] + list(args), env=self.env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True)
+
+    def declare(self, server, session, n, label, rang=False):
+        os.environ["TMUX"] = self.sock[server] + ",1,0"
+        threads.declare(session, n, label)
+        if rang:
+            with threads.locked(session):
+                record = threads.load(session)
+                threads.played(record, n)
+                threads.save(session, record)
+        del os.environ["TMUX"]
+
+    def mute(self, *args):
+        subprocess.run(["sh", MUTE] + list(args), env=self.env, stdout=subprocess.PIPE)
+
+    def band(self, name):
+        return bare(self.tmux(name, "show-options", "-gqv", "@plaude_mute").stdout.strip())
+
+    def edit(self, session, **fields):
+        record = threads.load(session)
+        for key, value in fields.items():
+            record.pop(key, None)
+            if value is not None:
+                record[key] = value
+        with open(threads.state_path(session), "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+
+    def test_each_band_shows_only_its_own_threads(self):
+        self.declare("ent", "e", 1, "alpha")
+        self.mute("sync")
+        self.assertEqual((self.band("ent"), self.band("thesis")),
+                         ("[ent: \u266aalpha]", "[thesis]"))  # no session there: the project
+        self.declare("thesis", "t", 2, "beta")
+        self.mute("sync")
+        both = ("[ent: \u266aalpha]", "[thesis: \u266bbeta]")
+        self.assertEqual((self.band("ent"), self.band("thesis")), both)
+        for name in self.sock:
+            self.mute("tick", self.sock[name])
+        self.assertEqual((self.band("ent"), self.band("thesis")), both)
+        # a change in one leaves the other alone; of two on a server the latest is drawn
+        self.declare("ent", "e2", 3, "gamma")
+        self.mute("sync")
+        self.assertEqual((self.band("ent"), self.band("thesis")),
+                         ("[ent: \u266b\u266agamma]", both[1]))
+        icon = lambda name: subprocess.run(
+            ["sh", MUTE, "--icon", "", name, "", self.sock[name]], env=self.env,
+            stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
+        self.assertEqual(icon("thesis"), both[1])
+        # a save without $TMUX keeps the server
+        threads.declare("t", 2, "beta")
+        self.assertEqual(threads.load("t")["server"], self.sock["thesis"])
+
+    def test_click_stops_the_blink_in_its_own_server_only(self):
+        self.declare("ent", "e", 2, "alpha", rang=True)
+        self.declare("thesis", "t", 2, "beta", rang=True)  # the latest of all
+        window = self.tmux("ent", "display", "-p", "-t", "x", "#{window_id}").stdout.strip()
+        # the viewed claude runs a session the band does not draw: it is not asked
+        self.tmux("ent", "set-option", "-p", "-t", "x", "@plaude_session", "other")
+        self.tmux("ent", "set-option", "-p", "-t", "x", "@plaude_sel", "0")
+        lingering = lambda: [threads.lingering(threads.load(s)) for s in ("e", "t")]
+        self.mute("sync")
+        self.assertEqual(lingering(), [[2], [2]])
+        self.mute("click", "plaude_t2", self.sock["ent"], window)
+        self.assertEqual(lingering(), [[], [2]])
+        self.assertEqual(self.tmux("ent", "display", "-p", "-t", "x",
+                                   "#{@plaude_req}").stdout.strip(), "")
+        # before any sync of this version named the drawn session: still its own server's
+        self.tmux("thesis", "set-option", "-gu", "@plaude_band_session")
+        self.declare("ent", "e", 2, "alpha", rang=True)
+        self.mute("click", "plaude_t2", self.sock["thesis"], "")
+        self.assertEqual(lingering(), [[2], []])
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "no /proc")
+    def test_record_without_a_server(self):
+        def process(**env):
+            child = subprocess.Popen(["sleep", "600"], env=dict(self.env, **env))
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            self.assertTrue(BandOnTmux.wait(self, lambda: open(
+                "/proc/%d/comm" % child.pid).read().strip() == "sleep"))
+            return [child.pid, threads._proc_start(child.pid)]
+        self.declare("ent", "old", 1, "alpha")
+        self.edit("old", server=None, proc=process())  # unknown: on no band
+        self.mute("sync")
+        self.assertEqual((self.band("ent"), self.band("thesis")), ("[ent]", "[thesis]"))
+        # its process says where it runs
+        proc = process(TMUX=self.sock["ent"] + ",1,0")
+        self.edit("old", proc=proc)
+        self.mute("sync")
+        self.assertEqual((self.band("ent"), self.band("thesis")),
+                         ("[ent: \u266aalpha]", "[thesis]"))
+        # resumed on ent by a process that has not saved yet: not on its old server
+        self.edit("old", server=self.sock["thesis"], proc=[proc[0], proc[1] + 1])
+        os.makedirs(os.path.join(self.config, "sessions"))
+        with open(os.path.join(self.config, "sessions", "1.json"), "w") as handle:
+            json.dump({"pid": proc[0], "sessionId": "old", "procStart": str(proc[1])}, handle)
+        self.mute("sync")
+        self.assertEqual((self.band("ent"), self.band("thesis")),
+                         ("[ent: \u266aalpha]", "[thesis]"))
 
 
 class Liveness(Base):

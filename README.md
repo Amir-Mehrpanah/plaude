@@ -569,9 +569,11 @@ Claude's agent list shows, is `♫♫-implementer`, muted or not. Either form ad
 (SendMessage). Ids stay numbers
 everywhere else (`plaude-thread N`, the record). The cue is shown
 only on the plaude tmux band, never in Claude's own status line (`statusline-command.sh`):
-the band shows the most recently active session's that still runs (its Claude Code
+each server's band shows the threads of the most recently active session on that server, so with
+two projects open each shows, and a click on it acts on, only its own. A session counts while it
+still runs (its Claude Code
 process is alive; records older than 12 hours are ignored), so with no session running
-it is just `[demo]`, alone at its right: the working directory is not repeated there, since Claude's
+there it is just `[demo]`, alone at its right: the working directory is not repeated there, since Claude's
 status line shows it. `plaude-thread cue` and `plaude-mute --icon` print it as plain text.
 
 How the band moves without an event: events (a ring, a declaration, a toggle) set the band

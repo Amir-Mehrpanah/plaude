@@ -87,6 +87,11 @@ Record: <config dir>/plaude-threads/<session id>.json, keyed by the hook payload
   proc      [pid, start] of the session's Claude Code process (session_process()), as
             the last save under it saw it: the band shows only a session whose process
             still runs (session_live()).
+  server    the socket path of the tmux server the session runs on (session_server()), as
+            the last save saw it: each server's band shows, and a click on it changes, only
+            that server's sessions (latest_session()). Older records have none: it is then
+            read from the process (record_server()), and a session whose server stays
+            unknown is on no server's band.
   Per thread, also `ended` (when a task of it last ended, finish(): the turn that saw it
   worked on the thread, touched()).
 
@@ -117,11 +122,13 @@ a task notification) or until its chat was opened (mods/thread-chat, band_seen()
 then it leaves the band, with that chat while it is the one shown (`shown`). A thread
 waiting on the user never blinks: it stays, marked, until answered.
 The cue fits its width by marching, never by cutting (band(), marquee()). The tmux band
-reads the most recently changed record of a session that still runs (latest_record(),
-session_live()): a session that ended shows nothing, so with no session running the band
-is just [project].
+of a server reads the most recently changed record of a session that runs on that very
+server (latest_session(), record_server(), session_live()), never one of another
+project's server: a session that ended shows nothing, so with no session running there
+the band is just [project].
 
-    python3 threads.py cue [--session ID] [--width N] [--project NAME] [--label-width N]
+    python3 threads.py cue [--session ID | --server SOCKET] [--width N] [--project NAME]
+                           [--label-width N]
                                             the status cue, e.g. [\u266adocs, \u266btests]
     python3 threads.py band [same] [--style STYLE] [--shown "SESSION=N[,N] ..."]
                                             the tmux band (with the threads that rang
@@ -619,16 +626,54 @@ def process_alive(pid, start=None):
     return True
 
 
+def process_server(pid):
+    """The tmux server process pid runs on: the socket path in the $TMUX it was started
+    with, "" when it had none, None when its environment cannot be read (no /proc)."""
+    try:
+        with open("/proc/{}/environ".format(int(pid)), "rb") as handle:
+            items = handle.read().split(b"\0")
+    except (OSError, TypeError, ValueError):
+        return None
+    if not any(items):
+        return None
+    for item in items:
+        if item.startswith(b"TMUX="):
+            return os.fsdecode(item[len(b"TMUX="):]).split(",")[0]
+    return ""
+
+
+def tmux_server():
+    """The tmux server $TMUX names (its socket path), None without one."""
+    return os.environ.get("TMUX", "").split(",")[0] or None
+
+
+def session_server(proc):
+    """The tmux server of the session this code runs under, whose process is `proc`
+    (session_process()): what the process was started with, which a command that changes
+    or drops $TMUX does not hide, else $TMUX. "": it runs outside tmux; None: unknown.
+    With $PLAUDE_SESSION_PID (tests) only $TMUX counts."""
+    if proc and not os.environ.get(SESSION_PID_ENV, "").strip():
+        server = process_server(proc[0])
+        if server is not None:
+            return server
+    return tmux_server()
+
+
 def registered(session_id):
-    """Whether Claude Code's own session registry (<config dir>/sessions/<pid>.json, one
-    file per running process) names session_id under a process that still runs: the
+    """Whether registered_pid() finds the session."""
+    return registered_pid(session_id) is not None
+
+
+def registered_pid(session_id):
+    """The process under which Claude Code's own session registry (<config dir>/sessions/<pid>.json, one
+    file per running process) names session_id, if it still runs, else None: the
     fallback for a record no save has stamped yet (older records; a resumed session
     whose new process has not saved yet)."""
     folder = os.path.join(config_dir(), "sessions")
     try:
         names = [n for n in os.listdir(folder) if n.endswith(".json")]
     except OSError:
-        return False
+        return None
     for name in names:
         try:
             with open(os.path.join(folder, name), encoding="utf-8") as handle:
@@ -640,8 +685,8 @@ def registered(session_id):
         start = entry.get("procStart")
         start = int(start) if isinstance(start, str) and start.isdigit() else None
         if process_alive(entry.get("pid"), start):
-            return True
-    return False
+            return entry.get("pid")
+    return None
 
 
 def session_live(session_id, data):
@@ -658,6 +703,18 @@ def session_live(session_id, data):
         if not (session_id and named and named != session_id):
             return True
     return bool(session_id) and registered(session_id)
+
+
+def record_server(session_id, data):
+    """The tmux server a live session runs on, None or "" when unknown or outside tmux:
+    what its record says while the process that saved it runs; for a record without it (an
+    older one), and for a session resumed by a process that has not saved yet, what that
+    process was started with."""
+    proc = data.get("proc")
+    if proc and process_alive(proc[0], proc[1]):
+        return data.get("server") or process_server(proc[0])
+    server = process_server(registered_pid(session_id))
+    return data.get("server") if server is None else server
 
 
 # --- the record ------------------------------------------------------------------------
@@ -944,6 +1001,8 @@ def sanitize(data):
             and type(proc[0]) is int and proc[0] > 0
             and (proc[1] is None or type(proc[1]) is int)):
         data["proc"] = proc
+    if not (isinstance(data.get("server"), str) and data["server"]):
+        data.pop("server", None)
     data["sounded"] = {}
     if isinstance(sounded, dict):
         for key, value in sounded.items():
@@ -972,6 +1031,11 @@ def save(session_id, data):
     proc = session_process()
     if proc:  # the process saving runs the session: the band's liveness test
         data["proc"] = proc
+    server = session_server(proc)
+    if server:
+        data["server"] = server
+    elif server == "":  # resumed outside tmux; None (unknown) keeps what is recorded
+        data.pop("server", None)
     for info in data["threads"].values():
         if not info.get("piece"):  # a new entry, or a record from before the field
             new_piece(info)
@@ -2507,15 +2571,19 @@ def glyph(n, is_muted=False):
     return threadsound.glyph(n, is_muted)
 
 
-def latest_record(max_age=CUE_FRESH_SECONDS):
+def latest_record(max_age=CUE_FRESH_SECONDS, server=None):
     """The most recently changed record, not older than max_age, of a session that still
     runs (session_live()), else {}: an ended session's record (a thread it left waiting,
-    a ring it left blinking) never reaches the band."""
-    return latest_session(max_age)[1]
+    a ring it left blinking) never reaches the band. `server`: see latest_session()."""
+    return latest_session(max_age, server)[1]
 
 
-def latest_session(max_age=CUE_FRESH_SECONDS):
-    """(session id, record) of latest_record(); (None, {}) when there is none."""
+def latest_session(max_age=CUE_FRESH_SECONDS, server=None):
+    """(session id, record) of latest_record(); (None, {}) when there is none. With
+    `server`, a tmux socket path, only sessions known to run on that server count
+    (record_server()): one server is one project, and its band and clicks must never
+    reach another project's session. None: any session."""
+    wanted = os.path.realpath(server) if server else None
     try:
         names = [n for n in os.listdir(records_dir()) if n.endswith(".json")]
     except OSError:
@@ -2532,8 +2600,13 @@ def latest_session(max_age=CUE_FRESH_SECONDS):
             break
         session = name[:-len(".json")]
         data = load(session)
-        if session_live(session, data):
-            return session, data
+        if not session_live(session, data):
+            continue
+        if wanted:
+            runs_on = record_server(session, data)
+            if not runs_on or os.path.realpath(runs_on) != wanted:
+                continue
+        return session, data
     return None, {}
 
 
@@ -2545,14 +2618,15 @@ def session_band(session_id=None, width=None, project=None, label_width=None, li
 
 
 def session_band_of(session_id=None, width=None, project=None, label_width=None,
-                    linger=False, style=None, sel_style=None, shown=None):
+                    linger=False, style=None, sel_style=None, shown=None, server=None):
     """(session id, text, moving): session_band() and the session it drew (None: none).
-    `shown`: {session id: the threads its claude shows} (band())."""
+    `shown`: {session id: the threads its claude shows} (band()). `server`: without a
+    session, only one on that tmux server (latest_session())."""
     try:
         if session_id:
             data = load(session_id)
         else:
-            session_id, data = latest_session()
+            session_id, data = latest_session(server=server)
     except Exception:
         data = {}
     text, moving = band(data, muted(), width, project, label_width, linger, style,
@@ -2569,15 +2643,16 @@ def parse_shown(text):
     return out
 
 
-def band_seen(n, session_id=None):
+def band_seen(n, session_id=None, server=None):
     """The user clicked thread n on the band (`plaude-mute click`), or opened or left its
     chat (`plaude-mute seen`): it counts as seeing it, as a prompt does (seen()), in the
-    session `session_id` (None: the one the band shows, latest_session()). Returns whether its blink stopped (the band needs a redraw)."""
+    session `session_id` (None: the one the band of tmux server `server` shows,
+    latest_session()). Returns whether its blink stopped (the band needs a redraw)."""
     n = _thread_no(n)
     if n is None:
         return False
     if not session_id:
-        session_id = latest_session()[0]
+        session_id = latest_session(server=server)[0]
     if not session_id or not os.path.exists(state_path(session_id)):
         return False
     with locked(session_id):
@@ -2588,17 +2663,18 @@ def band_seen(n, session_id=None):
     return True
 
 
-def session_cue(session_id=None, width=None, project=None, label_width=None):
-    """The plain cue for a session (None: the most recently active one still running), at most `width`
-    cells, led by `project` when given."""
-    return session_band(session_id, width, project, label_width)[0]
+def session_cue(session_id=None, width=None, project=None, label_width=None, server=None):
+    """The plain cue for a session (None: the most recently active one still running, on
+    tmux server `server` when given), at most `width` cells, led by `project` when given."""
+    return session_band_of(session_id, width, project, label_width, server=server)[1]
 
 
-USAGE = ("usage: threads.py cue [--session ID] [--width N] [--project NAME] [--label-width N]\n"
+USAGE = ("usage: threads.py cue [--session ID | --server SOCKET] [--width N] [--project NAME]\n"
+         "                      [--label-width N]\n"
          "       threads.py band [same] [--style STYLE] [--sel-style STYLE]\n"
          "                       [--shown 'SESSION=N[,N] ...']\n"
          "         (prints the format, 1/0 moving, and the session id it drew)\n"
-         "       threads.py seen N [--session ID]\n")
+         "       threads.py seen N [--session ID | --server SOCKET]\n")
 
 
 def _int(text):
@@ -2610,14 +2686,16 @@ def _int(text):
 
 def main(argv):
     if argv and argv[0] == "seen" and len(argv) in (2, 4):
-        if len(argv) == 4 and argv[2] != "--session":
+        if len(argv) == 4 and argv[2] not in ("--session", "--server"):
             sys.stderr.write(USAGE)
             return 2
-        print("1" if band_seen(argv[1], argv[3] if len(argv) == 4 else None) else "0")
+        which = {"--session": None, "--server": None}
+        which.update([argv[2:]] if len(argv) == 4 else [])
+        print("1" if band_seen(argv[1], which["--session"], which["--server"]) else "0")
         return 0
     if argv and argv[0] in ("cue", "band"):
         opts, rest = {}, argv[1:]
-        names = ("--session", "--width", "--project", "--label-width", "--style",
+        names = ("--session", "--server", "--width", "--project", "--label-width", "--style",
                  "--sel-style", "--shown")
         while len(rest) >= 2 and rest[0] in names:
             opts[rest[0]] = rest[1]
@@ -2626,13 +2704,14 @@ def main(argv):
             args = (opts.get("--session") or None, _int(opts.get("--width")),
                     opts.get("--project") or None, _int(opts.get("--label-width")))
             if argv[0] == "cue":
-                print(session_cue(*args))
+                print(session_cue(*args, server=opts.get("--server") or None))
             else:  # the tmux band: the format on line 1, "1" on line 2 while it moves,
                 # line 3 the session it draws (empty: none; plaude-mute finds its pane)
                 session, text, moving = session_band_of(
                     *args, linger=True, style=opts.get("--style", "blink"),
                     sel_style=opts.get("--sel-style") or None,
-                    shown=parse_shown(opts.get("--shown")))
+                    shown=parse_shown(opts.get("--shown")),
+                    server=opts.get("--server") or None)
                 print(text)
                 print("1" if moving else "0")
                 print(session or "")

@@ -124,7 +124,7 @@ def main(argv):
     if argv == ["--list"]:
         argv = ["list"]
     if argv == ["cue"]:
-        print(threads.session_cue(session or None))
+        print(threads.session_cue(session or None, server=threads.tmux_server()))
         return 0
     if threads.autosync_child():
         return 0  # the plan autosync's planner run (hooks/autosync.py) has no threads
