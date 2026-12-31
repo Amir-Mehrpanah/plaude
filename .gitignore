@@ -4,3 +4,5 @@ __pycache__/
 node_modules/
 # what Claude Code writes beside a mod at each load
 mods/*/.claude-plugin/types/
+# the issue agent's throwaway script to reproduce a bug (.github/agent.md)
+tests/repro_tmp.py

@@ -67,13 +67,16 @@ counts as not built, and an OK given before it was closed no longer counts.
   holds for the owner's own issues too.
 - **A feature not built yet, with that OK:** build what the proposal said.
 - **A bug, or a change to what this issue already built:** reproduce a bug before you fix it, by running the program
-  or an existing test, and confirm the same way afterwards that it is gone. Say in your comment what you ran. If you
-  cannot reproduce the bug, say so on the issue, ask for what is missing and stop.
+  or an existing test, and confirm the same way afterwards that it is gone. If no existing test shows it, write a
+  throwaway script `tests/repro_tmp.py` that runs the program, run it with `python3 tests/repro_tmp.py`, and run it
+  again after the fix. Delete it before you commit, with `git clean -fX -- tests/repro_tmp.py`: it is never committed.
+  Say in your comment what you ran. If you cannot reproduce the bug, say so on the issue, ask for what is missing and
+  stop.
 
 The test rule, for every change: add no new test by default, also not to show that a fix works. The one exception is a
 regression the user (the repo owner or the reporter) has hit twice, that is, an earlier issue or commit already fixed
 it: cover it with one cheap unit-level check. Existing tests stay and still run. When intended behaviour changes,
-update the tests that describe it.
+update the tests that describe it. The throwaway script of a bug is not a new test, since it is never committed.
 
 The issue's merged commits, newest first. The search also matches lines in the body of a commit: keep only commits
 whose subject, the text after the hash, starts with `Issue #<issue>: `. Leave out each one whose hash stands
