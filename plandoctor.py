@@ -348,6 +348,12 @@ def probe_pane_died(base):
 
     The session runs `read`, so it dies when this function says so rather than on a
     timer, and the hook writes into a directory this owns and removes.
+
+    The hook waits for the SIGCHLD of the pane's process, and tmux 3.4 can lose that
+    signal: closing the pane's terminal runs libutempter's helper, which resets SIGCHLD
+    to its default while it runs. The next child of the server to exit makes tmux reap
+    both, so once the pane is listed as dead one is run. It cannot run a hook that this
+    tmux never would; plaude's own sessions have `plantui.close_dead_panes` for the loss.
     """
     name = "plansdochook"
     target = "=" + name + ":"
@@ -368,9 +374,16 @@ def probe_pane_died(base):
                                                 (err.strip().splitlines() or ["no output"])[0]))
         capture(base + ["send-keys", "-t", target, "Enter"])
         deadline = time.time() + 5
+        reaped = False
         while time.time() < deadline:
             if os.path.exists(fired):
                 return (OK, "tmux pane-died", "armed, and a dying pane ran it")
+            if not reaped:
+                _, dead, _ = capture(base + ["display-message", "-p", "-t", target,
+                                             "#{pane_dead}"])
+                if dead.strip() == "1":
+                    capture(base + ["run-shell", "true"])
+                    reaped = True
             time.sleep(0.1)
         return (WARN, "tmux pane-died", "accepted but never ran on a dying pane -- a "
                                         "session that ends will not send its clients "
