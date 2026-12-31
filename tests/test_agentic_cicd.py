@@ -1,5 +1,5 @@
-"""The skill agentic-cicd: plaude's own files are its templates filled with plaude's values, and
-nothing in the templates is about plaude."""
+"""The skill agentic-cicd: plaude's own files are its templates filled with plaude's values, except for
+plaude's own test rule, and nothing in the templates is about plaude."""
 import json
 import os
 import pathlib
@@ -12,6 +12,9 @@ import notifyguard  # noqa: F401  (stub notifier and sound player for every test
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKILL = ROOT / "skills" / "agentic-cicd"
+# Where plaude states its own test rule instead of the template's: one part of each of these files.
+OWN = {".github/agent.md": r"(?s)- \*\*A feature not built yet, with that OK:.*?(?=\nThe issue's merged commits)",
+       "CONTRIBUTING.md": r"- \*\*Bug:\*\*.*"}
 VALUES = ROOT / ".github" / "agentic-cicd.json"
 SHOP = {"PROJECT": "shop", "OWNER": "ann", "BASE": "trunk", "TEST": "npm test",
         "AGENT_COMMANDS": ["npm run *", "node --test *"], "MODEL": "sonnet",
@@ -37,8 +40,11 @@ class AgenticCicd(unittest.TestCase):
         self.assertEqual(made, ours - {".github/agentic-cicd.json"} | {"CONTRIBUTING.md"})
         for name in sorted(made):
             with self.subTest(name):
-                self.assertEqual((ROOT / name).read_text(encoding="utf-8"),
-                                 (repo / name).read_text(encoding="utf-8"))
+                ours, filled = ((top / name).read_text(encoding="utf-8") for top in (ROOT, repo))
+                if name in OWN:
+                    (ours, a), (filled, b) = (re.subn(OWN[name], "", text) for text in (ours, filled))
+                    self.assertEqual((a, b), (1, 1))
+                self.assertEqual(ours, filled)
 
     def test_another_project_gets_only_its_own_values(self):
         out = self.fill(SHOP)

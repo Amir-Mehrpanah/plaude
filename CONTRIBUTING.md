@@ -8,7 +8,7 @@ agent, and posts it after your yes.
 
 - The owner's issues start the agent at once. Anyone else's start it when the owner adds the label `agent`.
   After that only the owner's comments on the issue or on its pull request start it again, also as replies to GitHub's emails.
-- **Bug:** it writes a failing test, then the fix.
+- **Bug:** it reproduces the bug, fixes it and confirms it is gone. It adds a test only if that bug was fixed before.
 - **Feature:** it comments what it would build and waits for the owner's OK in a comment.
 - Each issue has its own branch, `beta-<issue number>`: `main` plus this one change, with a pull request to
   `main`. When the tests pass, the agent comments how to try it.
